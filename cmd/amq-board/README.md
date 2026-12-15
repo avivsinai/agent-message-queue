@@ -122,6 +122,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
+| `--view instructions` | Owner-only view of open, explicitly promoted instructions in the authenticated owner's queue, with exact words, lifecycle, assignee and overdue clock. Non-owner static HTML and JSON omit these rows. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -1240,6 +1241,16 @@ but their notification history is retained until the incident resolves.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.
+- `instruction_overdue`: an explicitly promoted instruction or decision has
+  had no progress for at least 24 hours. The alert is generic and never includes
+  the owner words; details stay in the owner-only view. The clock starts at
+  promotion and resets to newer scoped status progress from the assignee seat in
+  the instruction's canonical session (the base root), on dispatch requests whose
+  refs contain the instruction ID or promotion ID. Other seats, session roots,
+  queues and todos without those refs do not reset it. Standing orders, plain legacy owner mail,
+  unpromoted, resolved, conflicted, future, and invalid-time records do not
+  raise this problem. Plain owner mail keeps the existing `reply_overdue` and
+  `news_overdue` rules.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.

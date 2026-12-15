@@ -1873,10 +1873,16 @@
     }).then(function (model) {
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
-      if (publicationError) { stateError(true); stateText(publicationError.detail); return; }
+      var overlayChanged = (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
+      if (publicationError) {
+        if (overlayChanged) {
+          return updateSnapshot(model).then(function () { stateError(true); stateText(publicationError.detail); });
+        }
+        stateError(true); stateText(publicationError.detail); return;
+      }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
-      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
+      var newer = overlayChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer) { return updateSnapshot(model); }
       stateError(false); stateText("");
     }).catch(function () {
