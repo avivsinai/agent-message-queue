@@ -139,11 +139,6 @@ func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, erro
 		}
 		return CaptureConfig{}, fmt.Errorf("parse trailing capture settings: %w", err)
 	}
-	// Legacy Pi settings carry no supported capture path. Read them as
-	// disabled so the owner can disable, migrate, or clean up the binding.
-	if cfg.Harness == "pi" {
-		cfg.Enabled = false
-	}
 	return cfg, cfg.validate(root, seat)
 }
 
@@ -162,9 +157,6 @@ func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string) error {
 	}
 	if cfg.MaxAgeSeconds < 1 || cfg.MaxAgeSeconds > int64(365*24*time.Hour/time.Second) {
 		return fmt.Errorf("max_age_seconds must be between 1 and one year")
-	}
-	if cfg.Enabled && cfg.Harness == "pi" {
-		return errors.New("pi capture is not supported yet")
 	}
 	if cfg.Harness != "" && cfg.Harness != "claude" && cfg.Harness != "pi" {
 		return fmt.Errorf("unsupported capture harness %q", cfg.Harness)
