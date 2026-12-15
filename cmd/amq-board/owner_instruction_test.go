@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+// The owner buttons reuse real resolve/send writes, while gated Drop creates no journal or lifecycle record.
+func TestOwnerInstructionActionsRealCLI(t *testing.T) {
+	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	root := fixture.store.BaseRoot
+	const id = "capture-owner-actions-e2e"
+	words := "Implement the owner request and report the result.\n"
+	created := time.Now().UTC()
+	proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created.Format(time.RFC3339Nano),
+		BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal,
+			Harness: "pi", NativeSession: "session-1", Seat: "lead", RootNamespace: root,
+			TargetID: "pi:lead", Instance: "instance-1", EventID: id, Method: "input.interactive"}}
+	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
+		Created: created.Format(time.RFC3339Nano), Kind: format.KindEvent,
+		Context: map[string]any{instruction.CaptureContext: proof}}, Body: words}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type mutation struct {
+		Lifecycle instruction.Lifecycle `json:"lifecycle"`
+	}
+	promotedRaw := fixture.run("instruction", "promote", id, "--root", root, "--me", "lead", "--assignee", "worker", "--json")
+	var promoted mutation
+	if err := json.Unmarshal(promotedRaw, &promoted); err != nil || promoted.Lifecycle.State != instruction.StateOpen {
+		t.Fatalf("promotion = %#v, %v", promoted, err)
+	}
+
+	env := fixture.env
+	env.HasInstructionLifecycle = true
+	read := (source.AMQ{}).Read(t.Context(), env)
+	if !read.InstructionsRead || len(read.Instructions) != 1 || read.Instructions[0].CurrentID != promoted.Lifecycle.CurrentID {
+		t.Fatalf("source instructions = %#v, read=%v", read.Instructions, read.InstructionsRead)
+	}
+	state, err := fixture.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Input.Results {
+		if state.Input.Results[i].Name == "amq" {
+			state.Input.Results[i].Result = read
+		}
+	}
+	matches := func(context.Context) bool { return true }
+	stale := board.AnswerRequest{Action: board.ActionInstructionDone, ActionID: ownerSendTestID("A-171717171717"), Item: id, Expect: "stale-current-id"}
+	staleResult := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, stale, matches)
+	if staleResult.OK || !strings.Contains(staleResult.Reason, "update first") {
+		t.Fatalf("stale done = %+v", staleResult)
+	}
+	if _, found, err := fixture.store.LookupOwnerAction(stale); err != nil || found {
+		t.Fatalf("stale done wrote owner action: found=%v err=%v", found, err)
+	}
+	drop := board.AnswerRequest{Action: board.ActionInstructionDrop, ActionID: ownerSendTestID("A-181818181818"), Item: id, Expect: promoted.Lifecycle.CurrentID}
+	dropped := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, drop, matches)
+	if dropped.OK || dropped.Indeterminate || dropped.Reason != instruction.WithdrawnResolveWritesDisabledMessage {
+		t.Fatalf("gated board drop = %+v", dropped)
+	}
+	if _, found, err := fixture.store.LookupOwnerAction(drop); err != nil || found {
+		t.Fatalf("gated drop wrote owner action: found=%v err=%v", found, err)
+	}
+
+	again := board.AnswerRequest{Action: board.ActionInstructionAgain, ActionID: ownerSendTestID("A-191919191919"), Item: id, Expect: promoted.Lifecycle.CurrentID}
+	againResult := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, again, matches)
+	if !againResult.OK || againResult.ID == "" || againResult.Item != id || againResult.Recipient != "worker" {
+		t.Fatalf("ask again = %+v", againResult)
+	}
+	againReplay := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, again, matches)
+	if !againReplay.OK || !againReplay.Replayed || againReplay.ID != againResult.ID {
+		t.Fatalf("ask again replay = %+v", againReplay)
+	}
+	foundAgain := false
+	for _, mailbox := range []string{"new", "cur"} {
+		entries, err := os.ReadDir(filepath.Join(root, "agents", "worker", "inbox", mailbox))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			raw, err := os.ReadFile(filepath.Join(root, "agents", "worker", "inbox", mailbox, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := format.ParseMessage(raw)
+			if err == nil && slices.Contains(got.Header.Refs, id) && got.Body == words && got.Header.From == thread.HumanHandle {
+				foundAgain = true
+			}
+		}
+	}
+	if !foundAgain {
+		t.Fatal("ask again did not deliver the exact referenced owner words")
+	}
+
+	done := board.AnswerRequest{Action: board.ActionInstructionDone, ActionID: ownerSendTestID("A-202020202020"), Item: id, Expect: promoted.Lifecycle.CurrentID}
+	doneResult := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, done, matches)
+	if !doneResult.OK || doneResult.ID == "" || doneResult.Item != id {
+		t.Fatalf("done = %+v", doneResult)
+	}
+	replay := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, done, matches)
+	if !replay.OK || !replay.Replayed || replay.ID != doneResult.ID {
+		t.Fatalf("done replay = %+v", replay)
+	}
+	shownRaw := fixture.run("instruction", "show", id, "--root", root, "--me", "user", "--json")
+	var shown mutation
+	if err := json.Unmarshal(shownRaw, &shown); err != nil || shown.Lifecycle.State != instruction.StateDone || shown.Lifecycle.ResolutionID != doneResult.ID {
+		t.Fatalf("done show = %#v, %v", shown.Lifecycle, err)
+	}
+}

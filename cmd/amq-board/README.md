@@ -124,7 +124,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open, explicitly promoted instructions in the authenticated owner's queue, with exact words, lifecycle, assignee and overdue clock. Non-owner static HTML and JSON omit these rows. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open, explicitly promoted instructions in the authenticated owner's queue, with exact words, lifecycle, assignee and overdue clock. Non-owner static HTML and JSON omit these rows. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref. Drop reads withdrawn resolutions but its writer turns on in a later release; until then it refuses before lifecycle or journal writes. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |

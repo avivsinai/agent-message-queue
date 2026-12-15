@@ -13,6 +13,22 @@ import (
 
 const ownerInstructionOverdueAfter = 24 * time.Hour
 
+func IsInstructionAction(action string) bool {
+	return action == ActionInstructionDone || action == ActionInstructionDrop || action == ActionInstructionAgain
+}
+
+func ValidateInstructionAction(q AnswerRequest) bool {
+	if !IsInstructionAction(q.Action) || !validOwnerActionID(q.ActionID) {
+		return false
+	}
+	itemNamespace, _, itemErr := instruction.ParseID(q.Item)
+	expectNamespace, _, expectErr := instruction.ParseID(q.Expect)
+	return itemErr == nil && expectErr == nil && itemNamespace == "" && expectNamespace == "" &&
+		q.Option == "" && q.Text == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" &&
+		q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" &&
+		q.AudienceRole == "" && q.AudienceSession == "" && len(q.Context) == 0 && len(q.Labels) == 0 && q.Payload == ""
+}
+
 // HasInstructionLifecycle reports whether the held publication contains an
 // action that can make an owner instruction visible. Captures alone cannot.
 func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
@@ -145,9 +161,10 @@ func cleanInstructionWords(s string) string {
 
 type instructionPageRow struct {
 	OwnerInstruction
-	Title string
-	Age   string
-	Clock string
+	Title  string
+	Age    string
+	Clock  string
+	CanAct bool
 }
 
 type instructionViewPage struct {
@@ -171,7 +188,8 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.ErrorCode = clean(display.ErrorCode)
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
-		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words)))}
+		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
+			CanAct: instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
 		if row.Title == "" {
 			row.Title = display.ID
 		}

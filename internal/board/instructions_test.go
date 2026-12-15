@@ -131,6 +131,24 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
 	}
+	if strings.Contains(html.String(), `data-dispatch-form="instruction.`) {
+		t.Fatal("read-only HTML contains instruction writers")
+	}
+	ownerPage := buildPage(m, "")
+	ownerPage.WriteToken = "owner-token"
+	var ownerHTML strings.Builder
+	if err := writePage(&ownerHTML, m, ownerPage, viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
+		if !strings.Contains(ownerHTML.String(), `data-dispatch-form="`+action+`" data-item="open-1" data-expect="promote-open-1"`) {
+			t.Errorf("owner HTML lacks %s for the current open row", action)
+		}
+	}
+	if strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.done" data-item="done-1"`) ||
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="standing-1"`) {
+		t.Fatal("terminal or unassigned row contains an invalid instruction action")
+	}
 }
 
 func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {

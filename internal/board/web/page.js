@@ -1290,6 +1290,9 @@
       }
       payload.expect = form.dataset.expect;
       if (!payload.expect) { return {error: "Refresh the board to select the current assignment."}; }
+      if (action === "instruction.done" || action === "instruction.drop" || action === "instruction.again") {
+        return {payload: payload};
+      }
       if (action === "dispatch.move") {
         var moveSeat = form.querySelector("[data-dispatch-seat]");
         var moveOpt = moveSeat && moveSeat.options[moveSeat.selectedIndex];
@@ -1398,6 +1401,9 @@
           else if (built.payload.action === "dispatch.reopen") { summary = (reply.replayed ? "Already reopened " : "Reopened ") + reply.item + " for " + reply.assignee + "."; }
           else if (built.payload.action === "dispatch.move") { summary = (reply.replayed ? "Already moved " : "Moved ") + reply.item + " to " + reply.assignee + "."; }
           else if (built.payload.action === "dispatch.finish") { summary = (reply.replayed ? "Already finished " : "Finished ") + reply.item + "."; }
+          else if (built.payload.action === "instruction.done") { summary = (reply.replayed ? "Already done " : "Done ") + reply.item + "."; }
+          else if (built.payload.action === "instruction.drop") { summary = (reply.replayed ? "Already dropped " : "Dropped ") + reply.item + "."; }
+          else if (built.payload.action === "instruction.again") { summary = (reply.replayed ? "Already asked again " : "Asked again ") + reply.item + "."; }
           report(summary, false);
           delete form.dataset.actionId; delete form.dataset.draft;
           var briefInput = form.querySelector("[data-dispatch-brief]");

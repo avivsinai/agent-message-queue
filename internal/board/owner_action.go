@@ -215,7 +215,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 		return teamCreateFingerprint(q)
 	case ActionCloseSession, ActionResumeSession:
 		return ownerLaunchFingerprint(q), nil
-	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
+	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish,
+		ActionInstructionDone, ActionInstructionDrop, ActionInstructionAgain:
 		return dispatchFingerprint(q), nil
 	default:
 		return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)
