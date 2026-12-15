@@ -306,6 +306,27 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"glab -R o/r mr merge 1", "mr_merge"},
 		{"glab --repo o/r mr merge 1", "mr_merge"},
 		{"glab --repo=o/r mr merge 1", "mr_merge"},
+		{"glab mr update 42 --ready", "mr_edit"},
+		{"glab mr update --draft", "mr_edit"},
+		{"glab mr update 42 --wip", "mr_edit"},
+		{"glab mr update 42 -t x", "mr_edit"},
+		{"glab mr -R ex/p update 42 --description-file d.md", "mr_edit"},
+		{"glab mr update 42 --reviewer +a", "mr_edit"},
+		{"glab mr update 42 --lock-discussion", "mr_edit"},
+		{"glab mr update 42 --title -h --ready", "mr_edit"},
+		{"glab mr note 42 -m x", "external_message"},
+		{"glab mr note 42 -m -h", "external_message"},
+		{"glab mr -R ex/p note 42 -m x", "external_message"},
+		{"glab mr comment 42 -m x", "external_message"},
+		{"glab mr -R ex/p comment 42 -m x", "external_message"},
+		// #2525 review: older glab has no guaranteed read-only note listing syntax.
+		{"glab mr note list 42", "external_message"},
+		{"glab mr comment list 42", "external_message"},
+		{"glab mr note list 42 --help", "external_message"},
+		{"glab mr delete 42", "mr_delete"},
+		// #2525 maintainer review (2026-12-15 08:06 UTC): revoke and its unapprove alias mutate approval state.
+		{"glab mr revoke 42", "mr_revoke"},
+		{"glab mr unapprove 42", "mr_unapprove"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -323,6 +344,9 @@ func TestForgeReviewWithoutBodyKeepsOrdinaryHandling(t *testing.T) {
 		"gh pr review 42 --request-changes",
 		"gh pr review 42 --approve=false",
 		"gh pr review 42 -- --body literal",
+		"glab mr update --help",
+		"glab mr note --help",
+		"glab mr comment --help",
 	} {
 		t.Run(command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
