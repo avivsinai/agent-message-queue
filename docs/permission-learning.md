@@ -33,7 +33,10 @@ The new three-answer shape adds `Remember and write user rule` with the exact
 rule and final settings path in its signed option text. That shape and its
 write kind and proof stay off until deployed answer and state readers accept
 them and their longer summaries. The write option is also absent when the
-approved action has no faithful bounded shape.
+approved action has no faithful bounded shape. Records still carry
+`project_root` and `action_exact` while the gate is closed so events recorded
+by this release retain their project and exact-action eligibility when the
+later gate opens. Those fields do not authorize a write.
 Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
 `<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
 through their normal renderers.
@@ -191,16 +194,16 @@ amq permissions status --json
 amq permissions list [--json]
 amq permissions show [--json] <key>
 amq permissions decide <key> block
-amq permissions forget <key>
 amq permissions reset
 ```
 
-`decide`, `forget`, and `reset` require an unpinned owner terminal. Agent
+`decide` and `reset` require an unpinned owner terminal. Agent
 sessions are refused through `ownerproof.GuardWrite`. Identical replays are
 idempotent and conflicting decisions are refused.
 
-`amq permissions forget <key>` removes only the exact rule that AMQ verifiably
-added and whose text is unchanged. It leaves `$defaults`, lookalike rules, and
+The `amq permissions forget <key>` command is registered only when the
+mixed-reader consent gate opens. Its lifecycle removes only the exact rule
+that AMQ verifiably added and whose text is unchanged. It leaves `$defaults`, lookalike rules, and
 every other setting in place. If the same rule existed before AMQ's answer or
 an unforgotten decision in any queue uses it, forget leaves it and says why.
 The last verified shared reference can remove an AMQ-added rule. A missing or

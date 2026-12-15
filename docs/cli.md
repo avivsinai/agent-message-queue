@@ -65,7 +65,6 @@ options not repeated here.
 - [amq permissions list](#amq-permissions-list)
 - [amq permissions show](#amq-permissions-show)
 - [amq permissions decide](#amq-permissions-decide)
-- [amq permissions forget](#amq-permissions-forget)
 - [amq permissions reset](#amq-permissions-reset)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
@@ -578,7 +577,6 @@ Subcommands:
   list    List permission-learning records
   show    Show one permission-learning record
   decide  Record an owner-terminal block decision
-  forget  Remove an AMQ-added auto-mode allow rule
   reset   Preserve and reset permission-learning state
 
 Use "amq permissions <subcommand> --help" for details.
@@ -2039,13 +2037,6 @@ amq permissions show [--json] <key>
 ```text
 $ amq permissions decide --help
 amq permissions decide <key> block
-```
-
-## amq permissions forget
-
-```text
-$ amq permissions forget --help
-amq permissions forget <key>
 ```
 
 ## amq permissions reset

@@ -76,6 +76,14 @@ var errAutoModeSettingsIdentityChanged = errors.New("auto-mode settings file ide
 // Test-only race point. Production code never sets this callback.
 var autoAllowAfterUnlockForTest func()
 
+// SetAutoAllowAfterUnlockForTest installs the post-unlock race point and
+// returns its restore function. Production code never installs this hook.
+func SetAutoAllowAfterUnlockForTest(fn func()) (restore func()) {
+	previous := autoAllowAfterUnlockForTest
+	autoAllowAfterUnlockForTest = fn
+	return func() { autoAllowAfterUnlockForTest = previous }
+}
+
 func verifyAutoModeSettingsIdentity(path, via string, identity *permlearn.AutoAllowFileIdentity, allowCreated bool) error {
 	if !permlearn.ValidAutoAllowQuestionSettings(path, via) {
 		return fmt.Errorf("invalid auto-mode settings identity")

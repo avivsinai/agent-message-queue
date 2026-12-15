@@ -1,6 +1,23 @@
 package cli
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+)
+
+func permissionChildren() []CommandInfo {
+	children := []CommandInfo{
+		{Name: "status", Summary: "Report whether AMQ owns learning questions"},
+		{Name: "list", Summary: "List permission-learning records"},
+		{Name: "show", Summary: "Show one permission-learning record"},
+		{Name: "decide", Summary: "Record an owner-terminal block decision"},
+	}
+	if permlearn.AutoAllowConsentEnabled() {
+		children = append(children, CommandInfo{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"})
+	}
+	return append(children, CommandInfo{Name: "reset", Summary: "Preserve and reset permission-learning state"})
+}
 
 // CommandHandler is the function signature for command handlers in the registry.
 type CommandHandler func([]string) error
@@ -71,17 +88,10 @@ func init() {
 			Children: gateChildren(),
 		},
 		{
-			Name:    "permissions",
-			Summary: "Inspect and decide permission-learning patterns",
-			Handler: runPermissions,
-			Children: []CommandInfo{
-				{Name: "status", Summary: "Report whether AMQ owns learning questions"},
-				{Name: "list", Summary: "List permission-learning records"},
-				{Name: "show", Summary: "Show one permission-learning record"},
-				{Name: "decide", Summary: "Record an owner-terminal block decision"},
-				{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"},
-				{Name: "reset", Summary: "Preserve and reset permission-learning state"},
-			},
+			Name:     "permissions",
+			Summary:  "Inspect and decide permission-learning patterns",
+			Handler:  runPermissions,
+			Children: permissionChildren(),
 		},
 		{
 			Name:        "presence",

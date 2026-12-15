@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	_ "unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -16,14 +15,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
-//go:linkname autoAllowAfterUnlockForTest github.com/avivsinai/agent-message-queue/internal/remote/claude.autoAllowAfterUnlockForTest
-var autoAllowAfterUnlockForTest func()
-
 func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
 	record := learningRecord(t, root, event)
 	path := record.Question.SettingsPath
-	autoAllowAfterUnlockForTest = func() {
+	t.Cleanup(claude.SetAutoAllowAfterUnlockForTest(func() {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Error(err)
@@ -32,8 +28,7 @@ func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), data, 0o600); err != nil {
 			t.Error(err)
 		}
-	}
-	t.Cleanup(func() { autoAllowAfterUnlockForTest = nil })
+	}))
 	startAskOwner(t, f)
 	replyToDecisionPost(t, f, post, "2", time.Now())
 	state := learningClaimState(t, f, claim.TaskRef)

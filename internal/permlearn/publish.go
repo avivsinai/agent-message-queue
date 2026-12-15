@@ -26,6 +26,10 @@ const (
 	learningConsentWireEnabled = false
 )
 
+// AutoAllowConsentEnabled reports whether the new consent labels, kinds,
+// proof, and settings lifecycle may be emitted to deployed readers.
+func AutoAllowConsentEnabled() bool { return learningConsentWireEnabled }
+
 // Publish commits one stable decision-question identity before delivering it.
 // Repeating the same event reconciles that identity and never opens a second ask.
 // SHORTCUT: this adds one full-state read and lock (bounded at 1,000 records

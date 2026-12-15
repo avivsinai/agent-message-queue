@@ -146,6 +146,24 @@ func TestPermissionsOwnerBlockAndRecordOnlyStatus(t *testing.T) {
 	}
 }
 
+func TestPermissionsForgetWaitsForConsentRollout(t *testing.T) {
+	if permlearn.AutoAllowConsentEnabled() {
+		t.Fatal("test requires the mixed-reader gate")
+	}
+	if err := runPermissions([]string{"forget", "pattern"}); err == nil || !strings.Contains(err.Error(), "unknown permissions subcommand") {
+		t.Fatalf("gated forget error = %v", err)
+	}
+	permissions := findCommand("permissions")
+	if permissions == nil {
+		t.Fatal("permissions command is missing")
+	}
+	for _, child := range permissions.Children {
+		if child.Name == "forget" {
+			t.Fatal("forget is registered before deployed readers accept it")
+		}
+	}
+}
+
 func TestPermissionsAgentCannotDecideOrReset(t *testing.T) {
 	home := permissionTestHome(t)
 	store := permissionOpenStore(t, home)
@@ -156,7 +174,7 @@ func TestPermissionsAgentCannotDecideOrReset(t *testing.T) {
 	if err := runPermissions([]string{"decide", key, "block"}); err == nil {
 		t.Fatal("agent decision succeeded")
 	}
-	if err := runPermissions([]string{"forget", key}); err == nil {
+	if err := runPermissionsForget([]string{key}); err == nil {
 		t.Fatal("agent forget succeeded")
 	}
 	if err := runPermissions([]string{"reset"}); err == nil {

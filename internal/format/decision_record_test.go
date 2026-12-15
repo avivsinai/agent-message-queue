@@ -119,23 +119,33 @@ func TestDecisionRollingVersionWriteGate(t *testing.T) {
 		})
 	}
 
-	t.Run("consent 201", func(t *testing.T) {
-		prefix := DecisionSettingsConsentSummaryPrefix
-		summary := prefix + strings.Repeat("x", 201-utf8.RuneCountInString(prefix))
-		context := map[string]any{"decision": map[string]any{
-			"options": []any{
-				map[string]any{"label": "On", "summary": summary},
-				map[string]any{"label": "Off"},
-			},
-			"blocking": true,
-		}}
-		if _, ok, err := ParseDecision(context); err != nil || !ok {
-			t.Fatalf("read 201-codepoint consent: %t, %v", ok, err)
-		}
-		if err := ValidateDecisionForWrite(context); err == nil || err.Error() != "context.decision.options[0].summary: longer than 200 code points" {
-			t.Fatalf("write 201-codepoint consent: %v", err)
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		points  int
+		wantErr string
+	}{
+		{name: "consent 200", points: 200},
+		{name: "consent 201", points: 201, wantErr: "context.decision.options[0].summary: longer than 200 code points"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := DecisionSettingsConsentSummaryPrefix
+			summary := prefix + strings.Repeat("x", tc.points-utf8.RuneCountInString(prefix))
+			context := map[string]any{"decision": map[string]any{
+				"options": []any{
+					map[string]any{"label": "On", "summary": summary},
+					map[string]any{"label": "Off"},
+				},
+				"blocking": true,
+			}}
+			if _, ok, err := ParseDecision(context); err != nil || !ok {
+				t.Fatalf("read %d-codepoint consent: %t, %v", tc.points, ok, err)
+			}
+			err := ValidateDecisionForWrite(context)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Fatalf("write %d-codepoint consent: %v", tc.points, err)
+			}
+		})
+	}
 }
 
 // A decision record with decided on a one-way door is refused at read: an

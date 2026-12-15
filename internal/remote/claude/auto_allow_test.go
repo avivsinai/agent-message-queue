@@ -98,7 +98,7 @@ func TestEnsureAutoAllowKeepsCommittedIdentityAfterUnlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	autoAllowAfterUnlockForTest = func() {
+	t.Cleanup(SetAutoAllowAfterUnlockForTest(func() {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Error(err)
@@ -107,8 +107,7 @@ func TestEnsureAutoAllowKeepsCommittedIdentityAfterUnlock(t *testing.T) {
 		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), data, 0o600); err != nil {
 			t.Error(err)
 		}
-	}
-	t.Cleanup(func() { autoAllowAfterUnlockForTest = nil })
+	}))
 	if _, err := EnsureAutoAllowAt(path, "", &identity, testAutoAllowRule, nil); err != nil {
 		t.Fatal(err)
 	}

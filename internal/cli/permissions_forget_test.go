@@ -103,7 +103,7 @@ func TestPermissionsForgetRemovesOnlyOwnedExactRule(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestPermissionsForgetLeavesPreexistingRule(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil || !strings.Contains(out, "left unchanged") {
 		t.Fatalf("forget = %q, %v", out, err)
 	}
@@ -144,7 +144,7 @@ func TestPermissionsForgetLeavesPreexistingRule(t *testing.T) {
 
 func TestPermissionsForgetBeforeApplyRecordsTombstone(t *testing.T) {
 	home, record, _ := permissionAutoAllowFixture(t, false, false)
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil || !strings.Contains(out, "wrote no settings rule") {
 		t.Fatalf("forget before apply = %q, %v", out, err)
 	}
@@ -165,7 +165,7 @@ func TestPermissionsForgetInvalidSettingsRefuses(t *testing.T) {
 	if err := os.WriteFile(settings, invalid, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) }); err == nil {
+	if _, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) }); err == nil {
 		t.Fatal("forget accepted invalid settings")
 	}
 	data, _ := os.ReadFile(settings)
@@ -217,7 +217,7 @@ func TestPermissionsForgetUsesQuestionSettingsPath(t *testing.T) {
 	if err != nil || !strings.Contains(out, "exact rule verified") {
 		t.Fatalf("stored-path show = %q, %v", out, err)
 	}
-	out, err = captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err = captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil || !strings.Contains(out, "Removed") {
 		t.Fatalf("stored-path forget = %q, %v", out, err)
 	}
@@ -238,7 +238,7 @@ func TestPermissionsForgetAfterOwnerEditDoesNotClaimRemoval(t *testing.T) {
 	if err := os.WriteFile(settings, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil || strings.Contains(out, "Removed") || !strings.Contains(out, "not present") {
 		t.Fatalf("edited forget = %q, %v", out, err)
 	}
@@ -253,7 +253,7 @@ func TestPermissionsForgetMissingConfigDirectoryFailsClosed(t *testing.T) {
 	if err := os.RemoveAll(filepath.Dir(claude.SettingsPath(home))); err != nil {
 		t.Fatal(err)
 	}
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err == nil || out != "" {
 		t.Fatalf("missing-directory forget = %q, %v", out, err)
 	}
@@ -305,7 +305,7 @@ func TestPermissionsForgetAfterExternalReplacementRetiresAbsentRule(t *testing.T
 		t.Fatal("a replacement file with the rule still present inherited ownership")
 	}
 	save([]byte(`{"autoMode":{"allow":[]}}`))
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil || !strings.Contains(out, "not present") {
 		t.Fatalf("absent-rule reconciliation = %q, %v", out, err)
 	}
@@ -389,11 +389,11 @@ func TestPermissionsForgetSharedRuleRemovesOnlyLastReference(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(`{"autoMode":{"allow":[`+strconvQuoteCLI(rule)+`]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(first.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(first.Key)}) })
 	if err != nil || !strings.Contains(out, "kept for another project") || strings.Contains(out, "Removed") {
 		t.Fatalf("first shared forget = %q, %v", out, err)
 	}
-	out, err = captureStdout(t, func() error { return runPermissions([]string{"forget", string(second.Key)}) })
+	out, err = captureStdout(t, func() error { return runPermissionsForget([]string{string(second.Key)}) })
 	if err != nil || !strings.Contains(out, "Removed") {
 		t.Fatalf("last shared forget = %q, %v", out, err)
 	}
@@ -414,7 +414,7 @@ func TestPermissionsAgentCannotForgetDecidedRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AM_ME", "agent")
-	err := runPermissions([]string{"forget", string(record.Key)})
+	err := runPermissionsForget([]string{string(record.Key)})
 	after, _ := os.ReadFile(path)
 	state, _ := permissionOpenStore(t, home).Show(record.Key)
 	if err == nil || string(after) != string(original) || state.Decision.AutoAllowForgotten {
@@ -502,7 +502,7 @@ func TestPermissionsSharedRuleAliasedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = root.Close()
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(first.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(first.Key)}) })
 	if err != nil || !strings.Contains(out, "kept for another project") {
 		t.Fatalf("aliased shared forget = %q, %v", out, err)
 	}
@@ -524,7 +524,7 @@ func TestPermissionsForgetPreservesUncertainOwnership(t *testing.T) {
 	if err := os.Remove(permlearn.SettingsRuleRegistryPath(path)); err != nil {
 		t.Fatal(err)
 	}
-	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	out, err := captureStdout(t, func() error { return runPermissionsForget([]string{string(record.Key)}) })
 	if err != nil || strings.Contains(out, "Removed") {
 		t.Fatalf("uncertain forget = %q, %v", out, err)
 	}
@@ -697,7 +697,7 @@ func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
 		t.Fatalf("shared reset removed rule: %+v, %v", status, err)
 	}
 	t.Setenv("HOME", homeTwo)
-	out, err = captureStdout(t, func() error { return runPermissions([]string{"forget", string(second.Key)}) })
+	out, err = captureStdout(t, func() error { return runPermissionsForget([]string{string(second.Key)}) })
 	if err != nil || !strings.Contains(out, "Removed auto-mode rule") {
 		t.Fatalf("last shared forget = %q, %v", out, err)
 	}
