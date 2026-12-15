@@ -103,3 +103,31 @@ func DirectoryChainTrusted(facts Facts) bool {
 	}
 	return true
 }
+
+// PathCommandsOnly reports whether every simple command is a directory change
+// or a checked deletion, so no command can create a missing path component.
+func PathCommandsOnly(facts Facts) bool {
+	if deletionCall(facts) {
+		return true
+	}
+	command, ok, err := bashCommand(facts)
+	if err != nil || !ok {
+		return false
+	}
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			return false
+		}
+		switch program(part[0]) {
+		case "cd", "pushd", "rm", "unlink":
+		case "git":
+			if len(part) < 2 || part[1] != "rm" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}

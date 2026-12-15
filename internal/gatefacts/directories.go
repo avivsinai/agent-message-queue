@@ -44,6 +44,10 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 	complete := facts.Repository.ResolvedWorktree != ""
 	logicalCwd, physicalCwd := cwd, cwd
 	chain := gate.DirectoryChainTrusted(facts)
+	// A command that can create a path component (mkdir -p, ln -s) may make a
+	// missing component a symlink, so .. after it is trusted only in a call made
+	// of directory changes and checked deletions.
+	dotDot := gate.PathCommandsOnly(facts)
 	for _, operation := range operations {
 		switch operation.Kind {
 		case gate.DirectoryChangeOperation:
@@ -52,7 +56,7 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 			_, _, physicalTarget := gate.DirectoryResolutionTarget(physicalCwd, operation.Operand)
 			valid := operation.Operand != "-" && !strings.HasPrefix(operation.Operand, "+") &&
 				resolvableOperand(logicalCwd, operation.Operand) && resolvableOperand(physicalCwd, operation.Operand)
-			resolved := valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalTarget, physicalTarget)
+			resolved := valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalTarget, physicalTarget, dotDot)
 			complete = resolved && complete
 			if resolved {
 				// Bash keeps the unresolved logical cwd. Filesystem operations
@@ -64,17 +68,17 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 			}
 			if !chain {
 				_, originalLogical, originalPhysical := gate.DirectoryResolutionTarget(cwd, operation.Operand)
-				complete = resolvableOperand(cwd, operation.Operand) && resolveDirectory(ctx, facts.ResolvedDirectories, key+gate.OriginalCwdKey, originalLogical, originalPhysical) && complete
+				complete = resolvableOperand(cwd, operation.Operand) && resolveDirectory(ctx, facts.ResolvedDirectories, key+gate.OriginalCwdKey, originalLogical, originalPhysical, dotDot) && complete
 			}
 		case gate.DeletionOperation:
 			key, _, _, _ := gate.DeletionResolutionTarget(facts.Cwd, operation.Operand)
 			_, logicalParent, _, _ := gate.DeletionResolutionTarget(logicalCwd, operation.Operand)
 			_, _, physicalParent, _ := gate.DeletionResolutionTarget(physicalCwd, operation.Operand)
 			valid := resolvableOperand(logicalCwd, operation.Operand) && resolvableOperand(physicalCwd, operation.Operand)
-			complete = valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalParent, physicalParent) && complete
+			complete = valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalParent, physicalParent, dotDot) && complete
 			if !chain {
 				_, originalLogical, originalPhysical, _ := gate.DeletionResolutionTarget(cwd, operation.Operand)
-				complete = resolvableOperand(cwd, operation.Operand) && resolveDirectory(ctx, facts.ResolvedDirectories, key+gate.OriginalCwdKey, originalLogical, originalPhysical) && complete
+				complete = resolvableOperand(cwd, operation.Operand) && resolveDirectory(ctx, facts.ResolvedDirectories, key+gate.OriginalCwdKey, originalLogical, originalPhysical, dotDot) && complete
 			}
 		}
 	}
@@ -89,13 +93,13 @@ func resolvableOperand(cwd, operand string) bool {
 	return filepath.IsAbs(operand) || cwd != "" && filepath.IsAbs(cwd)
 }
 
-func resolveDirectory(ctx context.Context, directories map[string]gate.ResolvedDirectory, key, logicalPath, physicalPath string) bool {
+func resolveDirectory(ctx context.Context, directories map[string]gate.ResolvedDirectory, key, logicalPath, physicalPath string, dotDot bool) bool {
 	if ctx == nil || ctx.Err() != nil {
 		directories[key] = gate.ResolvedDirectory{}
 		return false
 	}
-	logical, logicalOK := resolvePath(ctx, logicalPath)
-	physical, physicalOK := resolvePath(ctx, physicalPath)
+	logical, logicalOK := resolvePath(ctx, logicalPath, dotDot)
+	physical, physicalOK := resolvePath(ctx, physicalPath, dotDot)
 	if !logicalOK || !physicalOK || !filepath.IsAbs(logical) || !filepath.IsAbs(physical) {
 		directories[key] = gate.ResolvedDirectory{}
 		return false
@@ -116,9 +120,9 @@ func resolveDirectory(ctx context.Context, directories map[string]gate.ResolvedD
 }
 
 // resolvePath resolves the deepest existing ancestor and appends the missing
-// tail. A missing component before .. stays unresolved because the filesystem
-// cannot traverse through that component to reach the parent.
-func resolvePath(ctx context.Context, path string) (string, bool) {
+// tail. A missing component before .. stays unresolved when another command
+// could replace that component with a symbolic link.
+func resolvePath(ctx context.Context, path string, dotDot bool) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err == nil {
 		return resolved, true
@@ -148,6 +152,9 @@ func resolvePath(ctx context.Context, path string) (string, bool) {
 			return "", false
 		}
 		base, parent := current[index+1:], current[:index]
+		if base == ".." && !dotDot {
+			return "", false
+		}
 		if index == len(volume) {
 			parent = current[:index+1]
 		}

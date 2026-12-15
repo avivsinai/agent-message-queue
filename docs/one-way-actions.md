@@ -427,8 +427,9 @@ proves nothing about that shell. A command that does not operate on a path
 after one `cd` keeps its ordinary outcome. For a missing tail, the walk keeps
 raw dot and dot-dot components until it finds the deepest existing ancestor.
 It resolves that ancestor's symlinks, then applies the missing tail to the real
-ancestor. A dangling link still refuses. Windows junctions and bind mounts are
-not resolved.
+ancestor. `..` after a missing part is trusted only when the call contains only
+directory changes and checked deletions. A dangling link still refuses. Windows
+junctions and bind mounts are not resolved.
 
 An ordinary origin push to the current non-default, non-protected branch is
 allowed only after local Git discovery verifies origin, its effective push
