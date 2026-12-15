@@ -26,12 +26,13 @@ type Rule struct {
 
 // Policy lives under one_way_actions in root config. A missing policy is off.
 type Policy struct {
-	Enabled            bool     `json:"enabled"`
-	ApprovalTTLSeconds int64    `json:"approval_ttl_seconds,omitempty"`
-	UseDefaultRules    *bool    `json:"use_default_rules,omitempty"`
-	Rules              []Rule   `json:"rules,omitempty"`
-	OwnedPushURLs      []string `json:"owned_push_urls,omitempty"`
-	ProtectedBranches  []string `json:"protected_branches,omitempty"`
+	Enabled              bool     `json:"enabled"`
+	RequireSubagentModel bool     `json:"require_subagent_model,omitempty"`
+	ApprovalTTLSeconds   int64    `json:"approval_ttl_seconds,omitempty"`
+	UseDefaultRules      *bool    `json:"use_default_rules,omitempty"`
+	Rules                []Rule   `json:"rules,omitempty"`
+	OwnedPushURLs        []string `json:"owned_push_urls,omitempty"`
+	ProtectedBranches    []string `json:"protected_branches,omitempty"`
 }
 
 // PushTarget is the remote and branch selected by Git for a bare push.
@@ -117,7 +118,9 @@ type PullRequestMerge struct {
 
 // Result explains why a call is allowed, asked, or denied.
 type Result struct {
-	Decision             string            `json:"decision"`
+	Decision string `json:"decision"`
+	// NoOwnerApproval marks a local policy refusal that must not become an owner ask.
+	NoOwnerApproval      bool              `json:"-"`
 	Action               string            `json:"action,omitempty"`
 	Target               string            `json:"target,omitempty"`
 	Reason               string            `json:"reason,omitempty"`
@@ -172,6 +175,10 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	if !policy.Enabled {
 		return Result{Decision: Allow}, nil
 	}
+	if policy.RequireSubagentModel && missingSubagentModel(facts) {
+		return Result{Decision: Deny, Action: "subagent_model_required", Target: facts.ToolName,
+			Reason: "name a model for this subagent (model field)", NoOwnerApproval: true}, nil
+	}
 	if DirectoryChainTrusted(facts) {
 		facts.directoryChain = 1
 	} else {
@@ -208,6 +215,22 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		result.Reason = "one-way action requires an owner channel: " + detail
 		return result, nil
 	}
+}
+
+func missingSubagentModel(facts Facts) bool {
+	if facts.Harness != "claude" || (facts.ToolName != "Agent" && facts.ToolName != "Task") {
+		return false
+	}
+	// Exact keys, as Claude reads them. A struct decode would also accept "Model".
+	var input map[string]json.RawMessage
+	if err := json.Unmarshal(facts.ToolInput, &input); err != nil {
+		return true
+	}
+	var model, subagentType string
+	if json.Unmarshal(input["subagent_type"], &subagentType) == nil && subagentType == "fork" {
+		return false
+	}
+	return json.Unmarshal(input["model"], &model) != nil || strings.TrimSpace(model) == ""
 }
 
 type match struct {
