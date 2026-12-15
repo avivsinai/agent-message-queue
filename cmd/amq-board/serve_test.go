@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -176,6 +177,32 @@ func TestServeRecordCarriesStoreDigest(t *testing.T) {
 	}
 	if record["store_digest"] != "01234567" {
 		t.Fatalf("serve record = %s", raw)
+	}
+}
+
+func TestServeRecordKeepsReleasedLoopbackForm(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: strings.Repeat("a", 32), PID: os.Getpid()}
+	if err := writeServeFile(record); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".amq", "board", "serve.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written serveRecord
+	if err := json.Unmarshal(raw, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.URL != "http://"+ln.Addr().String() || !regexp.MustCompile(`^http://127\.0\.0\.1:\d+$`).MatchString(written.URL) {
+		t.Fatalf("stored URL = %q", written.URL)
 	}
 }
 

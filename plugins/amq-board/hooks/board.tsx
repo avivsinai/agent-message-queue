@@ -207,7 +207,7 @@ async function fromServe($: EngineInterface, cwd: string): Promise<BoardModel | 
   const token = field(record, 'token')
   const pid = field(record, 'pid')
   // Loopback only, and a token that is one path segment.
-  if (typeof url !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) return undefined
+  if (typeof url !== 'string' || !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(url)) return undefined
   if (typeof token !== 'string' || !/^[0-9a-f]+$/.test(token)) return undefined
   // A record whose serve is gone is stale.
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined

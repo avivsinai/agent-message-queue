@@ -937,8 +937,7 @@ func boardServeStatusURL(r serveRecord) string {
 		return ""
 	}
 	parsed, err := url.Parse(r.URL)
-	// localhost is the published form; 127.0.0.1 is a record from an older,
-	// still-running serve.
+	// Records use the released IPv4 form; transitional serves used localhost.
 	if err != nil || parsed.Scheme != "http" || (parsed.Hostname() != "localhost" && parsed.Hostname() != "127.0.0.1") || parsed.User != nil || parsed.Opaque != "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return ""
 	}
@@ -950,7 +949,7 @@ func boardServeStatusURL(r serveRecord) string {
 	if r.URL != base {
 		return ""
 	}
-	return base + "/" + r.Token + "/"
+	return fmt.Sprintf("http://localhost:%d/%s/", port, r.Token)
 }
 
 func runServiceUninstall(asJSON bool) int {

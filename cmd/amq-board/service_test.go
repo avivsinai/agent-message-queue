@@ -723,7 +723,7 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 	}
 	write()
 	st := inspect()
-	wantURL := record.URL + "/" + record.Token + "/"
+	wantURL := "http://localhost:4242/" + record.Token + "/"
 	if st.State != "current" || !st.Running || st.URL != wantURL {
 		t.Fatalf("serve status = %+v, want current URL %q", st, wantURL)
 	}

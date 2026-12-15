@@ -111,6 +111,18 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	if got.WriteToken != rec.WriteToken || got.Token != rec.Token {
 		t.Errorf("adopted tokens differ: got=%#v want=%#v", got, rec)
 	}
+	// C28 / maintainer 18:08 UTC: a main-written released record must also adopt.
+	rec.URL = "http://" + host
+	data, err = json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ownServeFile(pid)), append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, reason := readServeRecordForAdoption(dir, pid, holder, host); reason != "" {
+		t.Fatalf("released IPv4 record rejected: %s", reason)
+	}
 }
 
 // TestServeRefusesAnUnsealedHandOverAndStartsFresh satisfies the fourth
@@ -139,7 +151,6 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 		{name: "missing write token", mutate: func(r *serveRecord) { r.WriteToken = "" }},
 		{name: "missing secret", mutate: func(r *serveRecord) { r.Token = "" }},
 		{name: "address mismatch", mutate: func(r *serveRecord) { r.URL = "http://localhost:1" }},
-		{name: "IPv4 record", mutate: func(r *serveRecord) { r.URL = "http://127.0.0.1:43210" }},
 		{name: "trailing data", suffix: "{}"},
 		{name: "missing bound address", missingAddr: true},
 	}

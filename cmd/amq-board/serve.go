@@ -217,7 +217,7 @@ func runServe(args []string) int {
 		output = os.Stdout
 	}
 	_, _ = fmt.Fprint(output, serveAnnouncement(host, secret, serveRecordPath(), term.IsTerminal(int(os.Stdout.Fd()))))
-	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
 	}
@@ -520,6 +520,9 @@ func removeServeUpgradeFiles(dir string, pid int) {
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
 }
+
+// serveStoredURL keeps the released discovery record compatible with older readers.
+func serveStoredURL(listenAddr string) string { return "http://" + listenAddr }
 
 // servePublicHost is the one host the board publishes for its loopback
 // listener. WebAuthn needs the localhost relying party, so the serve record,
