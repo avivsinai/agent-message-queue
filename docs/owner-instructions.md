@@ -346,7 +346,9 @@ revision changes, even at one snapshot generation and freshness stamp. An
 unchanged owner result keeps its revision. A pending revision precedes the
 sidecar write and the matching revision follows it, so readers cannot cache a
 new revision with old content. A failed write removes the revision and leaves
-older rows ineligible. Shared history `derived.summary`
+older rows ineligible. The model and pane carry an opaque `overlay_revision`
+hash so an open tab refreshes when only this state changes. A degraded reload
+clears owner rows while retaining public facts; recovery uses the same signal. Shared history `derived.summary`
 can retain capture words on main and in this version; that existing storage
 limit is unchanged. A missing, corrupt, or mismatched sidecar or revision is
 not-read evidence. The sidecar uses the same local OS-user trust

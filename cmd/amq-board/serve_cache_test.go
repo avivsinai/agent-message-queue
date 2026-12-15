@@ -246,6 +246,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, clock, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()
 	h := l.Handler("token", "host")
+	lastOverlay := ""
 	assertRows := func(wantRead bool, want int) {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -257,6 +258,10 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		if model.InstructionsRead != wantRead || len(model.Instructions) != want {
 			t.Fatalf("cached owner instructions = read %v rows %d, want %v %d", model.InstructionsRead, len(model.Instructions), wantRead, want)
 		}
+		if model.OverlayRevision == lastOverlay {
+			t.Fatalf("owner state changed without an overlay revision: %q", model.OverlayRevision)
+		}
+		lastOverlay = model.OverlayRevision
 	}
 	first := pass(true, initial)
 	l.Refresh(t.Context(), false)
@@ -267,6 +272,22 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 	}
 	assertRows(false, 0)
 	populated := pass(true, failed)
+	assertRows(true, 1)
+
+	// A degraded reload must not project the cached owner rows. Keep the
+	// publication interruption in place for the first GET, then recover in
+	// the same clock bucket with the correct unavailable owner state.
+	unavailable := pass(false, populated)
+	writePending := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+	if err := os.Remove(writePending); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+	populated = pass(true, unavailable)
 	assertRows(true, 1)
 
 	// This is the exact disk state a failed sidecar write leaves: a fresh

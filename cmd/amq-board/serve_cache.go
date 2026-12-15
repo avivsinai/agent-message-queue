@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log"
 	"os"
@@ -148,6 +150,17 @@ func requestFromServe(cache *serveSnapshot) func(board.Model) error {
 		return requestRefresh(cache.store, model.Generation, now)
 	}
 }
+func ownerOverlayRevision(revision string, degraded bool) string {
+	if revision == "" && !degraded {
+		return ""
+	}
+	if degraded {
+		revision += "\x00degraded"
+	}
+	sum := sha256.Sum256([]byte(revision))
+	return hex.EncodeToString(sum[:])
+}
+
 func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig, bool) board.Model {
 	return func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
 		cache.now = now
@@ -272,7 +285,12 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)
 	}
+	model.OverlayRevision = ownerOverlayRevision(ownerRevision, err != nil)
 	if err != nil {
+		// Public facts can survive a degraded read. Owner-only rows cannot:
+		// neither a retained snapshot nor a retained model may restore them.
+		model.InstructionsRead = false
+		model.Instructions = nil
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the
 		// next request to reload instead of serving the degraded page.
