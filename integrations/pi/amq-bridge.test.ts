@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
+import childProcess, { execFile as realExecFile } from "node:child_process";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -52,6 +52,8 @@ mock.method(childProcess, "execFile", (
 		if (!input) throw new Error("unexpected owner-input capture endpoint");
 		input.calls.push({ args: [...args], options });
 		const listeners = new Map<string, (chunk: Buffer) => void>();
+		const emit = (line: string) => listeners.get("data")?.(Buffer.from(`${line}\n`));
+		const finish = (error: Error | null = null) => callback(error, error ? "" : input.consent ? `ready\n${input.result ?? "saved"}\n` : "refused\n", "");
 		const child = {
 			on() { return this; },
 			kill() { input.kills += 1; },
@@ -59,7 +61,10 @@ mock.method(childProcess, "execFile", (
 				on() { return this; },
 				end(body: string) {
 					input.words.push(body);
-					queueMicrotask(() => callback(input.error ?? null, input.error ? "" : `${input.result ?? "saved"}\n`, ""));
+					queueMicrotask(() => {
+						if (!input.error) emit(input.result ?? "saved");
+						finish(input.error);
+					});
 				},
 			},
 			stdout: { on(name: string, listener: (chunk: Buffer) => void) { listeners.set(name, listener); return this; } },
@@ -69,8 +74,8 @@ mock.method(childProcess, "execFile", (
 		const signalReady = () => {
 			if (signaled) return;
 			signaled = true;
-			if (!input.consent) return void queueMicrotask(() => callback(null, "refused\n", ""));
-			listeners.get("data")?.(Buffer.from("ready\n"));
+			if (!input.consent) return void queueMicrotask(() => { emit("refused"); finish(); });
+			emit("ready");
 		};
 		input.ready = () => queueMicrotask(() => {
 			signalReady();
@@ -789,6 +794,51 @@ test("refused capture consent never sends words to the helper", async () => {
 		await h.done();
 	}
 });
+
+for (const mode of ["saved", "refused"] as const) {
+	test(`a real helper transcript reports ${mode} without an unknown notice`, async (t) => {
+		// Node's real callback carries the complete transcript, including ready.
+		const h = harness();
+		const dir = path.join(h.dir, "capture-transcript");
+		await h.start();
+		fs.mkdirSync(dir, { mode: 0o700 });
+		const helper = path.join(dir, "helper.cjs");
+		fs.writeFileSync(helper, mode === "refused"
+			? `process.stdout.write("refused\\n");`
+			: `process.stdout.write("ready\\n");
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => {
+  if (input !== "owner instruction") process.exitCode = 2;
+  process.stdout.write("saved\\n");
+});`);
+		let calls = 0;
+		let finish: () => void = () => {};
+		const completion = new Promise<void>((resolve) => { finish = resolve; });
+		t.mock.method(childProcess, "execFile", (
+			_command: string,
+			_args: string[],
+			options: childProcess.ExecFileOptionsWithBufferEncoding,
+			callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
+		) => {
+			calls += 1;
+			return realExecFile(process.execPath, [helper], options, (error, stdout, stderr) => {
+				callback(error, stdout, stderr);
+				finish();
+			});
+		});
+		try {
+			await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
+			await completion;
+			assert.equal(calls, 1, "the expected real helper invocation arrived");
+			assert.deepEqual(h.notices, []);
+		} finally {
+			await h.done();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+}
 
 test("a non-TUI input surface never invokes the capture helper", async () => {
 	const h = harness();

@@ -734,20 +734,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				try {
 					if (b.ctx.mode !== "tui" || !b.ctx.hasUI) return undefined;
 					const generation = b.generation;
-					const child = childProcess.execFile(PROMPT_HELPER, ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", generation], {
-						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
-						stdio: ["pipe", "pipe", "ignore"],
-					}, (error, stdout) => {
-						try {
-							if (bridge === b) b.captureObservers.delete(child);
-							if (!error && ["saved\n", "refused\n"].includes(stdout)) return;
-							unknown();
-						} catch {
-							unknown();
-						}
-					});
 					let reported = false;
-					let ready = false;
+					let phase: "consent" | "ready" | "submitted" | "refused" | "saved" = "consent";
 					let buffered = "";
 					const unknown = () => {
 						if (reported || bridge !== b) return;
@@ -758,28 +746,54 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 							// Observation never changes input or escapes an async callback.
 						}
 					};
+					const child = childProcess.execFile(PROMPT_HELPER, ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", generation], {
+						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
+						stdio: ["pipe", "pipe", "ignore"],
+					}, (error, stdout) => {
+						try {
+							if (bridge === b) b.captureObservers.delete(child);
+							// execFile's callback has the same complete stdout as the data
+							// stream. Parsing both must not report the same outcome twice.
+							transcript(stdout);
+							transcript("\n");
+							if (error || (phase !== "saved" && phase !== "refused")) unknown();
+						} catch {
+							unknown();
+						}
+					});
+					const transcript = (chunk: Buffer | string) => {
+						buffered += String(chunk);
+						while (true) {
+							const newline = buffered.indexOf("\n");
+							if (newline < 0) return;
+							const line = buffered.slice(0, newline);
+							buffered = buffered.slice(newline + 1);
+							if (line === "") continue;
+							if (phase === "consent") {
+								if (line === "refused") { phase = "refused"; continue; }
+								if (line !== "ready") { unknown(); continue; }
+								phase = "ready";
+								// A synchronous write has no intervening JS turn. The exact
+								// serving generation must still own this input immediately here.
+								if (bridge !== b || b.generation !== generation || b.sessionId !== sessionIdOf(b.ctx) || !owns(b)) {
+									b.captureObservers.delete(child);
+									child.kill();
+									return;
+								}
+								child.stdin?.end(event.text);
+								phase = "submitted";
+							} else if (phase === "submitted" && (line === "saved" || line === "refused")) {
+								phase = line;
+							} else if (phase !== "saved" && phase !== "refused") {
+								unknown();
+							}
+						}
+					};
 					b.captureObservers.add(child);
 					child.on("error", unknown);
 					child.stdin?.on("error", unknown);
 					child.stdout?.on("data", (chunk: Buffer | string) => {
-						try {
-							if (ready) return;
-							buffered += String(chunk);
-							const newline = buffered.indexOf("\n");
-							if (newline < 0) return;
-							if (buffered.slice(0, newline) !== "ready") return unknown();
-							ready = true;
-							// A synchronous write has no intervening JS turn. The exact
-							// serving generation must still own this input immediately here.
-							if (bridge !== b || b.generation !== generation || b.sessionId !== sessionIdOf(b.ctx) || !owns(b) || bridge !== b) {
-								b.captureObservers.delete(child);
-								child.kill();
-								return;
-							}
-							child.stdin?.end(event.text);
-						} catch {
-							unknown();
-						}
+						try { transcript(chunk); } catch { unknown(); }
 					});
 					child.unref();
 				} catch {
