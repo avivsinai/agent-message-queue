@@ -31,15 +31,27 @@ func captureTestConnections(t *testing.T, server *Server, requests ...PromptRequ
 	return connections, peers
 }
 
+// #2585 review: a later probe must retain its target's generation.
 func TestCaptureProbeFromAnotherTargetDoesNotRevokeConnections(t *testing.T) {
 	server := &Server{}
 	first := captureTestRequest("target-a", "one", "native-a")
 	second := captureTestRequest("target-b", "two", "native-b")
 	connections, _ := captureTestConnections(t, server, first, second)
+	again, againPeer := net.Pipe()
+	t.Cleanup(func() { _ = again.Close(); _ = againPeer.Close() })
+	if !server.confirmCaptureConnection(again, first) {
+		t.Fatal("later probe for the first target was refused")
+	}
+	server.captureMu.Lock()
+	consented := server.captureConsentedLocked(again, first)
+	server.captureMu.Unlock()
+	if !consented {
+		t.Fatal("another target changed the first target's connection generation")
+	}
 	server.captureConnMu.Lock()
 	defer server.captureConnMu.Unlock()
-	if len(server.captureConns) != 2 || server.captureConns[connections[first.TargetID]].key != captureRequestKey(first) ||
-		server.captureConns[connections[second.TargetID]].key != captureRequestKey(second) {
+	if len(server.captureConns) != 3 || server.captureConns[connections[first.TargetID]].key != captureRequestKey(first) ||
+		server.captureConns[connections[second.TargetID]].key != captureRequestKey(second) || server.captureConns[again].key != captureRequestKey(first) {
 		t.Fatalf("one target's consent displaced another: %#v", server.captureConns)
 	}
 }
