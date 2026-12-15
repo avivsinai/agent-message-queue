@@ -1029,17 +1029,18 @@ when the live bridge process and generation match, and it never touches
 
 Revision 13 publishes the exact remote endpoint, target, `surface`, and `has_ui`
 in `bridge.liveness`. Interactive input continues to Pi unchanged. Only a live
-TUI with `has_ui=true` is a capture terminal. The extension executes the fixed
-`amq-remote` sidecar installed beside `amq-bridge.ts`; it never resolves the
-helper through `PATH`. It first runs
-`amq-remote pi prompt-hook --probe --root ROOT --session ID --target TARGET --generation GENERATION`
-with no owner words on stdin, argv, environment, or logs. Only an affirmative
-consent reply permits a second `--send` call with the exact words on private
-stdin. That helper opens and consents its own exact-binding connection before
-reading stdin; refusal, rebinding, or teardown exits without consuming the
-words. The receiver repeats its exact-binding consent check on the content
-connection and returns the committed evidence outcome. Disabled capture or a
-failed pre-submit probe saves no evidence; a transport timeout after content
+TUI with `has_ui=true` is a capture terminal. The extension executes one
+`amq-remote pi prompt-hook --root ROOT --session ID --target TARGET --generation GENERATION`
+sidecar installed beside `amq-bridge.ts`; it never resolves the helper through
+`PATH`. The helper sends a metadata-only probe on its exact-binding connection
+with no owner words in stdin, argv, environment, or logs. After consent, it
+writes `ready\n` to stdout. Only then may the bridge recheck its same live
+bridge generation and native session and write exact words to that helper’s
+private stdin. The helper reads stdin only after consent on its connection;
+teardown, displacement, or session shutdown cancels it before any later write.
+The receiver repeats its exact-binding consent check on the content connection
+and returns the committed evidence outcome. Disabled capture or a failed
+pre-submit probe saves no evidence; a transport timeout after content
 submission has an `unknown` outcome, never a claim that evidence was not saved.
 No observer result alters the Pi input event. Extension input is not observed
 TUI input.

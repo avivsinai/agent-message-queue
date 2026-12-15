@@ -110,39 +110,6 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writ
 	}
 }
 
-// ReportPiPrompt reports observed TUI input through the same discovery and
-// two-frame capture path as the Claude hook. It returns no text to pi and
-// never changes the input event.
-func ReportPiPrompt(root, sessionID, target, generation, words string, deadline time.Time) string {
-	at := time.Now().UTC()
-	eventID, err := format.NewMessageID(at)
-	if err != nil {
-		return "refused"
-	}
-	in := claude.PromptHookInput{SessionID: sessionID, Harness: "pi", Mode: "interactive", Words: words,
-		EventID: eventID, ObservedAt: at.Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
-	endpoints := remotepi.PromptEndpoints(root, sessionID, target, generation)
-	if len(endpoints) == 0 {
-		return "refused"
-	}
-	ep := endpoints[0]
-	if words == "" {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return "refused"
-		}
-		probe := ipc.PromptRequest{TargetID: ep.Target, Instance: ep.Instance,
-			NativeSession: sessionID, Harness: "pi", Mode: "interactive", CaptureProbe: true,
-			WaitMS: int(left / time.Millisecond)}
-		reply, err := ipc.Prompt(ep.StateDir, probe, left)
-		if err == nil && reply.Capture {
-			return "consented"
-		}
-		return "refused"
-	}
-	return reportPromptEndpointStatus(ep.StateDir, ep.Target, ep.Instance, in, "", io.Discard, io.Discard, deadline).captureStatus
-}
-
 func reportPromptEndpoint(stateDir, target, instance string, in claude.PromptHookInput, stub string, stdout, stderr io.Writer, deadline time.Time) string {
 	reply := reportPromptEndpointStatus(stateDir, target, instance, in, stub, stdout, stderr, deadline)
 	return reply.stub

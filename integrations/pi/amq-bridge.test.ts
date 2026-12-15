@@ -21,7 +21,16 @@ type ActionGateFixture = {
 	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
-type CaptureFixture = { calls: { args: string[]; options: Record<string, unknown> }[]; words: string[]; consent: boolean; result?: string; error?: Error; complete?: (error: Error | null, stdout: string, stderr: string) => void };
+type CaptureFixture = {
+	calls: { args: string[]; options: Record<string, unknown> }[];
+	words: string[];
+	consent: boolean;
+	result?: string;
+	error?: Error;
+	kills: number;
+	ready?: () => void;
+	delayReady?: boolean;
+};
 const captureFixtures = new Map<string, CaptureFixture>();
 const captureHelper = path.join(import.meta.dirname, "amq-remote");
 mock.method(childProcess, "execFile", (
@@ -34,19 +43,27 @@ mock.method(childProcess, "execFile", (
 		const input = captureFixtures.get(args[args.indexOf("--session") + 1] ?? "");
 		if (!input) throw new Error("unexpected owner-input capture endpoint");
 		input.calls.push({ args: [...args], options });
-		input.complete = callback;
-		if (args.includes("--probe")) {
-			queueMicrotask(() => callback(null, input.consent ? "consented\n" : "refused\n", ""));
-			return { on() { return this; }, unref() {} } as unknown as childProcess.ChildProcess;
-		}
-		return {
+		const listeners = new Map<string, (chunk: Buffer) => void>();
+		const child = {
 			on() { return this; },
+			kill() { input.kills += 1; },
 			stdin: {
 				on() { return this; },
-				end(body: string) { input.words.push(body); queueMicrotask(() => callback(input.error ?? null, input.error ? "" : `${input.result ?? "saved"}\n`, "")); },
+				end(body: string) {
+					input.words.push(body);
+					queueMicrotask(() => callback(input.error ?? null, input.error ? "" : `${input.result ?? "saved"}\n`, ""));
+				},
 			},
+			stdout: { on(name: string, listener: (chunk: Buffer) => void) { listeners.set(name, listener); return this; } },
 			unref() {},
 		} as unknown as childProcess.ChildProcess;
+		const signalReady = () => {
+			if (!input.consent) return void queueMicrotask(() => callback(null, "refused\n", ""));
+			listeners.get("data")?.(Buffer.from("ready\n"));
+		};
+		input.ready = () => queueMicrotask(signalReady);
+		queueMicrotask(() => { if (input.consent && !input.delayReady) signalReady(); });
+		return child;
 	}
 	assert.equal(command, "amq");
 	assert.deepEqual(args.slice(0, 4), ["--no-update-check", "gate", "check", "--json"]);
@@ -671,7 +688,7 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 
 test("observed TUI input is observed asynchronously without changing the event", async () => {
 	const h = harness();
-	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: true });
+	captureFixtures.set("pi-session-1", { calls: [], words: [], kills: 0, consent: true });
 	await h.start();
 	try {
 		await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
@@ -679,12 +696,12 @@ test("observed TUI input is observed asynchronously without changing the event",
 		const fixture = captureFixtures.get("pi-session-1");
 		for (let i = 0; i < 20 && fixture?.words.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.deepEqual(fixture?.words, ["owner instruction"]);
-		assert.equal(fixture?.calls.length, 2);
-		assert.ok(fixture?.calls[0]?.args.includes("--probe"));
-		assert.ok(fixture?.calls[1]?.args.includes("--send"));
+		assert.equal(fixture?.calls.length, 1);
+		assert.equal(fixture?.calls[0]?.args.includes("--probe"), false);
+		assert.equal(fixture?.calls[0]?.args.includes("--send"), false);
 		assert.equal(fixture?.calls[0]?.args[0], "pi");
 		assert.equal(fixture?.calls[0]?.options.timeout, 5000);
-		assert.equal(fixture?.calls[0]?.options.stdio?.[0], "ignore");
+		assert.equal(fixture?.calls[0]?.options.stdio?.[0], "pipe");
 	} finally {
 		captureFixtures.delete("pi-session-1");
 		await h.done();
@@ -700,16 +717,14 @@ test("post-submit capture failures report unknown inside the observer", async ()
 		{ name: "unknown send result", result: "unknown" },
 		{ name: "throwing notification", result: "unknown", throwingNotice: true },
 	]) {
-		const fixture: CaptureFixture = { calls: [], words: [], consent: true, result: testCase.result, error: testCase.error };
+		const fixture: CaptureFixture = { calls: [], words: [], kills: 0, consent: true, result: testCase.result, error: testCase.error };
 		captureFixtures.set("pi-session-1", fixture);
 		const notify = testCase.throwingNotice ? mock.method(h.ctx.ui, "notify", () => { throw new Error("UI closed"); }) : undefined;
 		const result = await h.emit("input", { text: "private owner words", source: "interactive", images: [] });
 		assert.equal(result, undefined, testCase.name);
-		await h.waitFor(() => fixture.calls.length === 2);
-		assert.equal(fixture.calls.length, 2, testCase.name);
-		const complete = fixture.complete!;
-		assert.doesNotThrow(() => complete(testCase.error ?? null, testCase.error ? "" : `${testCase.result}\n`, ""), testCase.name);
-		assert.equal(fixture.calls.length, 2, testCase.name);
+		await h.waitFor(() => fixture.words.length === 1);
+		assert.equal(fixture.calls.length, 1, testCase.name);
+		await h.waitFor(() => h.notices.some((message) => message.includes("owner-input capture outcome unknown")) || testCase.throwingNotice);
 		if (!testCase.throwingNotice) {
 			assert.equal(h.notices.filter((message) => message.includes("owner-input capture outcome unknown")).length, 1, testCase.name);
 			h.notices.length = 0;
@@ -721,16 +736,35 @@ test("post-submit capture failures report unknown inside the observer", async ()
 	await h.done();
 });
 
+test("teardown before delayed consent writes no words to the helper", async () => {
+	const h = harness();
+	const fixture: CaptureFixture = { calls: [], words: [], kills: 0, consent: true, delayReady: true };
+	captureFixtures.set("pi-session-1", fixture);
+	// Hold the readiness signal until after the exact bridge generation ends.
+	await h.start();
+	try {
+		await h.emit("input", { text: "private words after shutdown", source: "interactive", images: [] });
+		await h.waitFor(() => fixture.calls.length === 1);
+		assert.equal(fixture.calls.length, 1);
+		await h.done();
+		fixture.ready?.();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.deepEqual(fixture.words, []);
+	} finally {
+		captureFixtures.delete("pi-session-1");
+	}
+});
+
 test("refused capture consent never sends words to the helper", async () => {
 	const h = harness();
-	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: false });
+	captureFixtures.set("pi-session-1", { calls: [], words: [], kills: 0, consent: false });
 	await h.start();
 	try {
 		await h.emit("input", { text: "private owner words", source: "interactive", images: [] });
 		const fixture = captureFixtures.get("pi-session-1");
 		for (let i = 0; i < 20 && fixture?.calls.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.equal(fixture?.calls.length, 1);
-		assert.ok(fixture?.calls[0]?.args.includes("--probe"));
+		assert.equal(fixture?.calls[0]?.args.includes("--probe"), false);
 		assert.deepEqual(fixture?.words, []);
 	} finally {
 		captureFixtures.delete("pi-session-1");
@@ -740,7 +774,7 @@ test("refused capture consent never sends words to the helper", async () => {
 
 test("a non-TUI input surface never invokes the capture helper", async () => {
 	const h = harness();
-	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: true });
+	captureFixtures.set("pi-session-1", { calls: [], words: [], kills: 0, consent: true });
 	await h.start();
 	try {
 		h.ctx.mode = "print";

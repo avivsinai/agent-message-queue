@@ -111,10 +111,10 @@ func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 	fixture := newPiCaptureFixture(t, true)
 	words := "pi owner typed exact text\nsecond line"
 	var out bytes.Buffer
-	if code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString(words), &out); code != 0 {
+	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString(words), &out); code != 0 {
 		t.Fatalf("Pi prompt hook code = %d", code)
 	}
-	if out.String() != "saved\n" {
+	if out.String() != "ready\nsaved\n" {
 		t.Fatalf("capture outcome = %q", out.String())
 	}
 	assertPiCaptureSaved(t, fixture, words)
@@ -149,7 +149,7 @@ func assertPiCaptureSaved(t *testing.T, fixture *piCaptureFixture, words string)
 func TestPiPromptHookWithoutConsentWritesNoEvidence(t *testing.T) {
 	fixture := newPiCaptureFixture(t, false)
 	var out bytes.Buffer
-	if code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString("must not be saved"), &out); code != 0 {
+	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString("must not be saved"), &out); code != 0 {
 		t.Fatalf("Pi prompt hook code = %d", code)
 	}
 	if out.String() != "refused\n" {
@@ -185,7 +185,7 @@ func TestPiPromptHookWaitsForEvidenceLockEndToEnd(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("owner words survive a busy lifecycle commit"), &out)
+		piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("owner words survive a busy lifecycle commit"), &out)
 	}()
 	// The original lock regression waits beyond its former 750 ms bound and
 	// below the two-second lifecycle bound.
@@ -204,26 +204,10 @@ func TestPiPromptHookWaitsForEvidenceLockEndToEnd(t *testing.T) {
 	if err := <-lockDone; err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "saved\n" {
+	if out.String() != "ready\nsaved\n" {
 		t.Fatalf("capture outcome = %q; log = %q", out.String(), fixture.logs.String())
 	}
 	assertPiCaptureSaved(t, fixture, "owner words survive a busy lifecycle commit")
-}
-
-func TestPiPromptProbeCarriesNoContent(t *testing.T) {
-	fixture := newPiCaptureFixture(t, true)
-	var out bytes.Buffer
-	code := piPromptHook([]string{"--probe", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("words must not leave the bridge"), &out)
-	if code != 0 || out.String() != "consented\n" {
-		t.Fatalf("probe = code %d, %q", code, out.String())
-	}
-	entries, err := os.ReadDir(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle))
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("metadata probe saved evidence = %#v", entries)
-	}
 }
 
 type unreadOnRead struct{ reads int }
@@ -237,7 +221,7 @@ func TestPiPromptRefusalDoesNotReadSendStdin(t *testing.T) {
 	fixture := newPiCaptureFixture(t, false)
 	input := &unreadOnRead{}
 	var out bytes.Buffer
-	if code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, input, &out); code != 0 {
+	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, input, &out); code != 0 {
 		t.Fatalf("refused send code = %d", code)
 	}
 	if out.String() != "refused\n" || input.reads != 0 {
@@ -265,7 +249,7 @@ func TestPiPromptCaptureRefusesNonTUISurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("not a terminal"), &out)
+	code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("not a terminal"), &out)
 	if code != 0 || out.String() != "refused\n" {
 		t.Fatalf("non-TUI capture = code %d, %q", code, out.String())
 	}

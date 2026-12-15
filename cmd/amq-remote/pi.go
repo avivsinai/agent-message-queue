@@ -16,7 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook (--probe|--send) --root ROOT --session ID --target TARGET --generation ID"
+const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook --root ROOT --session ID --target TARGET --generation ID"
 
 // piSubcommand hands out the pi extension built into this binary. A pi host
 // loads the file it prints, so the bridge always matches the amq-remote on
@@ -54,18 +54,7 @@ func piPromptHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	session := fs.String("session", "", "pi native session")
 	target := fs.String("target", "", "exact originating pi target")
 	generation := fs.String("generation", "", "originating bridge generation")
-	probe := fs.Bool("probe", false, "metadata-only capture consent probe")
-	send := fs.Bool("send", false, "send words after bridge-held consent")
-	if fs.Parse(args) != nil || *root == "" || *session == "" || *target == "" || *generation == "" || fs.NArg() != 0 || *probe == *send {
-		return 0
-	}
-	if *probe {
-		status := ReportPiPrompt(*root, *session, *target, *generation, "", time.Now().Add(promptHookBudget))
-		if status == "consented" {
-			_, _ = io.WriteString(stdout, "consented\n")
-		} else {
-			_, _ = io.WriteString(stdout, "refused\n")
-		}
+	if fs.Parse(args) != nil || *root == "" || *session == "" || *target == "" || *generation == "" || fs.NArg() != 0 {
 		return 0
 	}
 	deadline := time.Now().Add(promptHookBudget)
@@ -74,8 +63,12 @@ func piPromptHook(args []string, stdin io.Reader, stdout io.Writer) int {
 		_, _ = io.WriteString(stdout, "refused\n")
 		return 0
 	}
-	// The helper's own exact-binding consent is established before the first
-	// stdin read. A refusal or rebind teardown never consumes owner words.
+	// Ready is the only pre-input output. The bridge waits for this line,
+	// rechecks the same live generation, then writes words on this pipe.
+	if _, err := io.WriteString(stdout, "ready\n"); err != nil {
+		_ = capture.Close()
+		return 0
+	}
 	words, err := io.ReadAll(io.LimitReader(stdin, instruction.MaxPromptBytes+1))
 	if err != nil || len(words) > instruction.MaxPromptBytes {
 		_ = capture.Close()

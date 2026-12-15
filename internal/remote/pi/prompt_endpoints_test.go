@@ -1,7 +1,6 @@
 package pi
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -98,11 +97,15 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 	if err := os.MkdirAll(controlDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data, err = json.Marshal(baseline)
+	control := make(map[string]any, len(baseline))
+	for key, value := range baseline {
+		control[key] = value
+	}
+	control["prompt_state_dir"] = filepath.Join(controlRoot, "extensions", "remote")
+	controlData, err := json.Marshal(control)
 	if err != nil {
 		t.Fatal(err)
 	}
-	controlData := bytes.Replace(data, []byte(stateDir), []byte(filepath.Join(controlRoot, "extensions", "remote")), 1)
 	if err := os.WriteFile(filepath.Join(controlDir, "bridge.liveness"), controlData, 0o600); err != nil {
 		t.Fatal(err)
 	}

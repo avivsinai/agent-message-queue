@@ -180,6 +180,9 @@ type Bridge = {
 	ctx: ExtensionContext;
 	generation: string;
 	processStart?: string;
+	// captureObservers owns helpers waiting for consent. Teardown kills them
+	// before owner words can cross the bridge-to-helper boundary.
+	captureObservers: Set<childProcess.ChildProcess>;
 	surface: string;
 	// ready is true only after pi has an active model. Until then the wake
 	// must hold its doorbell instead of starting a session that cannot run it.
@@ -724,49 +727,61 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (arms.size > 0 && event.source === "interactive" && event.streamingBehavior === undefined) endTypedArms(pi);
 		if (event.source === "interactive") {
 			const b = bridge;
-			// Pi has already accepted this input. Observation is asynchronous
-			// and fail-open: no error or timeout changes the event.
+			// Pi has already accepted this input. One helper consents its own
+			// exact-binding connection, prints ready, and only then receives words.
+			// Observation is asynchronous and fail-open: no error changes the event.
 			if (b && event.text && b.sessionId) {
 				try {
 					if (b.ctx.mode !== "tui" || !b.ctx.hasUI) return undefined;
-					const helper = PROMPT_HELPER;
-					const args = ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", b.generation];
-					const probe = childProcess.execFile(helper, [...args, "--probe"], {
+					const generation = b.generation;
+					const child = childProcess.execFile(PROMPT_HELPER, ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", generation], {
 						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
-						stdio: ["ignore", "pipe", "ignore"],
-					}, (_error, stdout) => {
-						let reported = false;
-						const unknown = () => {
-							if (reported) return;
-							reported = true;
-							try {
-								notify(b.ctx, "amq-bridge: owner-input capture outcome unknown; verify its evidence before treating it as recorded.");
-							} catch {
-								// Observation never changes input or escapes an async callback.
-							}
-						};
+						stdio: ["pipe", "pipe", "ignore"],
+					}, (error, stdout) => {
 						try {
-							if (_error || stdout.trim() !== "consented") return;
-							const child = childProcess.execFile(helper, [...args, "--send"], {
-								cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
-								stdio: ["pipe", "pipe", "ignore"],
-							}, (error, stdout) => {
-								try {
-									if (error || !["saved", "refused"].includes(stdout.trim())) unknown();
-								} catch {
-									unknown();
-								}
-							});
-							child.on("error", unknown);
-							child.stdin?.on("error", unknown);
-							child.stdin?.end(event.text);
-							child.unref();
+							if (bridge === b) b.captureObservers.delete(child);
+							if (!error && ["saved\n", "refused\n"].includes(stdout)) return;
+							unknown();
 						} catch {
 							unknown();
 						}
 					});
-					probe.on("error", () => {});
-					probe.unref();
+					let reported = false;
+					let ready = false;
+					let buffered = "";
+					const unknown = () => {
+						if (reported || bridge !== b) return;
+						reported = true;
+						try {
+							notify(b.ctx, "amq-bridge: owner-input capture outcome unknown; verify its evidence before treating it as recorded.");
+						} catch {
+							// Observation never changes input or escapes an async callback.
+						}
+					};
+					b.captureObservers.add(child);
+					child.on("error", unknown);
+					child.stdin?.on("error", unknown);
+					child.stdout?.on("data", (chunk: Buffer | string) => {
+						try {
+							if (ready) return;
+							buffered += String(chunk);
+							const newline = buffered.indexOf("\n");
+							if (newline < 0) return;
+							if (buffered.slice(0, newline) !== "ready") return unknown();
+							ready = true;
+							// A synchronous write has no intervening JS turn. The exact
+							// serving generation must still own this input immediately here.
+							if (bridge !== b || b.generation !== generation || b.sessionId !== sessionIdOf(b.ctx) || !owns(b) || bridge !== b) {
+								b.captureObservers.delete(child);
+								child.kill();
+								return;
+							}
+							child.stdin?.end(event.text);
+						} catch {
+							unknown();
+						}
+					});
+					child.unref();
 				} catch {
 					// Capture is optional; input is never held for it.
 				}
@@ -837,6 +852,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// liveness; this pi then waits as a held-off pi does.
 	const displaced = (b: Bridge) => {
 		if (bridge !== b) return;
+		for (const child of b.captureObservers) child.kill();
+		b.captureObservers.clear();
 		bridge = null;
 		serve(b.ctx, b.identity);
 	};
@@ -1018,7 +1035,11 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		closeMarker();
 		closeRemoteDialog();
 		stopWaiting();
-		stop(bridge, event.reason);
+		if (bridge) {
+		for (const child of bridge.captureObservers) child.kill();
+		bridge.captureObservers.clear();
+	}
+	stop(bridge, event.reason);
 		// A claimed doorbell never crosses a session boundary: a claim whose
 		// acceptance never arrived waits for the wake's deadline, and a new
 		// generation cannot service its predecessor's request.
@@ -1358,6 +1379,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		ctx,
 		generation,
 		processStart: readProcessStart(),
+		captureObservers: new Set(),
 		surface: ctx.mode,
 		// Restore emits no model_select; an already selected model is the
 		// session-start readiness proof.
@@ -1448,6 +1470,8 @@ function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadli
 }
 
 function retire(b: Bridge): void {
+	for (const child of b.captureObservers) child.kill();
+	b.captureObservers.clear();
 	for (const t of b.timers.splice(0)) clearInterval(t);
 	for (const promptId of [...b.gateDialogs]) closeAdvisoryGateDialog(b, promptId);
 }
