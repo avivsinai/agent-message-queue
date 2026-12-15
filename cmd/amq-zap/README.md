@@ -188,9 +188,12 @@ amq-bridge dial show --root "$root" --peer hostb
 
 The saved dial is any operator command, not only `ssh`. `amq-bridge peer
 pair` and `amq-bridge dial set` both accept any trailing `-- ARGV`. The
-only contract is that the command must start `amq-zap serve` inside the
-destination sandbox and pass a binary stream over stdin/stdout with no
-terminal attached. A container exec or a small wrapper script that
+transport appends the remote binary and its arguments to that saved
+command: `amq-bridge peer line` and `amq-bridge peer add` during
+pairing, and the sibling `amq-zap serve --stdio` during a transfer. The
+command must execute the appended binary and argv unmodified and
+preserve stdin/stdout as a binary stream with no banner, no echo and no
+pseudo-terminal. A container exec or a small wrapper script that
 switches into the sandbox root both satisfy this.
 
 Use this path when the destination sandbox has no SSH daemon (for
@@ -204,9 +207,11 @@ scope for this recipe.
    control directory and the slot (see [Register the
    slots](#register-the-slots)). Note the absolute queue root and the
    absolute path to `amq-bridge` inside the sandbox.
-2. On A, pair with a command that runs the remote `amq-zap` inside the
-   prepared sandbox. The example uses a generic wrapper; replace it with
-   your container exec or equivalent.
+2. On A, pair with a command that executes the appended remote binary
+   inside the prepared sandbox. The example uses a generic wrapper;
+   replace it with your container exec or equivalent. Compare the
+   destination fingerprint with the one obtained directly on the
+   destination before answering `y`.
 
    ```sh
    amq-bridge peer pair --root "$root" --dial hostb \
@@ -225,8 +230,8 @@ scope for this recipe.
 
 Reconnects reuse the same saved dial, the same slot, the same identity
 and the same journal. A new allocation with a different identity cannot
-continue a move: the pinned peer key refuses the handshake
-(`PEER_NOT_PINNED`, covered by `internal/zapwire/transport_test.go`).
+continue a move: the pinned Noise handshake refuses a remote key that
+does not match the stored pin.
 
 ### Hand off work and stop writers
 
