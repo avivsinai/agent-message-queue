@@ -95,7 +95,7 @@ checks production imports across build targets.
 | Layer | Responsibility and packages |
 | --- | --- |
 | Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
-| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
 | Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
@@ -130,6 +130,10 @@ Mailbox layout:
 - **Owner instruction evidence**: see [Owner instruction evidence](docs/owner-instructions.md).
   It projects immutable owner messages without moving mail or creating receipts.
   A raw capture is an `event`, not an instruction or permission to execute.
+  Capture requires an exact enabled native-terminal binding. AMQ-shaped injected
+  text is not owner input. Exact words, native proof, classification, and
+  execution remain separate. Only verified, unreferenced raw evidence is
+  prune-eligible. Unknown or unreadable history is retained.
   Explicit promotion and linked lifecycle actions remain immutable owner messages.
   Writers use `WithOwnerEvidenceLock` to serialize references protecting raw
   evidence. The lock itself grants no capture, promotion, or execution authority.
@@ -214,7 +218,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Area | Commands |
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|answer\|promote\|resolve\|supersede]` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|configure\|answer\|promote\|resolve\|supersede]` |
 | Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |

@@ -4,8 +4,28 @@
     {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
   </div></div></div>
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}This is not a team name. Pick a team in the sidebar.{{end}}</p>
+  {{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
+    <h2 id="team-org-heading">Team chart</h2>
+    <ul class="team-org-tree" aria-label="Team chart" data-team-org-tree>
+      {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator</span>{{template "team-org-node" .}}</li>{{end}}
+      {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
+      {{range .Teams}}<li class="team-org-team" data-team-org-session="{{.Session}}">
+        <span class="team-org-name">{{.Name}}</span>
+        {{if .RecordReadError}}<p class="read-error" data-team-org-error>record unreadable; hierarchy unavailable.</p>{{else}}
+        <ul>
+          {{if .LeadNote}}<li class="team-org-missing">{{.LeadNote}}</li>{{end}}
+          {{if .SeatNote}}<li class="team-org-missing">{{.SeatNote}}</li>{{end}}
+          {{if .Leads}}<li class="team-org-leads"><span class="team-org-role">Team lead</span><ul>{{range .Leads}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
+          {{if .Consultants}}<li class="team-org-consultants"><span class="team-org-role">Consultants</span><ul>{{range .Consultants}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
+          {{if .Coders}}<li class="team-org-coders"><span class="team-org-role">Coders</span><ul>{{range .Coders}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
+          {{if .Others}}<li class="team-org-others"><span class="team-org-role">Role not declared</span><ul>{{range .Others}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
+        </ul>
+        {{end}}
+      </li>{{end}}
+    </ul>
+  </section>{{end}}
   {{range $index, $team := .Sessions}}
-  <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}"{{if $index}} hidden{{end}}>
+  <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}"{{if $index}} hidden{{end}}>
     <p class="team-facts">{{teamFacts $team}}</p>
     {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
       <span class="session-launch-state">{{.LaunchState}}</span>{{if and (eq .CloseOutcome "action_required") (not .ResumeAction)}} <span class="session-launch-reason">waiting for the team to exit</span>{{end}}
@@ -84,3 +104,5 @@
 {{end}}
 
 {{define "nav-teams"}}<div class="nav-teams" data-nav-hook="teams"><span class="nav-teams-title">Teams</span><ul>{{range .TeamLinks}}<li><a href="#{{.ID}}" data-view-link="team"><span class="nav-label">{{template "nav-icon" "team"}}{{.Name}}</span></a></li>{{end}}</ul></div>{{end}}
+
+{{define "team-org-node"}}{{if .Target}}<a class="team-org-node station-{{.State}}" data-team-org-node data-handle="{{.Handle}}" data-state="{{.State}}" data-waiting-count="{{.WaitingCount}}" href="#{{.Target}}">{{else}}<span class="team-org-node station-{{.State}}" data-team-org-node data-handle="{{.Handle}}" data-state="{{.State}}" data-waiting-count="{{.WaitingCount}}">{{end}}<span class="team-org-handle">{{.Handle}}</span> · <span class="team-org-model">{{if .Model}}{{.Model}}{{else}}model not recorded{{end}}</span> — <span class="team-org-state">{{.StateWord}}</span> — <span class="team-org-waiting">{{.WaitingCount}} question{{if ne .WaitingCount 1}}s{{end}}</span>{{if .Target}}</a>{{else}}</span>{{end}}{{end}}

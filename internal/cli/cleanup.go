@@ -17,7 +17,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func runCleanup(args []string) error {
@@ -73,8 +75,13 @@ func runCleanup(args []string) error {
 		"this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,",
 		"and their direct referrers stay until removed by hand.",
 		"A size bound can remove an image an agent has not opened",
-		"yet when no unread or open message names it. --history-older-than also",
-		"removes unparsable follow-up timers set aside as follow-ups/*.bad; an",
+		"yet when no unread or open message names it.",
+		"Raw native-capture evidence follows its enabled seat policy. Ordinary",
+		"history deletion does not remove it. Only proven, unreferenced raw captures",
+		"are pruned, during capture or an approved history cleanup; unknown,",
+		"conflicting, and referenced evidence remain available. An unreadable",
+		"owner record stops the command before any deletion and names its path.",
+		"--history-older-than also removes unparsable follow-up timers set aside as follow-ups/*.bad; an",
 		"armed follow-up timer is never removed.",
 		"--mailbox uses --root as given and removes <root>/agents/<handle>, with its",
 		"read history (inbox/cur), outbox, and receipts. It refuses (exit 6) while",
@@ -223,6 +230,22 @@ func runCleanup(args []string) error {
 		if err != nil {
 			return err
 		}
+		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
+		if err != nil {
+			return err
+		}
+		delivery, err := fsq.OpenDeliveryRoot(absPath(root), identity)
+		if err != nil {
+			return err
+		}
+		keptCaptures, keptHistoryFiles, err := instruction.CaptureHistoryIDs(delivery)
+		_ = delivery.Close()
+		if err != nil {
+			return err
+		}
+		for id := range keptCaptures {
+			open[id] = true
+		}
 		protected := map[string]bool{}
 		for _, entry := range scan.Entries {
 			if slices.ContainsFunc(entry.Labels, func(label string) bool {
@@ -255,6 +278,9 @@ func runCleanup(args []string) error {
 		if historyCandidates, err = fsq.FindHistoryFiles(root, cutoff, historyMax, open, images); err != nil {
 			return err
 		}
+		historyCandidates = slices.DeleteFunc(historyCandidates, func(candidate fsq.HistoryFile) bool {
+			return keptHistoryFiles[filepath.Base(candidate.Path)]
+		})
 		if historyCandidates, err = keepClosersOfKeptOpeners(root, historyCandidates, closers, historyIDs(scan)); err != nil {
 			return err
 		}
@@ -266,7 +292,27 @@ func runCleanup(args []string) error {
 			historyCandidates = append(historyCandidates, bad...)
 		}
 	}
+	var captureCandidates []string
+	var capturePlan []instruction.CapturePruneApproval
+	if historySelected {
+		var err error
+		capturePlan, err = planInstructionHistory(absPath(root), now)
+		if err != nil {
+			return err
+		}
+		for _, approval := range capturePlan {
+			captureCandidates = append(captureCandidates, approval.Path)
+		}
+	}
 	candidates := append([]string{}, tmpCandidates...)
+	candidates = append(candidates, captureCandidates...)
+	for _, path := range captureCandidates {
+		if info, err := os.Stat(path); err == nil {
+			historyBytes += info.Size()
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
 	for _, candidate := range wakeQuarantineCandidates {
 		candidates = append(candidates, candidate.Path)
 	}
@@ -311,6 +357,11 @@ func runCleanup(args []string) error {
 		return nil
 	}
 
+	if len(captureCandidates) > 0 && !*dryRunFlag {
+		if err := guardOwnerProofWrite(root, thread.HumanHandle); err != nil {
+			return err
+		}
+	}
 	if !*yesFlag {
 		ok, err := confirmPrompt(fmt.Sprintf("Delete %d cleanup artifact(s)?", len(candidates)))
 		if err != nil {
@@ -353,6 +404,13 @@ func runCleanup(args []string) error {
 		}
 		removed++
 	}
+	if historySelected && len(captureCandidates) > 0 {
+		pruned, err := pruneInstructionHistory(absPath(root), now, capturePlan)
+		if err != nil {
+			return err
+		}
+		removed += len(pruned)
+	}
 
 	if common.JSON {
 		return writeJSON(os.Stdout, map[string]any{
@@ -364,6 +422,36 @@ func runCleanup(args []string) error {
 		return err
 	}
 	return nil
+}
+
+// planInstructionHistory uses the same pinned-root reader as instruction
+// lookup. The returned approval binds every path to its previewed bytes and
+// physical file identity.
+func planInstructionHistory(root string, now time.Time) ([]instruction.CapturePruneApproval, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = delivery.Close() }()
+	return instruction.PlanCapturePruning(delivery, now)
+}
+
+// pruneInstructionHistory rechecks the approved snapshots before removal.
+func pruneInstructionHistory(root string, now time.Time, approved []instruction.CapturePruneApproval) ([]string, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = delivery.Close() }()
+	return instruction.PruneSelectedCaptures(delivery, now, approved)
 }
 
 type launchJournalCleanupReport struct {

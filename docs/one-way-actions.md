@@ -67,6 +67,33 @@ install-approval-hook` can mirror a terminal dialog to Buzz. A match without
 an available owner channel is denied. Agent text claiming that the owner
 approved does not count as a decision or a channel.
 
+A GitHub pull-request merge must select one literal PR number with a literal
+host-qualified `HOST/OWNER/REPO` through `--repo`, or one strict HTTPS PR URL.
+Host-relative repository names are denied. Hosts are canonical lowercase names;
+uppercase, `www.` hosts, GitHub subdomains, and extra labels before a `ghe.com`
+tenant are denied, while enterprise and `TENANT.ghe.com` hosts are preserved.
+Dynamic targets and repositories are
+denied, including repository flags before `merge`. A merge must also include
+`--match-head-commit` with exactly one 40-character lowercase commit SHA.
+Unquoted shell expansions, shell comments, non-shell whitespace, brace
+expansion, and glob patterns (including parenthesized groups) after `merge`
+are denied because they can remove or replace the target or head flag. Shell
+redirections are also denied. Only known merge flags are accepted, including
+grouped short flags with values. A
+merge in a compound command is denied when another part is unverified. A
+missing, malformed, unknown, or duplicated flag is denied before AMQ creates an
+approval request. `--disable-auto` needs no head because it does not merge. The
+approval names the resolved PR number, host-qualified repository, and head SHA. All three are
+typed approval fingerprint fields. A different PR, repository, or SHA needs a
+new approval. Boolean flags accept only bare form or exact `true` and `false`
+values. GitHub checks the SHA when a direct merge or auto-merge enable is
+requested. A later push can change what a deferred auto-merge or merge queue
+merges; the approval does not pin that later operation.
+
+Limit: an unknown wrapper such as `xargs`, `find -exec`, `watch`, `setsid`,
+`doas`, or `parallel` is not parsed as a merge. It keeps the previous approval
+behavior and does not bind a PR head.
+
 Limit: in `default` or `acceptEdits`, a mod can still skip the hook's `ask`
 unless managed settings or a Team/Enterprise login applies. In that
 configuration, started-failure evidence can reflect a mod decision rather
@@ -214,10 +241,16 @@ pre-tool hook alone: a call without its completion result cannot reuse its
 approval safely.
 
 The installed hooks set `onFailure: block`. Their ten-second harness timeout
-contains a three-second local Git discovery budget. A crash, timeout, or
-nonzero exit cannot silently permit the call. If the installed executable is
-missing, a selected queue root or a present native policy file produces an
-`ask` through the normal terminal flow; otherwise the guard stays quiet. This
+contains a cooperative three-second local Git and directory-evidence discovery
+deadline. Discovery drops resolved directory evidence that arrives after that
+deadline, leaving an incomplete observation and an ordinary owner prompt. Pure
+command parsing and classification are bounded by `maxGateInput` and
+`maxGateHookInput` (1 MiB), `maxInlineNesting` (4), `maxOpaqueCommands` (64),
+and `maxResolvedDirectories` (64), not by that wall-clock deadline. The
+`amq gate check` CLI uses a separate five-second discovery context. A crash,
+timeout, or nonzero exit cannot silently permit the call. If the installed
+executable is missing, a selected queue root or a present native policy file
+produces an `ask` through the normal terminal flow; otherwise the guard stays quiet. This
 native fallback tests file presence, not the policy's `enabled` value. A
 missing completion executable reports an error and cannot settle approval
 state. Repair the installation rather than treating either fallback as gate
@@ -236,8 +269,19 @@ destination. Policy or repository changes while the owner decides deny a stale
 request. A changed call requires a new request. Only an exact allow-once owner
 choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
-policy within the TTL can reuse its failed approval. A verified late owner
-denial closes an idle approved request instead of leaving retries open.
+policy within the TTL can reuse its failed approval only with complete,
+verified directory evidence. An incomplete observation grants one execution;
+a failed result expires it, and a fresh call asks even when no completion
+arrives. Stable completion identity precedes fingerprint selection. Changed
+facts while the original one-time record is pending, approved, or denied, and
+any replay of an expired or spent identity, deny against the original record.
+Complete-evidence approvals keep fingerprint selection, so changed facts ask as
+a new request. Identical failed completion replay
+is idempotent and leaves the record expired. Terminal native failure also
+expires it. Current call evidence protects records saved before the one-time
+marker existed. A recognized directory change with an unresolved destination
+is always incomplete evidence. A verified late owner denial closes an idle
+approved request instead of leaving retries open.
 Every non-external initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
 ID, session, harness, tool, and a SHA-256 digest of the complete published
@@ -388,6 +432,20 @@ worktree removal asks. `git clean` with `-d`, `-x`, or `-X` asks unless a
 dry-run flag is present; force is not required. Recognized
 Slack/Discord/webhook and external-message tools ask.
 
+Directory changes and deletions resolve both bash's logical path and the
+filesystem's physical path. A relative deletion after a resolved `cd` in a
+top-level `&&` chain uses that directory; other forms also check the original
+directory. A `cd` operand that does not start with `/`, `./`, or `../` asks
+when a later path operation depends on its target, because the caller shell's
+exported CDPATH is unavailable. A set or unset CDPATH in the hook process
+proves nothing about that shell. A command that does not operate on a path
+after one `cd` keeps its ordinary outcome. For a missing tail, the walk keeps
+raw dot and dot-dot components until it finds the deepest existing ancestor.
+It resolves that ancestor's symlinks, then applies the missing tail to the real
+ancestor. `..` after a missing part is trusted only when the call contains only
+directory changes and checked deletions. A dangling link still refuses. Windows
+junctions and bind mounts are not resolved.
+
 An ordinary origin push to the current non-default, non-protected branch is
 allowed only after local Git discovery verifies origin, its effective push
 URLs, and `origin/HEAD`. A bare push also needs Git's resolved push remote and
@@ -441,6 +499,24 @@ the splitter cannot classify still asks. The gate is rule-based protection,
 not a general command sandbox. PR creation and read-only calls are not default
 ask rules.
 
+With an authenticated AMQ roster that declares at least one non-human seat
+other than the actor, mutations in the primary checkout ask: `checkout` and
+`switch`, including pathspec form, `restore`, `stash` except `list` and `show`,
+`rebase`, `pull`, `merge`, `cherry-pick`, `revert`, `reset` with a destructive
+flag or named commit, every non-dry-run `clean`, `bisect` except `log`, `view`
+and `visualize`, and `symbolic-ref` deletion or its two-operand write form.
+Declared seats include exited seats. Valid observed identity-only seats also
+count; no liveness is inferred. A missing roster or missing `agents` key
+declares nothing. A roster that fails to parse makes seat evidence unknown.
+A verified linked worktree keeps ordinary handling except for `stash drop`
+and `stash clear`, which change the shared stash. Help, read-only forms, and
+known clean dry runs stay unchanged. Unknown checkout or roster evidence asks
+for covered commands outside a verified linked worktree. Interpreter payloads
+always use unknown checkout identity. Routine file edits, commits,
+and other commands stay unchanged. Checkout and roster reads are lazy: an
+uncovered command causes no additional registry or roster read. With no owner
+channel, the ask is denied as usual.
+
 ## Check a call
 
 Send one object with `cwd`, `tool_name`, and `tool_input` to the dry-run
@@ -449,7 +525,7 @@ separately; do not write approval text into the call.
 
 ```sh
 amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
-{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42"}}
+{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
 JSON
 ```
 

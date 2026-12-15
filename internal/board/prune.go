@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
-	"log"
 	"maps"
 	"slices"
 	"sort"
@@ -198,6 +197,20 @@ func (s *Snapshot) heldMessages() map[string]bool {
 	for key, m := range s.Messages {
 		if slices.ContainsFunc(m.Refs, func(ref string) bool { return open[m.Namespace+"#"+ref] }) {
 			held[key] = true
+		}
+	}
+	// An answered two-way decision can still be overruled while an away period
+	// pauses its deadline. Keep that decision and its direct owner replies;
+	// unrelated replies continue to age out.
+	now := time.Now().UTC()
+	ownerReplies := ownerReplyIndex(s.Messages)
+	for _, m := range s.Messages {
+		if !s.awayPausedDecision(s.messageEnvelope(m.Key), now) {
+			continue
+		}
+		held[m.Key] = true
+		for _, reply := range ownerReplies[m.ID] {
+			held[reply.Key] = true
 		}
 	}
 	return held
@@ -641,7 +654,7 @@ func (o *ObligationState) retainPrefixes(loads map[threadKey]*threadLoad) {
 // ObligationState caches per-thread reduced obligations and answered doors
 // across watch passes without retaining a HistoryReader or Snapshot.
 // Quiet passes evaluate deadlines over only the retained open obligations.
-// A changed or evicted prefix forces a full verified reload on dirty passes.
+// Dirty passes verify new or changed rows and fully reload evicted threads.
 // A failed pass leaves the previous publication and its prefixes intact.
 type ObligationState struct {
 	initialized      bool
@@ -913,41 +926,55 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 			if ct := o.threads[tk]; ct != nil {
 				prefix = ct.messages
 			}
-			var reused []Message
+			loaded := &threadLoad{}
+			if len(prefix) > 0 {
+				// Both sequences are in key order. A late insertion or removal
+				// must not invalidate the verified rows that follow it.
+				loaded.msgs = make([]Message, 0, max(len(prefix), dirtyFP[tk].count))
+			}
+			var loadErr error
+			next, matchedPrefix := 0, 0
 			hr.HistoryThread(tk.thread, func(m Message) bool {
 				if m.Namespace != tk.namespace {
 					return true
 				}
-				i := len(keys)
-				keys = append(keys, m.Key)
 				hash := hashMessageMeta(m)
 				fp.add(hash)
-				if i < len(prefix) && i == len(reused) && m.Key == prefix[i].Key && hash == prefix[i].metaHash {
-					if i == 0 {
-						reused = make([]Message, 0, len(prefix)+1)
-					}
-					reused = append(reused, prefix[i].message(m))
+				if len(prefix) == 0 {
+					keys = append(keys, m.Key)
+					return true
 				}
+				for next < len(prefix) && prefix[next].Key < m.Key {
+					next++
+				}
+				if next < len(prefix) && prefix[next].Key == m.Key && prefix[next].metaHash == hash {
+					if next == matchedPrefix && next == len(loaded.msgs) {
+						matchedPrefix++
+					}
+					loaded.msgs = append(loaded.msgs, prefix[next].message(m))
+					next++
+					return true
+				}
+				m, loadErr = loadHistoryEnvelope(ctx, hr, m.Key)
+				if loadErr != nil {
+					return false
+				}
+				m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
+				loaded.msgs = append(loaded.msgs, m)
 				return true
 			})
-			loaded := &threadLoad{fp: fp}
-			if len(prefix) != len(reused) {
-				log.Printf("amq-board: history prefix changed for %s; reloading thread", tk.thread)
-			} else if len(prefix) > 0 {
-				loaded.verified = o.threads[tk]
-				loaded.msgs = reused
-				loads[tk] = loaded
-				for _, key := range keys[len(prefix):] {
-					m, err := loadHistoryEnvelope(ctx, hr, key)
-					if err != nil {
-						return loaded.msgs, fp, err
-					}
-					m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
-					loaded.msgs = append(loaded.msgs, m)
+			if loadErr != nil {
+				return nil, threadFingerprint{}, loadErr
+			}
+			loaded.fp = fp
+			loads[tk] = loaded
+			if len(prefix) > 0 {
+				// Share the compact array only for an unchanged leading run.
+				if matchedPrefix == len(prefix) {
+					loaded.verified = o.threads[tk]
 				}
 				return loaded.msgs, fp, nil
 			}
-			loads[tk] = loaded
 			msgs := make([]Message, len(keys))
 			if o.serialLoad || len(keys) < 16 {
 				for i, key := range keys {
@@ -2189,6 +2216,60 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	}
 	if _, _, _, _, _, err := obs.projectWithHistory(ctx, *s, p, time.Time{}); err != nil {
 		return nil, err
+	}
+
+	// Match heldMessages for an answered two-way decision whose away-paused
+	// overrule clock is live. Load only decision envelopes, then keep their
+	// direct owner replies without retaining unrelated history.
+	now := time.Now().UTC()
+	pausedDecisions := map[string]bool{}
+	pausedThreads := map[string]bool{}
+	p.HistoryRange(func(m Message) bool {
+		if m.Kind != format.KindDecision || m.From == reservedHuman {
+			return true
+		}
+		created, err := time.Parse(time.RFC3339Nano, m.Created)
+		if err != nil {
+			return true
+		}
+		deadline := created.Add(decidedWindow(s.Input.Config))
+		paused := pausedDeadline(created, deadline, s.AwayPeriods)
+		if !paused.After(deadline) || !paused.After(now) {
+			return true
+		}
+		full, err := loadHistoryEnvelope(ctx, p, m.Key)
+		if err != nil {
+			loadErr = err
+			return false
+		}
+		if s.awayPausedDecision(full, now) {
+			pausedDecisions[m.ID] = true
+			pausedThreads[m.Thread] = true
+			held[m.Key] = true
+		}
+		return true
+	})
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	for thread := range pausedThreads {
+		p.HistoryThread(thread, func(m Message) bool {
+			if m.From != reservedHuman {
+				return true
+			}
+			full, err := loadHistoryEnvelope(ctx, p, m.Key)
+			if err != nil {
+				loadErr = err
+				return false
+			}
+			if len(full.Refs) > 0 && pausedDecisions[full.Refs[len(full.Refs)-1]] {
+				held[m.Key] = true
+			}
+			return true
+		})
+		if loadErr != nil {
+			return nil, loadErr
+		}
 	}
 	return held, nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 // ApplyResult is the durable local outcome of one envelope.
@@ -47,7 +48,7 @@ func ApplyEnvelope(root *fsq.DeliveryRoot, localHost, localAgent string, env Env
 	filename := TransferFilename(env.SourceHost, env.TransferID)
 	rel := filepath.Join(fsq.MailboxRootRelativePath(localAgent, fsq.MailboxInboxNew), filename)
 	_, existedErr := root.Stat(rel)
-	path, err := fsq.DeliverToExistingInbox(root, localAgent, filename, env.Payload)
+	path, err := instruction.DeliverToExistingInbox(root, localAgent, filename, env.Payload)
 	if err != nil {
 		var committed *fsq.CommittedDurabilityError
 		if errors.As(err, &committed) {

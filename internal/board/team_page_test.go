@@ -23,7 +23,10 @@ func TestTeamMaskTextPreservesProseAndHidesSecrets(t *testing.T) {
 		{name: "curl bearer header", input: "curl -H 'Authorization: Bearer " + testenv.FakeToken("", 26) + "'", want: "curl -H '[hidden]"},
 		{name: "short basic token", input: "basic " + testenv.FakeToken("", 15) + "=", want: "[hidden]"},
 		{name: "short bearer token", input: "bearer " + testenv.FakeToken("", 16), want: "[hidden]"},
+		{name: "capitalized bearer word", input: "Bearer Authentication", want: "[hidden]"},
 		{name: "embedded access key", input: "key_" + testenv.FakeToken("AKIA", 16), want: "key_[hidden]"},
+		{name: "access key in base64-like text", input: "prefix_" + testenv.FakeToken("AKIA", 16) + "_suffix", want: "prefix_[hidden]_suffix"},
+		{name: "overlong access key", input: testenv.FakeToken("AKIA", 17), want: "[hidden]A"},
 		{name: "credential", input: `token="fixture-value"`, want: "[hidden]"},
 		{name: "web token", input: "prefix eyJabcdefghij.qrstuv.wxyz", want: "prefix [hidden]"},
 	} {
@@ -99,7 +102,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `id="team/beta" data-team-name="beta" hidden`} {
+	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `id="team/beta" data-team-name="beta" data-team-session="beta" hidden`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}

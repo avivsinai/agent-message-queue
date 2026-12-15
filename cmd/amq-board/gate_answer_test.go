@@ -36,9 +36,7 @@ var gateHTTPTestBindingID atomic.Int64
 
 func clearAgentSessionForTest(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
-		t.Setenv(name, "")
-	}
+	clearBoardOwnerIdentity(t)
 }
 
 func newGateHTTPFixture(t *testing.T) gateHTTPFixture {
@@ -73,8 +71,9 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 	store := actiongate.NewStore(root, scope)
 	now := time.Now().UTC().Truncate(time.Second)
 	facts := gate.Facts{Session: "session-1", Harness: "claude", ToolName: "Bash", OwnerChannel: "terminal",
-		ToolInput: json.RawMessage(`{"command":"gh pr merge 42","description":"raw input must not be serialized"}`),
-		Cwd:       base, Repository: gate.Repository{Worktree: base, CurrentBranch: "feature/example", Remotes: map[string]string{"origin": "https://example.invalid/owner/repo.git"}, DefaultBranches: map[string]string{"origin": "main"}, TagsComplete: true}}
+		ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"raw input must not be serialized"}`),
+		Cwd:       base, Repository: gate.Repository{Worktree: base, CurrentBranch: "feature/example", Remotes: map[string]string{"origin": "https://example.invalid/owner/repo.git"}, DefaultBranches: map[string]string{"origin": "main"}, TagsComplete: true},
+		PullRequestTarget: "42", PullRequestRepo: "github.com/example/project", PullRequestHead: "0123456789abcdef0123456789abcdef01234567"}
 	policy := gate.Policy{Enabled: true}
 	match, _ := gate.Decide(policy, facts)
 	call := actiongate.Call{Actor: "worker", Policy: policy, Facts: facts, Match: match, ToolCallID: "exact-tool-call", PermissionMode: "default"}
@@ -214,7 +213,7 @@ func TestGateHTTPRequiresWriteAuthorityAndRejectsAgentText(t *testing.T) {
 	t.Run("agent session", func(t *testing.T) {
 		t.Setenv(sessionguard.ClaudeSessionEnv, "11111111-2222-4333-8444-555555555555")
 		response := f.serve(f.request(f.body(board.ActionGateDeny, f.id)))
-		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "unpinned owner terminal") || f.view(t).Status != actiongate.Pending {
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), boardOwnerIdentityRefusal) || f.view(t).Status != actiongate.Pending {
 			t.Fatalf("agent-session decision: %d %s; record=%+v", response.Code, response.Body.String(), f.view(t))
 		}
 	})

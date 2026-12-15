@@ -69,7 +69,7 @@ func TestGateCheckDoesNotTrustStdinOwnerChannel(t *testing.T) {
 	t.Setenv("HOME", nativeGatePolicyForScopeTest(t))
 	payload, err := json.Marshal(map[string]any{
 		"session_id": "harness-1", "cwd": t.TempDir(), "tool_name": "Bash",
-		"tool_input": map[string]string{"command": "gh pr merge 11"}, "owner_channel": "terminal",
+		"tool_input": map[string]string{"command": testGateMergeCommand}, "owner_channel": "terminal",
 	})
 	if err != nil {
 		t.Fatal(err)

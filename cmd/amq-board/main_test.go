@@ -7,13 +7,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +25,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
+const parentExitEnv = "AMQ_BOARD_TEST_PARENT_EXIT"
+const parentModeEnv = "AMQ_BOARD_TEST_PARENT_MODE"
+const stdinChildEnv = "AMQ_BOARD_TEST_STDIN_CHILD"
 
 var testLabelKey = bytes.Repeat([]byte{0x5a}, 32)
 
@@ -94,9 +101,29 @@ func amqBoardTestPackageDir() string {
 	return filepath.Dir(file)
 }
 
+func amqTestBuildCommandEnv() []string {
+	env := append([]string(nil), amqTestBuildEnv...)
+	return append(env, "GOTMPDIR="+os.Getenv("GOTMPDIR"), "TMPDIR="+os.Getenv("TMPDIR"), "TMP="+os.Getenv("TMP"), "TEMP="+os.Getenv("TEMP"))
+}
+
+func assertAMQTestBuildTemp(env []string) {
+	check := exec.Command("go", "env", "GOTMPDIR")
+	check.Dir = amqBoardTestPackageDir()
+	check.Env = env
+	out, err := check.CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "check amq test build temp: %v: %s\n", err, out)
+		os.Exit(1)
+	}
+	if got, want := strings.TrimSpace(string(out)), os.Getenv("GOTMPDIR"); got != want {
+		fmt.Fprintf(os.Stderr, "amq test build GOTMPDIR = %q, want private %q\n", got, want)
+		os.Exit(1)
+	}
+}
+
 func buildAMQTestBinary() {
 	amqTestOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "amq-board-test-bin")
+		dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "amq-board-test-bin")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "amq test binary dir: %v\n", err)
 			os.Exit(1)
@@ -112,7 +139,8 @@ func buildAMQTestBinary() {
 		exe := filepath.Join(dir, name)
 		build := exec.Command("go", "build", "-o", exe, "../amq")
 		build.Dir = amqBoardTestPackageDir()
-		build.Env = amqTestBuildEnv
+		build.Env = amqTestBuildCommandEnv()
+		assertAMQTestBuildTemp(build.Env)
 		if out, err := build.CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
@@ -121,10 +149,49 @@ func buildAMQTestBinary() {
 	})
 }
 
+func TestProductionAMQChildIgnoresTestWalkCeiling(t *testing.T) {
+	buildAMQTestBinary()
+	outer := filepath.Join(t.TempDir(), "outer")
+	project := filepath.Join(outer, "repo", "nested")
+	if out, err := exec.Command("git", "init", "-q", outer).CombinedOutput(); err != nil {
+		t.Fatalf("git init outer: %v: %s", err, out)
+	}
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	invalid := filepath.Join(outer, ".amqrc")
+	if err := os.WriteFile(invalid, []byte("not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ceiling string) []byte {
+		t.Helper()
+		cmd := exec.Command(amqTestExe, "env", "--json")
+		cmd.Dir = project
+		cmd.Env = append(os.Environ(), "AM_ROOT=", "AM_ME=", "AMQ_NO_UPDATE_CHECK=1", "AMQ_TEST_WALK_CEILING="+ceiling)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("production child accepted ancestor state with ceiling %q: %s", ceiling, out)
+		}
+		return out
+	}
+	withoutCeiling := run("")
+	withCeiling := run(filepath.Join(outer, "repo"))
+	if !bytes.Equal(withCeiling, withoutCeiling) || !strings.Contains(string(withCeiling), invalid) {
+		t.Fatalf("test-only ceiling changed production discovery:\nwithout: %s\nwith: %s", withoutCeiling, withCeiling)
+	}
+}
+
 // Owner-action tests start with the environment of a plain owner terminal.
 // Individual tests add a named harness marker when that is the case under test.
+var boardOwnerIdentityEnvironment = []string{
+	"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID",
+	sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv,
+	sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv,
+	sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv,
+}
+
 func clearOwnerActionTestEnvironment() {
-	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, name := range sessionguard.AgentSessionMarkers() {
 		_ = os.Unsetenv(name)
 	}
 }
@@ -132,6 +199,33 @@ func clearOwnerActionTestEnvironment() {
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(stdinChildEnv); mode != "" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		if mode == "late" {
+			_, _ = fmt.Fprint(os.Stdout, "late output")
+		}
+		os.Exit(0)
+	}
+	if ready := os.Getenv(parentExitEnv); ready != "" {
+		mode := os.Getenv(parentModeEnv)
+		childMode := "late"
+		if mode == "prefix" {
+			_, _ = fmt.Fprint(os.Stdout, "prefix")
+			childMode = "hold"
+		}
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), stdinChildEnv+"="+childMode)
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(ready, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	clearOwnerActionTestEnvironment()
 	boardRunFromStore = func(string) error { return nil }
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
@@ -166,6 +260,11 @@ func TestMain(m *testing.M) {
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
 	}
+	// This fake CLI is an ordinary selected test in a child process. Its parent
+	// prepares AM_ROOT and the other queue pins for each individual invocation.
+	if os.Getenv("AMQ_TEST_TEAM_CONTROL") == "1" {
+		os.Exit(m.Run())
+	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
 	realHome, err := os.UserHomeDir()
@@ -177,50 +276,40 @@ func TestMain(m *testing.M) {
 	if beforeErr != nil && !os.IsNotExist(beforeErr) {
 		panic(beforeErr)
 	}
-	// Parallel tests cannot call t.Setenv, so the package isolates the homes
-	// once here: in-process sources read HOME, CLAUDE_CONFIG_DIR, and CODEX_HOME
-	// from the environment, and an un-isolated run would touch the caller's real
-	// files or flake on a live session. Child modes above re-exec before this
-	// point and keep the parent's environment. Tests that need a different home
-	// set their own with t.Setenv and stay serial.
-	scratchHome, err := os.MkdirTemp("", "amq-board-test-home")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "amq-board test scratch home: %v\n", err)
-		os.Exit(1)
-	}
+	// Child modes above re-exec before this point and keep the parent's
+	// environment. Tests that need a different home set their own serially.
 	amqTestBuildEnv = os.Environ()
-	for _, home := range []struct{ name, value string }{
-		{"HOME", scratchHome},
-		{"USERPROFILE", scratchHome},
-		{"CLAUDE_CONFIG_DIR", filepath.Join(scratchHome, "claude")},
-		{"CODEX_HOME", filepath.Join(scratchHome, "codex")},
-	} {
-		if err := os.Setenv(home.name, home.value); err != nil {
-			fmt.Fprintf(os.Stderr, "amq-board test home %s: %v\n", home.name, err)
-			os.Exit(1)
+	testenv.RunWithPrivateHomeAndSetup(m, func() {
+		// The real test runner starts without owner identity. Clear the
+		// private queue pins too; owner-action fixtures must look like a
+		// plain owner terminal, while AMQ_GLOBAL_ROOT stays isolated.
+		for _, name := range boardOwnerIdentityEnvironment {
+			_ = os.Unsetenv(name)
 		}
-	}
-	if err := os.Mkdir(filepath.Join(scratchHome, ".amq"), 0o700); err != nil {
-		panic(err)
-	}
-	if err := os.WriteFile(filepath.Join(scratchHome, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	after, afterErr := os.Stat(realKey)
-	switch {
-	case afterErr != nil && !os.IsNotExist(afterErr):
-		panic(afterErr)
-	case beforeErr == nil && afterErr != nil,
-		beforeErr != nil && afterErr == nil,
-		beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
-		panic("test touched the real board label key")
-	}
-	if amqTestDir != "" {
-		_ = os.RemoveAll(amqTestDir)
-	}
-	_ = os.RemoveAll(scratchHome)
-	os.Exit(code)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			panic(err)
+		}
+		if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+			panic(err)
+		}
+	}, func() {
+		after, afterErr := os.Stat(realKey)
+		switch {
+		case afterErr != nil && !os.IsNotExist(afterErr):
+			panic(afterErr)
+		case beforeErr == nil && afterErr != nil,
+			beforeErr != nil && afterErr == nil,
+			beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
+			panic("test touched the real board label key")
+		}
+		if amqTestDir != "" {
+			_ = os.RemoveAll(amqTestDir)
+		}
+	})
 }
 
 // Codex review of PR #1200: provider stdout was buffered in full before the
@@ -230,6 +319,293 @@ func TestProviderOutputStopsAtLimit(t *testing.T) {
 	out, err := execRunner{}.RunLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20)
 	if err == nil || !strings.Contains(err.Error(), "output over 1048576 bytes") || out != nil {
 		t.Fatalf("RunLimited = %d bytes, %v; want an output-limit error and no output", len(out), err)
+	}
+}
+
+// Regression: owner route checks lost a completed amq command's output when
+// full-package load delayed the pipe copy beyond exec.WaitDelay.
+func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	stdinR, stdinW := io.Pipe()
+	defer func() { _ = stdinR.Close() }()
+	defer func() { _ = stdinW.Close() }()
+	ready := filepath.Join(t.TempDir(), "ready")
+	t.Setenv(parentExitEnv, ready)
+	t.Setenv(parentModeEnv, "late")
+	type result struct {
+		out []byte
+		err error
+	}
+	results := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{stdin: stdinR}).RunLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20)
+		results <- result{out: out, err: err}
+	}()
+	readyDeadline := time.Now().Add(5 * time.Second)
+	leaderPID := 0
+	for leaderPID == 0 {
+		raw, _ := os.ReadFile(ready)
+		leaderPID, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		if leaderPID == 0 {
+			if time.Now().After(readyDeadline) {
+				t.Fatal("the command did not reach its exit gate")
+			}
+			runtime.Gosched()
+		}
+	}
+	for pidAlive(leaderPID) {
+		if time.Now().After(readyDeadline) {
+			t.Fatal("the command leader did not exit")
+		}
+		runtime.Gosched()
+	}
+
+	// The parent has exited but its child cannot write until stdin closes.
+	// Wait past the old bound to prove the runner itself is still reading.
+	delay := time.NewTimer(2 * pipeCloseDelay)
+	defer delay.Stop()
+	var got result
+	early := false
+	select {
+	case got = <-results:
+		early = true
+	case <-delay.C:
+	}
+	_ = stdinW.Close()
+	if !early {
+		select {
+		case got = <-results:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the released output was not read")
+		}
+	}
+	if early {
+		t.Fatalf("RunLimited returned before the gated output: out=%q err=%v", got.out, got.err)
+	}
+	if got.err != nil || string(got.out) != "late output" {
+		t.Fatalf("RunLimited = %q, %v; want late output", got.out, got.err)
+	}
+}
+
+// Commit 760c6da4a: a closed stdin after early exit is not a command error.
+func TestRunLimitedIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	input := strings.Repeat("x", 4<<20)
+	for range 40 {
+		out, err := (execRunner{stdin: strings.NewReader(input)}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 0"}, 1<<20)
+		if err != nil || len(out) != 0 {
+			t.Fatalf("RunLimited = %q, %v; want successful empty output", out, err)
+		}
+	}
+}
+
+// Commit 760c6da4a: a closed stdin after early exit is not a command error.
+func TestRunStreamIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	input := strings.Repeat("x", 4<<20)
+	for range 40 {
+		err := (execRunner{stdin: strings.NewReader(input)}).RunStream(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 0"}, 1<<20, func(r io.Reader) error {
+			_, err := io.Copy(io.Discard, r)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("RunStream: %v", err)
+		}
+	}
+}
+
+// Maintainer review 20:07Z: finite input must not keep cmd.Wait blocked.
+func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	input := strings.Repeat("x", 4<<20)
+	gate := filepath.Join(t.TempDir(), "release")
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	argv := []string{"sh", "-c", `exec 3<&0; (while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
+	var out []byte
+	done := make(chan error, 1)
+	go func() {
+		done <- (execRunner{stdin: strings.NewReader(input)}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+			var err error
+			out, err = io.ReadAll(r)
+			return err
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil || string(out) != "ok" {
+			t.Fatalf("RunStream = %q, %v; want ok", out, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunStream waited for a descendant that holds stdin")
+	}
+}
+
+// Maintainer review 07:07Z: nonempty stderr must not hide an incomplete drain.
+func TestRunStreamPreservesIncompleteOutputWithStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	gate := filepath.Join(t.TempDir(), "release")
+	argv := []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) >/dev/null &
+printf 'prefix'
+printf 'drain-warning' >&2
+exit 0`, "sh", gate}
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	var out []byte
+	done := make(chan error, 1)
+	go func() {
+		done <- (execRunner{}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+			var readErr error
+			out, readErr = io.ReadAll(r)
+			return readErr
+		})
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunStream waited for a descendant that holds stderr")
+	}
+	if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "prefix" {
+		t.Fatalf("output = %q, error = %v; want prefix with incomplete-output error", out, err)
+	}
+}
+
+// Review of PR #2476 at a56723e: the runners returned while the stdin copy
+// was still inside the caller's Read, so streamHistoryList closed its
+// iter.Pull reader concurrently with next (a -race report in 4 of 20 runs).
+type blockedInputReader struct {
+	entered chan struct{}
+	release chan struct{}
+	inRead  atomic.Bool
+}
+
+func (r *blockedInputReader) Read([]byte) (int, error) {
+	r.inRead.Store(true)
+	close(r.entered)
+	<-r.release
+	r.inRead.Store(false)
+	return 0, io.EOF
+}
+
+func TestRunnersFinishInputBeforeReturn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	for _, runner := range []string{"limited", "stream"} {
+		t.Run(runner, func(t *testing.T) {
+			input := &blockedInputReader{entered: make(chan struct{}), release: make(chan struct{})}
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			argv := []string{"sh", "-c", `printf '%s\n' "$$" > "$1"; exit 0`, "sh", pidFile}
+			done := make(chan bool, 1)
+			go func() {
+				if runner == "limited" {
+					_, _ = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
+				} else {
+					_ = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+						_, err := io.Copy(io.Discard, r)
+						return err
+					})
+				}
+				done <- input.inRead.Load()
+			}()
+			<-input.entered
+			deadline := time.Now().Add(5 * time.Second)
+			pid := 0
+			for pid == 0 || pidAlive(pid) {
+				if time.Now().After(deadline) {
+					t.Fatal("the command did not exit")
+				}
+				raw, _ := os.ReadFile(pidFile)
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+				runtime.Gosched()
+			}
+			select {
+			case <-done:
+				t.Fatal("runner returned while its stdin copy was inside Read")
+			case <-time.After(2 * pipeCloseDelay):
+			}
+			close(input.release)
+			if stillReading := <-done; stillReading {
+				t.Fatal("runner returned while its stdin copy was inside Read")
+			}
+		})
+	}
+}
+
+type syntheticErrorReader struct{ err error }
+
+func (r syntheticErrorReader) Read([]byte) (int, error) { return 0, r.err }
+
+// Maintainer review 07:07Z: nonempty stderr must not hide a stdin reader error.
+func TestRunnersPreserveStdinReaderErrorWithStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	for _, source := range []struct {
+		name string
+		err  error
+	}{{name: "synthetic", err: errors.New("synthetic reader failure")}, {name: "closed source", err: os.ErrClosed}} {
+		t.Run(source.name, func(t *testing.T) {
+			for _, runner := range []string{"limited", "stream"} {
+				t.Run(runner, func(t *testing.T) {
+					for range 10 {
+						input := io.MultiReader(strings.NewReader("payload"), syntheticErrorReader{err: source.err})
+						argv := []string{"sh", "-c", "cat >/dev/null; printf 'reader-warning' >&2"}
+						var err error
+						if runner == "limited" {
+							_, err = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
+						} else {
+							err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+								_, copyErr := io.Copy(io.Discard, r)
+								return copyErr
+							})
+						}
+						if !errors.Is(err, source.err) {
+							t.Fatalf("error = %v; want source error %v", err, source.err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// Review #2476: an inherited stdin whose writer stays open must not keep
+// cmd.Wait blocked before the successful-output grace starts.
+// Maintainer review 20:07Z: finite input must not keep cmd.Wait blocked.
+func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	input := strings.Repeat("x", 4<<20)
+	gate := filepath.Join(t.TempDir(), "release")
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	argv := []string{"sh", "-c", `exec 3<&0; (while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{stdin: strings.NewReader(input)}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
+		done <- result{out, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil || string(got.out) != "ok" {
+			t.Fatalf("RunLimited = %q, %v; want ok", got.out, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunLimited waited for a descendant that holds stdin")
 	}
 }
 

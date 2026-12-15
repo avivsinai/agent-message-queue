@@ -33,6 +33,10 @@ type pageInbox struct {
 	Decided        []pageDecided
 	DecidedWindow  string
 	DecidedMore    []pageDecided
+	AwayUntil      string
+	AwayID         string
+	AwayUntilAt    string
+	DecidedAway    []pageDecided
 	Mail           []pageMail
 	// OldMail is the unread mail older than the mail split age, folded to
 	// one line; MaxAge names that age.
@@ -70,6 +74,7 @@ type pageAnswered struct {
 	ReadStatus              string
 	ReadAt, ReadAge         string
 	Read                    *Action
+	SettledInChat           bool
 }
 
 // pageDecided is one row of "Decided without you": what an agent chose, what
@@ -110,6 +115,8 @@ type pageInboxItem struct {
 	QuestionKey, GateKey, CheckThread          string
 	GateExternal                               bool
 	ID, Prefix, Title, Summary                 string
+	LookFor, Effort                            string
+	Links                                      []format.Link
 	Kind, From                                 string
 	Age, AgeAt                                 string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
@@ -222,7 +229,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.More = omittedLine(n, "item")
 	}
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read}
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat}
 		pa.ReadStatus = "delivered, not read yet"
 		if it.ReadBy != "" {
 			pa.ReadStatus = "read by " + clean(it.ReadBy)
@@ -234,11 +241,24 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	// The newest rows are open; the rest of the window sit in one closed
 	// disclosure, so the page holds every row of the window and stays short.
 	p.DecidedWindow = decidedWindowFor(inbox)
-	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+	if inbox.AwayUntil != nil {
+		p.AwayUntil = clockWords(*inbox.AwayUntil)
+		p.AwayID = inbox.awayID
+		p.AwayUntilAt = inbox.AwayUntil.Format(time.RFC3339Nano)
+	}
+	regularDecided := make([]DecidedRecord, 0, len(inbox.Decided))
+	for _, rec := range inbox.Decided {
+		if rec.Away {
+			p.DecidedAway = append(p.DecidedAway, buildDecidedPage(rec, now))
+		} else {
+			regularDecided = append(regularDecided, rec)
+		}
+	}
+	shownDecided := regularDecided[:min(len(regularDecided), decidedViewLimit)]
 	for _, rec := range shownDecided {
 		p.Decided = append(p.Decided, buildDecidedPage(rec, now))
 	}
-	for _, rec := range inbox.Decided[len(p.Decided):] {
+	for _, rec := range regularDecided[len(p.Decided):] {
 		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
 	if n := len(inbox.Items); n > 0 {
@@ -310,7 +330,7 @@ func (p pageInbox) link(id string) string {
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
-	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
+	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
 	if it.question != nil && it.Read != nil {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
@@ -421,4 +441,17 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Commands = append(pi.Commands, *it.Read)
 	}
 	return pi
+}
+
+func triageEffortWords(effort string) string {
+	switch effort {
+	case "glance":
+		return "about 1 min"
+	case "minutes":
+		return "about 5 min"
+	case "deep":
+		return "15 min or more"
+	default:
+		return ""
+	}
 }

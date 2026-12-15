@@ -27,6 +27,9 @@ type OwnerItem struct {
 	Bead           string             `json:"bead,omitempty"`
 	Title          string             `json:"title"`
 	Summary        string             `json:"summary,omitempty"`
+	LookFor        string             `json:"look_for,omitempty"`
+	Effort         string             `json:"effort,omitempty"`
+	Links          []format.Link      `json:"links,omitempty"`
 	From           string             `json:"from,omitempty"`
 	Since          time.Time          `json:"since"`
 	ReplyBy        *time.Time         `json:"reply_by,omitempty"`
@@ -72,6 +75,7 @@ type DecidedRecord struct {
 	Summary    string    `json:"summary,omitempty"`
 	From       string    `json:"from,omitempty"`
 	Since      time.Time `json:"since"`
+	Away       bool      `json:"away,omitempty"`
 
 	Options []OwnerOption `json:"options,omitempty"`
 	// Decided is the option taken; NotTaken holds the options the owner can
@@ -100,8 +104,8 @@ type DecidedRecord struct {
 	Read         *Action       `json:"read,omitempty"`
 }
 
-// AnsweredItem is one question the owner answered recently. It asks for
-// nothing and is separate from the owner's waiting items.
+// AnsweredItem is one question the owner answered or settled in chat
+// recently. It asks for nothing and is separate from the owner's waiting items.
 type AnsweredItem struct {
 	ID         string    `json:"id"`
 	Title      string    `json:"title"`
@@ -111,6 +115,8 @@ type AnsweredItem struct {
 	ReadBy     string    `json:"read_by,omitempty"`
 	ReadAt     time.Time `json:"read_at,omitzero"`
 	Read       *Action   `json:"read,omitempty"`
+
+	settledInChat bool
 }
 
 // OwnerMail is the owner's unread mail in one session. It is never an item.
@@ -176,7 +182,9 @@ type Inbox struct {
 	Decided  []DecidedRecord `json:"decided,omitempty"`
 	// DecidedWindow is the window the list was built with, so a face can
 	// label it without reading the configuration.
-	DecidedWindow time.Duration     `json:"-"`
+	DecidedWindow time.Duration `json:"-"`
+	AwayUntil     *time.Time    `json:"away_until,omitzero"`
+	awayID        string
 	Mail          []OwnerMail       `json:"mail,omitempty"`
 	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
 	Older         *OlderObligations `json:"older_obligations,omitempty"`
@@ -197,6 +205,13 @@ type Inbox struct {
 func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+	// Triage is independent of the decision: an invalid stored block hides
+	// only its facts, while the question and its answer remain available.
+	if message.ContextError == "" {
+		if triage, _, err := format.ParseTriage(message.Context); err == nil {
+			it.LookFor, it.Effort, it.Links = triage.LookFor, triage.Effort, triage.Links
+		}
+	}
 	if isOwnerAuditQuestion(message) {
 		batch, authorized := s.authorizedOwnerAuditQuestion(message)
 		var review *Message
@@ -321,7 +336,21 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
 	inbox.Answered = answeredItems(messages, answerReceipts, now)
-	inbox.Decided = s.decidedRecords(now, decidedWindow, peers, sessionPaths)
+	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now)...)
+	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
+		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
+	})
+	decided := s.decidedRecords(now, decidedWindow, peers, sessionPaths)
+	period, away := activeAwayPeriod(s.AwayPeriods, now)
+	if away {
+		until := period.end()
+		inbox.AwayUntil = &until
+		inbox.awayID = period.ID
+	}
+	for _, record := range decided {
+		record.Away = !away && decisionDuringAway(record.Since, s.AwayPeriods)
+		inbox.Decided = append(inbox.Decided, record)
+	}
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
 }
@@ -466,7 +495,6 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 	if window <= 0 {
 		return nil
 	}
-	cutoff := now.Add(-window)
 	var out []DecidedRecord
 	messages := s.Messages
 	replies := ownerReplyIndex(messages)
@@ -478,7 +506,7 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, m.Created)
-		if err != nil || created.Before(cutoff) {
+		if err != nil || pausedDeadline(created, created.Add(window), s.AwayPeriods).Before(now) {
 			continue
 		}
 		d, ok, _ := s.messageDecision(key)

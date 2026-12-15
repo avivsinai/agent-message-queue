@@ -223,6 +223,9 @@ func (s *Snapshot) migrateLegacy(data []byte) error {
 }
 
 func (s Snapshot) validateIdentityRecords() error {
+	if err := s.validateAwayPeriods(); err != nil {
+		return err
+	}
 	memberships := map[string]bool{}
 	for id, task := range s.Tasks {
 		target, err := s.ResolveTaskID(id)

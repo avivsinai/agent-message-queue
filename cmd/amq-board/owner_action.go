@@ -142,6 +142,11 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
+	if reason, refused := boardOwnerWriteRefusal(store); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
 	if why := spec.validate(q); why != "" {
 		return refuse(why)
 	}
@@ -178,6 +183,11 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		if !recovering {
 			return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
 		}
+	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
+		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")

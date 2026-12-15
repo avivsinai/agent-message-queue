@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -45,6 +46,10 @@ func ownerLaunchReason(fallback, reason string) string {
 		return reason
 	}
 	return fallback
+}
+
+func declaredLaunchBrowserRefusal(session string) string {
+	return "session " + session + " is reserved by a declared team; launch into a new session"
 }
 
 func ownerLaunchClosePreview(ctx context.Context, runner board.Runner, dir, session string) (ownerLaunchCloseReport, error) {
@@ -267,6 +272,11 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
+	if reason, refused := boardOwnerWriteRefusal(store); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
 	saved, found, lookupErr := store.LookupOwnerAction(q)
 	if lookupErr != nil || found {
 		if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
@@ -277,6 +287,11 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 		}
 		result.Reason = "launch action is indeterminate; inspect its current state before another attempt"
 		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
+		return result
+	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
 		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
@@ -311,6 +326,11 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 	if !slices.Contains(model.Sessions, q.Session) {
 		return refuse("session is not in the published project")
+	}
+	if q.Action != board.ActionCloseSession {
+		if err := team.CheckLaunchAllowed(store.BaseRoot, q.Session); err != nil {
+			return refuse(declaredLaunchBrowserRefusal(q.Session))
+		}
 	}
 	if !slices.ContainsFunc(model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == q.Session }) {
 		return refuse("session is not a published managed launch")

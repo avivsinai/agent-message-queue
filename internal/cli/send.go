@@ -117,9 +117,6 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
-	}
 	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
@@ -701,13 +698,16 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 	m.admission = handles[0]
 	if deliver != nil {
 		defer release()
-		return deliver(m)
+		if m.me == thread.HumanHandle {
+			return deliver(m)
+		}
+		return deliverWithOwnerReferenceLock(m, deliver)
 	}
 	// Create the owner cache before the new message can make its scan unsettled.
 	if m.me == thread.HumanHandle && m.thread == board.OrdersThread && m.kind == format.KindDecision {
 		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
-	out, err := sendOutgoing(m)
+	out, err := sendOutgoingAuthorized(m)
 	release()
 	return reportOutgoing(m, out, err)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
+	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -27,6 +28,7 @@ type gateScope struct {
 	policy     gate.Policy
 	policyRoot string
 	queue      bool
+	phone      bool
 	// readErr refuses new grants while retaining the last good policy. It does
 	// not prevent completion of an already-authorized attempt.
 	readErr error
@@ -35,6 +37,7 @@ type gateScope struct {
 func openGateScope(home, session string) (*gateScope, error) {
 	rootPath, actor := strings.TrimSpace(os.Getenv(sessionpin.EnvRoot)), strings.TrimSpace(os.Getenv(sessionpin.EnvMe))
 	queue := rootPath != "" && actor != ""
+	phone := false
 	if !queue {
 		actor = "native"
 	}
@@ -55,8 +58,16 @@ func openGateScope(home, session string) (*gateScope, error) {
 				actor = bound.Handle
 			}
 		}
+		// Ownership only selects phone publication. A failed check withholds
+		// the question; it never changes a gate decision, approval or
+		// completion, which read the policy themselves.
+		name, err := LearningQuestionMailbox(home, rootPath, actor, session)
+		if err != nil {
+			learningDiagnostic(err)
+		}
+		phone = err == nil && name != ""
 	}
-	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue}
+	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue, phone: phone}
 	if queue {
 		root, membership, err := openQueueGateRoot(rootPath)
 		if err != nil {
@@ -109,6 +120,13 @@ func (s *gateScope) Close() {
 	if s != nil && s.root != nil {
 		_ = s.root.Close()
 	}
+}
+
+func (s *gateScope) factScope() gatefacts.QueueScope {
+	if s == nil || !s.queue || s.root == nil {
+		return gatefacts.QueueScope{}
+	}
+	return gatefacts.QueueScope{Queue: true, Root: s.root.Base(), BaseRoot: s.membership.BaseRoot, Actor: s.actor}
 }
 
 func (s *gateScope) Store() *actiongate.Store {

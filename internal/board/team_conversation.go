@@ -57,7 +57,7 @@ type TeamQuote struct {
 // teamCoder applies the declared member rule. Role labels are never inferred
 // from handles; an empty role is presented explicitly as unknown.
 func teamCoder(role string) bool {
-	return role != "" && role != "lead" && role != "coordinator"
+	return role != "" && role != "lead" && role != "coordinator" && role != "consultant"
 }
 
 // TeamOwnerQuestion reuses one existing owner ask without another read.
@@ -104,7 +104,7 @@ type TeamConversation struct {
 	WaitingForOwner   bool                `json:"waiting_for_owner,omitempty"`
 	Questions         []TeamOwnerQuestion `json:"questions"`
 	QuestionsCut      bool                `json:"questions_cut"`
-	members           map[string]teamMemberRef
+	members           map[[2]string]teamMemberRef
 	events            []TeamTimelineEntry
 	missionMessages   []TeamChatMessage
 	missionOwnerCut   bool
@@ -126,7 +126,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		evidence := *s.evidence
 		s.evidence = &evidence
 	}
-	out := TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}, LeadStatus: "not_recorded", CoordinatorStatus: "not_recorded", members: make(map[string]teamMemberRef)}
+	out := TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}, LeadStatus: "not_recorded", CoordinatorStatus: "not_recorded", members: make(map[[2]string]teamMemberRef)}
 	var members []teamMemberRef
 	var coordinators []teamMemberRef
 	seen := make(map[[2]string]bool)
@@ -141,7 +141,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 		if member.Session == session {
 			members = append(members, member)
-			out.members[member.Handle] = member
+			out.members[[2]string{member.Session, member.Handle}] = member
 		}
 	}
 	out.CoordinatorCount = len(coordinators)
@@ -152,11 +152,21 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		out.CoordinatorStatus = "ambiguous"
 	}
 	coordinator := ""
+	var coordinatorMember teamMemberRef
 	if len(coordinators) == 1 {
 		// The general lead is roster-wide and may sit in the base root. Its
 		// messages must still have direct evidence in this team's session.
-		coordinator = coordinators[0].Handle
-		out.members[coordinator] = coordinators[0]
+		coordinatorMember = coordinators[0]
+		coordinator = coordinatorMember.Handle
+	}
+	memberFor := func(session, handle string) teamMemberRef {
+		if member, ok := out.members[[2]string{session, handle}]; ok {
+			return member
+		}
+		if handle == coordinator {
+			return coordinatorMember
+		}
+		return teamMemberRef{}
 	}
 	var lead string
 	var coders []string
@@ -209,7 +219,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			continue
 		}
 		ownerMission := lead != "" && message.From == reservedHuman && message.To[0] == lead && message.Thread == teamDirectThread(message.From, lead)
-		if !ownerMission && (out.members[message.From].Handle == "" || !wanted[message.Thread] || out.members[message.To[0]].Handle == "") {
+		if !ownerMission && (memberFor(message.Session, message.From).Handle == "" || !wanted[message.Thread] || memberFor(message.Session, message.To[0]).Handle == "") {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, message.Created)
@@ -218,8 +228,9 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	}
 	ownerReplies := ownerReplyIndex(s.Messages)
 	for _, ask := range asks {
-		member := out.members[ask.From.Handle]
-		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session || (member.Role != "lead" && !teamCoder(member.Role)) {
+		member := memberFor(ask.From.Session, ask.From.Handle)
+		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session ||
+			(member.Role != "lead" && member.Role != "consultant" && !teamCoder(member.Role)) {
 			continue
 		}
 		envelope := s.messageEnvelope(ask.Key)
@@ -288,7 +299,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			} else {
 				candidate.message = verified
 			}
-			message := teamChatMessage(candidate.message, out.members[candidate.message.From])
+			message := teamChatMessage(candidate.message, memberFor(candidate.message.Session, candidate.message.From))
 			message.BodyReadError = !ok
 			out.missionMessages = append(out.missionMessages, message)
 			if candidate.ownerMission {

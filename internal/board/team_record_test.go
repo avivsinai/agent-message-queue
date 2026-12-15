@@ -224,6 +224,43 @@ func TestLiveClosedResumableTeamReusesUnchangedPublication(t *testing.T) {
 	}
 }
 
+func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	build := l.Build
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, root, "empty", "", "2026-12-01T09:00:00Z")
+	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
+		model := build(ctx, cfg, force)
+		model.BaseRoot, model.Project = root, "test"
+		model.Roster = []RosterSession{{Session: "omega", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+		}}}
+		model.Stations = []Station{
+			{Session: "omega", Handle: "omega-lead", State: StationWorking},
+			{Session: "omega", Handle: "omega-1", State: StationWorking},
+		}
+		(Snapshot{BaseRoot: root}).fillTeam(&model)
+		return model
+	}
+	l.ReadRequests()
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
+	l.Refresh(context.Background(), true)
+	if !l.teamRecordsReady() {
+		t.Fatalf("role-less and record-only teams are not cache-ready: %+v", l.model.TeamPage)
+	}
+	start := builds
+	for range 5 {
+		l.Refresh(context.Background(), false)
+	}
+	if builds != start {
+		t.Fatalf("unchanged role-less and record-only teams caused %d rebuilds", builds-start)
+	}
+}
+
 func TestAnUnreadableTeamRecordIsScopedToItsSession(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "good", "", "2026-12-01T09:00:00Z")

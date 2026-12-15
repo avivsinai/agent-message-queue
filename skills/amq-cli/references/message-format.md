@@ -84,10 +84,14 @@ Read these fields before sending again; `outbox.written` is `false`, no resend o
 | `todo` | `status` | normal | Assign work. |
 
 A raw native owner-terminal capture is `event` with `priority: low` and
-passive notification. Explicit promotion, resolution, and supersession are
-separate passive `event` messages with `context.instruction_lifecycle` and
-immutable `refs`. Their projected lifecycle is not an AMQ receipt or peer reply
-obligation. See [Owner instruction evidence](../../../docs/owner-instructions.md).
+passive notification. It preserves observation, not a new instruction or
+approval. Its body alone never promotes it to an instruction. A sender named
+`user` or an agent quotation alone also does not prove native owner input;
+use the recorded channel evidence and keep execution permission separate.
+Explicit promotion, resolution, and supersession are separate passive `event`
+messages with `context.instruction_lifecycle` and immutable `refs`. Their
+projected lifecycle is not an AMQ receipt or peer reply obligation. See
+[Owner instruction evidence](../../../docs/owner-instructions.md).
 
 A recipient reports a deviation with a direct `status` reply labelled `deviation`. Put the reason in the subject. The request stays open.
 
@@ -291,13 +295,13 @@ Unicode code points. `effort` is `glance` (about 1 min), `minutes` (about 5
 min) or `deep` (15 min or more). `links` has at most 3 entries; each needs a
 non-empty `label` of at most 40 code points and a `url` of at most 2048
 bytes. A URL uses HTTPS, or HTTP to loopback with the exact host
-`localhost`, `127.0.0.1` or `[::1]`.
+`localhost`, `127.0.0.1` or `[::1]`. Link hosts must be ASCII. Use the
+punycode `xn--` form for an internationalized name; it is shown as-is.
 `look_for`, link labels and URLs reject control and bidi characters. URLs
 also reject user names and passwords. Unknown fields, case variants,
 incorrect JSON types and nulls are refused.
 `send` and `reply` report these failures as usage errors naming the field.
-The board computes a blocked-card count from tracker relations; an agent
-never declares that count in `triage`. Readers released before this block
+Readers released before this block
 ignore it and keep showing the question and its options.
 
 ### Door, record, and the task the message is about

@@ -34,18 +34,28 @@ import (
 type askPost struct {
 	Channel string `json:"channel"`
 	// Event is empty while publication is in flight or its outcome is unknown.
-	Event          string           `json:"event,omitempty"`
-	Text           string           `json:"text"`
-	Decision       *format.Decision `json:"decision,omitempty"`
-	QuestionDigest string           `json:"question_digest,omitempty"`
-	Answer         *askAnswer       `json:"answer,omitempty"`
-	Closing        bool             `json:"closing,omitempty"`
-	Root           string           `json:"root"`
-	From           string           `json:"from"`
-	Thread         string           `json:"thread"`
-	Kind           string           `json:"kind"`
-	Subject        string           `json:"subject"`
-	Created        string           `json:"created"`
+	Event                string           `json:"event,omitempty"`
+	Text                 string           `json:"text"`
+	Decision             *format.Decision `json:"decision,omitempty"`
+	QuestionDigest       string           `json:"question_digest,omitempty"`
+	Answer               *askAnswer       `json:"answer,omitempty"`
+	Closing              bool             `json:"closing,omitempty"`
+	TaskRef              string           `json:"task_ref,omitempty"`
+	LearningAttempts     int              `json:"learning_attempts,omitempty"`
+	LearningAfter        time.Time        `json:"learning_after,omitempty"`
+	LearningRecorded     bool             `json:"learning_recorded,omitempty"`
+	LearningFailed       bool             `json:"learning_failed,omitempty"`
+	LearningConflict     bool             `json:"learning_conflict,omitempty"`
+	LearningNotice       bool             `json:"learning_notice,omitempty"`
+	LearningNoticeWarned bool             `json:"learning_notice_warned,omitempty"`
+	LearningCloseWarned  bool             `json:"learning_close_warned,omitempty"`
+	LearningClosed       bool             `json:"learning_closed,omitempty"`
+	Root                 string           `json:"root"`
+	From                 string           `json:"from"`
+	Thread               string           `json:"thread"`
+	Kind                 string           `json:"kind"`
+	Subject              string           `json:"subject"`
+	Created              string           `json:"created"`
 }
 
 // A record can repeat the entire subject in its post text. Each input byte
@@ -54,18 +64,21 @@ type askPost struct {
 const maxAskPostSize = 2*6*format.MaxMessageSize + 64*1024
 
 type askAnswer struct {
-	Label     string `json:"label"`
-	Event     string `json:"event"`
-	Delivered bool   `json:"delivered,omitempty"`
+	Label     string    `json:"label"`
+	Event     string    `json:"event"`
+	MessageID string    `json:"message_id,omitempty"`
+	At        time.Time `json:"at,omitempty"`
+	Delivered bool      `json:"delivered,omitempty"`
 }
 
 type askState struct {
-	quit    <-chan struct{}
-	release func()
-	mu      sync.Mutex
-	edits   map[string]mirrorBackoff
-	roots   map[string]askQuiet
-	pruneAt time.Time
+	quit            <-chan struct{}
+	release         func()
+	mu              sync.Mutex
+	edits           map[string]mirrorBackoff
+	roots           map[string]askQuiet
+	pruneAt         time.Time
+	tombstoneFailed map[string]bool // ask record path -> failure already logged
 }
 
 type askQuiet struct {
@@ -167,6 +180,9 @@ func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time) boo
 		if !s.closeAsks(t, byID, now) {
 			settled = false
 		}
+		if !s.reconcileLearningAsks(t, now) {
+			settled = false
+		}
 	}
 	return settled
 }
@@ -190,7 +206,8 @@ func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
 		return false
 	}
 	text, decision := askDecisionText(t.label, m.Header, m.Body)
-	rec := askPost{Channel: t.channel, Text: text, Decision: decision, Root: t.binding.Root,
+	taskRef, _ := m.Header.Context[format.TaskRefKey].(string)
+	rec := askPost{Channel: t.channel, Text: text, Decision: decision, Root: t.binding.Root, TaskRef: taskRef,
 		From: t.binding.Handle, Thread: opener.Thread, Kind: opener.Kind, Subject: opener.Subject, Created: opener.Created}
 	if decision != nil {
 		rec.QuestionDigest = askQuestionDigest(text)
@@ -328,6 +345,22 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 	return settled
 }
 
+func (s *Agent) writeAskOrphanTombstone(path, event string, now time.Time) error {
+	err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "asks", orphanTombstoneDir), "ask", event, now)
+	if err == nil {
+		delete(s.asks.tombstoneFailed, path)
+		return nil
+	}
+	if !s.asks.tombstoneFailed[path] {
+		fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for ask record %q: %q\n", path, err.Error())
+		if s.asks.tombstoneFailed == nil {
+			s.asks.tombstoneFailed = map[string]bool{}
+		}
+		s.asks.tombstoneFailed[path] = true
+	}
+	return err
+}
+
 // Records outlive a disconnected binding, so retention covers every name.
 // A newly posted opener is at most DefaultObligationMaxAge old and thus
 // cannot need pruning in the next day.
@@ -346,6 +379,9 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		}
 		parent := filepath.Dir(path)
 		if e.IsDir() {
+			if e.Name() == orphanTombstoneDir && parent == root {
+				return filepath.SkipDir
+			}
 			if parent == root || e.Name() == "done" && filepath.Dir(parent) == root {
 				return nil
 			}
@@ -359,11 +395,15 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 			return filepath.SkipAll
 		default:
 		}
-		var record struct{ Created time.Time }
+		var record struct {
+			Created time.Time
+			Event   string
+		}
 		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
 		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
-		if readErr != nil || decodeErr != nil || record.Created.IsZero() {
+		unreadable := readErr != nil || decodeErr != nil || record.Created.IsZero()
+		if unreadable {
 			info, infoErr := e.Info()
 			if infoErr != nil {
 				next = earliest(next, now.Add(sessionViewReconcile))
@@ -376,14 +416,21 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		} else {
 			s.asks.mu.Lock()
 			defer s.asks.mu.Unlock()
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := s.writeAskOrphanTombstone(path, record.Event, now); err != nil {
+				next = earliest(next, now.Add(sessionViewReconcile))
+			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else {
 				delete(s.asks.edits, path)
+				if unreadable && record.Event == "" {
+					fmt.Fprintf(os.Stderr, "machine agent: pruned unreadable ask record %q; replies in its thread will not be refused\n", path)
+				}
 			}
 		}
 		return nil
 	})
+	pruneOrphanTombstones(filepath.Join(root, orphanTombstoneDir), now)
+	pruneOrphanTombstones(filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir), now)
 	if err != nil {
 		return now.Add(sessionViewReconcile)
 	}
@@ -393,6 +440,9 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 func askOutcome(ob *thread.Obligation) string {
 	if ob == nil || ob.Expired || ob.ClosedBy == nil {
 		return "→ Expired"
+	}
+	if _, ok := thread.ChatSettlementID(ob.ClosedBy); ok {
+		return "→ settled in chat"
 	}
 	if ob.ClosedBy.From == thread.HumanHandle {
 		if slices.Contains(ob.ClosedBy.Labels, "buzz") {
@@ -544,19 +594,16 @@ func askNumericLabel(label string) bool {
 }
 
 type askReply struct {
-	post    askPost
-	id      string
-	dir     string
-	done    bool
-	text    string
-	refusal string
-	event   nostr.Event
+	post  askPost
+	id    string
+	dir   string
+	done  bool
+	text  string
+	event nostr.Event
 }
 
-func refuseAsk() (decision, bool) {
-	return decision{kind: decidedAsk, ask: askReply{
-		refusal: "Answer not sent: the question state is uncertain. Answer in the terminal.",
-	}}, true
+func refuseAsk(m ownerMsg) (decision, bool) {
+	return decision{kind: decidedOrphan, orphan: m.event}, true
 }
 
 func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
@@ -573,7 +620,7 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	for _, folder := range []string{dir, filepath.Join(dir, "done")} {
 		posts, err := readAskPosts(folder)
 		if err != nil {
-			return refuseAsk()
+			return refuseAsk(m)
 		}
 		for id, post := range posts {
 			if post.Channel != m.channel || post.Event == "" || !slices.Contains(refs, post.Event) {
@@ -582,7 +629,7 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 			// A record can move to done between the two directory reads.
 			if a.id != "" && (a.id != id || a.post.Event != post.Event || a.post.Text != post.Text ||
 				a.post.QuestionDigest != post.QuestionDigest || !notExist(filepath.Join(dir, id+".json"))) {
-				return refuseAsk()
+				return refuseAsk(m)
 			}
 			a = askReply{post: post, id: id, done: folder != dir}
 		}
@@ -592,26 +639,119 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	}
 	created, err := time.Parse(time.RFC3339, a.post.Created)
 	if err != nil || !signedWithin(m.event, created.Add(-ownerSkew), time.Now()) {
-		return refuseAsk()
+		return refuseAsk(m)
 	}
 	text := strings.TrimSpace(m.event.Content)
 	if text == "" {
-		return refuseAsk()
+		return refuseAsk(m)
 	}
 	a.text, a.event = unfetchedImages(m.event, text), m.event
 	a.dir = dir
 	return decision{kind: decidedAsk, ask: a}, true
 }
 
+// deliveryStateError distinguishes an unreadable target from an absent or
+// closed one. Unrelated unreadable headers stay tolerated.
+func (a askReply) deliveryStateError(now time.Time) error {
+	var targetErr error
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root, Agents: []string{thread.HumanHandle, a.post.From}}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, err error) error {
+		if filepath.Base(path) == a.id+".md" {
+			targetErr = err
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read request state: %w", err)
+	}
+	for _, ob := range reduced.Obligations {
+		if ob.Opener.ID != a.id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) ||
+			ob.Requester != (thread.Participant{Handle: a.post.From}) {
+			continue
+		}
+		return nil
+	}
+	if targetErr != nil {
+		return fmt.Errorf("read target opener %s: %w", a.id, targetErr)
+	}
+	return nil
+}
+
+// askDeliveryLockedHook is a crash-point seam for lock-order tests.
+// Production leaves it empty.
+var askDeliveryLockedHook = func() {}
+
 func (s *Agent) deliverAsk(a askReply) (string, error) {
-	if a.refusal != "" {
-		return a.refusal, nil
+	decision := a.post.Decision != nil || a.post.QuestionDigest != ""
+	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
+	if err != nil {
+		if decision {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+			return "Answer not sent: the live question state is unreadable. Answer in the terminal.", nil
+		}
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
-	if a.post.Decision == nil && a.post.QuestionDigest == "" {
-		return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
+	if err != nil {
+		if decision {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+			return "Answer not sent: the live question state is unreadable. Answer in the terminal.", nil
+		}
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
+	defer func() { _ = root.Close() }()
+	ack := ""
+	err = thread.WithObligationReplyLock(root, a.id, func() error {
+		askDeliveryLockedHook()
+		if decision {
+			ack, err = s.deliverDecisionAskLocked(a)
+		} else {
+			ack, err = s.deliverPlainAskLocked(a, root)
+		}
+		return err
+	})
+	var lockFailure *thread.ObligationReplyLockError
+	var lockTimeout *thread.ObligationReplyLockTimeoutError
+	if errors.As(err, &lockFailure) || errors.As(err, &lockTimeout) {
+		if decision {
+			return "Answer not sent: the question is busy. Answer in the terminal.", nil
+		}
+		return publishOrdinaryAsk(a, root, "Delivered as an ordinary message; reply lock unavailable.")
+	}
+	return ack, err
+}
+
+func (s *Agent) deliverPlainAskLocked(a askReply, root *fsq.DeliveryRoot) (string, error) {
+	stateErr := a.deliveryStateError(time.Now())
+	if stateErr != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable: %v\n", a.id, stateErr)
+		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", stateErr
+	}
+	_, ack, err := s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+	return ack, err
+}
+
+func publishOrdinaryAsk(a askReply, root *fsq.DeliveryRoot, ack string) (string, error) {
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err == nil {
+		err = mailprompt.Publish(root, id, now, mailprompt.Prompt{To: a.post.From, From: thread.HumanHandle,
+			Thread: a.post.Thread, Subject: "Buzz message", Kind: format.KindStatus,
+			Labels: []string{"buzz", "nostr:" + a.event.ID.Hex()}, Context: eventContext(a.event), Body: a.text})
+	}
+	if err != nil {
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	return ack, nil
+}
+
+func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	s.asks.mu.Lock()
-	defer s.asks.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.asks.mu.Unlock()
+		}
+	}()
 	fresh, found, err := readAskPost(a.dir, a.id)
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
@@ -668,23 +808,31 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	}
 	context := eventContext(a.event)
 	context["question_digest"] = a.post.QuestionDigest
-	ack, err := s.publishAsk(a, label, context)
+	answerID, ack, err := s.publishAsk(a, label, context)
 	if err != nil {
 		if clearErr := s.writeAskPostState(a.dir, a.id, a.post); clearErr != nil {
 			err = errors.Join(err, fmt.Errorf("clear answer claim: %w", clearErr))
 		}
 		return ack, err
 	}
+	claim.Answer.MessageID = answerID
+	claim.Answer.At = time.Now().UTC()
 	claim.Answer.Delivered = true
 	if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
 		return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
+	}
+	s.reconcileLearningAskLocked(a.dir, a.id, time.Now())
+	notice, hasNotice, noticeErr := learningNoticeLocked(a.dir, a.id)
+	if noticeErr == nil && hasNotice {
+		s.asks.mu.Unlock()
+		locked = false
+		s.notifyLearningFailure(a.dir, a.id, notice)
 	}
 	return ack, nil
 }
 
 func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
-	// SHORTCUT: CLI settlement has no shared question lock, so a terminal
-	// answer can land after this rescan. Take that lock here when it exists.
+	// The caller holds the root reply lock across this check and publication.
 	roots := []thread.ScanRoot{{Root: record.Root, Agents: []string{thread.HumanHandle, record.From}}}
 	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
 	if err != nil {
@@ -709,7 +857,7 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 	return found.Opener, true, nil
 }
 
-func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, error) {
+func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, string, error) {
 	now := time.Now()
 	id, err := format.NewMessageID(now)
 	if err == nil {
@@ -726,12 +874,12 @@ func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (str
 			Refs: []string{a.id}, Context: context, Body: body})
 	}
 	if err != nil {
-		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+		return "", fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
 	if a.done {
-		return "Delivered. This request was already closed.", nil
+		return id, "Delivered. This request was already closed.", nil
 	}
-	return "Answered.", nil
+	return id, "Answered.", nil
 }
 
 func readAskPost(dir, id string) (askPost, bool, error) {

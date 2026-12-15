@@ -25,6 +25,135 @@ queue files; a hostile process with the same OS-user access is out of scope.
 A legacy owner `todo` or `decision` may be a meaningful record while its
 provenance remains `missing_provenance`.
 
+## Observe an owner terminal
+
+Capture is opt-in for one exact terminal. The owner names the queue root, seat,
+harness, native session, attachment target, and instance. AMQ never infers
+owner authority from a name, role, paragraph, or the reserved `user` handle.
+Run the configuration command outside an agent session, with `AM_ME` unset
+or set to `user`:
+
+```sh
+amq instruction configure --root /path/to/queue --me user \
+  --seat lead --harness claude --native-session sess-abc \
+  --target-id cc-lead --instance inst-abc --enable --json
+```
+
+Settings live in `agents/<seat>/extensions/instructions/capture.json`. This is
+binding and retention metadata, not an instruction store. AMQ traverses its
+path and the owner outbox through direct, non-symlink child directories of the
+authorized delivery root. A missing file means capture is disabled. Malformed,
+conflicting, unknown, or unreadable settings are not silently treated as off.
+The setting is re-read for each native input. `--disable` stops new evidence at
+the next input without changing the saved binding or retention settings.
+
+Claude Code prompts use only the live endpoint's in-process
+`UserPromptSubmit` handler. The channel binding proves the seat and root, not
+a separate human process. Configuration is owner-only and rejects an agent
+asserting the reserved `user` identity.
+
+Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
+
+A Claude terminal must match its live target, instance, native session, and
+`UserPromptSubmit` report. The hook sends a metadata-only probe and optional
+content on one connection. It transmits prompt words, an event ID, or a
+digest only after consent on that channel. The endpoint binds consent to the
+target, instance, native session, and a generation. Attachment replacement
+and endpoint shutdown close older channels. Rebind closes those channels
+before waiting for the content lock. The endpoint checks live consent before
+and after reading content, with a two-second bound, so a native session
+switch or capture-off between those checks stops before the prompt handler.
+It checks the binding again before writing. The content frame does not run
+the grant handler again. Other traffic keeps metadata-only prompt and grant
+handling, including when capture is disabled or fails. Disconnecting with
+`/amq-remote off` (`amq-remote detach --self`) does not turn capture off;
+turn capture off to stop it.
+
+AMQ never records injected input as owner words. Text beginning with
+`<cross-session-message` is skipped as `amq_injected_input`. This covers native
+wake messages, text submitted through `amq-remote` including Buzz answers, and
+injected continuations received after a cleared stub. Native adapters skip this
+receipt and the fixed Pi urgent-steer line quietly. Capturing or the configured
+seat alone does not promote these words to instructions, approvals, or permission.
+
+Leading whitespace and BOM markers are ignored only for the injection-class
+comparison. A wake or urgent-steer line inside other typed input is still dropped
+and gets a reason-only `amq_injected_input` capture-log notice. Capture rejects a future
+observation timestamp before writing any evidence file. Native `owner_input`
+proof is accepted only from the reserved owner's `outbox/sent`, never from an
+inbox copy alone.
+
+Capture preserves the exact prompt body, including CRLF, trailing spaces,
+Unicode, and a missing final newline. Claude prompt IPC allows a 6 MiB frame
+for 1 MiB of decoded words with worst-case JSON control escaping. A larger
+report returns an error and the hook warns on stderr without blocking the
+prompt or copying its text. AMQ marshals and parses the complete
+message and checks its words and proof before writing. It then reads the actual
+owner message back and verifies its origin. Every capture is a low-priority,
+passive `event`. Capture notices and errors use event IDs and reasons, not a
+copy of the prompt text.
+
+Raw evidence uses per-seat retention bounds. `--max-records` defaults to 256
+and accepts 1–256. `--max-age` defaults to 168h and accepts whole seconds from
+1s to one year. Capture and approved history cleanup can remove only complete,
+re-checked, verified, unpromoted, unreferenced raw evidence. References linked
+by lifecycle messages protect evidence. Unknown, unverified, conflicting, or
+referenced records remain. An unreadable owner-history record stops the
+retention run, and nothing after that point is deleted; the error names its
+path. When the failure is present during preview, it prevents all retention
+deletion. During `amq cleanup --history-*`, a preview failure also stops the
+command's temporary-file cleanup. Every lifecycle action is also
+protected by its message ID and filename. Real history deletion is restricted
+to the paths selected by its preview. The preview binds each approved path
+to its verified bytes and physical file identity. Execution revalidates the
+complete current copy group against that approved plan. Discovery accounts
+for every sibling before parsing or approval filtering, including groups
+with only parked copies and no visible original. Ordinary and parked copies
+are assembled before deletion selection. The one comparison source is a
+normal, verified record in the owner's `outbox/sent`, from the local owner
+with an empty `FromProject` and a filename matching its header ID. Inbox and
+parked copies are evidence to compare, never canonical proof. A parked copy
+is removed only when a verified owner-outbox record matches it; without that
+source the whole group remains. An unreadable, unverifiable, or disagreeing
+sibling also keeps its whole group. An added, changed,
+replaced, unapproved, or unverifiable copy keeps that whole group and reports
+a per-group error; an independent approved group can still be removed,
+including a group from another capture seat. An unreadable copy stops the
+run at that point, as described above. Pruning validates and stages the complete
+set by same-directory private renames, validates it again, and only then
+removes it. Capture writes and verifies owner input before a separate,
+best-effort batch. It prunes one record ID per lock hold and repeats fresh
+locks until the store is within bounds or its 200 ms housekeeping budget ends.
+One scan is reused only while settings and the evidence-plan generation stay
+unchanged. Every serialized writer advances the write generation; promotions,
+settings, recovery, owner sends, agent deliveries whose refs name owner
+evidence, and pruning also advance the plan generation.
+A raw capture append does not invalidate an older record's protection plan.
+Public cleanup yields for 20 ms after each 50 ms lock-holding slice. While that
+cleanup is active, or after its two-second capture-lock wait expires, capture
+writes a unique hidden staging file and reads its exact bytes back. The next
+capture or lifecycle lock, and every public cleanup before it returns, rechecks
+the enabled binding, ingests staged records, and verifies complete owner
+messages before making them visible. A conflicting staged record is parked as
+a retention conflict, never deleted as a duplicate.
+A failed record is logged and the next record is attempted. Crash recovery
+accepts only regular files with valid message or conflict names. If a new
+original conflicts with a staged copy, recovery parks the conflict under a
+unique hidden name and logs both paths once. Conflict preview requires valid
+proof for the capturing seat. A parked copy is selected with its record or
+when it expires, and public deletion requires every copy of its selected group
+in the approved plan.
+`amq doctor` reports the retained conflict count and staged captures older
+than one cleanup slice, and names `amq cleanup` as the cleanup step.
+Agent-authored messages without lifecycle
+context retain ordinary history bounds even when they contain
+owner-input-shaped metadata.
+
+Unrelated history is header-scanned. Full record lookup is limited to candidate
+outbox evidence. An identical replay of a source event returns its existing
+record. Changed words or conflicting copies are refused rather than rewritten.
+Capture and lifecycle commits share the owner-evidence lock described below.
+
 ## Inspect one record
 
 Run this operation from an unpinned owner terminal. Passing `--me user` from an
@@ -73,10 +202,46 @@ the exact record ID and body digest against the stored source facts. These
 include the matching root, owner-facing seat, terminal channel, native session,
 target, instance, method, and timestamps. Proof checks describe origin only.
 They do not turn quotations into owner words, approve an action, or authorize a
-tool call.
+tool call. With `--verify-owner`, AMQ prints the complete JSON result and then
+returns exit 6 (`action required`) unless `owner_verified` is true. The JSON
+preserves the record and the missing or invalid proof state. This exit reports
+the requested origin check only and never grants execution permission.
 
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
+
+## Owner write identity
+
+The shared owner-proof guard checks the acting terminal before owner evidence
+and board mutations. When set, `AM_ME` must be canonical. The guard refuses a
+set-but-empty or noncanonical pin, reserved `user` assertions, and marked
+agent sessions for owner-only actions. It binds `AM_ROOT` to the exact
+physical queue tree. There is no force path.
+
+`amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
+retro assignment, Claude list binding changes, browser answers, owner actions,
+owner session launches, gate denials, and away-period changes. It checks the
+board store's base root before session routing. The
+session router owns the child root after that check. Read-only `catalogue` and
+snapshot reads remain available to agent sessions.
+
+Browser checks use the identity of the `amq-board serve` process, not the
+process that sends the HTTP POST. Any local process that can read the served
+page can copy its write token and post as the serving owner. Start the board
+only in the intended owner terminal and keep its URL private. Browser identity
+refusals return HTTP 403 with a fixed public reason. Detailed root paths stay
+in CLI errors, never in the page response.
+
+Away periods are board-only owner writes. Start and **I am back** have no agent
+or CLI route and use the same fresh-login and owner-proof checks. Away pauses
+only non-ruling owner question and overrule clocks. Rulings keep their default
+time. Phone mentions, message deadlines, agent work, notifications, and
+delivery stay unchanged.
+
+A retry of a committed owner action returns its saved terminal result without
+the identity check. An ID conflict also resolves before that check. Pending
+recovery and every new mutation still require owner proof. Seat-pinned browser
+checks still apply to saved retries.
 
 ## Verify an answer delivered to your seat
 
@@ -97,7 +262,7 @@ verification. Reading it leaves mail and receipts in place and returns
 ## Promote and resolve
 
 Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
-`--me user` outside a Claude or Codex session. The captured lead seat or an unpinned owner terminal explicitly promotes
+`--me user` outside a Claude, Codex, or Pi agent session. The captured lead seat or an unpinned owner terminal explicitly promotes
 verified raw evidence. `--assignee` is optional; its default is the promoting
 seat:
 
@@ -163,9 +328,36 @@ owner evidence and its linked records.
 A writer that commits lifecycle references protecting raw evidence must use
 `instruction.WithOwnerEvidenceLock(root, commit)` with the authorized delivery
 root. Publishing the reference and changing evidence therefore use one shared
-serialization boundary. Lock acquisition has a bounded wait. Failure to acquire
-or commit is returned to the caller; uncertain history is not treated as
-permission or completion.
+serialization boundary. Lock acquisition has a bounded wait. Terminal capture
+waits up to two seconds on its asynchronous observation path, below the Claude
+prompt hook's four-second command budget. Other evidence writers keep the short
+default. Failure to acquire or commit is returned to the caller; uncertain
+history is not treated as permission or completion.
+
+For native capture, lifecycle mutations, reserved-owner sends, and destructive
+capture cleanup, a set `AM_ME` must be a valid canonical handle and the actor
+must match it. A set empty value, surrounding whitespace, malformed value, or
+mismatched actor fails with a context mismatch. When `AM_ROOT` names a
+session, an explicit `--root` and a root resolved through `--session` must
+name that same session. A matching actor may select a direct child session of
+an `AM_ROOT` base; sibling and unrelated root changes are refused. A marked agent session without an identity pin cannot perform an
+owner-proof write. Full managed-session pins also require `AM_ME`; only
+`AM_ROOT` alone has the plain-terminal fallback. An agent can never act as
+`user`, even with `AM_ME=user` and no harness-specific marker. Destructive cleanup with owner-evidence
+candidates requires an owner terminal; a matching non-owner pin is not enough.
+Read-only preview and lookup do not use this write guard.
+
+`AM_ME` unset with no harness marker is the documented plain-owner-terminal
+path. **SHORTCUT:** a process that strips every marker is indistinguishable
+from that terminal. The upgrade path is owner evidence accepted only from the
+live owner hook process, never from a shell command.
+
+**SHORTCUT:** a pinned lead's own tool shell can use its live Claude endpoint
+to mint owner evidence as that lead. The endpoint is
+mode-0600 and verifies the live binding, but the calling process can supply
+the report. This cannot widen the lead to `user` or grant execution
+permission, and it does not prove separate human authorship. The upgrade
+path is capture only from a process the agent cannot drive.
 
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup

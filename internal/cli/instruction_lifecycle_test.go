@@ -52,9 +52,7 @@ type instructionCLIResult struct {
 }
 
 func TestInstructionLifecycleCLI(t *testing.T) {
-	t.Setenv(envClaudeSession, "")
-	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", "")
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
@@ -152,6 +150,23 @@ func TestInstructionOwnerMutationRequiresIdentityAndPlainTerminal(t *testing.T) 
 }
 
 func TestInstructionOwnerProofUsesResolvedSessionRoot(t *testing.T) {
+	t.Run("non-owner seat keeps main behavior", func(t *testing.T) {
+		clearSendMailboxTestEnv(t)
+		root := t.TempDir()
+		configureSendTestRoot(t, root, "lead", "coder", thread.HumanHandle)
+		input := writeInstructionCLICapture(t, root, "captured-lead-seat", "complete the lead instruction\n", time.Now().UTC())
+		t.Setenv(envClaudeSession, "agent-session")
+		stdout, stderr, err := captureEnvOutput(t, func() error {
+			return runInstruction([]string{"promote", input.EventID, "--root", root, "--me", "lead", "--assignee", "coder", "--json"})
+		})
+		if err != nil || stderr != "" {
+			t.Fatalf("non-owner promotion error = %v, stderr=%s", err, stderr)
+		}
+		var result instructionMutationResult
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.ActionID == "" {
+			t.Fatalf("non-owner promotion output = %s, err=%v", stdout, err)
+		}
+	})
 	setup := func(t *testing.T) (string, string, string, instructionCLIInput) {
 		clearSendMailboxTestEnv(t)
 		base := t.TempDir()

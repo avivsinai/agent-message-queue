@@ -1427,8 +1427,30 @@ the record `closing` before the post edit, so a later phone reply cannot add
 a second answer while the edit is retried.
 
 The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
-`→ Answered` for another AMQ answer from the owner, `→ Closed by <handle>`
-when the requester closes it, or `→ Expired` after 14 days.
+`→ Answered` for another AMQ answer from the owner, `→ settled in chat`
+when an owner settlement cites a newer owner message, `→ Closed by <handle>`
+when the requester closes it, or `→ Expired` after 14 days. A reply to a
+closed plain question keeps main's answer-linked closing reply. A closed
+decision question stays `Already answered`.
+Buzz answers and `amq thread settle` owner withdrawals share one bounded
+root lock. Other AMQ replies do not take that lock. The single host-local
+`meta/reply.lock` bounds lock files at one per queue root, and lock waits are
+bounded at five seconds. Unreadable live question state gets a typed refusal.
+An absent question counts as closed, but an unreadable target with no valid
+copy refuses without publishing. If the lock is unavailable, a plain reply
+falls back to exact ordinary mail, while a decision reply refuses as busy
+without a claim or answer.
+
+Pruning an ask or dialog leaves a 30-day tombstone with its event id, kind
+and pruning time, but no words. A reply to an unexpired tombstone, a resolved
+dialog awaiting pruning, or an unreadable or stale-signed ask record is an orphan. It never runs a command,
+answers a dialog, or becomes session input. The owner gets one not-delivered
+acknowledgement with an 80-rune excerpt and a reason. The `Owner` handler gives
+that acknowledgement even without an active route; machine subscriptions still
+include only active routes. The event log records only the event id and reason.
+A signed-event retry writes no second acknowledgement. Other thread replies
+keep their normal session and command paths. A tombstone older than 30 days,
+or a record pruned before this change, also keeps those normal paths.
 
 Reactions do not answer these requests. Each post belongs to the requesting
 session's channel. There is no machine-wide channel, and requests from other

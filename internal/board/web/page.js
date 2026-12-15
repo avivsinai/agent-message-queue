@@ -29,6 +29,58 @@
   function dispatchKey(form) {
     return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");
   }
+  var ownerNoticeStorageKey = storageKey + ":blocking-notices";
+  var ownerNoticeConsentKey = storageKey + ":blocking-notices-consent";
+  var ownerNotified = {};
+  var ownerNoticeConsent = false;
+  try { ownerNotified = JSON.parse(window.sessionStorage.getItem(ownerNoticeStorageKey) || "{}"); } catch (e) { /* storage is optional */ }
+  try { ownerNoticeConsent = window.localStorage.getItem(ownerNoticeConsentKey) === "1"; } catch (e) { /* consent is required again if storage is unavailable */ }
+  function ownerNoticeEligible() {
+    return live && !!document.getElementById("enable-owner-notices");
+  }
+  function safeOwnerNoticeLink(link) {
+    if (typeof link !== "string" || link.length < 2 || link[0] !== "#" || link.indexOf("//") >= 0 || link.indexOf(":") >= 0 || /[\s\u0000-\u001f]/.test(link)) { return ""; }
+    return link;
+  }
+  function syncOwnerNoticeButton() {
+    var button = document.getElementById("enable-owner-notices");
+    if (button) { button.hidden = !live || typeof Notification === "undefined" || Notification.permission === "denied" || ownerNoticeConsent; }
+  }
+  function notifyOwnerItems() {
+    if (!ownerNoticeConsent || !ownerNoticeEligible() || typeof Notification === "undefined" || Notification.permission !== "granted") { return; }
+    var items = snapshot.inbox && snapshot.inbox.notices || [];
+    items.forEach(function (item) {
+      var link = item && safeOwnerNoticeLink(item.link);
+      if (!link || ownerNotified[item.id]) { return; }
+      var notice;
+      try { notice = new Notification("AMQ: blocking item needs you", {tag:item.id}); } catch (e) { return; }
+      ownerNotified[item.id] = true;
+      try { window.sessionStorage.setItem(ownerNoticeStorageKey, JSON.stringify(ownerNotified)); } catch (e) {}
+      notice.addEventListener("click", function () {
+        var target = safeOwnerNoticeLink(link);
+        if (!target || !document.getElementById(target.slice(1))) { return; }
+        if (window.focus) { window.focus(); }
+        if (window.location.hash === target) { selectView(false); }
+        else { window.location.hash = target; }
+        notice.close();
+      });
+    });
+  }
+  syncOwnerNoticeButton();
+  notifyOwnerItems();
+  document.addEventListener("click", function (event) {
+    if (!event.target.closest || !event.target.closest("#enable-owner-notices") || !ownerNoticeEligible() || typeof Notification === "undefined") { return; }
+    var enable = function () {
+      if (Notification.permission !== "granted" || !ownerNoticeEligible()) { syncOwnerNoticeButton(); return; }
+      try { window.localStorage.setItem(ownerNoticeConsentKey, "1"); } catch (e) {}
+      ownerNoticeConsent = true;
+      syncOwnerNoticeButton();
+      notifyOwnerItems();
+    };
+    if (Notification.permission === "granted") { enable(); return; }
+    Notification.requestPermission().then(enable);
+  });
+
   function save() {
     var queries = {};
     views.forEach(function (view) {
@@ -1373,6 +1425,69 @@
   }
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
+    function awayResult(message, error) {
+      document.getElementById("view-inbox").querySelectorAll("[data-away-result]").forEach(function (node) {
+        node.textContent = message;
+        node.classList.toggle("answer-error", error);
+      });
+      say(message);
+    }
+    function localDateTime(value) {
+      var pad = function (part) { return String(part).padStart(2, "0"); };
+      return value.getFullYear() + "-" + pad(value.getMonth() + 1) + "-" + pad(value.getDate()) + "T" + pad(value.getHours()) + ":" + pad(value.getMinutes());
+    }
+    function restoreAwayControls() {
+      var current = document.getElementById("view-inbox");
+      if (!current || typeof current.querySelector !== "function") { return; }
+      var startButton = current.querySelector("[data-away-start]");
+      var returnButton = current.querySelector("[data-away-return]");
+      if (!startButton && !returnButton) { return; }
+      [startButton, returnButton].forEach(function (button) {
+        if (!button || button.dataset.awayBound === "true") { return; }
+        button.hidden = false;
+        button.dataset.awayBound = "true";
+        button.addEventListener("click", function () { changeAway(button); });
+      });
+      var startField = current.querySelector("[data-away-start-at]");
+      var untilField = current.querySelector("[data-away-until]");
+      if (startField && untilField && !startField.value && !untilField.value) {
+        var now = new Date();
+        startField.value = localDateTime(now);
+        untilField.value = localDateTime(new Date(now.getTime() + 24 * 60 * 60 * 1000));
+      }
+    }
+    async function changeAway(button) {
+      if (button.disabled) { return; }
+      if (Date.now() - confirmedAt > freshnessWindow * 1000) { awayResult("Update the board before changing the away period.", true); return; }
+      var starting = button.hasAttribute("data-away-start");
+      var payload = {action: starting ? "away.start" : "away.return"};
+      if (starting) {
+        var startValue = document.getElementById("view-inbox").querySelector("[data-away-start-at]").value;
+        var untilValue = document.getElementById("view-inbox").querySelector("[data-away-until]").value;
+        var startDate = new Date(startValue);
+        var untilDate = new Date(untilValue);
+        if (!startValue || !untilValue || !Number.isFinite(startDate.getTime()) || !Number.isFinite(untilDate.getTime())) {
+          awayResult("away was not set: enter valid start and end times", true);
+          return;
+        }
+        payload.payload = JSON.stringify({started_at: startDate.toISOString(), until: untilDate.toISOString()});
+      } else {
+        payload.payload = JSON.stringify({id: button.dataset.awayId});
+      }
+      button.disabled = true;
+      awayResult(starting ? "Setting away…" : "Recording your return…", false);
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.ok) { window.location.reload(); return; }
+        awayResult(reply && reply.reason ? reply.reason : starting ? "away was not set" : "return was not recorded", true);
+        button.disabled = false;
+      } catch (_) {
+        awayResult(starting ? "away was not set" : "return was not recorded", true);
+        button.disabled = false;
+      }
+    }
+    restoreAwayControls();
     var auditChoices = new WeakMap();
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
@@ -1559,6 +1674,7 @@
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
     restoreReplacedInbox = function () {
+      restoreAwayControls();
       rows().forEach(function (row) {
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
@@ -1665,6 +1781,7 @@
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
     snapshot = page.model;
+    document.title = page.document.title;
     secondary = document.querySelector(".secondary-nav");
     timeNode = document.querySelector(".mast-gen time");
     publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
@@ -1682,6 +1799,8 @@
     restoreReplacedControls();
     restoreReplacedInbox();
     restoreContentState(true);
+    syncOwnerNoticeButton();
+    notifyOwnerItems();
     tick();
     stateError(false);
     stateText("");

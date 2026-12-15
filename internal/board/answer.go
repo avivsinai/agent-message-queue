@@ -31,6 +31,8 @@ const (
 	ActionDispatchMove   = "dispatch.move"
 	ActionDispatchFinish = "dispatch.finish"
 	ActionGateDeny       = "gate.deny"
+	ActionStartAway      = "away.start"
+	ActionReturnAway     = "away.return"
 )
 
 func validGateRequestID(id string) bool {
@@ -72,6 +74,13 @@ type AnswerResult struct {
 	Choices       []TeamCreateChoice `json:"choices,omitempty"`
 	LogStep       string             `json:"-"`
 	LogCause      string             `json:"-"`
+	forbidden     bool
+}
+
+// MarkOwnerIdentityRefusal selects HTTP 403 without exposing internal roots
+// or adding a client-visible JSON field.
+func (r *AnswerResult) MarkOwnerIdentityRefusal() {
+	r.forbidden = true
 }
 
 func validOwnerActionID(id string) bool {
@@ -303,8 +312,11 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
+	if result.forbidden && l.Logf != nil {
+		l.Logf("owner-proof action=%s op=%s cause=agent-identity", request.ActionID, request.Action)
+	}
 	status := http.StatusOK
-	if result.Outcome == "owner_proof_refused" {
+	if result.forbidden || result.Outcome == "owner_proof_refused" {
 		status = http.StatusForbidden
 	} else if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
@@ -425,6 +437,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	awayFieldsEmpty := q.Item == "" && q.Option == "" && q.Text == "" && q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action != "answer" && len(q.Context) > 0 {
 		return AnswerRequest{}, false
 	}
@@ -438,6 +451,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	switch q.Action {
+	case ActionStartAway, ActionReturnAway:
+		return q, awayFieldsEmpty && q.Payload != ""
 	case "withdraw-order":
 		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":

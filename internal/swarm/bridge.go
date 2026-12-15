@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/fsnotify/fsnotify"
@@ -28,6 +30,7 @@ type BridgeConfig struct {
 	StateDir      string        // Per-process hand-off and bounded attempt record
 	Version       string        // Embedded running release supplied by the CLI
 	NoSelfUpgrade bool          // One-shot process opt-out; shared file remains live
+	state         *bridgeStateStore
 }
 
 // BridgeEvent represents a task change detected by the bridge.
@@ -85,6 +88,9 @@ func RunBridge(ctx context.Context, cfg BridgeConfig) error {
 }
 
 func runBridge(ctx context.Context, cfg BridgeConfig, refresh bridgeRefresher) error {
+	if cfg.StateDir == "" {
+		cfg.StateDir = cfg.AMQRoot
+	}
 	if refresh == nil {
 		refresh = noopBridgeRefresh{}
 	}
@@ -95,9 +101,19 @@ func runBridge(ctx context.Context, cfg BridgeConfig, refresh bridgeRefresher) e
 	if err := fsq.EnsureAgentDirs(cfg.AMQRoot, cfg.AgentHandle); err != nil {
 		return fmt.Errorf("ensure agent dirs: %w", err)
 	}
-	lastStates, lastDepsSatisfied, err := initialScan(cfg)
+	store, lastStates, lastDepsSatisfied, resume, err := openBridgeState(cfg)
 	if err != nil {
 		return err
+	}
+	cfg.state = store
+	if resume {
+		processPollEvents(cfg, lastStates, lastDepsSatisfied)
+	} else {
+		lastStates, lastDepsSatisfied, err = initialScan(cfg)
+		if err != nil {
+			return err
+		}
+		store.save(lastStates, lastDepsSatisfied)
 	}
 	if err := refresh.settle(); err != nil {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
@@ -327,16 +343,58 @@ func refreshTaskHandoff(cfg BridgeConfig, lastStates map[string]string, lastDeps
 }
 
 func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) {
+	beforeStates, beforeDeps := maps.Clone(lastStates), maps.Clone(lastDepsSatisfied)
 	events, err := pollForChanges(cfg, lastStates, lastDepsSatisfied)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: poll error: %v\n", err)
 		return
 	}
-	for _, event := range events {
-		if err := deliverBridgeEvent(cfg, event); err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "bridge: delivery error: %v\n", err)
+	var pending []BridgeEvent
+	dropped := 0
+	if cfg.state != nil {
+		pending, dropped = cfg.state.pending, cfg.state.dropped
+		cfg.state.pending = nil
+	}
+	events = append(pending, events...)
+	recovered, newFailed := 0, 0
+	var firstNewError error
+	for i, event := range events {
+		err := deliverBridgeEvent(cfg, event)
+		wasPending := i < len(pending)
+		if err != nil {
+			if !wasPending {
+				if firstNewError == nil {
+					firstNewError = err
+				}
+				newFailed++
+			}
+			if cfg.state != nil {
+				cfg.state.pending = append(cfg.state.pending, event)
+			}
+			continue
+		}
+		if wasPending {
+			recovered++
 		}
 	}
+	if newFailed > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "bridge: %d new delivery error(s); first error: %v\n", newFailed, firstNewError)
+	}
+	if cfg.state != nil && dropped > 0 {
+		summary := BridgeEvent{
+			Type: "bridge_notices_dropped", TaskID: "bridge-state", Status: "running",
+			Title: fmt.Sprintf("%d task notices were dropped while delivery was failing: check the task list", dropped),
+		}
+		if err := deliverBridgeEvent(cfg, summary); err == nil {
+			cfg.state.dropped = 0
+			recovered++
+		}
+	}
+	if recovered > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "bridge: delivery recovered for %d pending event(s)\n", recovered)
+	}
+	changed := !maps.Equal(beforeStates, lastStates) || !maps.Equal(beforeDeps, lastDepsSatisfied) || newFailed > 0 || recovered > 0
+	cfg.state.saveAfterPoll(changed, lastStates, lastDepsSatisfied)
 }
 
 func pollForChanges(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) ([]BridgeEvent, error) {
@@ -552,6 +610,6 @@ func deliverBridgeEvent(cfg BridgeConfig, event BridgeEvent) error {
 	if err := sessionguard.VerifyEnvPinOn(deliveryRoot); err != nil {
 		return err
 	}
-	_, err = fsq.DeliverToInboxes(deliveryRoot, msg.Header.To, filename, data)
+	_, err = instruction.DeliverToInboxes(deliveryRoot, msg.Header.To, filename, data)
 	return err
 }

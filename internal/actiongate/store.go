@@ -71,14 +71,21 @@ func channelAvailable(channel string) bool {
 }
 
 func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Request {
-	return Request{
+	request := Request{
 		Fingerprint: fp, ToolName: call.Facts.ToolName, ToolDigest: toolDigest, PolicyRevision: revision,
 		OwnerPubKey: call.OwnerPubKey, AgentPubKey: call.AgentPubKey,
 		Actor: call.Actor, BaseRoot: scope.BaseRoot, QueueSession: scope.QueueSession,
 		HarnessSession: call.Facts.Session, Harness: call.Facts.Harness,
 		Action: call.Match.Action, Target: boundedSummary(call.Match.Target),
 		ToolCallID: call.ToolCallID, PermissionMode: call.PermissionMode,
+		DirectoryEvidenceIncomplete: incompleteDirectorySnapshot(call.Facts),
 	}
+	if call.Match.PullRequest != nil {
+		request.PullRequestTarget = boundedSummary(call.Match.PullRequest.Target)
+		request.PullRequestRepo = boundedSummary(call.Match.PullRequest.Repo)
+		request.PullRequestHead = call.Match.PullRequest.Head
+	}
+	return request
 }
 
 // SHORTCUT: fixed cap of 3; make it configurable if real retries need more.
@@ -152,6 +159,10 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 	if s == nil || now.IsZero() || !validID(call.ToolCallID) {
 		return denied("invalid tool-call metadata")
 	}
+	if call.Match.PullRequest != nil && (call.Facts.PullRequestTarget != call.Match.PullRequest.Target ||
+		call.Facts.PullRequestRepo != call.Match.PullRequest.Repo || call.Facts.PullRequestHead != call.Match.PullRequest.Head) {
+		return denied("pull request identity facts do not match")
+	}
 	revision, fp, toolDigest, err := fingerprintParts(call.Policy, call.Actor, s.scope, call.Facts)
 	if err != nil {
 		return denied("invalid approval fingerprint")
@@ -177,6 +188,54 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 			if err := expireAtDeadline(state, r, now); err != nil {
 				return err
 			}
+		}
+		// This lookup is the only stored-grant reuse path: failed-run retry
+		// (including terminal native failure), identical-call reservation replay,
+		// and signed external retry all pass through it. ResolveOwner replay can
+		// return only the already-reserved attempt, never a new execution. The
+		// current call also detects incomplete legacy records without the marker.
+		// Expire incomplete evidence before any Approved selection, even without Finish.
+		for _, r := range state.Requests {
+			if r.Fingerprint == fp && r.Status == Approved && (r.DirectoryEvidenceIncomplete || incompleteDirectorySnapshot(call.Facts)) {
+				if err := expireAtDeadline(state, r, now); err != nil {
+					return err
+				}
+			}
+		}
+		var identityReplay *Request
+		for _, r := range state.Requests {
+			activeChanged := r.Fingerprint != fp && (r.Status == Pending || r.Status == Approved || r.Status == Denied)
+			closed := r.Status == Expired || r.Status == Spent
+			if !activeChanged && !closed || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
+				r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness ||
+				!r.DirectoryEvidenceIncomplete && !incompleteDirectorySnapshot(call.Facts) {
+				continue
+			}
+			attempt := state.attempt(r.Attempt)
+			if attempt == nil {
+				return fmt.Errorf("one-time approval has no current audit attempt")
+			}
+			if attempt.ToolCall != call.ToolCallID {
+				continue
+			}
+			if identityReplay != nil {
+				return fmt.Errorf("two one-time approvals match one completion identity")
+			}
+			copy := r
+			identityReplay = &copy
+		}
+		if identityReplay != nil {
+			// Stable completion identity precedes mutable fingerprint selection.
+			// Only a fresh tool call may create another request.
+			id, err := newAttemptID()
+			if err != nil {
+				return err
+			}
+			reason := "one-time approval replay requires a fresh tool call"
+			a := appendAttempt(state, *identityReplay, call.ToolCallID, now, gate.Deny, reason, "", id)
+			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: identityReplay.Action, Target: identityReplay.Target,
+				RequestID: identityReplay.ID, AttemptID: a.ID, Fingerprint: identityReplay.Fingerprint, ExpiresAt: identityReplay.ExpiresAt}
+			return nil
 		}
 		if external != nil {
 			decision, err := s.reconcileExternal(state, call, fp, now, external)
@@ -687,9 +746,10 @@ func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, 
 		RequestID: r.ID, AttemptID: a.ID, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
 }
 
-// Finish spends an approved active attempt on success or releases it for a
-// failed retry within its TTL. Replaying the already-recorded identical result
-// is idempotent; any other mutation of spent state is refused.
+// Finish spends an approved active attempt on success. After failure it
+// releases only complete directory evidence for retry within its TTL; an
+// incomplete-evidence decision is one-time and expires. Identical result
+// replay is idempotent; any other mutation of spent state is refused.
 func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Time) error {
 	if now.IsZero() || !validID(toolCallID) {
 		return fmt.Errorf("invalid completion metadata")
@@ -733,7 +793,7 @@ func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Ti
 			if r.Status == Spent && a.Outcome == outcome && r.ActiveAttempt == "" && succeeded {
 				return nil
 			}
-			if r.Status == Approved && a.Outcome == outcome && r.ActiveAttempt == "" && !succeeded {
+			if (r.Status == Approved || r.Status == Expired) && a.Outcome == outcome && r.ActiveAttempt == "" && !succeeded {
 				return nil
 			}
 			return fmt.Errorf("approval has already recorded a different completion")
@@ -745,6 +805,8 @@ func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Ti
 		r.ActiveAttempt = ""
 		if succeeded {
 			r.Status, r.SpentAt = Spent, at(now)
+		} else if r.DirectoryEvidenceIncomplete {
+			r.Status = Expired
 		} else {
 			r.Status = r.StatusAt(now)
 		}

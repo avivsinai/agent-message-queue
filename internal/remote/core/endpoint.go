@@ -153,6 +153,7 @@ type Endpoint struct {
 	mu             sync.Mutex
 	store          *requests.Store
 	targets        map[string]*target
+	bindingChanged func()
 	publish        Publisher
 	crash          CrashPoint
 	now            func() time.Time
@@ -177,6 +178,9 @@ type Endpoint struct {
 	// it here and leave the work pending for the next Reconcile/Tick. The
 	// owner clears only its own entry on completion.
 	publishing map[requests.Key]bool
+	// admitting records native Submit calls owned by this live process. A
+	// dispatching record with no owner after a crash still reconciles normally.
+	admitting map[requests.Key]int
 	// pubPending records accepted-but-skipped publication requests per key:
 	// a publishLocked caller that hit publishing[key] coalesces its revision
 	// here (highest requested revision wins). The finishing publisher of that
@@ -340,10 +344,37 @@ func (e *Endpoint) SetPublish(p Publisher) {
 	e.publish = p
 }
 
+func (e *Endpoint) beginAdmissionLocked(key requests.Key) {
+	if e.admitting == nil {
+		e.admitting = make(map[requests.Key]int)
+	}
+	e.admitting[key]++
+}
+
+func (e *Endpoint) endAdmission(key requests.Key) {
+	e.mu.Lock()
+	if e.admitting[key]--; e.admitting[key] <= 0 {
+		delete(e.admitting, key)
+	}
+	e.mu.Unlock()
+}
+
+// SetBindingChangedHandler installs the live attachment invalidation hook.
+// Call it before serving. Register and Close invoke it before changing the
+// attachment set, so capture channels can close under the old binding first.
+func (e *Endpoint) SetBindingChangedHandler(changed func()) { e.bindingChanged = changed }
+
+func (e *Endpoint) notifyBindingChanged() {
+	if e.bindingChanged != nil {
+		e.bindingChanged()
+	}
+}
+
 // Register attaches a runtime under its target id and subscribes to its
 // native events. Registering the same target again replaces the attachment.
 func (e *Endpoint) Register(att Attachment) {
 	s := att.Inspect()
+	e.notifyBindingChanged()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if old, ok := e.targets[s.TargetID]; ok && old.unsubscribe != nil {
@@ -361,6 +392,7 @@ func (e *Endpoint) Register(att Attachment) {
 // further mutation the stale handler attempts. Returns an error naming how
 // many handlers were still in flight if the bound was exceeded.
 func (e *Endpoint) Close() error {
+	e.notifyBindingChanged()
 	e.mu.Lock()
 	if e.state == stateClosed {
 		e.mu.Unlock()

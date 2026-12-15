@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,13 +14,26 @@ import (
 )
 
 func classify(policy Policy, facts Facts) (match, error) {
+	if facts.directoryChain == 0 {
+		if DirectoryChainTrusted(facts) {
+			facts.directoryChain = 1
+		} else {
+			facts.directoryChain = -1
+		}
+	}
 	var matches []match
 	if policy.defaultsEnabled() {
 		if command, ok, err := bashCommand(facts); err != nil {
 			return match{}, err
 		} else if ok {
+			directoryChanges := 0
 			for _, words := range splitCommands(command) {
-				matches = append(matches, classifyWords(words, policy, facts)...)
+				matches = append(matches, classifyWords(words, policy, facts, &directoryChanges)...)
+			}
+			if directoryChanges > 0 && mentionsCDPATH(command) && cdpathSensitiveDirectoryChange(command) {
+				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
+			} else if AmbientCDPATHTargetChangesDecision(facts) {
+				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
 			}
 		}
 		if externalWrite(facts.ToolName) {
@@ -53,14 +67,21 @@ func classify(policy Policy, facts Facts) (match, error) {
 		return match{}, nil
 	}
 	var actions, targets, details []string
+	var pullRequest *PullRequestMerge
+	pullRequestMerges := 0
 	for _, item := range matches {
 		actions = appendUnique(actions, item.action)
 		targets = appendUnique(targets, item.target)
 		if item.detail != "" {
 			details = appendUnique(details, item.detail)
 		}
+		if item.pullRequest != nil {
+			pullRequest = item.pullRequest
+			pullRequestMerges++
+		}
 	}
-	return match{action: strings.Join(actions, ","), target: strings.Join(targets, ","), detail: strings.Join(details, "; ")}, nil
+	return match{action: strings.Join(actions, ","), target: strings.Join(targets, ","), detail: strings.Join(details, "; "),
+		pullRequest: pullRequest, pullRequestMerges: pullRequestMerges}, nil
 }
 
 func bashCommand(facts Facts) (string, bool, error) {
@@ -76,11 +97,11 @@ func bashCommand(facts Facts) (string, bool, error) {
 	return input.Command, true, nil
 }
 
-func classifyWords(words []string, policy Policy, facts Facts) []match {
-	return classifyWordsAtDepth(words, policy, facts, 0)
+func classifyWords(words []string, policy Policy, facts Facts, directoryChanges *int) []match {
+	return classifyWordsAtDepth(words, policy, facts, 0, directoryChanges)
 }
 
-func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int) []match {
+func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int, directoryChanges *int) []match {
 	if len(words) == 0 {
 		return nil
 	}
@@ -105,10 +126,17 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		}
 		part = append([]string{program(part[0])}, part[1:]...)
 		switch part[0] {
+		case "amq-board":
+			if len(part) >= 3 && part[1] == "passkey" && (part[2] == "register" || part[2] == "remove") {
+				out = append(out, match{action: "agent_config_change", target: strings.Join(part[:3], " ")})
+			}
 		case "gh", "glab":
 			out = append(out, forge(part)...)
 		case "git":
 			command := parseGit(part)
+			if shared, ok := sharedCheckoutMatch(command, facts); ok {
+				out = append(out, shared)
+			}
 			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
 				out = append(out, match{action: "unverified_git_context", target: "git"})
 			}
@@ -121,7 +149,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				out = append(out, match{action: "branch_delete_outside_worktree", target: "git branch"})
 			}
 			if command.name == "rm" {
-				if outside, err := deletionPaths(command.args, facts); err != nil || outside {
+				if outside, err := deletionPaths(command.args, facts, *directoryChanges > 0); err != nil || outside {
 					out = append(out, match{action: "file_delete_outside_worktree", target: "git rm"})
 				}
 			}
@@ -129,7 +157,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if parameterExpansion(part[1:]) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
-			if outside, err := deletionPaths(part[1:], facts); err != nil || outside {
+			if outside, err := deletionPaths(part[1:], facts, *directoryChanges > 0); err != nil || outside {
 				out = append(out, match{action: "file_delete_outside_worktree", target: part[0]})
 			}
 		case "curl", "wget":
@@ -156,7 +184,9 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				}
 			}
 		case "cd", "pushd":
-			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsidePath(part[1], facts)) {
+			operand, hasOperand, validOperand := directoryOperand(part)
+			*directoryChanges++
+			if !validOperand || !hasOperand || operand == "-" || strings.HasPrefix(operand, "+") || outsideDirectory(operand, facts) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 		case "eval":
@@ -166,7 +196,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 					break
 				}
 			}
-			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
+			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts, directoryChanges)...)
 		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
 			if parameterExpansion(part[1:]) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
@@ -175,13 +205,28 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if !hasCode && nonFileCodeInput(part) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
+			interpreterFacts := facts
+			interpreterFacts.Checkout = CheckoutUnknown
 			var nested []match
 			for _, script := range payloads {
-				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
+				nested = append(nested, classifyInline(script, part[0], depth, policy, interpreterFacts, directoryChanges)...)
 			}
 			out = append(out, nested...)
-			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
-				out = append(out, match{action: "unverified_shell", target: part[0]})
+			if hasCode && len(nested) == 0 {
+				for _, script := range payloads {
+					if command, ok := sharedCheckoutText(script); ok && facts.Seats != SeatsAbsent {
+						if !command.globalsSafe {
+							out = append(out, match{action: "unverified_git_context", target: "git"})
+							continue
+						}
+						if result, matched := sharedCheckoutMatch(command, interpreterFacts); matched {
+							out = append(out, result)
+						}
+					}
+				}
+				if relevantText(strings.Join(payloads, "\n")) {
+					out = append(out, match{action: "unverified_shell", target: part[0]})
+				}
 			}
 		default:
 			if containsGatedProgram(part[1:]) {
@@ -223,13 +268,13 @@ const maxInlineNesting = 4
 // classifyInline inspects inline code, never a script file. Code it cannot
 // confidently parse asks; deeper nesting asks instead of recursing without
 // a bound.
-func classifyInline(script, tool string, depth int, policy Policy, facts Facts) []match {
+func classifyInline(script, tool string, depth int, policy Policy, facts Facts, directoryChanges *int) []match {
 	if depth >= maxInlineNesting || strings.Contains(script, opaqueArgument) {
 		return []match{{action: "unverified_shell", target: tool}}
 	}
 	var out []match
 	for _, words := range splitCommands(script) {
-		out = append(out, classifyWordsAtDepth(words, policy, facts, depth+1)...)
+		out = append(out, classifyWordsAtDepth(words, policy, facts, depth+1, directoryChanges)...)
 	}
 	return out
 }
@@ -318,6 +363,39 @@ func parseGit(words []string) gitCommand {
 			return gitCommand{name: "help", globalsSafe: true}
 		default:
 			command.globalsSafe = false
+			return command
+		}
+	}
+	return command
+}
+
+// parseGitText recovers a covered verb after Git global options for opaque
+// interpreter payloads. It never marks those globals safe.
+func parseGitText(words []string) gitCommand {
+	command := parseGit(words)
+	if command.name != "" || command.globalsSafe {
+		return command
+	}
+	for index := 1; index < len(words); index++ {
+		word := words[index]
+		if !strings.HasPrefix(word, "-") {
+			command.name, command.args = word, words[index+1:]
+			return command
+		}
+		switch {
+		case word == "-P" || word == "--no-pager" || word == "--":
+			continue
+		case word == "-C" || word == "-c" || word == "--git-dir" || word == "--work-tree" || word == "--namespace" || word == "--exec-path":
+			index++
+		case strings.HasPrefix(word, "--git-dir=") || strings.HasPrefix(word, "--work-tree=") || strings.HasPrefix(word, "--namespace=") || strings.HasPrefix(word, "--exec-path="):
+			continue
+		default:
+			for next := index + 1; next < len(words); next++ {
+				if sharedCheckoutVerbName(words[next]) {
+					command.name, command.args = words[next], words[next+1:]
+					return command
+				}
+			}
 			return command
 		}
 	}
@@ -424,7 +502,7 @@ func commandArgs(words []string) ([]string, bool) {
 	for len(words) > 0 {
 		if assignment(words[0]) {
 			_, value, _ := strings.Cut(words[0], "=")
-			if strings.HasPrefix(words[0], "GIT_") || containsGatedProgram([]string{value}) {
+			if strings.HasPrefix(words[0], "GIT_") || strings.HasPrefix(words[0], "CDPATH=") || containsGatedProgram([]string{value}) {
 				return nil, false
 			}
 			words = words[1:]
@@ -443,7 +521,7 @@ func commandArgs(words []string) ([]string, bool) {
 				words = rewritten
 				continue
 			}
-		case "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
+		case "sudo", "command", "builtin", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
 		case "xargs":
 			return nil, false
 		default:
@@ -560,6 +638,218 @@ func forgeAPI(words []string) []match {
 	return nil
 }
 
+// ValidPullRequestHead reports whether head is one lowercase Git commit SHA.
+func ValidPullRequestHead(head string) bool {
+	if len(head) != 40 {
+		return false
+	}
+	for _, char := range head {
+		if char < '0' || char > '9' && char < 'a' || char > 'f' {
+			return false
+		}
+	}
+	return true
+}
+
+func validPullRequestNumber(value string) bool {
+	number, err := strconv.ParseInt(value, 10, 32)
+	return err == nil && number > 0 && strconv.FormatInt(number, 10) == value
+}
+
+func validPullRequestHost(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	// gh rewrites upper case, www., github.com and github.localhost
+	// subdomains, and extra labels before a ghe.com tenant to another host.
+	tenant, ghe := strings.CutSuffix(host, ".ghe.com")
+	if host != strings.ToLower(host) || strings.HasPrefix(host, "www.") ||
+		host != "github.com" && strings.HasSuffix(host, ".github.com") ||
+		host != "github.localhost" && strings.HasSuffix(host, ".github.localhost") ||
+		ghe && strings.Contains(tenant, ".") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, char := range label {
+			if char != '-' && (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validPullRequestRepo(value string) bool {
+	if parameterExpansion([]string{value}) || strings.ContainsAny(value, "\\:#{}*?[()^~@") {
+		return false
+	}
+	parts := strings.Split(value, "/")
+	if len(parts) != 3 || !validPullRequestHost(parts[0]) {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsFunc(part, unicode.IsSpace) {
+			return false
+		}
+	}
+	return true
+}
+
+// bindPullRequestIdentity makes the PR number and repository explicit typed
+// facts. A number needs --repo; a URL carries its own repository evidence.
+func bindPullRequestIdentity(merge *PullRequestMerge) bool {
+	if validPullRequestNumber(merge.Target) {
+		return validPullRequestRepo(merge.Repo)
+	}
+	if !strings.HasPrefix(merge.Target, "https://") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(merge.Target, "https://"), "/")
+	if len(parts) != 5 || parts[3] != "pull" || !validPullRequestNumber(parts[4]) {
+		return false
+	}
+	repo := parts[0] + "/" + parts[1] + "/" + parts[2]
+	if !validPullRequestRepo(repo) || merge.Repo != "" && merge.Repo != repo {
+		return false
+	}
+	merge.Target = parts[4]
+	merge.Repo = repo
+	return true
+}
+
+// parsePullRequestMerge reads only typed merge facts. Every flag must be
+// known: skipping an unknown flag could hide the head flag in its value.
+func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
+	merge := &PullRequestMerge{}
+	for index := 2; index < verbIndex; index++ {
+		word := words[index]
+		switch {
+		case word == "-R" || word == "--repo":
+			index++
+			merge.Repo = words[index]
+		case strings.HasPrefix(word, "-R"):
+			merge.Repo = strings.TrimPrefix(strings.TrimPrefix(word, "-R"), "=")
+		case strings.HasPrefix(word, "--repo="):
+			merge.Repo = strings.TrimPrefix(word, "--repo=")
+		}
+	}
+	for _, word := range words[verbIndex+1:] {
+		if strings.HasPrefix(word, "#") || strings.Contains(word, opaqueArgument) || splittingExpansion(word) ||
+			strings.Contains(word, opaqueBacktick) || strings.ContainsAny(word, "{}*?[()^") {
+			return &PullRequestMerge{}
+		}
+	}
+	seenHead := false
+	disableAuto := false
+	operands := false
+	for index := verbIndex + 1; index < len(words); index++ {
+		word := words[index]
+		if operands {
+			if merge.Target == "" {
+				merge.Target = word
+			}
+			continue
+		}
+		if word == "--" {
+			operands = true
+			continue
+		}
+		if strings.HasPrefix(word, "--") {
+			name, value, hasValue := strings.Cut(word, "=")
+			switch name {
+			case "--match-head-commit":
+				if seenHead {
+					return &PullRequestMerge{}
+				}
+				seenHead = true
+				if !hasValue {
+					index++
+					if index == len(words) {
+						return &PullRequestMerge{}
+					}
+					value = words[index]
+				}
+				merge.Head = value
+			case "--repo":
+				if !hasValue {
+					index++
+					if index == len(words) {
+						return &PullRequestMerge{}
+					}
+					value = words[index]
+				}
+				merge.Repo = value
+			case "--author-email", "--body", "--body-file", "--subject":
+				if !hasValue {
+					index++
+					if index == len(words) {
+						return &PullRequestMerge{}
+					}
+				}
+			case "--admin", "--auto", "--delete-branch", "--merge", "--rebase", "--squash":
+				if hasValue && value != "true" && value != "false" {
+					return &PullRequestMerge{}
+				}
+			case "--disable-auto":
+				disableAuto = true
+				if hasValue {
+					switch value {
+					case "true":
+					case "false":
+						disableAuto = false
+					default:
+						return &PullRequestMerge{}
+					}
+				}
+			default:
+				return &PullRequestMerge{}
+			}
+			continue
+		}
+		if strings.HasPrefix(word, "-") && word != "-" {
+			group := word[1:]
+			for len(group) > 0 {
+				flag := group[0]
+				group = group[1:]
+				switch flag {
+				case 'd', 'm', 'r', 's':
+				case 'A', 'b', 'F', 'R', 't':
+					value := group
+					if value == "" {
+						index++
+						if index == len(words) {
+							return &PullRequestMerge{}
+						}
+						value = words[index]
+					}
+					if flag == 'R' {
+						merge.Repo = strings.TrimPrefix(value, "=")
+					}
+					group = ""
+				default:
+					return &PullRequestMerge{}
+				}
+			}
+			continue
+		}
+		if merge.Target == "" {
+			merge.Target = word
+		}
+	}
+	merge.DisableAuto = disableAuto
+	if !disableAuto && !bindPullRequestIdentity(merge) {
+		return &PullRequestMerge{}
+	}
+	return merge
+}
+
 func knownGhCommand(command string) bool {
 	switch command {
 	case "api", "alias", "attestation", "auth", "browse", "cache", "codespace",
@@ -577,7 +867,27 @@ func forge(words []string) []match {
 	}
 	target := strings.Join(words[:min(3, len(words))], " ")
 	unit, noun := words[0], words[1]
-	if (unit == "gh" || unit == "glab") && shellOpaque(noun) {
+	if unit == "gh" {
+		// gh accepts inherited repository flags before the command group.
+		lead := 1
+		for lead < len(words) && (words[lead] == "-R" || words[lead] == "--repo" ||
+			strings.HasPrefix(words[lead], "-R") || strings.HasPrefix(words[lead], "--repo=")) {
+			if words[lead] == "-R" || words[lead] == "--repo" {
+				lead++
+			}
+			lead++
+		}
+		if lead > 1 && lead < len(words) && words[lead] == "pr" {
+			if out := forge(slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])); slices.ContainsFunc(out, func(item match) bool { return item.pullRequest != nil }) {
+				return out
+			}
+			return []match{{action: "repository_routing_change", target: target}}
+		}
+	}
+	if unit == "gh" && shellOpaque(noun) {
+		return dynamicPullRequestRepo(words[1:], target)
+	}
+	if unit == "glab" && shellOpaque(noun) {
 		return []match{{action: "unverified_shell", target: target}}
 	}
 	if unit == "gh" {
@@ -601,12 +911,12 @@ repoFlags:
 		switch {
 		case word == "-R" || word == "--repo":
 			if verbIndex+1 < len(words) && splittingExpansion(words[verbIndex+1]) {
-				return []match{{action: "unverified_shell", target: target}}
+				return dynamicPullRequestRepo(words[verbIndex:], target)
 			}
 			verbIndex += 2
 		case strings.HasPrefix(word, "-R") && !strings.HasPrefix(word, "--") || strings.HasPrefix(word, "--repo="):
 			if splittingExpansion(word) {
-				return []match{{action: "unverified_shell", target: target}}
+				return dynamicPullRequestRepo(words[verbIndex:], target)
 			}
 			verbIndex++
 		default:
@@ -622,9 +932,15 @@ repoFlags:
 	verb := words[verbIndex]
 	target = unit + " " + noun + " " + verb
 	if (noun == "pr" || noun == "mr" || noun == "release" || noun == "issue") && shellOpaque(verb) {
+		if unit == "gh" && noun == "pr" {
+			return dynamicPullRequestRepo(words[verbIndex:], target)
+		}
 		return []match{{action: "unverified_shell", target: target}}
 	}
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
+		if verb == "merge" {
+			return []match{{action: "pr_merge", target: target, pullRequest: parsePullRequestMerge(words, verbIndex)}}
+		}
 		return []match{{action: "pr_" + verb, target: target}}
 	}
 	if unit == "glab" && noun == "mr" && verb == "update" {
@@ -880,8 +1196,23 @@ func knownWorktreeVerb(verb string) bool {
 	return false
 }
 
+type cleanOptions struct {
+	destructive, dryRun, force, interactive, unknown, unverified bool
+}
+
 func destructiveClean(args []string) string {
-	destructive, dryRun := false, false
+	options := parseCleanOptions(args)
+	if options.unverified {
+		return "unverified_shell"
+	}
+	if options.destructive && !options.dryRun {
+		return "clean_destructive"
+	}
+	return ""
+}
+
+func parseCleanOptions(args []string) cleanOptions {
+	var options cleanOptions
 	for index := 0; index < len(args); index++ {
 		word := args[index]
 		if word == "--" {
@@ -889,64 +1220,81 @@ func destructiveClean(args []string) string {
 		}
 		if strings.HasPrefix(word, "--no-") {
 			if shellOpaque(word) {
-				return "unverified_shell"
+				options.unverified = true
 			}
-			dryRun = false
+			options.destructive = true
+			options.dryRun = false
 			continue
 		}
 		if longOption(word, "--dry-run") {
-			dryRun = true
+			options.dryRun = true
+			continue
+		}
+		if longOption(word, "--force") {
+			options.force = true
+			continue
+		}
+		if longOption(word, "--interactive") {
+			options.interactive = true
 			continue
 		}
 		if longOption(word, "--exclude") {
 			if index+1 < len(args) {
 				index++
 				if splittingExpansion(args[index]) {
-					return "unverified_shell"
+					options.unverified = true
 				}
 			}
 			continue
 		}
 		if strings.HasPrefix(word, "--exclude=") {
 			if splittingExpansion(word) {
-				return "unverified_shell"
+				options.unverified = true
 			}
 			continue
 		}
-		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
-			return "unverified_shell"
+		if strings.HasPrefix(word, "--") {
+			options.destructive, options.unknown = true, true
+			continue
 		}
-		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
+		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
+			options.unverified = true
+		}
+		if len(word) < 2 || word[0] != '-' {
+			options.destructive = true
 			continue
 		}
 	short:
 		for offset := 1; offset < len(word); offset++ {
 			if shellMarker(word[offset]) {
-				return "unverified_shell"
+				options.unverified = true
 			}
 			switch word[offset] {
 			case 'n':
-				dryRun = true
+				options.dryRun = true
 			case 'd', 'x', 'X':
-				destructive = true
+				options.destructive = true
+			case 'f':
+				options.force = true
+			case 'i':
+				options.interactive = true
 			case 'e':
 				if splittingExpansion(word[offset+1:]) {
-					return "unverified_shell"
+					options.unverified = true
 				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 					if splittingExpansion(args[index]) {
-						return "unverified_shell"
+						options.unverified = true
 					}
 				}
 				break short
+			default:
+				options.destructive, options.unknown = true, true
 			}
 		}
 	}
-	if destructive && !dryRun {
-		return "clean_destructive"
-	}
-	return ""
+	return options
 }
 
 func gitRoutingChanges(command gitCommand) []match {
@@ -1408,12 +1756,9 @@ func deletionOutside(facts Facts) (bool, error) {
 	return false, errors.New("delete tool_input requires path or file_path")
 }
 
-func deletionPaths(paths []string, facts Facts) (bool, error) {
-	for _, value := range paths {
-		if strings.HasPrefix(value, "-") || value == "--" {
-			continue
-		}
-		if outsidePath(value, facts) {
+func deletionPaths(paths []string, facts Facts, afterDirectoryChange bool) (bool, error) {
+	for _, value := range deletionOperands(paths) {
+		if outsidePathAfterDirectoryChange(value, facts, afterDirectoryChange) {
 			return true, nil
 		}
 	}
@@ -1512,21 +1857,353 @@ func containsGatedProgram(words []string) bool {
 	return false
 }
 
-func outsidePath(path string, facts Facts) bool {
-	root := facts.Repository.Worktree
-	if root == "" {
-		root = facts.Cwd
+type PathOperationKind uint8
+
+const (
+	DirectoryChangeOperation PathOperationKind = iota
+	DeletionOperation
+)
+
+type PathOperation struct {
+	Kind    PathOperationKind
+	Operand string
+}
+
+// PathOperations returns ordered directory-change and deletion operands using
+// the same shell parsing as classification. It performs no filesystem I/O.
+func PathOperations(facts Facts) []PathOperation {
+	if deletionCall(facts) {
+		var fields map[string]any
+		if json.Unmarshal(facts.ToolInput, &fields) == nil {
+			for _, key := range []string{"path", "file_path", "target"} {
+				if value, ok := fields[key].(string); ok && value != "" {
+					return []PathOperation{{Kind: DeletionOperation, Operand: value}}
+				}
+			}
+		}
+		return nil
 	}
+	command, ok, err := bashCommand(facts)
+	if err != nil || !ok {
+		return nil
+	}
+	return pathOperations(command, 0)
+}
+
+func PathOperands(facts Facts) (directories, deletions []string) {
+	for _, operation := range PathOperations(facts) {
+		if operation.Kind == DirectoryChangeOperation {
+			directories = append(directories, operation.Operand)
+		} else {
+			deletions = append(deletions, operation.Operand)
+		}
+	}
+	return directories, deletions
+}
+
+func pathOperations(command string, depth int) (operations []PathOperation) {
+	if depth >= maxInlineNesting {
+		return nil
+	}
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			continue
+		}
+		part = append([]string{program(part[0])}, part[1:]...)
+		switch part[0] {
+		case "cd", "pushd":
+			operand, _, _ := directoryOperand(part)
+			// An empty operand preserves a recognized but unresolved
+			// destination for one-time approval accounting.
+			operations = append(operations, PathOperation{Kind: DirectoryChangeOperation, Operand: operand})
+		case "rm", "unlink":
+			for _, operand := range deletionOperands(part[1:]) {
+				operations = append(operations, PathOperation{Kind: DeletionOperation, Operand: operand})
+			}
+		case "git":
+			if command := parseGit(part); command.name == "rm" {
+				for _, operand := range deletionOperands(command.args) {
+					operations = append(operations, PathOperation{Kind: DeletionOperation, Operand: operand})
+				}
+			}
+		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
+			payloads, _ := inlineScripts(part)
+			for _, script := range payloads {
+				operations = append(operations, pathOperations(script, depth+1)...)
+			}
+		}
+	}
+	return operations
+}
+
+func directoryOperand(part []string) (string, bool, bool) {
+	part = withoutRedirections(part)
+	for index := 1; index < len(part); index++ {
+		word := part[index]
+		if word == "--" {
+			if index+1 < len(part) && index+2 == len(part) {
+				return part[index+1], true, true
+			}
+			return "", false, false
+		}
+		if strings.HasPrefix(word, "-") && len(word) > 1 {
+			continue
+		}
+		if index+1 != len(part) {
+			return "", false, false
+		}
+		return word, true, true
+	}
+	return "", false, true
+}
+
+// withoutRedirections drops literal redirections such as >/dev/null and
+// 2> log, which splitCommands marks with opaqueArgument. The same marker also
+// stands for unusual whitespace, so a target with another marker or a ..
+// segment stays and counts as an operand.
+func withoutRedirections(words []string) []string {
+	literal := func(word string) bool {
+		if strings.ContainsAny(word, "\x00\x02\x03\x04(") {
+			return false
+		}
+		for _, segment := range strings.FieldsFunc(word, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if segment == ".." {
+				return false
+			}
+		}
+		return true
+	}
+	out := make([]string, 0, len(words))
+	for index := 0; index < len(words); index++ {
+		operator, target, found := strings.Cut(words[index], opaqueArgument)
+		target = strings.TrimLeft(target, opaqueArgument)
+		if !found || strings.Trim(operator, "0123456789") != "" || !literal(target) {
+			out = append(out, words[index])
+			continue
+		}
+		if target == "" && index+1 < len(words) {
+			if !literal(words[index+1]) {
+				return append(out, words[index:]...)
+			}
+			index++
+		}
+	}
+	return out
+}
+
+func deletionOperands(paths []string) []string {
+	var operands []string
+	options := true
+	for _, value := range paths {
+		if options && value == "--" {
+			options = false
+			continue
+		}
+		if options && strings.HasPrefix(value, "-") {
+			continue
+		}
+		operands = append(operands, value)
+	}
+	return operands
+}
+
+func outsideDirectory(path string, facts Facts) bool {
+	root := facts.Repository.ResolvedWorktree
 	cwd := facts.Cwd
 	if cwd == "" {
-		cwd = root
+		cwd = facts.Repository.Worktree
 	}
 	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
 		return true
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+	key, _, _ := DirectoryResolutionTarget(cwd, path)
+	keys := []string{key}
+	if !DirectoryChainTrusted(facts) {
+		keys = append(keys, key+OriginalCwdKey)
 	}
+	for _, key := range keys {
+		candidates, ok := resolvedCandidates(facts.ResolvedDirectories, key)
+		if !ok {
+			return true
+		}
+		for _, resolved := range candidates {
+			if !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) ||
+				resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func outsidePath(path string, facts Facts) bool {
+	return outsidePathAfterDirectoryChange(path, facts, false)
+}
+
+func outsidePathAfterDirectoryChange(path string, facts Facts, afterDirectoryChange bool) bool {
+	afterDirectoryChange = afterDirectoryChange && DirectoryChainTrusted(facts)
+	root := facts.Repository.ResolvedWorktree
+	cwd := facts.Cwd
+	if cwd == "" {
+		cwd = facts.Repository.Worktree
+	}
+	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
+		return true
+	}
+	if !afterDirectoryChange || filepath.IsAbs(path) {
+		lexical := path
+		if !filepath.IsAbs(lexical) {
+			lexical = filepath.Join(cwd, lexical)
+		}
+		lexicalRoot := facts.Repository.Worktree
+		if lexicalRoot == "" {
+			lexicalRoot = cwd
+		}
+		if resolvedPathOutside(lexicalRoot, lexical) {
+			return true
+		}
+	}
+	key, _, _, leaf := DeletionResolutionTarget(cwd, path)
+	keys := []string{key}
+	if !DirectoryChainTrusted(facts) {
+		keys = append(keys, key+OriginalCwdKey)
+	}
+	for _, key := range keys {
+		candidates, ok := resolvedCandidates(facts.ResolvedDirectories, key)
+		if !ok {
+			return true
+		}
+		for _, resolved := range candidates {
+			if !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+				return true
+			}
+			logical, physical := resolved.Logical, resolved.Physical
+			if leaf != "" {
+				logical = filepath.Join(logical, leaf)
+				physical = filepath.Join(physical, leaf)
+			}
+			if resolvedPathOutside(root, logical) || resolvedPathOutside(root, physical) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DeletionResolutionTarget returns one lookup key and the logical and physical
+// paths to resolve. A trailing slash or /. makes the operand itself the target;
+// otherwise deletion is controlled by its physical parent.
+func DeletionResolutionTarget(cwd, operand string) (key, logicalPath, physicalPath, leaf string) {
+	cwd, path := filepath.FromSlash(cwd), filepath.FromSlash(operand)
+	if !filepath.IsAbs(path) {
+		path = cwd + string(filepath.Separator) + path
+	}
+	parent := rawParentPath(path)
+	return parent, filepath.Clean(parent), parent, rawLeafPath(path)
+}
+
+func rawLeafPath(path string) string {
+	if strings.HasSuffix(path, "/") || strings.HasSuffix(path, string(filepath.Separator)) || strings.HasSuffix(path, "/.") || strings.HasSuffix(path, string(filepath.Separator)+".") {
+		return ""
+	}
+	index := strings.LastIndex(path, string(filepath.Separator))
+	if index < 0 {
+		return path
+	}
+	return path[index+1:]
+}
+
+// DirectoryResolutionTarget returns a raw absolute key and the logical and
+// physical paths for a directory-change operand.
+func DirectoryResolutionTarget(cwd, operand string) (key, logicalPath, physicalPath string) {
+	cwd, path := filepath.FromSlash(cwd), filepath.FromSlash(operand)
+	if !filepath.IsAbs(path) {
+		path = cwd + string(filepath.Separator) + path
+	}
+	return path, filepath.Clean(path), path
+}
+
+func cdpathSensitiveDirectoryChange(command string) bool {
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			continue
+		}
+		switch program(part[0]) {
+		case "cd", "pushd":
+			operand, hasOperand, validOperand := directoryOperand(part)
+			if validOperand && hasOperand && !cdpathExemptOperand(operand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cdpathExemptOperand(operand string) bool {
+	operand = filepath.FromSlash(operand)
+	return filepath.IsAbs(operand) || operand == "." || operand == ".." ||
+		strings.HasPrefix(operand, "."+string(filepath.Separator)) ||
+		strings.HasPrefix(operand, ".."+string(filepath.Separator))
+}
+
+// AmbientCDPATHTargetChangesDecision reports a CDPATH-dependent cd followed
+// by another path operation. A read-only command after one cd does not depend
+// on that target. The caller shell's exported environment is unavailable, so
+// both a set and an unset hook CDPATH leave this evidence unverified.
+func AmbientCDPATHTargetChangesDecision(facts Facts) bool {
+	operations := PathOperations(facts)
+	for index, operation := range operations {
+		if operation.Kind == DirectoryChangeOperation && !cdpathExemptOperand(operation.Operand) && index+1 < len(operations) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsCDPATH(command string) bool {
+	for _, words := range splitCommands(command) {
+		for index, word := range words {
+			normalized := strings.ReplaceAll(strings.ToLower(word), "_", "")
+			if strings.Contains(normalized, "cdpath") || strings.Contains(normalized, "cdablevars") {
+				return true
+			}
+			if index > 0 && shortCDABLEVarsFlag(word) {
+				switch program(words[index-1]) {
+				case "set", "setopt", "sh", "bash", "dash", "zsh", "fish", "ksh":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func shortCDABLEVarsFlag(word string) bool {
+	if len(word) < 2 || word[0] != '-' && word[0] != '+' || word[len(word)-1] != 'T' {
+		return false
+	}
+	for index := 1; index < len(word)-1; index++ {
+		if word[index] < 'A' || word[index] > 'Z' && word[index] < 'a' || word[index] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func rawParentPath(path string) string {
+	index := strings.LastIndex(path, string(filepath.Separator))
+	if index < 0 {
+		return "."
+	}
+	if index == 0 {
+		return string(filepath.Separator)
+	}
+	return path[:index]
+}
+
+func resolvedPathOutside(root, path string) bool {
 	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return true
@@ -1588,20 +2265,43 @@ func externalWrite(tool string) bool {
 	return false
 }
 
-func relevantText(command string) bool {
-	command = strings.Map(func(char rune) rune {
-		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,[]{}()", char) {
-			return ' '
+func sharedCheckoutText(command string) (gitCommand, bool) {
+	fields := commandTextFields(command)
+	for index := 0; index < len(fields); index++ {
+		if program(fields[index]) != "git" {
+			continue
 		}
-		return char
-	}, command)
-	command = " " + strings.Join(strings.Fields(command), " ") + " "
+		end := index + 1
+		for end < len(fields) && program(fields[end]) != "git" {
+			end++
+		}
+		parsed := parseGitText(fields[index:end])
+		if sharedCheckoutVerb(parsed) {
+			return parsed, true
+		}
+		index = end - 1
+	}
+	return gitCommand{}, false
+}
+
+func relevantText(command string) bool {
+	command = " " + strings.Join(commandTextFields(command), " ") + " "
 	for _, value := range []string{"gh pr", "glab mr", "gh api", "glab api", "gh release", "glab release", "git push", "git branch", "git clean", "git worktree", " rm ", "curl ", "wget ", "slack", "webhook"} {
 		if strings.Contains(command, value) {
 			return true
 		}
 	}
 	return false
+}
+
+func commandTextFields(command string) []string {
+	command = strings.Map(func(char rune) rune {
+		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,;[]{}()&|<>", char) {
+			return ' '
+		}
+		return char
+	}, command)
+	return strings.Fields(command)
 }
 
 // SHORTCUT: inspect at most 64 shell substitutions per simple command; more
@@ -1700,15 +2400,37 @@ func splitCommands(input string) [][]string {
 			flushCommand()
 			continue
 		}
-		if unicode.IsSpace(char) {
+		if char == ' ' || char == '\t' {
 			flushWord()
 			continue
 		}
-		if strings.ContainsRune("{}", char) && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1])) {
+		if unicode.IsSpace(char) {
+			word.WriteString(opaqueArgument)
+			continue
+		}
+		if strings.ContainsRune("{}()", char) {
 			part, known := commandArgs(words)
-			if known && len(part) > 0 && program(part[0]) == "git" && parseGit(part).name == "push" {
-				word.WriteRune(char)
-				continue
+			if known && len(part) > 0 {
+				literal := false
+				switch program(part[0]) {
+				case "git":
+					literal = strings.ContainsRune("{}", char) && parseGit(part).name == "push" && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1]))
+				case "gh":
+					switch char {
+					case '{':
+						literal = len(words) > 0 && index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1])
+					case '}':
+						literal = strings.Contains(word.String(), "{")
+					case '(':
+						literal = len(words) > 0 && index > 0 && !strings.ContainsRune("$<>", inputRunes[index-1])
+					case ')':
+						literal = strings.Contains(word.String(), "(")
+					}
+				}
+				if literal {
+					word.WriteRune(char)
+					continue
+				}
 			}
 		}
 		if strings.ContainsRune(";|&(){}", char) {
@@ -1727,4 +2449,28 @@ func splitCommands(input string) [][]string {
 func toolMatch(pattern, tool string) bool {
 	matched, err := filepath.Match(pattern, tool)
 	return err == nil && matched
+}
+
+// dynamicPullRequestRepo keeps an opaque pre-verb repository an ordinary
+// unverified ask, but denies a gh command whose visible verb is merge.
+func dynamicPullRequestRepo(rest []string, target string) []match {
+	out := []match{{action: "unverified_shell", target: target}}
+	if !strings.HasPrefix(target, "gh ") {
+		return out
+	}
+	for index := 0; index < len(rest); index++ {
+		word := rest[index]
+		switch {
+		case shellOpaque(word):
+		case word == "-R" || word == "--repo":
+			index++
+		case strings.HasPrefix(word, "-R") || strings.HasPrefix(word, "--repo="):
+		default:
+			if word == "merge" {
+				out = append(out, match{action: "pr_merge", target: target, pullRequest: &PullRequestMerge{}})
+			}
+			return out
+		}
+	}
+	return out
 }

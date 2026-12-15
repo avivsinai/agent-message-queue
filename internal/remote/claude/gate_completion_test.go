@@ -2,7 +2,6 @@ package claude
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,7 +61,7 @@ func TestGateTranscriptErrorDoesNotReleaseApprovedExecution(t *testing.T) {
 	}
 	defer scope.Close()
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
-		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: json.RawMessage(`{"command":"gh pr merge 42"}`)}
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: testMergeInput()}
 	if err := completeHarnessTool(scope.Store(), identity, false, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +80,7 @@ func TestGatePendingTranscriptErrorDoesNotCreateRetryApproval(t *testing.T) {
 	}
 	defer scope.Close()
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
-		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: json.RawMessage(`{"command":"gh pr merge 42"}`)}
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: testMergeInput()}
 	if err := completeHarnessTool(scope.Store(), identity, false, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +198,27 @@ func TestGateInterruptDoesNotReleaseExecution(t *testing.T) {
 		}
 		runGateCall(t, home, cwd, "toolu_approved_retry", gateHookType, "gh pr merge 42", "ask")
 	})
+}
+
+func TestGateCompletionSurvivesUnreadableQueuePolicy(t *testing.T) {
+	repo, home := setupSharedCheckoutApproval(t)
+	config := filepath.Join(os.Getenv("AM_ROOT"), "meta", "config.json")
+	good, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGateCall(t, home, repo, "toolu_fixture", gateHookType, "git restore .", "ask")
+	if err := os.WriteFile(config, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGateCall(t, home, repo, "toolu_fixture", gatePostHookType, "git restore .", "")
+	if err := os.WriteFile(config, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Spent {
+		t.Fatalf("unreadable queue policy orphaned the completed call: %+v", requests)
+	}
 }
 
 func TestGateCompletionSurvivesPolicyDisabledAfterReservation(t *testing.T) {

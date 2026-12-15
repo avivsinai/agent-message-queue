@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,9 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -284,6 +288,95 @@ func TestAskDecisionPendingClaimDirectsToTerminal(t *testing.T) {
 	}
 }
 
+// #2448 merge review: decision delivery uses the same settlement lock as plain delivery.
+func TestAskDecisionSettlementInsideReplyLock(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	file, err := deliveryRoot.OpenLockFile("meta", "reply.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	previous := askDeliveryLockedHook
+	askDeliveryLockedHook = func() {
+		if !f.s.asks.mu.TryLock() {
+			t.Fatal("asks.mu held while waiting for the reply lock")
+		}
+		f.s.asks.mu.Unlock()
+		acquired, err := lock.TryLock(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if acquired {
+			_ = lock.Unlock(file)
+			t.Fatal("decision delivery did not hold the reply lock")
+		}
+		settleSessionQuestionInChat(t, root, h)
+	}
+	defer func() { askDeliveryLockedHook = previous }()
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
+	if err != nil || ack != "Already answered. No new answer was sent." {
+		t.Fatalf("settled decision ack = %q, %v", ack, err)
+	}
+	for _, id := range inboxPrompts(t, root) {
+		message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), id+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Header.Kind == format.KindAnswer || len(message.Header.Refs) != 0 {
+			t.Fatalf("settled decision published an answer: %+v", message.Header)
+		}
+	}
+}
+
+// #2448 review: a broken delivery root logs and returns the live-state refusal without a claim.
+func TestAskDecisionUnreadableRootRefusesWithoutClaim(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	record.Root = filepath.Join(root, "missing")
+	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	var ack string
+	var err error
+	logged := captureStderr(t, func() {
+		ack, err = f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
+	})
+	if err != nil || ack != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
+		t.Fatalf("unreadable root ack = %q, %v", ack, err)
+	}
+	if !strings.Contains(logged, "delivery root unavailable") {
+		t.Fatalf("unreadable root log = %q", logged)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("unreadable root published an answer: %v", ids)
+	}
+	records, err := readAskPosts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records[h.ID].Answer != nil {
+		t.Fatalf("unreadable root retained a claim: %+v", records[h.ID].Answer)
+	}
+}
+
 func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	f, root, h, _, record := postDecisionForTest(t)
 	route, ok := f.s.channelRoute(machineChanA)
@@ -479,13 +572,301 @@ func TestAskIsPostedOnce(t *testing.T) {
 	}
 }
 
-// An owner reply in the post's thread closes the original question in AMQ and in Buzz.
-func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
+func settleSessionQuestionInChat(t *testing.T, root string, h format.Header) {
+	t.Helper()
+	now := time.Now()
+	chatID, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, chatID, now, mailprompt.Prompt{To: h.From, From: thread.HumanHandle,
+		Thread: "terminal-chat", Subject: "Path", Kind: format.KindStatus, Body: "Use the existing path."}); err != nil {
+		t.Fatal(err)
+	}
+	settlementID, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, settlementID, now, mailprompt.Prompt{To: thread.HumanHandle, From: thread.HumanHandle,
+		Thread: h.Thread, Subject: "Settled in chat", Kind: format.KindDecision, Labels: []string{thread.SettledThrough},
+		Refs: []string{h.ID}, Context: map[string]any{thread.SettledForContextKey: h.From, "settlement_reason": "answered in the terminal", "settled_in_chat": chatID},
+		Body: "Owner settled in chat."}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAskShowsSettledInChat(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())
 	posts := f.agentMessages(machineChanA)
 	if len(posts) != 1 {
 		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	f.s.askTick(time.Now())
+	edits := f.agentEdits(machineChanA, posts[0].ID)
+	if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ settled in chat") {
+		t.Fatalf("edited question = %+v", edits)
+	}
+}
+
+func askInboxIDs(t *testing.T, root, requester string) []string {
+	t.Helper()
+	var ids []string
+	for _, dir := range []string{fsq.AgentInboxNew(root, requester), fsq.AgentInboxCur(root, requester)} {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			ids = append(ids, strings.TrimSuffix(entry.Name(), ".md"))
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func assertClosingOwnerReply(t *testing.T, root, requester string, before []string, body, eventID, openerID string) {
+	t.Helper()
+	after := askInboxIDs(t, root, requester)
+	var added []string
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			added = append(added, id)
+		}
+	}
+	if len(added) != 1 {
+		t.Fatalf("new owner mail = %v, before %v, after %v", added, before, after)
+	}
+	for _, dir := range []string{fsq.AgentInboxNew(root, requester), fsq.AgentInboxCur(root, requester)} {
+		path := filepath.Join(dir, added[0]+".md")
+		m, err := format.ReadMessageFile(path)
+		if err != nil {
+			continue
+		}
+		if m.Header.From != thread.HumanHandle || m.Header.Kind != format.KindAnswer || !slices.Equal(m.Header.Refs, []string{openerID}) ||
+			m.Body != body+"\n" || !slices.Contains(m.Header.Labels, "nostr:"+eventID) {
+			t.Fatalf("closing owner reply = %+v body=%q", m.Header, m.Body)
+		}
+		return
+	}
+	t.Fatalf("new owner mail %s is unreadable", added[0])
+}
+
+// #2448 review: a closed plain ask keeps main's answer-linked closing reply.
+func TestLateReplyToSettledAskUsesClosingReply(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	f.s.askTick(time.Now())
+	before := inboxPrompts(t, root)
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	assertClosingOwnerReply(t, root, h.From, before, "/merge", evt.ID.Hex(), h.ID)
+	if got := f.lastAgentPost(machineChanA); got != "Delivered. This request was already closed." {
+		t.Fatalf("acknowledgement = %q", got)
+	}
+	beforeReplay := inboxPrompts(t, root)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if after := inboxPrompts(t, root); !slices.Equal(after, beforeReplay) {
+		t.Fatalf("event replay delivered twice: before %v, after %v", beforeReplay, after)
+	}
+}
+
+// #2448 review: the live-state check runs after the reply lock is held.
+func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
+	f, rootPath, h := sessionQuestion(t)
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenLockFile("meta", "reply.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	previous := askDeliveryLockedHook
+	askDeliveryLockedHook = func() {
+		ok, err := lock.TryLock(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			_ = lock.Unlock(file)
+			t.Fatal("reply delivery did not hold the obligation lock")
+		}
+		settleSessionQuestionInChat(t, rootPath, h)
+	}
+	defer func() { askDeliveryLockedHook = previous }()
+	a := askReply{post: askPost{Root: rootPath, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created},
+		id: h.ID, text: "inside lock"}
+	text, err := f.s.deliverAsk(a)
+	if err != nil || text != "Answered." {
+		t.Fatalf("delivery = %q, %v", text, err)
+	}
+	var delivered int
+	for _, id := range inboxPrompts(t, rootPath) {
+		m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(rootPath, h.From), id+".md"))
+		if err == nil && m.Body == "inside lock\n" {
+			delivered++
+			if m.Header.Kind != format.KindAnswer || !slices.Equal(m.Header.Refs, []string{h.ID}) {
+				t.Fatalf("late reply lost its closing link: %+v", m.Header)
+			}
+		}
+	}
+	if delivered != 1 {
+		t.Fatalf("owner reply deliveries = %d", delivered)
+	}
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: rootPath}}, time.Now().Add(-thread.DefaultObligationMaxAge), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ob := range reduced.Obligations {
+		if ob.Opener.ID == h.ID && (ob.ClosedBy == nil || ob.ClosedBy.Kind != format.KindDecision) {
+			t.Fatalf("history closer = %+v", ob.ClosedBy)
+		}
+	}
+}
+
+// #2448 review: an absent target is closed and uses the closing reply, not an unreadable refusal.
+func TestAskDeliveryMissingQuestionUsesClosingReply(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"alpha", thread.HumanHandle} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An unrelated unreadable header is not evidence about the absent target.
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, thread.HumanHandle), "unrelated.md"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
+	text, err := new(Agent).deliverAsk(a)
+	if err != nil || text != "Answered." {
+		t.Fatalf("delivery with missing question = %q, %v", text, err)
+	}
+	assertClosingOwnerReply(t, root, "alpha", nil, "/merge", a.event.ID.Hex(), a.id)
+}
+
+// #2448 review: an unreadable target with no valid copy refuses without publishing,
+// including after settlement moved the Buzz post to done (agent-message-queue-nx14).
+func TestAskDeliveryUnreadableTargetRefuses(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	f.s.askTick(time.Now())
+	if _, err := os.Stat(filepath.Join(f.s.askDir("alpha"), "done", h.ID+".json")); err != nil {
+		t.Fatalf("settled post did not move to done: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := askInboxIDs(t, root, h.From)
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if ack := f.lastAgentPost(machineChanA); ack != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
+		t.Fatalf("delivery with unreadable target = %q", ack)
+	}
+	if after := askInboxIDs(t, root, h.From); len(after) != len(before) {
+		t.Fatalf("unreadable target published a reply: before %v, after %v", before, after)
+	}
+}
+
+// #2448 review: a real mailbox read error refuses instead of becoming ordinary mail.
+func TestAskDeliveryUnreadableStateRefuses(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"alpha", thread.HumanHandle} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cur := fsq.AgentInboxCur(root, thread.HumanHandle)
+	if err := os.RemoveAll(cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cur, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
+	text, err := new(Agent).deliverAsk(a)
+	if err == nil || text != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
+		t.Fatalf("delivery with unreadable mailbox = %q, %v", text, err)
+	}
+	if ids := askInboxIDs(t, root, "alpha"); len(ids) != 0 {
+		t.Fatalf("unreadable state delivered mail: %v", ids)
+	}
+}
+
+// #2448 review: an unrelated unreadable mailbox is outside the answer's scan scope.
+func TestPlainAnswerIgnoresUnrelatedUnreadableMailbox(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions are not effective here")
+	}
+	f, root, h := sessionQuestion(t)
+	if err := fsq.EnsureAgentDirs(root, "zeta"); err != nil {
+		t.Fatal(err)
+	}
+	cur := fsq.AgentInboxCur(root, "zeta")
+	if err := os.Chmod(cur, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cur, 0o700) })
+	a := askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created}, id: h.ID, text: "answer"}
+	ack, err := f.s.deliverAsk(a)
+	if err != nil || ack != "Answered." {
+		t.Fatalf("answer with unrelated unreadable mailbox = %q, %v", ack, err)
+	}
+	ids := inboxPrompts(t, root)
+	if len(ids) != 1 {
+		t.Fatalf("answers = %v, want one", ids)
+	}
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), ids[0]+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Header.Kind != format.KindAnswer || !slices.Equal(message.Header.Refs, []string{h.ID}) {
+		t.Fatalf("answer lost its kind or ref: %+v", message.Header)
+	}
+}
+
+// Regression: mirror command text in a live ask thread answers the ask in AMQ and Buzz.
+func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	b, err := binding.ReadNamed("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Harness = harness.Claude
+	if err := binding.WriteNamed(b); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	// #2448 review: unrelated corruption must not change an answer into ordinary mail.
+	if err := fsq.EnsureAgentDirs(root, "zeta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, "zeta"), "corrupt.md"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	quit := make(chan struct{})
 	f.s.owners.start(quit)
@@ -620,11 +1001,11 @@ func TestAskDecisionRefusesUncertainMatch(t *testing.T) {
 			}
 			evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
 			d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-			if !ok || d.kind != decidedAsk {
+			if !ok || d.kind != decidedOrphan {
 				t.Fatalf("uncertain ask decision = %+v, %t; must not fall through to session input", d, ok)
 			}
 			ack, err := f.s.act(machineChanA, d)
-			if err != nil || !strings.Contains(ack, "question state is uncertain") {
+			if err != nil || !strings.Contains(ack, "The question or dialog is no longer available") {
 				t.Fatalf("uncertain ask refusal = %q, %v", ack, err)
 			}
 			if ids := inboxPrompts(t, root); len(ids) != 0 {

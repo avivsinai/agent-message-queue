@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // toolServer is a linked server that offers one tool. A call to "slow"
@@ -133,16 +133,8 @@ func num(v any) float64 { n, _ := v.(float64); return n }
 // linkEndpoint runs the IPC face of a root whose one link is connected to ts.
 func linkEndpoint(t *testing.T, ts *toolServer, options ...func(*linkSet, *core.Endpoint)) string {
 	t.Helper()
-	root, err := os.MkdirTemp("", "arl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testenv.ShortSocketDir(t, "arl")
 	stateDir := filepath.Join(root, stateDirName)
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	key, err := linkio.MintDeviceKey(stateDir, "example")
 	if err != nil {
 		t.Fatal(err)

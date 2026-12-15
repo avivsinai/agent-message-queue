@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // TestClientRoundTripOverUnixWebSocket is the transport happy path: a stand-in
@@ -15,11 +16,7 @@ import (
 // request, pushes one notification and one server request, and receives our
 // response to it.
 func TestClientRoundTripOverUnixWebSocket(t *testing.T) {
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {

@@ -48,6 +48,10 @@ func TestTraceFollowFindsTheSessionThatDrainedACrossSessionSend(t *testing.T) {
 }
 
 func TestThreadOpenFollowShowsThatAPeerProjectsReplyCameBack(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	for _, name := range []string{envMe, envRoot, envGlobalRoot, envBaseRoot, envRootID, envBaseRootID, envSession} {
+		setOptionalEnv(t, name, "", false)
+	}
 	tmp := t.TempDir()
 	rootOf := func(project string) string { return filepath.Join(tmp, project, ".agent-mail") }
 	ensureSendSessionAgent(t, rootOf("project-a"), "alice")
@@ -59,6 +63,7 @@ func TestThreadOpenFollowShowsThatAPeerProjectsReplyCameBack(t *testing.T) {
 		"root": ".agent-mail", "project": "project-b", "peers": map[string]string{"project-a": rootOf("project-a")},
 	})
 	setOptionalEnv(t, envRoot, "", false)
+	setOptionalEnv(t, envMe, "", false)
 	t.Setenv(envGlobalRoot, "")
 	t.Chdir(tmp)
 	resetAmqrcCache()

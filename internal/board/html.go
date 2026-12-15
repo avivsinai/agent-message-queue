@@ -30,8 +30,8 @@ var (
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + codersCSS
-	pageJS  = basePageJS + "\n" + teamJS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS
+	pageJS  = basePageJS + "\n" + teamJS + "\n" + teamOrgJS
 )
 
 var pageTemplate = sync.OnceValue(loadPageTemplate)
@@ -138,6 +138,7 @@ type pageData struct {
 	CSP                      string
 	Project                  string
 	Health                   string
+	PasskeyText              string
 	Generated                string
 	Confirmed                string
 	Clock                    string
@@ -184,6 +185,8 @@ func (p pageData) HasView(id string) bool {
 // --json and model.json, so the page size does not grow with history.
 type pageModel struct {
 	Newteam     NewTeamView       `json:"newteam"`
+	Inbox       pageOwnerInbox    `json:"inbox"`
+	TeamOrg     *TeamOrgPage      `json:"team_org,omitempty"`
 	Dir         string            `json:"dir"`
 	GeneratedAt time.Time         `json:"generated_at"`
 	PublishedAt time.Time         `json:"published_at,omitempty"`
@@ -193,12 +196,37 @@ type pageModel struct {
 	Catalogue   []pageTask        `json:"catalogue"`
 }
 
+type pageOwnerInbox struct {
+	Count   int               `json:"count"`
+	Notices []pageOwnerNotice `json:"notices,omitempty"`
+}
+
+type pageOwnerNotice struct {
+	ID   string `json:"id"`
+	Link string `json:"link"`
+}
+
 type pageTask struct {
 	ID         string `json:"id"`
 	Title      string `json:"title"`
 	State      State  `json:"recorded_state,omitempty"`
 	Cancelled  bool   `json:"cancelled"`
 	Historical bool   `json:"historical"`
+}
+
+func passkeyText(m Model) string {
+	if m.Passkey == nil || m.Passkey.State != "ready" {
+		return ""
+	}
+	status := *m.Passkey
+	if status.State == "ready" {
+		fingerprint := status.Fingerprint
+		if len(fingerprint) > 16 {
+			fingerprint = fingerprint[:16]
+		}
+		return "Passkey ready · " + fingerprint + " · registered " + status.RegisteredAt
+	}
+	return "Passkey " + status.State + " · " + status.Detail
 }
 
 func staleText(m Model) string {
@@ -216,7 +244,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster)}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster), TeamOrg: m.TeamPage.Org, Inbox: buildPageOwnerInbox(m.Inbox, m.GeneratedAt)}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
@@ -233,6 +261,18 @@ func buildPageModel(m Model) pageModel {
 		}
 	}
 	return pm
+}
+
+func buildPageOwnerInbox(inbox Inbox, now time.Time) pageOwnerInbox {
+	rendered := buildInboxPage(inbox, now)
+	out := pageOwnerInbox{Count: rendered.Count}
+	for _, item := range inbox.Items[:min(len(inbox.Items), viewLimit)] {
+		if !item.Blocking {
+			continue
+		}
+		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Link: "#" + rendered.link(item.ID)})
+	}
+	return out
 }
 
 // pageGap is one source the view rests on that is not fully read: its name,
@@ -426,6 +466,7 @@ func buildPage(m Model, regenerate string) pageData {
 		CSP:             pageCSP,
 		Project:         clean(project),
 		Health:          HealthLine(m, now),
+		PasskeyText:     passkeyText(m),
 		Generated:       generated,
 		Confirmed:       confirmed,
 		Clock:           clock,

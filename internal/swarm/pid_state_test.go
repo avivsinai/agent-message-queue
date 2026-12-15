@@ -49,7 +49,7 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: root, Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond}
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: t.TempDir(), Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond}
 	completed := make(chan struct{})
 	ready := make(chan struct{})
 	refresh := &settleEventRefresher{bridgeRefresher: newBridgeRefresher(cfg), ready: ready, completed: completed, cancel: cancel}
@@ -92,11 +92,19 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(entries) != 1 {
-		t.Fatalf("delivered transitions with unavailable refresh state = %d, want one", len(entries))
+		t.Fatalf("delivered transitions with unavailable refresh state = %d, want one completion", len(entries))
 	}
-	body, err := os.ReadFile(filepath.Join(root, "agents", "codex", "inbox", "new", entries[0].Name()))
-	if err != nil || !strings.Contains(string(body), "task_completed") {
-		t.Fatalf("task message = %q, %v, want actual completion after startup", body, err)
+	var bodies []string
+	for _, entry := range entries {
+		body, err := os.ReadFile(filepath.Join(root, "agents", "codex", "inbox", "new", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, string(body))
+	}
+	joined := strings.Join(bodies, "\n")
+	if !strings.Contains(joined, "task_completed") {
+		t.Fatalf("task messages = %q, want actual completion after startup", joined)
 	}
 }
 
