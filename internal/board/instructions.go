@@ -9,15 +9,16 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
 	ownerInstructionOverdueAfter = 24 * time.Hour
-	ownerUnrecordedAfter         = 15 * time.Minute
+	OwnerUnrecordedAfter         = 15 * time.Minute
 )
 
 // HasInstructionLifecycle reports whether the held publication contains an
-// owner capture or an action that can make an owner instruction visible.
+// action that can make an owner instruction visible. Captures alone cannot.
 func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
 	found := false
 	s.HistoryRange(func(message Message) bool {
@@ -32,7 +33,7 @@ func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
 			}
 			message = full
 		}
-		if hasInstructionEvidence(message) {
+		if hasInstructionLifecycle(message) {
 			found = true
 			return false
 		}
@@ -46,17 +47,60 @@ func hasInstructionLifecycle(message Message) bool {
 	return found
 }
 
-func hasInstructionEvidence(message Message) bool {
-	return message.Thread == instruction.CaptureThread && message.Kind == format.KindEvent
-}
-
 func HasInstructionLifecycleMessages(messages []Message) bool {
 	for _, message := range messages {
-		if hasInstructionEvidence(message) {
+		if hasInstructionLifecycle(message) {
 			return true
 		}
 	}
 	return false
+}
+
+// HasUnrecordedCaptureMessages gates the expensive all-records read to old
+// captures that no lifecycle action references.
+func HasUnrecordedCaptureMessages(messages []Message, now time.Time) bool {
+	linked := map[string]bool{}
+	for _, message := range messages {
+		if hasInstructionLifecycle(message) {
+			for _, ref := range message.Refs {
+				linked[ref] = true
+			}
+		}
+	}
+	for _, message := range messages {
+		if message.Thread != instruction.CaptureThread || message.Kind != format.KindEvent ||
+			message.From != thread.HumanHandle || hasInstructionLifecycle(message) || linked[message.ID] {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err == nil && now.Sub(created) >= OwnerUnrecordedAfter {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Snapshot) HasUnrecordedCapture(ctx context.Context, now time.Time) bool {
+	var messages []Message
+	s.HistoryRange(func(message Message) bool {
+		if message.Thread != instruction.CaptureThread {
+			return true
+		}
+		if message.Context == nil {
+			full, err := loadHistoryEnvelope(ctx, s, message.Key)
+			if err == nil {
+				message = full
+			}
+		}
+		messages = append(messages, message)
+		return true
+	})
+	return HasUnrecordedCaptureMessages(messages, now)
+}
+
+// OwnerCapture retains only a verified capture's creation time.
+type OwnerCapture struct {
+	Created string `json:"created"`
 }
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
@@ -168,9 +212,6 @@ func buildInstructionPage(m Model) instructionViewPage {
 		return page
 	}
 	for _, instruction := range m.Instructions {
-		if ownerMessageUnrecorded(instruction) {
-			continue
-		}
 		display := instruction
 		display.ID = clean(display.ID)
 		display.Type = clean(display.Type)
@@ -202,30 +243,13 @@ func buildInstructionPage(m Model) instructionViewPage {
 	return page
 }
 
-func ownerMessageUnrecorded(row OwnerInstruction) bool {
-	return row.State == "unpromoted" && row.PromotionID == "" && row.ErrorCode == ""
-}
-
-func promotedOwnerInstructions(rows []OwnerInstruction) []OwnerInstruction {
-	out := make([]OwnerInstruction, 0, len(rows))
-	for _, row := range rows {
-		if !ownerMessageUnrecorded(row) {
-			out = append(out, row)
-		}
-	}
-	return out
-}
-
 func writeInstructions(b *strings.Builder, m Model) {
 	if !m.InstructionsRead {
 		b.WriteString("Owner instructions not read.\n")
 		return
 	}
-	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(promotedOwnerInstructions(m.Instructions)))
+	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(m.Instructions))
 	for _, instruction := range m.Instructions {
-		if ownerMessageUnrecorded(instruction) {
-			continue
-		}
 		fmt.Fprintf(b, "\n%s [%s/%s]", clean(instruction.ID), clean(instruction.Type), clean(instruction.State))
 		if ownerInstructionIsOverdue(instruction, m.GeneratedAt) {
 			b.WriteString(" [overdue]")
@@ -257,19 +281,20 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 	var problems []Problem
 	unrecorded := 0
 	var oldest time.Duration
-	for _, instruction := range m.Instructions {
-		if ownerMessageUnrecorded(instruction) {
-			created, err := time.Parse(time.RFC3339Nano, instruction.Created)
-			if err == nil {
-				age := now.Sub(created)
-				if age >= ownerUnrecordedAfter {
-					unrecorded++
-					if age > oldest {
-						oldest = age
-					}
-				}
+	for _, capture := range m.Unrecorded {
+		created, err := time.Parse(time.RFC3339Nano, capture.Created)
+		if err != nil {
+			continue
+		}
+		age := now.Sub(created)
+		if age >= OwnerUnrecordedAfter {
+			unrecorded++
+			if age > oldest {
+				oldest = age
 			}
 		}
+	}
+	for _, instruction := range m.Instructions {
 		if !ownerInstructionIsOverdue(instruction, now) {
 			continue
 		}
@@ -284,8 +309,12 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 		problems = append(problems, problem)
 	}
 	if unrecorded > 0 {
-		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: "unrecorded-owner-messages",
-			Text: fmt.Sprintf("%d owner messages not recorded for at least 15 minutes; oldest %s. Promote the captured owner words to an instruction or decision.", unrecorded, oldest.Round(time.Second))})
+		noun := "messages"
+		if unrecorded == 1 {
+			noun = "message"
+		}
+		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: ":unrecorded-owner-messages",
+			Text: fmt.Sprintf("%d owner %s not recorded for at least 15 minutes; oldest %s. Promote the captured owner words to an instruction or decision.", unrecorded, noun, oldest.Round(time.Second))})
 	}
 	return problems
 }

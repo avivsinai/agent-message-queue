@@ -24,10 +24,17 @@ func TestInstructionLifecycleEvidenceSurvivesPrune(t *testing.T) {
 	}
 }
 
-func TestCaptureEvidenceTriggersInstructionRead(t *testing.T) {
-	message := Message{Key: "capture", Thread: "owner-instructions", Kind: "event", Context: map[string]any{}}
-	if !HasInstructionLifecycleMessages([]Message{message}) || !(Snapshot{Messages: map[string]Message{"capture": message}}).HasInstructionLifecycle(t.Context()) {
-		t.Fatal("an unpromoted capture does not trigger the owner-record read")
+func TestUnrecordedCaptureReadGate(t *testing.T) {
+	created := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	capture := Message{ID: "capture-1", Thread: "owner-instructions", Kind: "event", From: "user", Created: created.Format(time.RFC3339Nano), Context: map[string]any{}}
+	messages := []Message{capture}
+	if HasUnrecordedCaptureMessages(messages, created.Add(14*time.Minute)) || !HasUnrecordedCaptureMessages(messages, created.Add(15*time.Minute)) ||
+		!(Snapshot{Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(t.Context(), created.Add(15*time.Minute)) {
+		t.Fatal("the old-capture gate does not follow the 15-minute boundary")
+	}
+	promotion := Message{Thread: "owner-instructions", Kind: "event", Refs: []string{"capture-1"}, Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}}
+	if HasUnrecordedCaptureMessages([]Message{capture, promotion}, created.Add(15*time.Minute)) {
+		t.Fatal("a promoted capture still triggers the all-records read")
 	}
 }
 
@@ -85,10 +92,9 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
 			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
 			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
-			{ID: "capture-hidden", Type: "terminal_capture", State: "unpromoted", Created: now.Add(-time.Hour).Format(time.RFC3339), Words: "unrecorded secret"},
 		},
 	}}}})
-	if len(m.Instructions) != 5 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 4 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -135,11 +141,6 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 	if strings.Contains(html.String(), "evil<script>") {
 		t.Fatal("HTML contains an unescaped hostile script element")
-	}
-	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
-		if strings.Contains(output, "capture-hidden") || strings.Contains(output, "unrecorded secret") {
-			t.Errorf("%s exposes an unpromoted capture in the promoted-record view", name)
-		}
 	}
 	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
@@ -233,24 +234,24 @@ func TestCheckFlagsOnlyPromotedInstructionsOverdue(t *testing.T) {
 
 func TestOwnerMessagesNotRecordedThresholdAndPromotion(t *testing.T) {
 	created := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
-	m := Model{Generation: 1, PublishedAt: created, GeneratedAt: created, InstructionsRead: true, Instructions: []OwnerInstruction{
-		{ID: "capture-1", Type: "terminal_capture", State: "unpromoted", Created: created.Format(time.RFC3339Nano)},
-		{ID: "capture-2", Type: "terminal_capture", State: "unpromoted", Created: created.Format(time.RFC3339Nano)},
+	m := Model{Generation: 1, PublishedAt: created, GeneratedAt: created, InstructionsRead: true, Unrecorded: []OwnerCapture{
+		{Created: created.Format(time.RFC3339Nano)}, {Created: created.Add(time.Minute).Format(time.RFC3339Nano)},
 	}}
 	if got := instructionOverdueForTest(t, m, created.Add(14*time.Minute)); len(got) != 0 {
 		t.Fatalf("14-minute captures = %#v", got)
 	}
 	got := instructionOverdueForTest(t, m, created.Add(15*time.Minute))
-	if len(got) != 1 || got[0].Request != "unrecorded-owner-messages" ||
-		got[0].Text != "2 owner messages not recorded for at least 15 minutes; oldest 15m0s. Promote the captured owner words to an instruction or decision." {
+	if len(got) != 1 || got[0].Request != ":unrecorded-owner-messages" ||
+		got[0].Text != "1 owner message not recorded for at least 15 minutes; oldest 15m0s. Promote the captured owner words to an instruction or decision." {
 		t.Fatalf("15-minute captures = %#v", got)
 	}
-	for i := range m.Instructions {
-		m.Instructions[i].PromotionID = "promote-1"
-		m.Instructions[i].PromotedAt = created.Format(time.RFC3339Nano)
-		m.Instructions[i].State = "open"
+	got = instructionOverdueForTest(t, m, created.Add(16*time.Minute))
+	if len(got) != 1 || got[0].Text != "2 owner messages not recorded for at least 15 minutes; oldest 16m0s. Promote the captured owner words to an instruction or decision." {
+		t.Fatalf("16-minute captures = %#v", got)
 	}
-	if got := instructionOverdueForTest(t, m, created.Add(15*time.Minute)); len(got) != 0 {
+	m.Unrecorded = nil
+	m.Instructions = []OwnerInstruction{{ID: "promoted", State: "open", PromotionID: "promote-1", PromotedAt: created.Format(time.RFC3339Nano)}}
+	if got := instructionOverdueForTest(t, m, created.Add(16*time.Minute)); len(got) != 0 {
 		t.Fatalf("promoted captures = %#v", got)
 	}
 }

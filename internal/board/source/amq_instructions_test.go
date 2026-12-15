@@ -2,12 +2,14 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
@@ -17,7 +19,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 		"amq session list --json":               []byte(`{"sessions":[]}`),
 		"amq who --json":                        []byte(`[]`),
 		"amq thread open --all-sessions --json": []byte(`{"schema":"amq/thread-open/v1"}`),
-		"amq instruction list --me user --json": []byte(`[
+		"amq instruction list --me user --state open --json": []byte(`[
 			{"record":{"message_id":"open-1","type":"instruction","words":"Review the release evidence.","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"worker-a"}},
 			{"record":{"message_id":"done-1","type":"decision","words":"Use the safe option.","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"decision","state":"done","current_id":"resolve-1","assignee":"worker-b"}},
 			{"record":{"message_id":"capture-1","type":"terminal_capture","words":"Unclassified words","created":"2026-01-03T11:00:00Z"},"lifecycle":{"type":"terminal_capture","state":"unpromoted"}},
@@ -28,10 +30,10 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if !result.InstructionsRead || len(result.Instructions) != 3 {
+	if !result.InstructionsRead || len(result.Instructions) != 2 || len(result.Unrecorded) != 0 {
 		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
-	open, capture, conflict := result.Instructions[0], result.Instructions[1], result.Instructions[2]
+	open, conflict := result.Instructions[0], result.Instructions[1]
 	if open.ID != "open-1" || open.State != "open" || open.Assignee != "worker-a" || open.Words != "Review the release evidence." ||
 		open.PromotionID != "promote-1" || open.PromotedAt != "2026-01-02T12:00:00Z" {
 		t.Fatalf("open = %#v", open)
@@ -39,8 +41,53 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	if conflict.ID != "conflict-1" || conflict.State != "error" || conflict.ErrorCode != "conflict" {
 		t.Fatalf("conflict = %#v", conflict)
 	}
-	if capture.ID != "capture-1" || capture.State != "unpromoted" || capture.Words != "" || capture.PromotionID != "" {
-		t.Fatalf("unpromoted capture leaked words or promotion facts: %#v", capture)
+}
+
+func verifiedCaptureProjection(id, created, words string) instruction.Projection {
+	return instruction.Projection{Record: instruction.Record{MessageID: id, Created: created, Words: words,
+		Capture: &instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created,
+			BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal, Harness: "claude",
+				NativeSession: "native", Seat: "lead", TargetID: "target", Instance: "instance", EventID: id, Method: "UserPromptSubmit"}}},
+		Lifecycle: instruction.Lifecycle{State: instruction.StateUnpromoted}}
+}
+
+func TestUnrecordedInstructionTimesRequireVerifiedOldCaptures(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	valid := verifiedCaptureProjection("capture-old", created, "old words")
+	invalid := verifiedCaptureProjection("capture-bad", created, "changed words")
+	invalid.Record.Capture.BodySHA256 = strings.Repeat("0", 64)
+	recent := verifiedCaptureProjection("capture-new", now.Add(-14*time.Minute).UTC().Format(time.RFC3339Nano), "new words")
+	promoted := verifiedCaptureProjection("capture-promoted", created, "promoted words")
+	promoted.Lifecycle.State, promoted.Lifecycle.PromotionID = instruction.StateOpen, "promote-1"
+	resolved := verifiedCaptureProjection("capture-resolved", created, "resolved words")
+	resolved.Lifecycle.State = instruction.StateDone
+	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readUnrecordedInstructionTimes(data, now)
+	if err != nil || len(rows) != 1 || rows[0].Created != created {
+		t.Fatalf("unrecorded times = %#v, %v", rows, err)
+	}
+}
+
+func TestAMQReadsUnrecordedTimesSeparately(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	data, err := json.Marshal([]instruction.Projection{verifiedCaptureProjection("capture-old", created, "old words")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := captureRunner{
+		"amq env --json": []byte(`{}`), "amq session list --json": []byte(`{"sessions":[]}`), "amq who --json": []byte(`[]`),
+		"amq thread open --all-sessions --json":              []byte(`{"schema":"amq/thread-open/v1"}`),
+		"amq instruction list --me user --state open --json": []byte(`[]`),
+		"amq instruction list --me user --json":              data,
+	}
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner, HasInstructionLifecycle: true, HasUnrecordedCapture: true})
+	if !result.InstructionsRead || len(result.Instructions) != 0 || len(result.Unrecorded) != 1 || result.Unrecorded[0].Created != created {
+		t.Fatalf("separate owner reads = %#v", result)
 	}
 }
 
@@ -69,7 +116,7 @@ func TestAMQInstructionListSkippedWithoutLifecycleEvidence(t *testing.T) {
 func TestRefreshOwnerInstructions(t *testing.T) {
 	results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, InstructionsRead: true}}}
 	runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
-		want := "amq instruction list --root /base --ignore-session-pin --me user --json"
+		want := "amq instruction list --root /base --ignore-session-pin --me user --state open --json"
 		if strings.Join(argv, " ") != want {
 			t.Fatalf("argv = %v", argv)
 		}
@@ -119,7 +166,7 @@ func TestAMQInstructionListUsesBaseRootForPinnedSession(t *testing.T) {
 			return []byte(`[]`), nil
 		case "amq thread open --all-sessions --json":
 			return []byte(`{"schema":"amq/thread-open/v1"}`), nil
-		case "amq instruction list --root /base --ignore-session-pin --me user --json":
+		case "amq instruction list --root /base --ignore-session-pin --me user --state open --json":
 			called = true
 			return []byte(`[]`), nil
 		default:

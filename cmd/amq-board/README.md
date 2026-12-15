@@ -1244,8 +1244,11 @@ but their notification history is retained until the incident resolves.
   raise this 24-hour problem. Plain owner mail keeps the existing `reply_overdue` and
   `news_overdue` rules. Separately, captured owner messages left unpromoted for
   at least 15 minutes produce one `instruction_overdue` line with the count and
-  oldest age: `N owner messages not recorded`. Promotion removes a capture from
-  this count. The line never includes the captured words.
+  oldest age: `N owner messages not recorded`. Only captures whose exact words
+  and origin verify are counted. Promotion or resolution removes a capture from
+  this count. The line never includes capture IDs or words. The all-records read
+  runs only when existing history contains an old capture with no lifecycle link;
+  the open-only instruction view keeps its existing read and output.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.

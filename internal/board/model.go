@@ -155,8 +155,9 @@ type Model struct {
 	// named; the door_without_go rule drops exactly these.
 	AnsweredDoors map[string]bool `json:"-"`
 	withdrawnPRs  map[string]bool
-	// Instructions are owner lifecycle rows plus word-free unpromoted capture metadata.
+	// Instructions are promoted owner records and their read-only lifecycle.
 	Instructions     []OwnerInstruction `json:"instructions"`
+	Unrecorded       []OwnerCapture     `json:"-"`
 	InstructionsRead bool               `json:"instructions_read"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
@@ -488,6 +489,7 @@ func Build(in Input) Model {
 			instruction.Overdue = ownerInstructionIsOverdue(instruction, in.Now)
 			m.Instructions = append(m.Instructions, instruction)
 		}
+		m.Unrecorded = append(m.Unrecorded, r.Unrecorded...)
 		for _, it := range r.Items {
 			it.Source = nr.Name
 			if nr.Name == "beads" {

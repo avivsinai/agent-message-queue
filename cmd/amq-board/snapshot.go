@@ -406,6 +406,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		r.lifecycleHas, r.lifecycleGen = state.HasInstructionLifecycle(ctx), state.Generation
 	}
 	sourceEnv.HasInstructionLifecycle = r.lifecycleHas
+	sourceEnv.HasUnrecordedCapture = state.HasUnrecordedCapture(ctx, r.loader.Now())
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
@@ -427,6 +428,10 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if !sourceEnv.HasInstructionLifecycle && board.HasInstructionLifecycleMessages(acquisition.Messages) {
 		sourceEnv.HasInstructionLifecycle = true
 		source.RefreshOwnerInstructions(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
+	}
+	if !sourceEnv.HasUnrecordedCapture && board.HasUnrecordedCaptureMessages(acquisition.Messages, r.loader.Now()) {
+		sourceEnv.HasUnrecordedCapture = true
+		source.RefreshUnrecordedOwnerMessages(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)

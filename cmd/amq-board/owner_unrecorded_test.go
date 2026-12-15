@@ -11,10 +11,7 @@ import (
 func TestCheckPrintsUnrecordedOwnerMessageCount(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 15, 0, 0, time.UTC)
 	created := now.Add(-15 * time.Minute).Format(time.RFC3339Nano)
-	model := board.Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true, Instructions: []board.OwnerInstruction{
-		{ID: "capture-1", Type: "terminal_capture", State: "unpromoted", Created: created},
-		{ID: "capture-2", Type: "terminal_capture", State: "unpromoted", Created: created},
-	}}
+	model := board.Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true, Unrecorded: []board.OwnerCapture{{Created: created}, {Created: created}}}
 	problems, err := board.Check(model, board.DefaultConfig(), now)
 	if err != nil {
 		t.Fatal(err)

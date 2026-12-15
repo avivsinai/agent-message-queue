@@ -434,6 +434,7 @@ type Result struct {
 	Namespace          string                 `json:"namespace,omitempty"`
 	Items              []Item
 	Instructions       []OwnerInstruction `json:"-"`
+	Unrecorded         []OwnerCapture     `json:"-"`
 	InstructionsRead   bool               `json:"-"`
 	Roster             []RosterEntry
 	AMQ                *AMQContext
@@ -476,6 +477,7 @@ type Runner interface {
 type Env struct {
 	Dir                     string
 	HasInstructionLifecycle bool
+	HasUnrecordedCapture    bool
 	Now                     func() time.Time
 	Run                     Runner
 	LookPath                func(string) (string, error)
