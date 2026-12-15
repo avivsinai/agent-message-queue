@@ -84,7 +84,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let now = 0, nextTimer = 1, timers = [], keydown, focusin, pagehide, activeElement, answerClick;
-let deferAnswers = false, deferredResponse;
+let deferAnswers = false, deferredResponse, deferredOutcome;
 let row, optionButtons, controls, result, note, own;
 const sends = [], clicks = [], dispatched = [];
 function tick(ms) {
@@ -109,6 +109,9 @@ function node(label) {
 }
 function makeRow(door) {
   controls = node(); result = node(); note = node(); own = node();
+  const checkInput = {value:""}, checkButton = {dataset:{}, textContent:""}, check = node();
+  check.hidden = true;
+  check.querySelector = selector => selector === "input" ? checkInput : selector === "button" ? checkButton : null;
   const ownText = {value:"wait for CI", focus(){activeElement = this;}};
   own.querySelector = () => ownText;
   row = {dataset:{question:"q-1", door:door}, isConnected:true, tabIndex:-1,
@@ -117,6 +120,7 @@ function makeRow(door) {
       if (selector === ".answer-controls") return controls;
       if (selector === ".answer-result") return result;
       if (selector === ".answer-note") return note;
+      if (selector === ".check-thread") return check;
       if (selector === ".recommended-choice[data-option]") return optionButtons[0];
       if (selector === ".own-words") return own;
       if (selector === ".own-words textarea") return ownText;
@@ -160,7 +164,10 @@ const context = {document, window, Map, WeakMap, Number, console, Event:function
     const sent = {label:payload.option, keepalive:request.keepalive === true};
     if (payload.text !== undefined) sent.text = payload.text;
     sends.push(sent);
-    const response = () => ({ok:true, status:200, json(){return Promise.resolve({id:"reply-1", recipient:"agent"});}});
+    const response = () => {
+      const uncertain = deferredOutcome === "unconfirmed";
+      return {ok:!uncertain, status:uncertain ? 500 : 200, json(){return Promise.resolve(uncertain ? {check_thread:"amq trace --id absent"} : {id:"reply-1", recipient:"agent"});}};
+    };
     if (deferAnswers) return new Promise(resolve => {deferredResponse = () => resolve(response());});
     return Promise.resolve(response());
   }};
@@ -423,6 +430,27 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
   const posts = sends.length;
   optionButtons[0].click(); tick(15000);
   assert.strictEqual(sends.length, posts, "returned row sent a second POST");
+
+  newRow("");
+  row.dataset.question = "q-3";
+  key("1"); key("Enter"); tick(15000);
+  const uncertainState = context.captureAnswerDeliveries([row]);
+  inbox.rows = [];
+  context.restoreReplacedInbox(-1, new Map(), uncertainState);
+  deferredOutcome = "unconfirmed";
+  deferredResponse();
+  await new Promise(resolve => setImmediate(resolve));
+  makeRow("");
+  row.dataset.question = "q-3";
+  context.restoreReplacedInbox(-1, new Map(), context.captureAnswerDeliveries([]));
+  assert.strictEqual(row.dataset.delivery, "unconfirmed", "returned row lost its unconfirmed state");
+  assert.strictEqual(result.textContent, "Delivery unconfirmed. Check the thread:", "returned row lost its unconfirmed message");
+  const returnedCheck = row.querySelector(".check-thread");
+  assert.strictEqual(returnedCheck.hidden, false, "returned unconfirmed row hid Check Thread");
+  assert.strictEqual(returnedCheck.querySelector("input").value, "amq trace --id absent", "returned unconfirmed row lost its command");
+  assert.strictEqual(returnedCheck.querySelector("button").dataset.command, "amq trace --id absent", "returned unconfirmed row lost its copy command");
+  assert.strictEqual(returnedCheck.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "returned unconfirmed row lost its button text");
+  assert.ok(optionButtons.every(button => button.disabled), "returned unconfirmed row was re-enabled");
   console.log("Inbox keyboard answer flow passed");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `

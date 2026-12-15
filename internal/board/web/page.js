@@ -1688,14 +1688,10 @@
             result(target, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
             rememberDelivery(target);
           } else if (response.status >= 400 && response.status < 500 && reply.reason) {
-            var recorded = answerDeliveries.get(questionID);
-            if (recorded && recorded.state === "sent") { restoreDelivery(target, recorded); }
-            else {
-              delete target.dataset.delivery;
-              disable(target, false);
-              result(target, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
-              answerDeliveries.delete(questionID);
-            }
+            delete target.dataset.delivery;
+            disable(target, false);
+            result(target, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
+            answerDeliveries.delete(questionID);
           } else { uncertain(reply.check_thread); }
         } catch (_) { uncertain(); }
         finally { button.textContent = label; button.removeAttribute("aria-busy"); }
