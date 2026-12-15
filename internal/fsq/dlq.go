@@ -482,6 +482,42 @@ func RetryFromDLQ(root *DeliveryRoot, agent, dlqFilename string, force bool) err
 		return guardErr
 	}
 	defer release()
+	if agent == "user" {
+		path, _, err := FindDLQMessage(root, agent, dlqFilename)
+		if err == nil {
+			_, original, err := ReadDLQEnvelope(root, path)
+			if err != nil {
+				return err
+			}
+			if len(dlqOriginalRefs(original)) != 0 {
+				return withOwnerEvidenceRetryLock(root, func() error {
+					return retryFromDLQ(root, agent, dlqFilename, force)
+				})
+			}
+		}
+	}
+	return retryFromDLQ(root, agent, dlqFilename, force)
+}
+
+func dlqOriginalRefs(data []byte) []string {
+	const start = "---json\n"
+	if !bytes.HasPrefix(data, []byte(start)) {
+		return nil
+	}
+	end := bytes.Index(data[len(start):], []byte("\n---\n"))
+	if end < 0 {
+		return nil
+	}
+	var header struct {
+		Refs []string `json:"refs"`
+	}
+	if err := json.Unmarshal(data[len(start):len(start)+end], &header); err != nil {
+		return nil
+	}
+	return header.Refs
+}
+
+func retryFromDLQ(root *DeliveryRoot, agent, dlqFilename string, force bool) error {
 	if err := requireDLQEnvelopePresent(root, agent, dlqFilename); err != nil {
 		return err
 	}

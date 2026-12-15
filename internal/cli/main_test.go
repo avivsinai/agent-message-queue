@@ -149,10 +149,7 @@ func runTestHelperProcess(m *testing.M) {
 // would look like a refused cross-tree send (#144).
 func clearRoutingEnv() {
 	testenv.ClearSessionRouting()
-	for _, k := range []string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD"} {
-		_ = os.Unsetenv(k)
-	}
-	for _, k := range sessionguard.AgentSessionMarkers() {
+	for _, k := range append([]string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD"}, sessionguard.AgentSessionMarkers()...) {
 		_ = os.Unsetenv(k)
 	}
 }

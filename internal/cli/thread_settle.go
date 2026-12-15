@@ -398,7 +398,7 @@ func runThreadSettle(args []string) error {
 		}
 		msgID := ""
 		publish := func() error {
-			return deliverOutgoing(outgoingMessage{
+			message := outgoingMessage{
 				deliveryFS:   deliveryFS,
 				sourceFS:     deliveryFS,
 				deliveryRoot: root,
@@ -417,7 +417,9 @@ func runThreadSettle(args []string) error {
 				outID:        &msgID,
 				silent:       true,
 				admission:    admission,
-			})
+			}
+			outcome, err := sendOutgoingAuthorized(message)
+			return reportOutgoing(message, outcome, err)
 		}
 		if ownerWithdrawal {
 			beforeThreadSettleReplyLock()

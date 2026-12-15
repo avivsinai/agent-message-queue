@@ -16,14 +16,9 @@ const (
 	AIAgentEnv            = "AI_AGENT"
 	CodexThreadEnv        = "CODEX_THREAD_ID"
 	PiSessionEnv          = "AMQ_PI_SESSION_ID"
-	ManagedSessionEnv     = "AMQ_MANAGED_SESSION"
+	// ManagedSessionEnv marks every managed co-op seat, independent of harness.
+	ManagedSessionEnv = "AMQ_MANAGED_SESSION"
 )
-
-// AgentSessionMarkers returns a fresh list of every supported harness marker.
-// Callers that scrub child environments use the same list as detection.
-func AgentSessionMarkers() []string {
-	return []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
-}
 
 func InAgentSession() bool {
 	return markedAgentEnvironment(os.Getenv)
@@ -44,6 +39,12 @@ func InAgentEnvironment(environment []string) bool {
 		}
 		return ""
 	})
+}
+
+// AgentSessionMarkers returns a fresh list of every supported harness marker.
+// Callers that scrub child environments use the same list as detection.
+func AgentSessionMarkers() []string {
+	return []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
 }
 
 func markedAgentEnvironment(getenv func(string) string) bool {
