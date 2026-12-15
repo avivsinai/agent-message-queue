@@ -187,6 +187,7 @@ type livenessRecord struct {
 	At       string `json:"at"`
 	PID      int    `json:"pid"`
 	Surface  string `json:"surface"`
+	HasUI    bool   `json:"has_ui"`
 	// SessionGeneration is advisory: /new, reload, and fork keep the pid but
 	// change the generation, so it may drop a pin that no longer matches,
 	// never set one (protocol: session generation and epoch).
@@ -212,6 +213,11 @@ type livenessRecord struct {
 	// Doorbell is true when the extension serves the wake doorbell exchange
 	// (protocol: bridge revision 7).
 	Doorbell bool `json:"doorbell,omitempty"`
+	// PromptStateDir and PromptTarget locate the endpoint that serves this
+	// exact native session (bridge revision 13). SessionGeneration is its
+	// attachment instance.
+	PromptStateDir string `json:"prompt_state_dir,omitempty"`
+	PromptTarget   string `json:"prompt_target,omitempty"`
 }
 
 // heartbeat / freshness: the extension refreshes the heartbeat every 2s and
@@ -237,7 +243,8 @@ func refSanitize(ref string) string {
 // bridgeDir is the read/write seam over one extension directory. Production
 // New wires the real filesystem; tests may inject stubs per method.
 type bridgeDir struct {
-	dir string
+	dir  string
+	root string
 	// names are the wire names of this bridge generation; every receipt,
 	// event line, and liveness record must carry names.protocol (protocol: protocol string).
 	names wireNames
@@ -251,20 +258,23 @@ type bridgeDir struct {
 // livenessState is the classified heartbeat: live with the age, or dead with
 // a typed reason ("absent" | "stale" | "malformed" | "unreadable").
 type livenessState struct {
-	reportedAt  string
-	live        bool
-	age         time.Duration
-	reason      string
-	pid         int    // the live bridge process (set only when live)
-	gen         string // the live bridge's advisory generation ("" = not published)
-	revision    int    // the live bridge's bridge_revision (0 = not published)
-	sessionID   string // the live bridge's pi session id ("" = not published)
-	sessionFile string // the live bridge's pi session file path ("" = not published)
-	upgrade     string // the live bridge's own remedy, bounded ("" = not published)
-	activity    int    // the live bridge's activity version (0 = not published)
-	surface     string // the live bridge's pi run mode ("" = not published)
-	gate        bool   // the live bridge gates a granted run's tool calls
-	doorbell    bool   // the live bridge serves the wake doorbell exchange
+	reportedAt     string
+	live           bool
+	age            time.Duration
+	reason         string
+	pid            int    // the live bridge process (set only when live)
+	gen            string // the live bridge's advisory generation ("" = not published)
+	revision       int    // the live bridge's bridge_revision (0 = not published)
+	sessionID      string // the live bridge's pi session id ("" = not published)
+	sessionFile    string // the live bridge's pi session file path ("" = not published)
+	upgrade        string // the live bridge's own remedy, bounded ("" = not published)
+	activity       int    // the live bridge's activity version (0 = not published)
+	surface        string // the live bridge's pi run mode ("" = not published)
+	hasUI          bool
+	gate           bool   // the live bridge gates a granted run's tool calls
+	doorbell       bool   // the live bridge serves the wake doorbell exchange
+	promptStateDir string // the serving endpoint's state directory
+	promptTarget   string // this attachment's endpoint target id
 }
 
 // publishRequest publishes one request with create-new semantics: an
@@ -422,7 +432,7 @@ func (b bridgeDir) liveness(now time.Time) livenessState {
 	if len(sessionFile) > MaxSessionFileBytes {
 		sessionFile = ""
 	}
-	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: sessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
+	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: sessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, hasUI: rec.HasUI, gate: rec.Gate, doorbell: rec.Doorbell, promptStateDir: rec.PromptStateDir, promptTarget: rec.PromptTarget}
 }
 
 // sessionAsks is whether the live bridge asks the person at the terminal

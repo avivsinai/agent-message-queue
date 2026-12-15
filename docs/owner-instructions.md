@@ -52,10 +52,10 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
+Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
-A Claude terminal must match its live target, instance, native session, and
-`UserPromptSubmit` report. The hook sends a metadata-only probe and optional
+A terminal must match its live target, instance, native session, and
+harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
 digest only after consent on that channel. The endpoint binds consent to the
 target, instance, native session, and a generation. Attachment replacement

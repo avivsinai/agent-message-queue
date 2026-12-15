@@ -304,7 +304,7 @@ func build(cfg registry.FactoryConfig, names wireNames) (core.Attachment, error)
 	if c.Root != "" {
 		dirRoot = c.Root
 	}
-	dir := bridgeDir{dir: bridgePath(dirRoot, c.Handle, names), names: names}
+	dir := bridgeDir{dir: bridgePath(dirRoot, c.Handle, names), root: dirRoot, names: names}
 	if st, err := os.Stat(dir.dir); err != nil || !st.IsDir() {
 		running := fmt.Sprintf("is the %s extension running for handle %q?", names.dir, c.Handle)
 		if names.harness == acpWire.harness {
@@ -1345,6 +1345,24 @@ func (a *Attachment) NativeSessionID() string {
 	return live.sessionID
 }
 
+// PromptInstance identifies the exact live capture endpoint. The bridge publishes the
+// exact endpoint target and its generation in the same live record as the
+// native session. A stale, partial, or different endpoint publishes none.
+func (a *Attachment) PromptInstance() string {
+	live := a.dir.liveness(a.now())
+	if !live.live || !validGeneration(live.gen) || live.promptTarget != a.target {
+		return ""
+	}
+	// This attachment is reached only through PromptEndpoints' exact root
+	// discovery; its target/generation must still be the same live record.
+	for _, endpoint := range PromptEndpoints(a.dir.root, live.sessionID, a.target, live.gen) {
+		if endpoint.Target == a.target && endpoint.Instance == live.gen && endpoint.StateDir == live.promptStateDir {
+			return live.gen
+		}
+	}
+	return ""
+}
+
 // LiveBridge reads the liveness of the pi bridge of handle under root: its
 // process, its pi session id ("" when it publishes none that is valid) and
 // the activity version it writes. ok is false without a live bridge.
@@ -1387,7 +1405,7 @@ func liveBridgeForHandle(root, handle string, now time.Time) livenessState {
 	if fsq.ValidateHandle(handle) != nil {
 		return livenessState{}
 	}
-	return bridgeDir{dir: bridgePath(root, handle, piWire), names: piWire}.liveness(now)
+	return bridgeDir{dir: bridgePath(root, handle, piWire), root: root, names: piWire}.liveness(now)
 }
 
 // AcknowledgeResult implements core.Attachment: releases the retained
