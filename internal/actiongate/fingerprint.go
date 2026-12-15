@@ -126,6 +126,11 @@ func fingerprintParts(policy gate.Policy, seat string, scope RootScope, facts ga
 
 func incompleteDirectorySnapshot(facts gate.Facts) bool {
 	directories, deletions := gate.PathOperands(facts)
+	for _, operand := range directories {
+		if operand == "" {
+			return true
+		}
+	}
 	return len(directories)+len(deletions) > 0 && !facts.DirectoryResolutionComplete
 }
 

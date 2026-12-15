@@ -1865,10 +1865,10 @@ func pathOperations(command string, depth int) (operations []PathOperation) {
 		part = append([]string{program(part[0])}, part[1:]...)
 		switch part[0] {
 		case "cd", "pushd":
-			operand, hasOperand, validOperand := directoryOperand(part)
-			if validOperand && hasOperand {
-				operations = append(operations, PathOperation{Kind: DirectoryChangeOperation, Operand: operand})
-			}
+			operand, _, _ := directoryOperand(part)
+			// An empty operand preserves a recognized but unresolved
+			// destination for one-time approval accounting.
+			operations = append(operations, PathOperation{Kind: DirectoryChangeOperation, Operand: operand})
 		case "rm", "unlink":
 			for _, operand := range deletionOperands(part[1:]) {
 				operations = append(operations, PathOperation{Kind: DeletionOperation, Operand: operand})

@@ -271,10 +271,14 @@ choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
 policy within the TTL can reuse its failed approval only with complete,
 verified directory evidence. An incomplete observation grants one execution;
-a failed result expires it, and the next identical call asks even when no
-completion arrives. Terminal native failure also expires it. Current call
-evidence protects records saved before the one-time marker existed. A verified
-late owner denial closes an idle approved request instead of leaving retries open.
+a failed result expires it, and a fresh call asks even when no completion
+arrives. Replaying the expired completion identity denies against its original
+record and never creates a second request. Identical failed completion replay
+is idempotent and leaves the record expired. Terminal native failure also
+expires it. Current call evidence protects records saved before the one-time
+marker existed. A recognized directory change with an unresolved destination
+is always incomplete evidence. A verified late owner denial closes an idle
+approved request instead of leaving retries open.
 Every non-external initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
 ID, session, harness, tool, and a SHA-256 digest of the complete published

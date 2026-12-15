@@ -125,7 +125,8 @@ func TestDirectoryEvidenceControlsApprovalReuse(t *testing.T) {
 		sameRequestID bool
 	}{
 		{name: "incomplete after failure is one time", finish: true, before: Expired, after: Expired, decision: gate.Ask},
-		{name: "incomplete without finish is one time", sameToolCall: true, before: Approved, after: Expired, decision: gate.Ask},
+		{name: "incomplete replay requires a fresh call", sameToolCall: true, before: Approved, after: Expired, decision: gate.Deny, sameRequestID: true},
+		{name: "incomplete fresh call gets a new request", before: Approved, after: Expired, decision: gate.Ask},
 		{name: "incomplete after terminal failure is one time", terminal: true, before: Expired, after: Expired, decision: gate.Ask},
 		{name: "legacy incomplete record is one time", legacy: true, finish: true, before: Approved, after: Expired, decision: gate.Ask},
 		{name: "complete reuses after failure", complete: true, finish: true, before: Approved, after: Approved, decision: gate.Allow, sameRequestID: true},
@@ -192,6 +193,72 @@ func TestDirectoryEvidenceControlsApprovalReuse(t *testing.T) {
 			original, err = s.View(first.RequestID, testTime.Add(5*time.Second))
 			if err != nil || original.Status != test.after {
 				t.Fatalf("approval after retry = %+v, %v; want %s", original, err, test.after)
+			}
+			if test.sameToolCall {
+				requests := 0
+				if err := s.transaction(testTime.Add(5*time.Second), func(state *State) error {
+					requests = len(state.Requests)
+					return errReadOnly
+				}); err != nil || requests != 1 {
+					t.Fatalf("replay request count = %d, %v; want one", requests, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFailedCompletionReplayAfterOneTimeExpiry(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+	facts.ToolInput = json.RawMessage(`{"command":"cd missing && rm -f ../x"}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	facts = gatefacts.ResolveDirectories(ctx, facts)
+	call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-directory-expiry", PermissionMode: "default"}
+	call.Match, _ = gate.Decide(policy, facts)
+	s := newTestStore(t)
+	first, err := s.Prepare(call, testTime)
+	if err != nil || first.Decision != gate.Ask {
+		t.Fatalf("first request = %+v, %v", first, err)
+	}
+	approve(t, s, call, first.RequestID, dialog.ByBuzz)
+	if _, err := s.Prepare(call, testTime.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for replay := 0; replay < 2; replay++ {
+		if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(6*time.Second)); err != nil {
+			t.Fatalf("failed completion replay %d: %v", replay+1, err)
+		}
+	}
+	original, err := s.View(first.RequestID, testTime.Add(7*time.Second))
+	if err != nil || original.Status != Expired || original.ActiveAttempt != "" {
+		t.Fatalf("expired completion = %+v, %v", original, err)
+	}
+}
+
+func TestUnresolvedDirectoryChangeCreatesOneTimeRequest(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		complete bool
+	}{
+		{name: "discovered incomplete"},
+		{name: "stale complete flag", complete: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy, seat, facts := fingerprintFixture()
+			facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+			facts.DirectoryResolutionComplete = test.complete
+			facts.ToolInput = json.RawMessage(`{"command":"cd ./one ./two"}`)
+			call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-unresolved-directory", PermissionMode: "default"}
+			call.Match, _ = gate.Decide(policy, facts)
+			s := newTestStore(t)
+			authorization, err := s.Prepare(call, testTime)
+			if err != nil || authorization.Decision != gate.Ask {
+				t.Fatalf("unresolved directory request = %+v, %v", authorization, err)
+			}
+			request, err := s.View(authorization.RequestID, testTime)
+			if err != nil || !request.DirectoryEvidenceIncomplete {
+				t.Fatalf("unresolved directory evidence = %+v, %v", request, err)
 			}
 		})
 	}

@@ -202,6 +202,39 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 				}
 			}
 		}
+		var expiredReplay *Request
+		for _, r := range state.Requests {
+			if r.Status != Expired || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
+				r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness ||
+				!r.DirectoryEvidenceIncomplete && !incompleteDirectorySnapshot(call.Facts) {
+				continue
+			}
+			attempt := state.attempt(r.Attempt)
+			if attempt == nil {
+				return fmt.Errorf("expired approval has no current audit attempt")
+			}
+			if attempt.ToolCall != call.ToolCallID {
+				continue
+			}
+			if expiredReplay != nil {
+				return fmt.Errorf("two one-time approvals match one completion identity")
+			}
+			copy := r
+			expiredReplay = &copy
+		}
+		if expiredReplay != nil {
+			// A completion identity stays bound to its original one-time record.
+			// Only a fresh tool call may create another request.
+			id, err := newAttemptID()
+			if err != nil {
+				return err
+			}
+			reason := "one-time approval replay requires a fresh tool call"
+			a := appendAttempt(state, *expiredReplay, call.ToolCallID, now, gate.Deny, reason, "", id)
+			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: expiredReplay.Action, Target: expiredReplay.Target,
+				RequestID: expiredReplay.ID, AttemptID: a.ID, Fingerprint: expiredReplay.Fingerprint, ExpiresAt: expiredReplay.ExpiresAt}
+			return nil
+		}
 		if external != nil {
 			decision, err := s.reconcileExternal(state, call, fp, now, external)
 			if err != nil {
@@ -758,7 +791,7 @@ func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Ti
 			if r.Status == Spent && a.Outcome == outcome && r.ActiveAttempt == "" && succeeded {
 				return nil
 			}
-			if r.Status == Approved && a.Outcome == outcome && r.ActiveAttempt == "" && !succeeded {
+			if (r.Status == Approved || r.Status == Expired) && a.Outcome == outcome && r.ActiveAttempt == "" && !succeeded {
 				return nil
 			}
 			return fmt.Errorf("approval has already recorded a different completion")

@@ -54,7 +54,7 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 			key, _, _ := gate.DirectoryResolutionTarget(facts.Cwd, operation.Operand)
 			_, logicalTarget, _ := gate.DirectoryResolutionTarget(logicalCwd, operation.Operand)
 			_, _, physicalTarget := gate.DirectoryResolutionTarget(physicalCwd, operation.Operand)
-			valid := operation.Operand != "-" && !strings.HasPrefix(operation.Operand, "+") &&
+			valid := operation.Operand != "" && operation.Operand != "-" && !strings.HasPrefix(operation.Operand, "+") &&
 				resolvableOperand(logicalCwd, operation.Operand) && resolvableOperand(physicalCwd, operation.Operand)
 			resolved := valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalTarget, physicalTarget, dotDot)
 			complete = resolved && complete
