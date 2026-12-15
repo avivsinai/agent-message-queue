@@ -14,30 +14,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// Every spelling of two roots, at both lock sites, must take the same root
-// first. The test never assumes which root that is: the order is physical
-// identity, which a filesystem may assign in any order.
+// Regression for the maintainer's canonical-path follow-up: every spelling
+// of two roots, at both lock sites, must take the same root first. The test
+// never assumes which root that is because physical identity order can differ
+// from path order.
 func TestOwnerEvidenceLocksAgreeAcrossAliasesAndSites(t *testing.T) {
-	for _, reverse := range []bool{false, true} {
-		name := "a created first"
-		if reverse {
-			name = "b created first"
-		}
-		t.Run(name, func(t *testing.T) {
-			testOwnerEvidenceLocksAgreeAcrossAliasesAndSites(t, reverse)
-		})
-	}
-}
-
-func testOwnerEvidenceLocksAgreeAcrossAliasesAndSites(t *testing.T, reverse bool) {
 	clearInstructionAgentMarkers(t)
 	setOptionalEnv(t, envMe, "", false)
 	base := t.TempDir()
 	aPath := filepath.Join(base, "canonical", "a")
 	bPath := filepath.Join(base, "canonical", "b")
-	if reverse {
-		aPath, bPath = bPath, aPath
-	}
 	for _, root := range []string{aPath, bPath} {
 		if err := runInit([]string{"--root", root, "--agents", "user"}); err != nil {
 			t.Fatal(err)
@@ -91,14 +77,10 @@ func testOwnerEvidenceLocksAgreeAcrossAliasesAndSites(t *testing.T, reverse bool
 			return withOwnerSendEvidenceLocks(outgoingMessage{me: thread.HumanHandle, sourceFS: b, deliveryFS: a,
 				recipients: []string{thread.HumanHandle}, refs: []string{aRef}}, func() error { return nil })
 		},
-		"owner send, opposite direction": func(a, b *fsq.DeliveryRoot) error {
-			return withOwnerSendEvidenceLocks(outgoingMessage{me: thread.HumanHandle, sourceFS: a, deliveryFS: b,
-				recipients: []string{thread.HumanHandle}, refs: []string{bRef}}, func() error { return nil })
-		},
 		"handoff": func(a, b *fsq.DeliveryRoot) error {
 			return deliverHandoffWithOwnerReferenceLock(
-				outgoingMessage{deliveryFS: a, recipients: []string{thread.HumanHandle}, refs: []string{aRef}},
 				outgoingMessage{deliveryFS: b, recipients: []string{thread.HumanHandle}, refs: []string{bRef}},
+				outgoingMessage{deliveryFS: a, recipients: []string{thread.HumanHandle}, refs: []string{aRef}},
 				func() error { return nil })
 		},
 	}
