@@ -89,6 +89,18 @@ func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
 		t.Fatalf("recovered replay = %+v, calls = %d", recoveredReplay, recoveryCalls)
 	}
 
+	refusedQ := q
+	refusedQ.ActionID = ownerSendTestID("A-161616161616")
+	refuseExec := func(context.Context, board.Env, string, []string, io.Reader) ([]byte, error) {
+		return nil, exitcode.WithExitCode(exitcode.ExitError, errors.New("amq: conflict: refusal=repeat_accept"))
+	}
+	for _, wantReplay := range []bool{false, true} {
+		refused := runOwnerActionWithExec(t.Context(), fixture.store, fixture.env, state, refusedQ, ownerInstructionAcceptSpec(), refuseExec, func(context.Context) bool { return true })
+		if refused.OK || refused.Indeterminate || refused.Replayed != wantReplay || !strings.HasSuffix(refused.Reason, "refusal=repeat_accept") {
+			t.Fatalf("refused accept (replay=%v) = %+v", wantReplay, refused)
+		}
+	}
+
 	unaccepted := q
 	unaccepted.ActionID = ownerSendTestID("A-151515151515")
 	if _, found, err := fixture.store.ReserveOwnerAction(unaccepted, board.OwnerActionPending); err != nil || found {
@@ -218,7 +230,8 @@ func TestOwnerInstructionAcceptCLIRefusalsAreTerminal(t *testing.T) {
 	}{
 		{name: "stale", refusal: "stale_expected_id", code: exitcode.ExitError},
 		{name: "repeat", refusal: "repeat_accept", code: exitcode.ExitError},
-		{name: "owner proof", refusal: "cli_refusal", code: exitcode.ExitActionRequired},
+		{name: "owner proof", refusal: "cli_refusal", code: exitcode.ExitContextMismatch},
+		{name: "timeout", refusal: "", code: exitcode.ExitTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmdErr := exitcode.WithExitCode(tc.code, errors.New("amq: instruction accept refused"))
@@ -226,6 +239,12 @@ func TestOwnerInstructionAcceptCLIRefusalsAreTerminal(t *testing.T) {
 				cmdErr = exitcode.WithExitCode(tc.code, errors.New("amq: conflict: refusal="+tc.refusal))
 			}
 			outcome := interpretOwnerInstructionAccept(q, nil, cmdErr)
+			if tc.refusal == "" {
+				if outcome.commit || !outcome.result.Indeterminate {
+					t.Fatalf("unproven CLI failure outcome = %+v", outcome)
+				}
+				return
+			}
 			if !outcome.commit || !outcome.terminal || outcome.state != board.OwnerActionRefused || outcome.result.Indeterminate ||
 				!strings.Contains(outcome.result.Reason, "refusal="+tc.refusal) {
 				t.Fatalf("CLI refusal outcome = %+v", outcome)

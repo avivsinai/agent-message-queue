@@ -48,8 +48,9 @@ func ownerInstructionAcceptSpec() ownerActionSpec {
 			return instruction.CaptureThread
 		},
 		replay: func(q board.AnswerRequest, saved board.OwnerActionRecord) (board.AnswerResult, bool) {
-			if saved.State != board.OwnerActionDone || !saved.Terminal || !saved.Result.OK ||
-				saved.Result.Item != q.Item || saved.Result.ID == "" || saved.Result.DeviationID != q.Expect {
+			done := saved.State == board.OwnerActionDone && saved.Result.OK && saved.Result.ID != ""
+			refused := saved.State == board.OwnerActionRefused && !saved.Result.OK && saved.Result.Reason != ""
+			if !done && !refused || !saved.Terminal || saved.Result.Item != q.Item || saved.Result.DeviationID != q.Expect {
 				return board.AnswerResult{}, false
 			}
 			result := saved.Result
