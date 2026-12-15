@@ -109,6 +109,7 @@ func (h *watchSourceMockHistory) HistoryThread(th string, yield func(board.Messa
 type streamMockRunner struct {
 	listCalls   int
 	exportCalls int
+	agentArgs   []string
 	lastStdin   string
 	listJSON    []byte
 	exportByID  map[string]thread.Entry
@@ -169,6 +170,14 @@ func (r *streamMockRunner) RunStream(_ context.Context, _ string, argv []string,
 	}
 	if len(argv) >= 2 && argv[0] == "amq" && argv[1] == "thread" {
 		r.exportCalls++
+		for i, arg := range argv {
+			if arg == "--agents" && i+1 < len(argv) {
+				r.agentArgs = append(r.agentArgs, argv[i+1])
+				if strings.Contains(argv[i+1], "--session") {
+					return fmt.Errorf("agent handle must not start with '-': --session")
+				}
+			}
+		}
 		var entries []thread.Entry
 		for i := 0; i < len(argv)-1; i++ {
 			if argv[i] == "--message-ids" {
