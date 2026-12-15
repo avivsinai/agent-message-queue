@@ -901,7 +901,7 @@ func switchedAt(dir string) (time.Time, error) {
 		}
 	}
 	switch {
-	case offErr == nil && len(bytes.TrimSpace(offRaw)) != 0:
+	case offErr == nil && len(offRaw) != 0:
 		if err := offTime.UnmarshalText(bytes.TrimSpace(offRaw)); err != nil {
 			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
 		}

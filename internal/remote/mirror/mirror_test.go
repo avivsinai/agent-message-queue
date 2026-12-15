@@ -575,6 +575,24 @@ func TestStampedOffFencesAnOlderSwitchRecord(t *testing.T) {
 	}
 }
 
+func TestWhitespaceOffRecordFailsClosed(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	if err := SetMode("alpha", ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), []byte(" "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := SwitchMode("alpha", ModeOn, time.Now().Add(time.Second))
+	if err == nil || applied || ModeOf(dir) != ModeOff {
+		t.Fatalf("corrupt off record: applied=%v err=%v mode=%s; want refused off", applied, err, ModeOf(dir))
+	}
+}
+
 // ClearState keeps exactly the files a mode switch writes, so a new mode
 // file that ClearState does not know fails here, not as a lost mode.
 func TestClearStateKeepsOnlyTheMode(t *testing.T) {
