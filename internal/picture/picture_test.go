@@ -35,12 +35,7 @@ func imageBytes(t *testing.T, format string, width, height int) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := out.Bytes()
-	if format == "jpeg" && len(data) > 6 && data[2] == 0xff && data[3] == 0xe0 {
-		size := int(binary.BigEndian.Uint16(data[4:6]))
-		data = append(append([]byte(nil), data[:2]...), data[2+size:]...)
-	}
-	return data
+	return out.Bytes()
 }
 
 func pngChunk(kind string, payload []byte) []byte {
@@ -55,6 +50,22 @@ func pngChunk(kind string, payload []byte) []byte {
 func insertPNGChunk(data, chunk []byte) []byte {
 	offset := len(data) - 12
 	return append(append(append([]byte(nil), data[:offset]...), chunk...), data[offset:]...)
+}
+
+func jpegSegment(marker byte, payload []byte) []byte {
+	data := append([]byte{0xff, marker, 0, 0}, payload...)
+	binary.BigEndian.PutUint16(data[2:4], uint16(len(payload)+2))
+	return data
+}
+
+func insertJPEGAfterSOI(data, segment []byte) []byte {
+	return append(append(append([]byte(nil), data[:2]...), segment...), data[2:]...)
+}
+
+func jfifHeader() []byte {
+	payload := make([]byte, 14)
+	copy(payload, "JFIF\x00\x01\x02\x00\x00\x01\x00\x01")
+	return payload
 }
 
 func webPHeader(kind string) []byte {
@@ -119,17 +130,41 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 	}
 }
 
+func TestValidateJPEGApplicationHeaders(t *testing.T) {
+	valid := imageBytes(t, "jpeg", 2, 3)
+	adobe := make([]byte, 12)
+	copy(adobe, "Adobe")
+	for name, segment := range map[string][]byte{
+		"JFIF APP0":   jpegSegment(0xe0, jfifHeader()),
+		"Adobe APP14": jpegSegment(0xee, adobe),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSource(t, dir, "input.jpg", insertJPEGAfterSOI(valid, segment))
+			pictures, err := Validate(dir, []string{path})
+			if err != nil || len(pictures) != 1 {
+				t.Fatalf("valid application header refused: %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateFullJPEG(t *testing.T) {
 	valid := imageBytes(t, "jpeg", 2, 3)
 	comAfterScan := append(append([]byte(nil), valid[:len(valid)-2]...), []byte{0xff, 0xfe, 0x00, 0x03, 0x00}...)
 	comAfterScan = append(comAfterScan, valid[len(valid)-2:]...)
 	trailing := append(append([]byte(nil), valid...), 1, 0xff, 0xd9)
 	truncatedScan := append(append([]byte(nil), valid[:len(valid)-3]...), valid[len(valid)-2:]...)
+	if err := validateJPEGEnvelope(insertJPEGAfterSOI(valid, []byte{0xff, 0x00})); err == nil {
+		t.Fatal("FF00 after SOI accepted by the marker walker")
+	}
 	for _, tc := range []struct {
 		name, code string
 		data       []byte
 	}{
 		{"COM after scan", "metadata", comAfterScan},
+		{"JFIF thumbnail", "metadata", insertJPEGAfterSOI(valid, jpegSegment(0xe0, append(jfifHeader()[:12], 1, 0)))},
+		{"wrong APP0", "metadata", insertJPEGAfterSOI(valid, jpegSegment(0xe0, nil))},
 		{"trailing ending in EOI", "trailing", trailing},
 		{"two joined files", "trailing", append(append([]byte(nil), valid...), valid...)},
 		{"scan cut before EOI", "decode", truncatedScan},
@@ -154,6 +189,7 @@ func TestValidateRejectsIncompletePNG(t *testing.T) {
 		{"truncated", "decode", valid[:len(valid)-1]},
 		{"trailing", "trailing", append(append([]byte(nil), valid...), 0)},
 		{"metadata", "metadata", insertPNGChunk(valid, pngChunk("tEXt", []byte("key\x00value")))},
+		{"gAMA extra bytes", "metadata", insertPNGChunk(valid, pngChunk("gAMA", make([]byte, 7000)))},
 		{"data after zlib stream", "trailing", insertPNGChunk(valid, pngChunk("IDAT", []byte{0}))},
 		{"WebP VP8", "type", webPHeader("VP8 ")},
 		{"WebP VP8L", "type", webPHeader("VP8L")},

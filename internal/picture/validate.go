@@ -63,6 +63,28 @@ func validatePNGChunks(data []byte, decodedBytes int64) error {
 		kind := string(data[offset+4 : offset+8])
 		payload := data[offset+8 : offset+8+int(size)]
 		switch kind {
+		case "gAMA":
+			if len(payload) != 4 {
+				return refuse("metadata", 1)
+			}
+		case "cHRM":
+			if len(payload) != 32 {
+				return refuse("metadata", 1)
+			}
+		case "sRGB":
+			if len(payload) != 1 {
+				return refuse("metadata", 1)
+			}
+		case "pHYs":
+			if len(payload) != 9 {
+				return refuse("metadata", 1)
+			}
+		case "sBIT":
+			if len(payload) < 1 || len(payload) > 4 {
+				return refuse("metadata", 1)
+			}
+		}
+		switch kind {
 		case "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "sBIT", "pHYs":
 		case "tEXt", "zTXt", "iTXt", "eXIf", "iCCP":
 			return refuse("metadata", 1)
@@ -112,6 +134,7 @@ func validateJPEGEnvelope(data []byte) error {
 	if len(data) < 4 || !bytes.Equal(data[:2], []byte{0xff, 0xd8}) {
 		return refuse("decode", 1)
 	}
+	sofSeen := false
 	for offset := 2; offset < len(data); {
 		if data[offset] != 0xff {
 			return refuse("decode", 1)
@@ -130,8 +153,11 @@ func validateJPEGEnvelope(data []byte) error {
 			}
 			return nil
 		}
-		if marker == 0xd8 || marker == 0x01 || marker >= 0xd0 && marker <= 0xd7 {
+		if marker == 0xd8 || marker >= 0xd0 && marker <= 0xd7 {
 			continue
+		}
+		if marker < 0xc0 {
+			return refuse("decode", 1)
 		}
 		if len(data)-offset < 2 {
 			return refuse("decode", 1)
@@ -140,7 +166,17 @@ func validateJPEGEnvelope(data []byte) error {
 		if size < 2 || size > len(data)-offset {
 			return refuse("decode", 1)
 		}
+		payload := data[offset+2 : offset+size]
+		if marker >= 0xc0 && marker <= 0xc3 || marker >= 0xc5 && marker <= 0xc7 || marker >= 0xc9 && marker <= 0xcb || marker >= 0xcd && marker <= 0xcf {
+			sofSeen = true
+		}
 		offset += size
+		if marker == 0xe0 && !sofSeen && len(payload) == 14 && string(payload[:5]) == "JFIF\x00" && payload[12] == 0 && payload[13] == 0 {
+			continue
+		}
+		if marker == 0xee && !sofSeen && len(payload) == 12 && string(payload[:5]) == "Adobe" {
+			continue
+		}
 		if marker == 0xda {
 			for offset < len(data) {
 				if data[offset] != 0xff {
