@@ -126,22 +126,6 @@ func writeActionHistory(t *testing.T, root *fsq.DeliveryRoot, action Action) {
 	}
 }
 
-func TestPromotionRecordsAssigneeSession(t *testing.T) {
-	fixture, input := newLifecycleRecord(t, "bind progress to the assignee session\n")
-	promotion := newTestAction(ActionPromote, "lead", input.EventID)
-	promotion.Kind = TypeInstruction
-	promotion.Assignee = "coder"
-	promotion.AssigneeSession = "feat"
-	_, current, err := Apply(fixture.root, promotion)
-	if err != nil || current.AssigneeSession != "feat" {
-		t.Fatalf("promotion = %#v, %v", current, err)
-	}
-	projections, err := ProjectOpen(fixture.root)
-	if err != nil || len(projections) != 1 || projections[0].Lifecycle.AssigneeSession != "feat" {
-		t.Fatalf("projections = %#v, %v", projections, err)
-	}
-}
-
 func TestProjectOpenKeepsPromotedRecordAfterConflict(t *testing.T) {
 	root, input, _, _ := promotedFixture(t, "lead", "coder")
 	stale := newTestAction(ActionResolve, "coder", input.EventID)
@@ -212,10 +196,12 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 		name      string
 		sameSize  bool
 		sameMTime bool
+		inPlace   bool
 	}{
 		{name: "same size different mtime", sameSize: true},
 		{name: "different size same mtime", sameMTime: true},
 		{name: "same size and mtime", sameSize: true, sameMTime: true},
+		{name: "same inode size and mtime", sameSize: true, sameMTime: true, inPlace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, input := newLifecycleRecord(t, "replace the cached legacy ID\n")
@@ -276,10 +262,25 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 			if err != nil || len(projections) != 0 {
 				t.Fatalf("initial projections = %#v, %v", projections, err)
 			}
-			if err := os.Remove(filepath.Join(root.Base(), legacyPath)); err != nil {
-				t.Fatal(err)
+			if tc.inPlace {
+				// Only the change time tells this rewrite apart: the inode,
+				// size, mode and restored mtime all stay the same.
+				if _, err := root.WriteFileAtomic(filepath.Join("agents", promote.Actor, "outbox", "sent"), legacyID+".md", promotionData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root.Base(), legacyPath), promotionData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rewritten, err := os.Stat(filepath.Join(root.Base(), legacyPath))
+				if err != nil || !os.SameFile(info, rewritten) {
+					t.Fatalf("in-place rewrite changed the file identity: %v", err)
+				}
+			} else {
+				if err := os.Remove(filepath.Join(root.Base(), legacyPath)); err != nil {
+					t.Fatal(err)
+				}
+				writeActionHistory(t, root, promote)
 			}
-			writeActionHistory(t, root, promote)
 			if tc.sameMTime {
 				path := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new", legacyID+".md")
 				if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
@@ -294,6 +295,40 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 				t.Fatalf("replacement projections = %#v, %v", projections, err)
 			}
 		})
+	}
+}
+
+func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no change time, so it never caches headers")
+	}
+	fixture, _ := newLifecycleRecord(t, "cache only settled headers\n")
+	root := fixture.root
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "legacy-fresh",
+		From: thread.HumanHandle, To: []string{"coder"}, Thread: "legacy", Kind: format.KindTodo,
+		Created: "2026-01-02T00:00:00Z"}, Body: "legacy\n"}
+	data, err := legacy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(string(fsq.MailboxInboxNew), "legacy-fresh.md")
+	// Settle the capture so that the cache has evidence to save.
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "inbox", "new"), "legacy-fresh.md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := loadInstructionHeaderCache(root).Entries[key]; cached {
+		t.Fatal("an unsettled header version was cached")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := loadInstructionHeaderCache(root).Entries[key]; !cached {
+		t.Fatal("a settled header version was not cached")
 	}
 }
 

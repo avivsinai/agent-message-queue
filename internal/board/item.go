@@ -474,15 +474,12 @@ type Runner interface {
 
 // Env is what a source may use.
 type Env struct {
-	Dir                       string
-	HasInstructionLifecycle   bool
-	ReuseOwnerInstructions    bool
-	HeldOwnerInstructions     []OwnerInstruction
-	HeldOwnerInstructionsRead bool
-	Now                       func() time.Time
-	Run                       Runner
-	LookPath                  func(string) (string, error)
-	IsDir                     func(string) bool
+	Dir                     string
+	HasInstructionLifecycle bool
+	Now                     func() time.Time
+	Run                     Runner
+	LookPath                func(string) (string, error)
+	IsDir                   func(string) bool
 	// LabelKey is the store-bound identity for public path references.
 	LabelKey []byte
 }

@@ -60,7 +60,6 @@ Useful JSON fields are:
 | `lifecycle.promotion_id` | The explicit promotion action, when present. |
 | `lifecycle.promoted_by` | The actual promoting actor. |
 | `lifecycle.assignee` | The agent that may record its own done/deviated result. |
-| `lifecycle.assignee_session` | The canonical session recorded at promotion; empty selects the base session. |
 | `lifecycle.resolution_id` | The current done/deviated/supersede action. |
 | `lifecycle.actor` | The actual actor of that current resolution. |
 | `lifecycle.reason` | The exact deviation reason. |
@@ -201,9 +200,9 @@ identity is unchanged. A recent file is always read, so same-size,
 same-mtime replacement cannot hide a new promotion. Platforms without a
 kernel change time always read. Empty and legacy-only roots write no derived
 files. The board runs this command only when its held publication contains
-lifecycle evidence, and an idle watch with no history delta reuses the held
-owner result without starting the child. An unreadable source uses the
-existing not-read state and never retains stale open rows. No mailbox message
+lifecycle evidence. Every pass, idle watch passes included, runs it, so a
+recovered or replaced source shows on the next pass. An unreadable source uses
+the existing not-read state and never retains stale open rows. No mailbox message
 is modified. Only candidate records get the fail-closed lifecycle projection.
 
 Instruction rows are owner-only. They stay out of the shared board snapshot
@@ -216,7 +215,7 @@ evidence. The sidecar uses the same local OS-user trust
 model as the queue files; another process running as that user can forge it.
 Floor alerts name the instruction and elapsed time but never its words;
 details stay in the authenticated owner view. Progress resets only for the
-assignee in the canonical session and root recorded at promotion.
+assignee in the instruction record's canonical queue.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

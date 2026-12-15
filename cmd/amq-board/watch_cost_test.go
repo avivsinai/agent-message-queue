@@ -9,12 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -239,30 +240,39 @@ func TestWatchPromotionRefreshesOnceAndIdlePassStaysQuiet(t *testing.T) {
 	}
 }
 
-func TestWatchIdlePassReusesOwnerInstructionRead(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the child counter is a shell wrapper")
+func TestWatchRestartReadsOwnerInstructionsWithoutNewMessages(t *testing.T) {
+	for _, name := range []string{"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_SESSION",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 	run := watchInstructionRun(t, "1")
-	runner := run.env.Run.(execRunner)
-	original := runner.amqExe
-	count := filepath.Join(t.TempDir(), "instruction-list-count")
-	wrapper := filepath.Join(t.TempDir(), "amq-wrapper")
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = instruction ] && [ \"$2\" = list ]; then printf x >> %q; fi\nexec %q \"$@\"\n", count, original)
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runner.amqExe = wrapper
-	run.env.Run = runner
 	if _, err := run.pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run.pass(t.Context()); err != nil {
+	// A restarted watcher starts from the published bytes, which hold no
+	// owner rows, and its first pass sees no new history message.
+	initial, err := run.store.ReadPublication(t.Context(), board.Snapshot{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(count)
-	if err != nil || len(data) != 1 {
-		t.Fatalf("instruction list calls after first and idle passes = %q, %v; want one", data, err)
+	run.held, run.history, run.lifecycleGen = initial, source.WatchHistory{}, 0
+	for pass := range 2 {
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		owner, err := run.store.ReadPublication(t.Context(), board.Snapshot{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range owner.Input.Results {
+			if result.Name == "amq" && (len(result.Result.Instructions) != 1 || !result.Result.InstructionsRead) {
+				t.Fatalf("owner read after restart pass %d: instructions = %d, read = %v", pass, len(result.Result.Instructions), result.Result.InstructionsRead)
+			}
+		}
 	}
 }
 

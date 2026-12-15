@@ -62,7 +62,6 @@ type Action struct {
 	ExpectedID        string `json:"expected_id,omitempty"`
 	InstructionSHA256 string `json:"instruction_sha256,omitempty"`
 	Assignee          string `json:"assignee,omitempty"`
-	AssigneeSession   string `json:"assignee_session,omitempty"`
 	Kind              string `json:"kind,omitempty"`
 	State             string `json:"state,omitempty"`
 	SuccessorID       string `json:"successor_id,omitempty"`
@@ -75,18 +74,17 @@ type Action struct {
 // Lifecycle is a projection, not a second record. CurrentID is the promotion,
 // origin, or latest terminal action that the next mutation must name.
 type Lifecycle struct {
-	State           string `json:"state"`
-	Type            string `json:"type"`
-	CurrentID       string `json:"current_id,omitempty"`
-	PromotionID     string `json:"promotion_id,omitempty"`
-	PromotedAt      string `json:"promoted_at,omitempty"`
-	PromotedBy      string `json:"promoted_by,omitempty"`
-	Assignee        string `json:"assignee,omitempty"`
-	AssigneeSession string `json:"assignee_session,omitempty"`
-	Actor           string `json:"actor,omitempty"`
-	ResolutionID    string `json:"resolution_id,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	SuccessorID     string `json:"successor_id,omitempty"`
+	State        string `json:"state"`
+	Type         string `json:"type"`
+	CurrentID    string `json:"current_id,omitempty"`
+	PromotionID  string `json:"promotion_id,omitempty"`
+	PromotedAt   string `json:"promoted_at,omitempty"`
+	PromotedBy   string `json:"promoted_by,omitempty"`
+	Assignee     string `json:"assignee,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+	ResolutionID string `json:"resolution_id,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	SuccessorID  string `json:"successor_id,omitempty"`
 }
 
 // Projection is one original record and its derived lifecycle.
@@ -208,7 +206,6 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 				projection.Lifecycle.PromotedAt = promoted.PromotedAt
 				projection.Lifecycle.PromotedBy = promoted.PromotedBy
 				projection.Lifecycle.Assignee = promoted.Assignee
-				projection.Lifecycle.AssigneeSession = promoted.AssigneeSession
 			}
 		}
 		out = append(out, projection)
@@ -437,6 +434,11 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 		if err != nil {
 			return instructionHistory{}, false, err
 		}
+		versions, err := root.OpenVersionDir(dir)
+		if err != nil {
+			return instructionHistory{}, false, err
+		}
+		defer func() { _ = versions.Close() }()
 		for _, entry := range entries {
 			name := entry.Name()
 			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
@@ -445,7 +447,7 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			cacheKey := filepath.Join(string(leaf), name)
 			seen[cacheKey] = true
 			path := filepath.Join(dir, name)
-			version, stable, err := root.FileVersion(path)
+			version, stable, err := versions.Version(name)
 			if err != nil {
 				return instructionHistory{}, false, fmt.Errorf("stat owner instruction history %s: %w", name, err)
 			}
@@ -464,7 +466,14 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				_, capture := header.Context[CaptureContext]
 				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"),
 					Capture: capture, File: version.Fields()}
-				cache.put(cacheKey, flags)
+				// Keep only a settled version, as fsq.VersionCache does. A
+				// second write in the same timestamp tick can leave every
+				// field of an unsettled version equal.
+				if stable {
+					cache.put(cacheKey, flags)
+				} else {
+					cache.drop(cacheKey)
+				}
 			}
 			if !flags.Lifecycle {
 				continue
@@ -729,7 +738,6 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.PromotedAt = action.Created.UTC().Format(time.RFC3339Nano)
 			lifecycle.PromotedBy = action.Actor
 			lifecycle.Assignee = action.Assignee
-			lifecycle.AssigneeSession = action.AssigneeSession
 			if lifecycle.Assignee == "" {
 				lifecycle.Assignee = action.Actor
 			}
@@ -814,7 +822,7 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 	}
 	allowed := map[string]bool{"schema": true, "operation": true, "actor": true, "channel": true,
 		"instruction_id": true, "expected_id": true, "instruction_sha256": true,
-		"assignee": true, "assignee_session": true, "kind": true, "state": true, "successor_id": true}
+		"assignee": true, "kind": true, "state": true, "successor_id": true}
 	for key, value := range object {
 		if !allowed[key] || value == nil {
 			return Action{}, fmt.Errorf("%w: unknown or null context field %q", ErrInvalidAction, key)
@@ -852,12 +860,11 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 			action.ExpectedID != "" || action.InstructionSHA256 != "" || action.State != "" || action.SuccessorID != "" || action.Reason != "" {
 			return Action{}, fmt.Errorf("%w: promotion fields", ErrInvalidAction)
 		}
-		if action.Assignee != "" && fsq.ValidateHandle(action.Assignee) != nil ||
-			action.AssigneeSession != "" && fsq.ValidateHandle(action.AssigneeSession) != nil {
-			return Action{}, fmt.Errorf("%w: assignee or assignee session", ErrInvalidAction)
+		if action.Assignee != "" && fsq.ValidateHandle(action.Assignee) != nil {
+			return Action{}, fmt.Errorf("%w: assignee", ErrInvalidAction)
 		}
 	case ActionResolve:
-		if action.State != StateDone && action.State != StateDeviated || action.Kind != "" || action.Assignee != "" || action.AssigneeSession != "" ||
+		if action.State != StateDone && action.State != StateDeviated || action.Kind != "" || action.Assignee != "" ||
 			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" {
 			return Action{}, fmt.Errorf("%w: resolution fields", ErrInvalidAction)
 		}
@@ -867,7 +874,7 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		}
 	case ActionSupersede:
 		if action.ExpectedID == "" || action.SuccessorID == "" || action.InstructionSHA256 == "" ||
-			action.Kind != "" || action.Assignee != "" || action.AssigneeSession != "" || action.State != "" || action.Reason != "" {
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" {
 			return Action{}, fmt.Errorf("%w: supersession fields", ErrInvalidAction)
 		}
 		if len(action.InstructionSHA256) != 64 {

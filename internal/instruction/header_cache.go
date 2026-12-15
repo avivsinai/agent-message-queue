@@ -62,6 +62,13 @@ func (cache *instructionHeaderCache) put(id string, flags instructionHeaderFlags
 	cache.Changed = true
 }
 
+func (cache *instructionHeaderCache) drop(id string) {
+	if _, found := cache.Entries[id]; found {
+		delete(cache.Entries, id)
+		cache.Changed = true
+	}
+}
+
 func (cache *instructionHeaderCache) save(root string, seen map[string]bool) {
 	for id := range cache.Entries {
 		if !seen[id] {

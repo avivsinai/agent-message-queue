@@ -54,21 +54,20 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
-	Root            string `json:"-"`
-	ID              string `json:"id"`
-	Type            string `json:"type"`
-	State           string `json:"state"`
-	Created         string `json:"created"`
-	PromotionID     string `json:"promotion_id,omitempty"`
-	CurrentID       string `json:"current_id,omitempty"`
-	PromotedAt      string `json:"promoted_at,omitempty"`
-	ProgressAt      string `json:"progress_at,omitempty"`
-	Assignee        string `json:"assignee,omitempty"`
-	AssigneeSession string `json:"assignee_session,omitempty"`
-	Words           string `json:"words,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	ErrorCode       string `json:"error_code,omitempty"`
-	Overdue         bool   `json:"overdue"`
+	Root        string `json:"-"`
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	State       string `json:"state"`
+	Created     string `json:"created"`
+	PromotionID string `json:"promotion_id,omitempty"`
+	CurrentID   string `json:"current_id,omitempty"`
+	PromotedAt  string `json:"promoted_at,omitempty"`
+	ProgressAt  string `json:"progress_at,omitempty"`
+	Assignee    string `json:"assignee,omitempty"`
+	Words       string `json:"words,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	ErrorCode   string `json:"error_code,omitempty"`
+	Overdue     bool   `json:"overdue"`
 }
 
 func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Duration, bool) {
@@ -85,8 +84,7 @@ func instructionProgressAt(index requestIndex, instruction OwnerInstruction) tim
 		return latest
 	}
 	for key, message := range index.s.Messages {
-		if message.Namespace != instruction.Root || message.Session != instruction.AssigneeSession ||
-			!isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
+		if message.Namespace != instruction.Root || !isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
 			continue
 		}
 		opener := index.s.messageEnvelope(key)
@@ -165,7 +163,6 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.State = clean(display.State)
 		display.Created = clean(display.Created)
 		display.Assignee = clean(display.Assignee)
-		display.AssigneeSession = clean(display.AssigneeSession)
 		display.Reason = clean(display.Reason)
 		display.ErrorCode = clean(display.ErrorCode)
 		display.Words = cleanInstructionWords(display.Words)

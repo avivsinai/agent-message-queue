@@ -1223,9 +1223,9 @@ but their notification history is retained until the incident resolves.
   had no progress for at least 24 hours. The alert is generic and never includes
   the owner words; details stay in the owner-only view. The clock starts at
   promotion and resets to newer scoped status progress from the assignee in the
-  recorded canonical session and root, on dispatch requests whose refs contain
-  the instruction ID or promotion ID. Other seats, sessions and todos without
-  those refs do not reset it. Standing orders, plain legacy owner mail,
+  instruction's canonical queue, on dispatch requests whose refs contain the
+  instruction ID or promotion ID. Other seats, queues and todos without those
+  refs do not reset it. Standing orders, plain legacy owner mail,
   unpromoted, resolved, conflicted, future, and invalid-time records do not
   raise this problem. Plain owner mail keeps the existing `reply_overdue` and
   `news_overdue` rules.

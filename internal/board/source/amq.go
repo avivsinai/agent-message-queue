@@ -85,19 +85,14 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			argv = append(argv, "--max-age", a.MaxAge)
 		}
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
-		if env.HasInstructionLifecycle && !env.ReuseOwnerInstructions {
+		if env.HasInstructionLifecycle {
 			c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
-		} else if !env.HasInstructionLifecycle {
+		} else {
 			c.InstructionList = []byte("[]")
 		}
 	}
 	c.ObservedAt = env.Now()
-	res := BuildAMQ(c)
-	if env.HasInstructionLifecycle && env.ReuseOwnerInstructions {
-		res.Instructions = slices.Clone(env.HeldOwnerInstructions)
-		res.InstructionsRead = env.HeldOwnerInstructionsRead
-	}
-	return res
+	return BuildAMQ(c)
 }
 
 // Close previews are independent session reads. Bound their fan-out so one
@@ -382,7 +377,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 			Root: projection.Record.Namespace, ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
 			State: projection.Lifecycle.State, Created: projection.Record.Created,
 			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
-			Assignee: projection.Lifecycle.Assignee, AssigneeSession: projection.Lifecycle.AssigneeSession, Words: projection.Record.Words,
+			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
 			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode,
 		}
 		if row.Type == "" {

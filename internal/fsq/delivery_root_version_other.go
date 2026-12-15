@@ -2,8 +2,18 @@
 
 package fsq
 
-// FileVersion is unavailable without a kernel change time. Callers must read
-// the content instead of reusing derived data.
-func (r *DeliveryRoot) FileVersion(string) (FileVersion, bool, error) {
+// VersionDir reports no reusable identity without a kernel change time.
+type VersionDir struct{}
+
+// OpenVersionDir returns a directory whose entries always require content reads.
+func (r *DeliveryRoot) OpenVersionDir(string) (*VersionDir, error) {
+	return &VersionDir{}, nil
+}
+
+// Version marks the entry as unsettled on this platform.
+func (d *VersionDir) Version(string) (FileVersion, bool, error) {
 	return FileVersion{}, false, nil
 }
+
+// Close is a no-op on this platform.
+func (d *VersionDir) Close() error { return nil }

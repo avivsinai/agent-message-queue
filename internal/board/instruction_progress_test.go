@@ -24,7 +24,10 @@ func TestInstructionProgressAssigneeOnly(t *testing.T) {
 		msg("status-wrong-session", "coder", []string{"lead"}, "status", "p2p/coder__lead", []string{"todo-wrong-session"}, now.Add(-10*time.Hour)),
 	} {
 		if strings.HasSuffix(m.ID, "wrong-session") {
+			m.Namespace = "/queue-other"
+			m.Root = "/queue-other"
 			m.Session = "feat"
+			m.Key = "/queue-other#" + m.ID
 		}
 		messages[m.Key] = m
 	}
