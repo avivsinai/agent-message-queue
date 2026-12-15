@@ -765,6 +765,9 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			return refuse("recorded exec is not proven stale", nil)
 		}
 		if !ResumeProven(t.Provider) {
+			if t.Provider == CodexProvider {
+				result.Remedy = commandLine("", nil, []string{"amq", "launch", "seat", "replace", "--root", r.Root.Base(), "--handle", handle})
+			}
 			return refuse("runtime conversation evidence unavailable for "+t.Provider, nil)
 		}
 		if r.CheckSeatRuntime == nil {
