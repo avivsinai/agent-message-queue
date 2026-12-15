@@ -65,6 +65,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if err == nil && (in.HookEventName == gatePostHookType || in.HookEventName == gateFailureHookType) {
 		return runGateCompletion(home, in, err)
 	}
+	if in.HookEventName == gateDeniedHookType {
+		return runGateDeniedHook(home, data, in)
+	}
 	if in.HookEventName != "" && in.HookEventName != gateHookType {
 		return 0
 	}

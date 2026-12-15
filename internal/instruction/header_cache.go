@@ -5,23 +5,23 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"reflect"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
-	instructionHeaderCacheVersion = 3
+	instructionHeaderCacheVersion = 4
 	maxInstructionHeaderEntries   = 50000
 	maxInstructionHeaderCacheSize = 6 << 20
 )
 
-// instructionHeaderFlags is derived from immutable message files. Lifecycle
-// also marks standing-order withdrawals because they affect the projection.
+// instructionHeaderFlags is derived from one settled file version. Device,
+// inode and ctime catch replacement even when size and mtime are preserved.
 type instructionHeaderFlags struct {
-	Lifecycle bool  `json:"lifecycle,omitempty"`
-	Capture   bool  `json:"capture,omitempty"`
-	Size      int64 `json:"size"`
-	MTimeNS   int64 `json:"mtime_ns"`
+	Lifecycle bool                  `json:"lifecycle,omitempty"`
+	Capture   bool                  `json:"capture,omitempty"`
+	File      fsq.FileVersionFields `json:"file"`
 }
 
 type instructionHeaderCache struct {
@@ -31,10 +31,6 @@ type instructionHeaderCache struct {
 }
 
 var instructionHeaderCacheRelative = filepath.Join("extensions", "instructions", "instruction-headers.json")
-
-func instructionHeaderCachePath(root string) string {
-	return filepath.Join(root, instructionHeaderCacheRelative)
-}
 
 func emptyInstructionHeaderCache() *instructionHeaderCache {
 	return &instructionHeaderCache{Version: instructionHeaderCacheVersion,
@@ -59,11 +55,18 @@ func loadInstructionHeaderCache(root *fsq.DeliveryRoot) *instructionHeaderCache 
 }
 
 func (cache *instructionHeaderCache) put(id string, flags instructionHeaderFlags) {
-	if current, found := cache.Entries[id]; found && current == flags {
+	if current, found := cache.Entries[id]; found && reflect.DeepEqual(current, flags) {
 		return
 	}
 	cache.Entries[id] = flags
 	cache.Changed = true
+}
+
+func (cache *instructionHeaderCache) drop(id string) {
+	if _, found := cache.Entries[id]; found {
+		delete(cache.Entries, id)
+		cache.Changed = true
+	}
 }
 
 func (cache *instructionHeaderCache) save(root string, seen map[string]bool) {

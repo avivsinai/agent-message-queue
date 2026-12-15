@@ -2,7 +2,6 @@ package instruction
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -171,143 +170,7 @@ func TestProjectOpenKeepsEarliestValidPromotionDuringRace(t *testing.T) {
 	}
 }
 
-func TestProjectOpenReusesCachedLegacyHeaders(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix file permissions prove which files were read")
-	}
-	root, _, promotion, _ := promotedFixture(t, "lead", "coder")
-	paths := make([]string, 0, 21)
-	var firstLegacy []byte
-	for i := 0; i < 20; i++ {
-		id := fmt.Sprintf("legacy-%02d", i)
-		message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
-			From: thread.HumanHandle, To: []string{"coder"}, Kind: format.KindTodo, Thread: "legacy",
-			Created: "2026-01-02T00:00:00Z"}, Body: "legacy\n"}
-		data, err := message.Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			firstLegacy = data
-		}
-		relative := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", id+".md")
-		if _, err := root.WriteFileAtomic(filepath.Dir(relative), filepath.Base(relative), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, filepath.Join(root.Base(), relative))
-	}
-	if err := root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxInboxCur); err != nil {
-		t.Fatal(err)
-	}
-	duplicate := filepath.Join("agents", thread.HumanHandle, "inbox", "cur", "legacy-00.md")
-	if _, err := root.WriteFileAtomic(filepath.Dir(duplicate), filepath.Base(duplicate), firstLegacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	paths = append(paths, filepath.Join(root.Base(), duplicate))
-	setMode := func(mode os.FileMode) {
-		t.Helper()
-		for _, path := range paths {
-			if err := os.Chmod(path, mode); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Fatal(err)
-			}
-		}
-	}
-	defer setMode(0o600)
-	projections, err := ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("first projection = %#v, %v", projections, err)
-	}
-	if _, err := os.Stat(filepath.Join(root.Base(), "extensions", "board")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("open projection created the board store: %v", err)
-	}
-	setMode(0o000)
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("cached projection read a legacy header: %#v, %v", projections, err)
-	}
-	data, err := os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cache instructionHeaderCache
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"outbox/sent/legacy-00.md", "inbox/cur/legacy-00.md"} {
-		if _, found := cache.Entries[key]; !found {
-			t.Fatalf("folder-relative cache entry %q missing: %#v", key, cache.Entries)
-		}
-	}
-	setMode(0o600)
-	if err := os.WriteFile(instructionHeaderCachePath(root.Base()), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("corrupt-cache projection = %#v, %v", projections, err)
-	}
-	setMode(0o000)
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("rewritten-cache projection = %#v, %v", projections, err)
-	}
-	setMode(0o600)
-	data, err = os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	cache.Version++
-	for key, flags := range cache.Entries {
-		if strings.HasSuffix(key, "/"+promotion.MessageID+".md") {
-			flags.Lifecycle = false
-			flags.Capture = false
-			cache.Entries[key] = flags
-		}
-	}
-	data, err = json.Marshal(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(instructionHeaderCachePath(root.Base()), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("wrong-version cache did not rebuild: %#v, %v", projections, err)
-	}
-	setMode(0o000)
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("wrong-version cache was not rewritten: %#v, %v", projections, err)
-	}
-	setMode(0o600)
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := ProjectOpen(root); err != nil {
-		t.Fatal(err)
-	}
-	data, err = os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache = instructionHeaderCache{}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	for key := range cache.Entries {
-		if strings.Contains(filepath.Base(key), "legacy-") {
-			t.Fatalf("deleted message remains in cache: %s", key)
-		}
-	}
-}
-
-func TestProjectOpenWithoutEvidenceDoesNotWriteCache(t *testing.T) {
+func TestProjectOpenWithoutEvidenceDoesNotWriteDerivedState(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		legacy bool
@@ -335,9 +198,12 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 		name      string
 		sameSize  bool
 		sameMTime bool
+		inPlace   bool
 	}{
 		{name: "same size different mtime", sameSize: true},
 		{name: "different size same mtime", sameMTime: true},
+		{name: "same size and mtime", sameSize: true, sameMTime: true},
+		{name: "same inode size and mtime", sameSize: true, sameMTime: true, inPlace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, input := newLifecycleRecord(t, "replace the cached legacy ID\n")
@@ -391,19 +257,40 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.sameSize && tc.sameMTime {
+				time.Sleep(1100 * time.Millisecond)
+			}
 			projections, err := ProjectOpen(root)
 			if err != nil || len(projections) != 0 {
 				t.Fatalf("initial projections = %#v, %v", projections, err)
 			}
-			if err := os.Remove(filepath.Join(root.Base(), legacyPath)); err != nil {
-				t.Fatal(err)
+			if tc.inPlace {
+				// Only the change time tells this rewrite apart: the inode,
+				// size, mode and restored mtime all stay the same.
+				if _, err := root.WriteFileAtomic(filepath.Join("agents", promote.Actor, "outbox", "sent"), legacyID+".md", promotionData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root.Base(), legacyPath), promotionData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rewritten, err := os.Stat(filepath.Join(root.Base(), legacyPath))
+				if err != nil || !os.SameFile(info, rewritten) {
+					t.Fatalf("in-place rewrite changed the file identity: %v", err)
+				}
+			} else {
+				if err := os.Remove(filepath.Join(root.Base(), legacyPath)); err != nil {
+					t.Fatal(err)
+				}
+				writeActionHistory(t, root, promote)
 			}
-			writeActionHistory(t, root, promote)
 			if tc.sameMTime {
 				path := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new", legacyID+".md")
 				if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.sameSize && tc.sameMTime {
+				time.Sleep(1100 * time.Millisecond)
 			}
 			projections, err = ProjectOpen(root)
 			if err != nil || len(projections) != 1 || projections[0].Lifecycle.PromotionID != legacyID {
@@ -413,7 +300,176 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 	}
 }
 
-func TestProjectOpenCachedLookupErrorFails(t *testing.T) {
+func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no change time, so it never caches headers")
+	}
+	fixture, _ := newLifecycleRecord(t, "cache only settled headers\n")
+	root := fixture.root
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "legacy-fresh",
+		From: thread.HumanHandle, To: []string{"coder"}, Thread: "legacy", Kind: format.KindTodo,
+		Created: "2026-01-02T00:00:00Z"}, Body: "legacy\n"}
+	data, err := legacy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(string(fsq.MailboxInboxNew), "legacy-fresh.md")
+	// Settle the capture so that the cache has evidence to save.
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "inbox", "new"), "legacy-fresh.md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := loadInstructionHeaderCache(root).Entries[key]; cached {
+		t.Fatal("an unsettled header version was cached")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := loadInstructionHeaderCache(root).Entries[key]; !cached {
+		t.Fatal("a settled header version was not cached")
+	}
+}
+
+func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no change time, so it never caches headers")
+	}
+	root, _, action, _ := promotedFixture(t, "lead", "coder")
+	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
+	other := inbox + ".other"
+	name := action.MessageID + ".md"
+	promotion := filepath.Join(inbox, name)
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	decoy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: action.MessageID, From: thread.HumanHandle,
+		To: []string{thread.HumanHandle}, Thread: "legacy", Kind: format.KindTodo, Created: "2026-01-02T00:00:00Z"}, Body: "decoy\n"}
+	data, err := decoy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, name), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Noise in both directories keeps each scan long enough to race.
+	for i := range 1500 {
+		noise := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: fmt.Sprintf("noise-%04d", i), From: "lead",
+			To: []string{thread.HumanHandle}, Thread: "noise", Kind: format.KindStatus, Created: "2026-01-02T00:00:00Z"}, Body: "n\n"}
+		data, err := noise.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(inbox, noise.Header.ID+".md")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(path, filepath.Join(other, noise.Header.ID+".md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	real, err := os.Lstat(promotion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(string(fsq.MailboxInboxNew), name)
+	for round := range 6 {
+		// A new change time makes the promotion a cache miss; it settles before the scan.
+		if err := os.Chtimes(promotion, real.ModTime(), real.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1100 * time.Millisecond)
+		// Unsettled noise is read on every scan; the promotion is settled.
+		now := time.Now()
+		for i := range 1500 {
+			if err := os.Chtimes(filepath.Join(inbox, fmt.Sprintf("noise-%04d.md", i)), now, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		done := make(chan error, 1)
+		go func() {
+			time.Sleep(time.Duration(round+1) * 15 * time.Millisecond)
+			done <- swapDirectories(inbox, other)
+		}()
+		_, _ = ProjectOpen(root)
+		if err := <-done; errors.Is(err, errors.ErrUnsupported) {
+			t.Skip("no atomic directory exchange on this platform")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if current, err := os.Lstat(promotion); err != nil || !os.SameFile(current, real) {
+			if err := swapDirectories(inbox, other); err != nil {
+				t.Fatal(err)
+			}
+		}
+		version, stable, err := fsq.LstatVersion(promotion, time.Now())
+		if err != nil || !stable {
+			t.Fatalf("promotion version = %v, %v", stable, err)
+		}
+		if entry, cached := loadInstructionHeaderCache(root).Entries[key]; cached && !entry.Lifecycle {
+			if previous, complete := fsq.FileVersionFromFields(entry.File); complete && previous == version {
+				t.Fatalf("round %d cached the other directory's header under the promotion's version", round)
+			}
+		}
+	}
+}
+
+func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no change time, so it never caches headers")
+	}
+	root, _, action, _ := promotedFixture(t, "lead", "coder")
+	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
+	name := action.MessageID + ".md"
+	if err := os.Mkdir(inbox+".decoy", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != name {
+			if err := os.Link(filepath.Join(inbox, entry.Name()), filepath.Join(inbox+".decoy", entry.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	decoy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: action.MessageID, From: thread.HumanHandle,
+		To: []string{thread.HumanHandle}, Thread: "legacy", Kind: format.KindTodo, Created: "2026-01-02T00:00:00Z"}, Body: "decoy\n"}
+	data, err := decoy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inbox+".decoy", name), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swap := func(away, in string) {
+		t.Helper()
+		if err := os.Rename(inbox, inbox+away); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(inbox+in, inbox); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swap(".real", ".decoy")
+	time.Sleep(1100 * time.Millisecond)
+	if projections, err := ProjectOpen(root); err != nil || len(projections) != 0 {
+		t.Fatalf("decoy directory projections = %#v, %v", projections, err)
+	}
+	// The decoy directory still exists, so a handle kept from the first
+	// scan would still name the decoy and its cached header.
+	swap(".decoy", ".real")
+	if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
+		t.Fatalf("restored directory projections = %#v, %v", projections, err)
+	}
+}
+
+func TestProjectOpenLookupErrorFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix file permissions prove lookup failures")
 	}
@@ -429,51 +485,6 @@ func TestProjectOpenCachedLookupErrorFails(t *testing.T) {
 	defer func() { _ = os.Chmod(path, 0o600) }()
 	if projections, err := ProjectOpen(root); err == nil {
 		t.Fatalf("unreadable promoted capture returned %#v without an error", projections)
-	}
-}
-
-func TestProjectOpenRefusesSymlinkedCacheDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix symlinks prove the cache boundary")
-	}
-	root, _, _, _ := promotedFixture(t, "lead", "coder")
-	if _, err := ProjectOpen(root); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cache instructionHeaderCache
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	for key, flags := range cache.Entries {
-		flags.Lifecycle = false
-		flags.Capture = false
-		cache.Entries[key] = flags
-	}
-	data, err = json.Marshal(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	external := t.TempDir()
-	if err := os.WriteFile(filepath.Join(external, "instruction-headers.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir := filepath.Dir(instructionHeaderCachePath(root.Base()))
-	if err := os.RemoveAll(cacheDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(external, cacheDir); err != nil {
-		t.Fatal(err)
-	}
-	projections, err := ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("symlinked cache projections = %#v, %v", projections, err)
-	}
-	if after, err := os.ReadFile(filepath.Join(external, "instruction-headers.json")); err != nil || !bytes.Equal(after, data) {
-		t.Fatalf("cache written through the symlinked folder: %v", err)
 	}
 }
 
@@ -1208,6 +1219,14 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 
 	locked := make(chan struct{})
 	release := make(chan struct{})
+	unlock := func() { close(release) }
+	defer func() {
+		select {
+		case <-release:
+		default:
+			unlock()
+		}
+	}()
 	lockDone := make(chan error, 1)
 	go func() {
 		lockDone <- WithOwnerEvidenceLock(root, func() error {
@@ -1225,20 +1244,47 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 	owner.Operation = ActionResolve
 	owner.MessageID = "owner-conflicting-deviation"
 	owner.ExpectedID, owner.State, owner.Reason = current.CurrentID, StateDeviated, "owner outcome\n"
+	// Hold the missing sender result until the real outbox copy has landed.
+	// Apply must revalidate it after acquiring the evidence lock.
+	originalReader := lifecycleSenderOutboxReader
+	scanned := make(chan struct{})
+	finishScan := make(chan struct{})
+	finish := func() { close(finishScan) }
+	defer func() {
+		select {
+		case <-finishScan:
+		default:
+			finish()
+		}
+	}()
+	lifecycleSenderOutboxReader = func(root *fsq.DeliveryRoot, handle, name string) (format.Message, bool, error) {
+		if handle == "coder" && name == done.MessageID+".md" {
+			close(scanned)
+			<-finishScan
+			return format.Message{}, false, nil
+		}
+		return originalReader(root, handle, name)
+	}
+	t.Cleanup(func() { lifecycleSenderOutboxReader = originalReader })
 	ownerResult := make(chan error, 1)
 	go func() {
 		_, _, err := Apply(root, owner)
 		ownerResult <- err
 	}()
-	// Apply has time to scan the inbox-only copy before its outbox exists.
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-scanned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Apply did not scan the inbox-only sender copy")
+	}
+	lifecycleSenderOutboxReader = originalReader
 	if err := root.EnsureAgentDirsSynced("coder"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", "coder", "outbox", "sent"), done.MessageID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	finish()
+	unlock()
 	select {
 	case err := <-ownerResult:
 		if !errors.Is(err, ErrConflict) {

@@ -55,9 +55,7 @@ type instructionCLIResult struct {
 }
 
 func TestInstructionLifecycleCLI(t *testing.T) {
-	t.Setenv(envClaudeSession, "")
-	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", "")
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)

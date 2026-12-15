@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // fakeClaudeSocket writes, under home, what Claude Code writes for the idle
@@ -35,11 +36,7 @@ func fakeClaudeSocket(t *testing.T, home, cwd string) <-chan claude.Frame {
 	t.Helper()
 	pid := os.Getpid()
 	// A short directory: a unix socket path is bounded.
-	sockDir, err := os.MkdirTemp("", "cc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := testenv.ShortSocketDir(t, "cc")
 	sockPath := filepath.Join(sockDir, fmt.Sprintf("%d.sock", pid))
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -131,11 +128,7 @@ func TestPromptHookCarriesAGrantedLinkTaskEndToEnd(t *testing.T) {
 	appendSessionTranscript(t, home, cwd, messageEntry("user", "an earlier prompt"), messageEntry("assistant", "an earlier answer"))
 
 	// A short state directory: it holds the endpoint's socket.
-	stateDir, err := os.MkdirTemp("", "amqh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	stateDir := testenv.ShortSocketDir(t, "amqh")
 	cfg, err := json.Marshal(map[string]any{"pid": os.Getpid(), "home": home})
 	if err != nil {
 		t.Fatal(err)
@@ -265,13 +258,58 @@ func TestPromptHookCarriesAGrantedLinkTaskEndToEnd(t *testing.T) {
 // text; once it is spent before the first call, the hook calls no endpoint
 // and prints nothing.
 func TestPromptHookWithItsBudgetSpentCallsNoEndpoint(t *testing.T) {
-	home := t.TempDir()
-	// A short state directory: it holds the endpoint's socket.
-	stateDir, err := os.MkdirTemp("", "amqh")
+	calls := make(chan ipc.PromptRequest, 4)
+	home := promptHookEndpoint(t, func(r ipc.PromptRequest) ipc.PromptReply {
+		calls <- r
+		return ipc.PromptReply{Text: "a task"}
+	})
+
+	in := claude.PromptHookInput{SessionID: "sess-abc", Mode: "default", StubID: "55555555-5555-4555-8555-555555555511"}
+
+	var out bytes.Buffer
+	reportPrompt(home, in, &out, os.Stderr, time.Now().Add(promptHookBudget))
+	if len(calls) != 1 || out.Len() == 0 {
+		t.Fatalf("with its budget: %d calls, printed %q; want one call and the context", len(calls), out.String())
+	}
+	<-calls
+	out.Reset()
+	reportPrompt(home, in, &out, os.Stderr, time.Now())
+	if len(calls) != 0 || out.Len() != 0 {
+		t.Fatalf("with its budget spent: %d calls, printed %q; want no call and nothing", len(calls), out.String())
+	}
+}
+
+// A failed evidence ID must not erase legacy grant context.
+func TestPromptHookIDFailureStillReachesGrantHandler(t *testing.T) {
+	const (
+		id   = "55555555-5555-4555-8555-555555555511"
+		text = "existing grant context"
+	)
+	calls := make(chan ipc.PromptRequest, 4)
+	home := promptHookEndpoint(t, func(ipc.PromptRequest) ipc.PromptReply {
+		calls <- ipc.PromptRequest{StubID: id}
+		return ipc.PromptReply{Text: text}
+	})
+	prompt := "<cross-session-message from=\"amq\">\nAMQ granted task " + id + "\n</cross-session-message>"
+	if stub, ok := claude.StubMsgID(prompt); !ok || stub != id {
+		t.Fatalf("stub fixture = %q %v", stub, ok)
+	}
+	input, err := json.Marshal(map[string]string{"session_id": "sess-abc", "permission_mode": "default",
+		"prompt": prompt, "hook_event_name": "UserPromptSubmit"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	var out bytes.Buffer
+	newID := func(time.Time) (string, error) { return "", fmt.Errorf("event ID unavailable") }
+	if code := promptHook(home, bytes.NewReader(input), &out, newID); code != 0 || len(calls) != 1 || !strings.Contains(out.String(), text) {
+		t.Fatalf("ID failure: exit %d, calls %d, output %q", code, len(calls), out.String())
+	}
+}
+
+func promptHookEndpoint(t *testing.T, handler ipc.PromptHandler) string {
+	home := t.TempDir()
+	// A short state directory: it holds the endpoint's socket.
+	stateDir := testenv.ShortSocketDir(t, "amqh")
 	store, err := requests.Open(stateDir)
 	if err != nil {
 		t.Fatal(err)
@@ -282,15 +320,10 @@ func TestPromptHookWithItsBudgetSpentCallsNoEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := make(chan ipc.PromptRequest, 4)
-	server.SetPromptHandler(func(r ipc.PromptRequest) ipc.PromptReply {
-		calls <- r
-		return ipc.PromptReply{Text: "a task"}
-	})
+	server.SetPromptHandler(handler)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = server.Serve(ctx) }()
-
 	// The session's sentinel, as an attachment with this state directory
 	// writes it.
 	dir := filepath.Join(home, ".claude", "sessions", "amq-bound", "sess-abc")
@@ -304,17 +337,5 @@ func TestPromptHookWithItsBudgetSpentCallsNoEndpoint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "inst-1"), loc, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	in := claude.PromptHookInput{SessionID: "sess-abc", Mode: "default", StubID: "55555555-5555-4555-8555-555555555511"}
-
-	var out bytes.Buffer
-	reportPrompt(home, in, &out, time.Now().Add(promptHookBudget))
-	if len(calls) != 1 || out.Len() == 0 {
-		t.Fatalf("with its budget: %d calls, printed %q; want one call and the context", len(calls), out.String())
-	}
-	<-calls
-	out.Reset()
-	reportPrompt(home, in, &out, time.Now())
-	if len(calls) != 0 || out.Len() != 0 {
-		t.Fatalf("with its budget spent: %d calls, printed %q; want no call and nothing", len(calls), out.String())
-	}
+	return home
 }

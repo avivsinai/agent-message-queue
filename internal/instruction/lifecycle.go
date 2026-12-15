@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -431,8 +432,8 @@ func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) 
 	return history, nil
 }
 
-// scanInstructionHistoryForOpen caches flags by folder path, size and mtime.
-// Later runs list the owner folders but read only lifecycle evidence and new or changed paths.
+// scanInstructionHistoryForOpen reuses headers only for one settled device,
+// inode and ctime identity. Recent or replaced files are always read.
 func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
 	history := newInstructionHistory()
 	cache := loadInstructionHeaderCache(root)
@@ -447,6 +448,11 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 		if err != nil {
 			return instructionHistory{}, false, err
 		}
+		versions, err := root.OpenVersionDir(dir)
+		if err != nil {
+			return instructionHistory{}, false, err
+		}
+		defer func() { _ = versions.Close() }()
 		for _, entry := range entries {
 			name := entry.Name()
 			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
@@ -455,36 +461,71 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			cacheKey := filepath.Join(string(leaf), name)
 			seen[cacheKey] = true
 			path := filepath.Join(dir, name)
-			info, err := entry.Info()
+			version, stable, err := versions.Version(name)
 			if err != nil {
 				return instructionHistory{}, false, fmt.Errorf("stat owner instruction history %s: %w", name, err)
 			}
 			flags, cached := cache.Entries[cacheKey]
-			if cached && (flags.Size != info.Size() || flags.MTimeNS != info.ModTime().UnixNano()) {
-				cached = false
+			if cached {
+				previous, complete := fsq.FileVersionFromFields(flags.File)
+				cached = complete && stable && previous == version
 			}
 			if !cached {
-				header, err := format.ReadHeaderFileRoot(root, path)
+				file, _, err := versions.Open(name)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				opened, _, openedErr := fsq.OpenVersion(file, time.Now())
+				header, err := format.ReadHeader(file)
+				_ = file.Close()
 				if err != nil {
 					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
 				}
 				history.headers[path] = header
 				_, lifecycle := header.Context[LifecycleContext]
 				_, capture := header.Context[CaptureContext]
-				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"), Capture: capture,
-					Size: info.Size(), MTimeNS: info.ModTime().UnixNano()}
-				cache.put(cacheKey, flags)
+				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"),
+					Capture: capture, File: version.Fields()}
+				// Keep only a settled version, as fsq.VersionCache does. A
+				// second write in the same timestamp tick can leave every
+				// field of an unsettled version equal.
+				// Cache only when the listed version names the same file whose
+				// descriptor supplied the header bytes. A directory swap can make
+				// the path and held directory name different files.
+				if stable && openedErr == nil && opened == version {
+					cache.put(cacheKey, flags)
+				} else {
+					cache.drop(cacheKey)
+				}
 			}
 			if !flags.Lifecycle {
 				continue
 			}
-			if _, cached := history.headers[path]; !cached {
-				message, err := format.ReadMessageFileRoot(root, path)
+			if _, preRead := history.fullMessages[path]; !preRead {
+				file, info, err := versions.Open(name)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				opened, _, openedErr := fsq.OpenVersion(file, time.Now())
+				var data []byte
+				if info.Size() <= format.MaxMessageSize {
+					data, err = io.ReadAll(io.LimitReader(file, format.MaxMessageSize+1))
+				} else {
+					err = fmt.Errorf("%w: %d bytes", format.ErrMessageTooLarge, info.Size())
+				}
+				_ = file.Close()
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				message, err := format.ParseMessage(data)
 				if err != nil {
 					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
 				}
 				history.headers[path] = message.Header
 				history.fullMessages[path] = message
+				if openedErr != nil || opened != version {
+					cache.drop(cacheKey)
+				}
 			}
 			history.files[path] = true
 			if err := history.readUserFile(root, leaf, name); err != nil {
@@ -576,7 +617,7 @@ func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHist
 		if _, lifecycle := h.Context[LifecycleContext]; !lifecycle {
 			continue
 		}
-		senderMessage, found, err := readLifecycleSenderOutbox(root, h.From, id+".md")
+		senderMessage, found, err := lifecycleSenderOutboxReader(root, h.From, id+".md")
 		if err == nil && found {
 			if !reflect.DeepEqual(senderMessage, stored.message) {
 				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, id)
@@ -638,7 +679,7 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 	}
 	current.message = message
 	if lifecycle && fsq.ValidateHandle(message.Header.From) == nil {
-		senderMessage, found, err := readLifecycleSenderOutbox(root, message.Header.From, name)
+		senderMessage, found, err := lifecycleSenderOutboxReader(root, message.Header.From, name)
 		if err == nil && found {
 			if !reflect.DeepEqual(senderMessage, message) {
 				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, message.Header.ID)
@@ -653,6 +694,10 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 	history.byID[message.Header.ID] = current
 	return nil
 }
+
+// Tests can hold this read boundary at a missing sender copy while keeping
+// the production lookup attached to the authorized delivery root.
+var lifecycleSenderOutboxReader = readLifecycleSenderOutbox
 
 func readLifecycleSenderOutbox(root *fsq.DeliveryRoot, handle, name string) (format.Message, bool, error) {
 	agents, err := root.OpenDirectChild("agents")

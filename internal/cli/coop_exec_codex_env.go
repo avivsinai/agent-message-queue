@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // codexUpdateCheckKey is the Codex configuration key that turns off the
@@ -101,13 +102,19 @@ func pinCodexShellIdentity(binaryPath string, args, env []string, recorded bool)
 // identity was recorded. Such a seat runs on the shared app-server daemon,
 // and a TUI that finds no daemon starts it with its own environment, which
 // every later seat's tool commands and hooks then inherit. Its identity
-// travels in the record, so it carries no AM_* or AMQ_* variable.
+// travels in the record, so it carries no AM_* or AMQ_* identity variable.
+// The managed-session marker is not an identity and must survive this filter.
 func codexDaemonSeatEnv(binaryPath string, env []string, recorded bool) []string {
 	if !recorded || launch.ProviderForExecutable(binaryPath) != launch.CodexProvider {
 		return env
 	}
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if name == sessionguard.ManagedSessionEnv {
+			out = append(out, entry)
+			continue
+		}
 		if !strings.HasPrefix(entry, "AM_") && !strings.HasPrefix(entry, "AMQ_") {
 			out = append(out, entry)
 		}

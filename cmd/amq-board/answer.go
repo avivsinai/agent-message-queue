@@ -161,6 +161,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
 	}
+	if q.Action == board.ActionStartAway || q.Action == board.ActionReturnAway {
+		return submitAway(ctx, store, q)
+	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
@@ -238,6 +241,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		route, err := readBoardContext(ctx, pinned)
 		if err != nil || route.Root != current.root || route.Session != current.session || route.Me != thread.HumanHandle {
 			return refuse("owner mailbox route changed")
+		}
+		if err := ownerproof.GuardWrite(current.root, thread.HumanHandle); err != nil {
+			return refuse("Restart the board from the service or an owner terminal")
 		}
 		if i == 0 {
 			switch q.Action {

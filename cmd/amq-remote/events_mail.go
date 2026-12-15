@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/linkio"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -204,7 +205,7 @@ func (s *EventsMailSink) deliverOne(linkName string, mail eventMail) error {
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	if _, err := fsq.DeliverToInboxes(dr, []string{mail.handle}, id+".md", data); err != nil {
+	if _, err := instruction.DeliverToInboxes(dr, []string{mail.handle}, id+".md", data); err != nil {
 		// Convert route-specific usage errors back to a typed refusal so the
 		// carrier logs a clean reason.
 		var ue *exitcode.ExitCodeError

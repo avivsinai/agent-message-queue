@@ -2,6 +2,8 @@ package claude
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -610,10 +612,13 @@ func TestStubMsgID(t *testing.T) {
 // prints the context in the shape Claude Code takes as added context.
 func TestPromptHookInputAndOutput(t *testing.T) {
 	id := frameMsgID(grantedKey("33333333-3333-4333-8333-333333333361"))
-	input, _ := json.Marshal(map[string]any{"session_id": "sess-abc", "permission_mode": "acceptEdits", "hook_event_name": "UserPromptSubmit",
-		"prompt": "<cross-session-message from=\"amq-cc-1\">\n" + grantedStub(id) + "\n</cross-session-message>"})
+	prompt := "<cross-session-message from=\"amq-cc-1\">\n" + grantedStub(id) + "\n</cross-session-message>"
+	input, _ := json.Marshal(map[string]any{"session_id": "sess-abc", "permission_mode": "acceptEdits", "hook_event_name": "UserPromptSubmit", "prompt": prompt})
 	in, ok := ParsePromptHookInput(bytes.NewReader(input))
-	if !ok || in != (PromptHookInput{SessionID: "sess-abc", Mode: "acceptEdits", StubID: id}) {
+	digest := sha256.Sum256([]byte(prompt))
+	want := PromptHookInput{SessionID: "sess-abc", Mode: "acceptEdits", Words: prompt,
+		SourceBodySHA256: hex.EncodeToString(digest[:]), StubID: id}
+	if !ok || in != want {
 		t.Fatalf("ParsePromptHookInput = %+v %v", in, ok)
 	}
 	stop, _ := json.Marshal(map[string]any{"session_id": "sess-abc", "hook_event_name": "Stop"})

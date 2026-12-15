@@ -433,8 +433,8 @@ type Result struct {
 	UnboundClaudeLists []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
 	Namespace          string                 `json:"namespace,omitempty"`
 	Items              []Item
-	Instructions       []OwnerInstruction
-	InstructionsRead   bool
+	Instructions       []OwnerInstruction `json:"-"`
+	InstructionsRead   bool               `json:"-"`
 	Roster             []RosterEntry
 	AMQ                *AMQContext
 	Status             SourceStatus

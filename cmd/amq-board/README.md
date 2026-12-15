@@ -35,6 +35,49 @@ amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 ```
 
+## Passkey setup
+
+`amq-board passkey register` prepares public credential metadata for signed
+board answers. Every mutation first requires an unpinned owner terminal and a
+typed word on that terminal: `REGISTER`, `REMOVE`, or `LOST`. Standard input and
+output must both be terminals. A wrong or empty word makes no change and reads
+no Keychain item. WebAuthn user verification does not prove a specific
+authenticator type.
+
+After consent, one kernel file lock per owner profile serializes changes. A
+second mutation fails fast with `another passkey change is running`. The lock
+covers the first read, comparison, mutation, and read-back. First registration
+is create-only. Replacement and removal compare the approved SPKI again before
+committing. The CLI-issued browser page uses a random localhost port on
+`127.0.0.1` and tries `[::1]`. A host without IPv6 continues with IPv4 only;
+another bind error refuses the page. No board HTTP route starts registration.
+
+The Keychain account is `board-signoff-key1:<os>:<inode>:<base root path>`.
+A reboot or macOS update that renumbers the disk keeps the same account. The
+authenticator keeps private keys. Keychain stores only the
+credential ID, SPKI, algorithm, relying-party ID, origin, backup-eligibility
+flag, and registration time. Any program that runs as you can read, change or
+delete this item. This protects against accidents and confused agents, not
+against a program that runs as you and changes your Keychain. Moving or
+recreating a root gives a new account and leaves the old item orphaned. To
+remove it, search Keychain Access for `io.github.avivsinai.amq-board.passkey`
+and delete the item whose account names a root that moved or no longer exists.
+
+Replacing a registered key creates the new credential, then requires the old
+key to sign a fresh `replace` challenge bound to the CLI challenge and the new
+SPKI hash. No new metadata is saved before that assertion verifies. A committed
+save is read back with a fresh five-second context, even after cancellation.
+Keychain and decode errors use fixed sanitized classes. Registration and normal
+removal refuse off macOS.
+
+`amq-board passkey status [--session NAME] [--json]` is read-only and takes no
+lock. It shows the fingerprint and registration time, or one sanitized status.
+Normal removal requires the current authenticator. `remove --lost` skips that
+check, prints and logs a loud warning, and requires typed `LOST`. Deny and
+terminal answers remain available while no key is registered. The served board
+reads Keychain once at startup. Restart it to show a change. CI uses fake stores
+and never accesses the real Keychain.
+
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.
 
@@ -79,7 +122,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Open and deviated, explicitly promoted owner instructions with exact words, lifecycle, assignee and overdue clock. Deviations retain their reason and acceptance. A live owner board can accept the exact current deviation through `instruction.accept`; stale, agent, repeat and non-deviated requests are refused. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, lifecycle, assignee and overdue clock. Non-owner static HTML and JSON omit these rows. Deviations retain their reason and acceptance. A live owner board can accept the exact current deviation through `instruction.accept`; stale, agent, repeat and non-deviated requests are refused. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -319,7 +362,16 @@ The Inbox is what waits on the owner, by one rule:
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
-then oldest first.
+then oldest first. The live browser tab shows the same count and updates it
+with each snapshot refresh. On a live owner page, `Enable blocking notices`
+records consent for this board and asks for browser permission only if needed.
+Pre-granted browser permission does not replace that click. Each blocking item
+then shows the generic title `AMQ: blocking item needs you` once per tab; the
+item tag replaces a duplicate still shown from another tab. No card title,
+body, handle or raw mail is shown. A click opens the item's card or the Inbox
+view. Read-only pages have no control and emit no notices. Denied or
+unsupported notifications stay off. To use an app window, choose Chrome's
+`Create shortcut` and enable `Open as window`.
 
 A question whose header carries a valid `context.decision` shows the
 options with pros and cons, the recommended option, the
@@ -359,6 +411,47 @@ own inside `decided_window` (default 24 h). The owner can overrule with
 one reply; the overrule reaches the decider as an open todo. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
+
+### Away periods
+
+The owner-only **Away until** control records a pause in the published
+snapshot. Every period has a required `Until` and requires both
+`start <= now < until <= now + 14 days` and `until - start <= 14 days`.
+Both limits apply to backdated starts. It refuses overlapping or second
+active periods and retains at most 64 ordered periods. Each period receives a
+server-assigned identifier. Before a new period reaches the cap, safe
+retention removes ended periods that no open clock needs. If all 64 periods
+are still needed, the start is refused until older owner questions are
+answered or their overrule windows close.
+There is no agent or CLI route. Start and return use the same fresh-login and
+owner-proof checks as answers; every marked agent session gets the fixed 403
+before a lock or write. A failed write leaves the old period unchanged.
+
+For each away overlap, the time left at its start resumes at its `Until`.
+Overlapping and back-to-back periods extend the moving deadline without
+double-counting. A backdated start before the original deadline can take an
+already-overdue owner question out of overdue; a period that starts after the
+original deadline cannot revive it. Agent work, notifications, and delivery
+do not pause. A Requests row for a question that also goes to an agent moves
+only while the owner is its only open recipient, so a live agent deadline
+never moves. Rulings keep their default time because the agent still acts at
+the message deadline. Message `reply_by` values and Buzz text stay unchanged,
+so the phone keeps the original deadline and every owner question keeps its
+phone mention.
+
+**I am back** ends only the active period whose server identifier the
+control rendered. A stale or identity-less return cannot end a replacement,
+even when the replacement reuses the same dates.
+`Decided while you were away` then lists lead and standing-order agent
+decisions created inside a
+period. A row leaves when its paused overrule window expires; an owner reply
+stays marked as answered. Restart and offline reads use the same snapshot.
+Retention drops an ended period only when it overlaps neither an open
+non-ruling owner question's creation-to-paused-deadline interval nor a
+decision still inside its paused window. Dismissed open questions still count.
+Questions without `reply_by` do not retain periods. An incremental Watch
+commit holds only changed messages, so it drops no period; the next full
+board write applies the rule.
 
 `older_obligations` folds unresolved obligations from before
 `obligation_max_age` without adding them to the current items or headline.
@@ -1127,13 +1220,15 @@ but their notification history is retained until the incident resolves.
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.
 - `instruction_overdue`: an explicitly promoted instruction or decision has
-  had no progress for at least 24 hours. The clock starts at promotion and
-  resets to newer scoped status progress from the assignee on dispatch requests
-  whose refs contain the instruction ID or promotion ID. Other seats and todos
-  without those refs do not reset it.
-  Standing orders, plain legacy owner mail, unpromoted, resolved, conflicted,
-  future, and invalid-time records do not raise this problem. Plain owner mail
-  keeps the existing `reply_overdue` and `news_overdue` rules.
+  had no progress for at least 24 hours. The alert is generic and never includes
+  the owner words; details stay in the owner-only view. The clock starts at
+  promotion and resets to newer scoped status progress from the assignee seat in
+  the instruction's canonical session (the base root), on dispatch requests whose
+  refs contain the instruction ID or promotion ID. Other seats, session roots,
+  queues and todos without those refs do not reset it. Standing orders, plain legacy owner mail,
+  unpromoted, resolved, conflicted, future, and invalid-time records do not
+  raise this problem. Plain owner mail keeps the existing `reply_overdue` and
+  `news_overdue` rules.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.
@@ -1951,7 +2046,10 @@ poll reads a source or retries a failed provider.
 
 `sync --watch` reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
-debounce, and spaces event-driven passes at least 60 seconds apart.
+debounce, and spaces event-driven passes at least 60 seconds apart. A change
+in a validated human inbox's `new` or `cur` directory keeps the five-second
+debounce but skips that 60-second gap, so owner mail appears in the next one
+or two debounce passes. Other directories retain the gap.
 New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
 publication directory is inspected by its parent watch. The base queue and
 published named sessions are watched. Overflow or a lost

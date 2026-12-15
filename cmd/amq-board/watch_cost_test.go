@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -235,6 +237,42 @@ func TestWatchPromotionRefreshesOnceAndIdlePassStaysQuiet(t *testing.T) {
 	}
 	if count, read := instructions(second); count != 1 || !read {
 		t.Fatalf("idle pass instructions = %d, read = %v", count, read)
+	}
+}
+
+func TestWatchRestartReadsOwnerInstructionsWithoutNewMessages(t *testing.T) {
+	for _, name := range []string{"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_SESSION",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := watchInstructionRun(t, "1")
+	if _, err := run.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A restarted watcher starts from the published bytes, which hold no
+	// owner rows, and its first pass sees no new history message.
+	initial, err := run.store.ReadPublication(t.Context(), board.Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.held, run.history, run.lifecycleGen = initial, source.WatchHistory{}, 0
+	for pass := range 2 {
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		owner, err := run.store.ReadPublication(t.Context(), board.Snapshot{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range owner.Input.Results {
+			if result.Name == "amq" && (len(result.Result.Instructions) != 1 || !result.Result.InstructionsRead) {
+				t.Fatalf("owner read after restart pass %d: instructions = %d, read = %v", pass, len(result.Result.Instructions), result.Result.InstructionsRead)
+			}
+		}
 	}
 }
 

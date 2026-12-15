@@ -8,6 +8,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -55,6 +56,8 @@ func runInstruction(args []string) error {
 	switch args[0] {
 	case "list":
 		return runInstructionList(args[1:])
+	case "configure":
+		return runInstructionConfigure(args[1:])
 	case "answer":
 		return runInstructionAnswer(args[1:])
 	case "show":
@@ -131,7 +134,7 @@ func runInstructionList(args []string) error {
 		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
 		"--include-deviations retains deviated records for the owner board.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
-		"The open filter caches header flags at extensions/instructions/instruction-headers.json.")
+		"The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -150,6 +153,11 @@ func runInstructionList(args []string) error {
 	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
+	}
+	// The board runs this read with its route pins, where AM_ME may be empty.
+	// The owner boundary is the agent-session marker, as in the board reader.
+	if sessionguard.InAgentSession() {
+		return ContextMismatchError("instruction list requires an owner terminal outside an agent session")
 	}
 	_, deliveryRoot, err := openInstructionRoot(common, "instruction list", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
@@ -242,5 +250,11 @@ func runInstructionShow(args []string) error {
 	} else {
 		result.Verification.State = "not_checked"
 	}
-	return writeJSON(os.Stdout, result)
+	if err := writeJSON(os.Stdout, result); err != nil {
+		return err
+	}
+	if *verify && !result.Verification.OwnerVerified {
+		return ActionRequiredError("owner verification is %s, not verified_terminal", result.Verification.State)
+	}
+	return nil
 }

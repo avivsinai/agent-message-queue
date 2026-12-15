@@ -40,6 +40,7 @@ func init() {
 			Children: []CommandInfo{
 				{Name: "list", Summary: "List all owner records and their lifecycle as JSON"},
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
+				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated resolution"},
@@ -62,6 +63,18 @@ func init() {
 			Summary:  "Classify one-way tool calls",
 			Handler:  runGate,
 			Children: gateChildren(),
+		},
+		{
+			Name:    "permissions",
+			Summary: "Inspect and decide permission-learning patterns",
+			Handler: runPermissions,
+			Children: []CommandInfo{
+				{Name: "status", Summary: "Report whether AMQ owns learning questions"},
+				{Name: "list", Summary: "List permission-learning records"},
+				{Name: "show", Summary: "Show one permission-learning record"},
+				{Name: "decide", Summary: "Record an owner-terminal block decision"},
+				{Name: "reset", Summary: "Preserve and reset permission-learning state"},
+			},
 		},
 		{
 			Name:        "presence",

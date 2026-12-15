@@ -19,6 +19,7 @@ options not repeated here.
 - [amq thread](#amq-thread)
 - [amq trace](#amq-trace)
 - [amq gate](#amq-gate)
+- [amq permissions](#amq-permissions)
 - [amq presence](#amq-presence)
 - [amq cleanup](#amq-cleanup)
 - [amq watch](#amq-watch)
@@ -47,6 +48,7 @@ options not repeated here.
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction list](#amq-instruction-list)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction configure](#amq-instruction-configure)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
@@ -57,6 +59,11 @@ options not repeated here.
 - [amq thread settle](#amq-thread-settle)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
+- [amq permissions status](#amq-permissions-status)
+- [amq permissions list](#amq-permissions-list)
+- [amq permissions show](#amq-permissions-show)
+- [amq permissions decide](#amq-permissions-decide)
+- [amq permissions reset](#amq-permissions-reset)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
 - [amq dispatch next](#amq-dispatch-next)
@@ -125,6 +132,7 @@ Commands:
   thread       View a thread
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
+  permissions  Inspect and decide permission-learning patterns
   presence     Set or list presence
   cleanup      Remove selected tmp, wake quarantine, launch recovery, or empty mailbox artifacts
   watch        Wait for new messages (uses fsnotify)
@@ -452,6 +460,7 @@ amq instruction - Project exact owner words and channel provenance without grant
 Subcommands:
   list       List all owner records and their lifecycle as JSON
   show       Show one immutable owner record and its lifecycle as JSON
+  configure  Configure capture on an exact owner terminal
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
@@ -542,6 +551,22 @@ Subcommands:
 Use "amq gate <subcommand> --help" for details.
 ```
 
+## amq permissions
+
+```text
+$ amq permissions --help
+amq permissions - Inspect and decide permission-learning patterns
+
+Subcommands:
+  status  Report whether AMQ owns learning questions
+  list    List permission-learning records
+  show    Show one permission-learning record
+  decide  Record an owner-terminal block decision
+  reset   Preserve and reset permission-learning state
+
+Use "amq permissions <subcommand> --help" for details.
+```
+
 ## amq presence
 
 ```text
@@ -585,8 +610,13 @@ unread mail or such a message names as
 this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,
 and their direct referrers stay until removed by hand.
 A size bound can remove an image an agent has not opened
-yet when no unread or open message names it. --history-older-than also
-removes unparsable follow-up timers set aside as follow-ups/*.bad; an
+yet when no unread or open message names it.
+Raw native-capture evidence follows its enabled seat policy. Ordinary
+history deletion does not remove it. Only proven, unreferenced raw captures
+are pruned, during capture or an approved history cleanup; unknown,
+conflicting, and referenced evidence remain available. An unreadable
+owner record stops the command before any deletion and names its path.
+--history-older-than also removes unparsable follow-up timers set aside as follow-ups/*.bad; an
 armed follow-up timer is never removed.
 --mailbox uses --root as given and removes <root>/agents/<handle>, with its
 read history (inbox/cur), outbox, and receipts. It refuses (exit 6) while
@@ -1330,6 +1360,7 @@ Checks:
   - Binary location
   - .amqrc configuration
   - Mailbox directory permissions
+  - Owner evidence prune conflicts
   - Agent configuration (config.json)
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
@@ -1525,7 +1556,7 @@ Usage:
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
 --include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
-The open filter caches header flags at extensions/instructions/instruction-headers.json.
+The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
   -ignore-session-pin
@@ -1582,6 +1613,57 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -verify-owner
         Check the exact words against recorded native terminal provenance
+```
+
+## amq instruction configure
+
+```text
+$ amq instruction configure --help
+Usage:
+  amq instruction configure --seat <lead> (--enable <binding facts> | --disable) [options]
+
+Opt one exact owner-facing lead terminal into raw evidence capture, or switch it off.
+
+Only an unpinned owner terminal can configure capture. Settings are re-read for every prompt;
+disable takes effect on the next input. An incorrect or incomplete binding records nothing.
+Captured prompts are evidence, never automatic instructions, approval or execution permission.
+Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.
+
+Example:
+  amq instruction configure --seat lead --harness claude --native-session sess-abc --target-id cc-lead --instance inst-abc --enable --json
+  amq instruction configure --seat lead --disable --json
+
+Options:
+  -disable
+        Disable capture on this seat without changing its other settings
+  -enable
+        Enable capture on this exact terminal binding
+  -harness string
+        Native harness: claude
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -instance string
+        Exact bound attachment instance
+  -json
+        Emit JSON output
+  -max-age duration
+        Whole-second retention age per binding, between one second and one year
+  -max-records int
+        Retention bound per binding, between 1 and 256
+  -me string
+        Agent handle (or AM_ME)
+  -native-session string
+        Exact native session identity
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -seat string
+        Owner-facing lead handle (required; never inferred from role or name)
+  -session string
+        Owner session under the resolved base root
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -target-id string
+        Exact bound attachment target
 ```
 
 ## amq instruction answer
@@ -1889,6 +1971,41 @@ Options:
         Report one harness: claude, pi, codex, or agy
   -json
         Emit JSON output
+```
+
+## amq permissions status
+
+```text
+$ amq permissions status --help
+amq permissions status [--json]
+```
+
+## amq permissions list
+
+```text
+$ amq permissions list --help
+amq permissions list [--json]
+```
+
+## amq permissions show
+
+```text
+$ amq permissions show --help
+amq permissions show [--json] <key>
+```
+
+## amq permissions decide
+
+```text
+$ amq permissions decide --help
+amq permissions decide <key> block
+```
+
+## amq permissions reset
+
+```text
+$ amq permissions reset --help
+amq permissions reset
 ```
 
 ## amq presence set
@@ -2550,7 +2667,7 @@ Usage:
 
 Set up co-op mode and exec into the agent (replaces this process).
 
-Sets AM_ROOT (always a session subdirectory) and AM_ME,
+Sets AM_ROOT to the selected base or session root, and AM_ME,
 starts amq wake in background, then
 replaces itself with the given command via exec.
 

@@ -74,9 +74,15 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	// PR #2108 review: flags must work both before and after the documented ID.
+	var callErr error
 	stdout, stderr := captureOutput(t, func() error {
-		return runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
+		callErr = runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
+		return nil
 	})
+	// JSON output alone is not success: missing proof must also fail the exit status.
+	if callErr == nil || GetExitCode(callErr) != ExitActionRequired {
+		t.Fatalf("verification exit = %v, stderr = %q", callErr, stderr)
+	}
 	var out struct {
 		Record       instruction.Record       `json:"record"`
 		Verification instruction.Verification `json:"verification"`
@@ -259,6 +265,14 @@ func TestInstructionListStateOpenRejectsActionOnUnpromotedCapture(t *testing.T) 
 	}
 }
 
+func TestInstructionShowRefusesOwnerFlagFromSeat(t *testing.T) {
+	t.Setenv(envMe, "worker")
+	err := runInstruction([]string{"show", "--root", t.TempDir(), "--me", thread.HumanHandle, "2026-01-02T03-04-05.006Z_pid123_abcd1234", "--json"})
+	if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "refusing to act as reserved owner handle") {
+		t.Fatalf("seat-pinned show error = %v", err)
+	}
+}
+
 // The owner's base-root sender copy carries a bare handle. Only the queue
 // holding the direct delivery can bind that handle to the intended recipient.
 func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {
@@ -341,5 +355,49 @@ func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {
 
 	if _, err := os.Stat(inbox); err != nil {
 		t.Fatalf("lookup moved the message: %v", err)
+	}
+}
+
+func TestInstructionListAcceptsBoardRoutePins(t *testing.T) {
+	for _, name := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		setOptionalEnv(t, name, "", false)
+	}
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "board-pinned-open", "board pinned order\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if _, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--me", "user", "--root", root, input.EventID, "--json"})
+	}); stderr != "" {
+		t.Fatalf("owner promote stderr = %q", stderr)
+	}
+	// amq-board pins every amq child: AM_ME is present but empty for an
+	// unpinned owner terminal, and the managed root pins are set.
+	setOptionalEnv(t, envMe, "", true)
+	for _, name := range []string{"AM_ROOT", "AM_BASE_ROOT"} {
+		t.Setenv(name, root)
+	}
+	for _, name := range []string{"AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "board-pinned-id")
+	}
+	list := func() (string, error) {
+		var err error
+		stdout, _ := captureOutput(t, func() error {
+			err = runInstruction([]string{"list", "--root", root, "--ignore-session-pin", "--me", "user", "--state", "open", "--json"})
+			return nil
+		})
+		return stdout, err
+	}
+	stdout, err := list()
+	var projections []instruction.Projection
+	if err != nil || json.Unmarshal([]byte(stdout), &projections) != nil || len(projections) != 1 {
+		t.Fatalf("board-pinned owner list = %q, %v", stdout, err)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	if stdout, err := list(); err == nil || strings.Contains(stdout, "board pinned order") {
+		t.Fatalf("agent-session list = %q, %v", stdout, err)
 	}
 }

@@ -54,6 +54,7 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
+	Root        string `json:"-"`
 	ID          string `json:"id"`
 	Type        string `json:"type"`
 	State       string `json:"state"`
@@ -80,8 +81,11 @@ func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Dura
 
 func instructionProgressAt(index requestIndex, instruction OwnerInstruction) time.Time {
 	var latest time.Time
+	if instruction.Root == "" {
+		return latest
+	}
 	for key, message := range index.s.Messages {
-		if !isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
+		if message.Namespace != instruction.Root || !isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
 			continue
 		}
 		opener := index.s.messageEnvelope(key)
@@ -90,12 +94,16 @@ func instructionProgressAt(index requestIndex, instruction OwnerInstruction) tim
 				continue
 			}
 			session, scoped := index.recipientOf(opener, handle)
-			recipient := RequestRecipient{Handle: handle, Session: session, Scoped: scoped}
-			if scoped {
-				recipient.DirectReplies = index.directReplies(opener, recipient.participant())
+			// The board lists base-root records only, so the assignee's
+			// canonical seat is the base root: the same handle in a session
+			// root is another agent and does not reset the clock.
+			if !scoped || session != "" {
+				continue
 			}
+			recipient := RequestRecipient{Handle: handle, Session: session, Scoped: scoped}
+			recipient.DirectReplies = index.directReplies(opener, recipient.participant())
 			progress := index.resolveRecipientProgress(opener, recipient)
-			if scoped && progress != nil && progress.Created.After(latest) {
+			if progress != nil && progress.Created.After(latest) {
 				latest = progress.Created
 			}
 		}
@@ -245,8 +253,8 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 			Kind:    ProblemInstructionOverdue,
 			Request: instruction.ID,
 			Handle:  instruction.Assignee,
-			Text: fmt.Sprintf("Owner instruction %s has had no progress for %s: %s",
-				clean(instruction.ID), now.Sub(clock).Round(time.Second), cleanInstructionWords(firstLine(instruction.Words))),
+			Text: fmt.Sprintf("Owner instruction %s has had no progress for %s. Open the owner instructions view for details.",
+				clean(instruction.ID), now.Sub(clock).Round(time.Second)),
 		}
 		problems = append(problems, problem)
 	}
