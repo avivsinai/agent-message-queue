@@ -128,10 +128,17 @@ func TestGateCheckAsksForAddedDefaultRules(t *testing.T) {
 		{"ready", "Bash", map[string]string{"command": "gh pr ready 11"}, "pr_ready"},
 		{"edit", "Bash", map[string]string{"command": "gh pr edit 11 --title 'Ready'"}, "pr_edit"},
 		{"review body", "Bash", map[string]string{"command": "gh pr review 11 --comment --body 'needs work'"}, "pr_review"},
+		{"glab update", "Bash", map[string]string{"command": "glab mr update 11 --ready"}, "mr_edit"},
+		{"glab comment", "Bash", map[string]string{"command": "glab mr comment 11 -m 'note'"}, "external_message"},
+		{"glab delete", "Bash", map[string]string{"command": "glab mr delete 11"}, "mr_delete"},
+		{"glab revoke", "Bash", map[string]string{"command": "glab mr revoke 11"}, "mr_revoke"},
+		{"glab unapprove", "Bash", map[string]string{"command": "glab mr unapprove 11"}, "mr_unapprove"},
 		{"forced worktree removal", "Bash", map[string]string{"command": "git worktree remove --force ../old-seat"}, "worktree_remove_force"},
 		{"recursive clean", "Bash", map[string]string{"command": "git clean -fd -- 'build dir'"}, "clean_destructive"},
 		{"Claude settings", "Edit", map[string]string{"file_path": ".claude/settings.local.json"}, "agent_config_change"},
 		{"Codex config", "Write", map[string]string{"file_path": "/home/example/.codex/config.toml"}, "agent_config_change"},
+		{"Codex rule", "Write", map[string]string{"file_path": ".codex/rules/default.rules"}, "agent_config_change"},
+		{"submodule config", "Edit", map[string]string{"file_path": ".git/modules/cache/config"}, "repository_routing_change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := checkGateForTest(t, gateCall(cwd, tc.tool, tc.input), "terminal")
