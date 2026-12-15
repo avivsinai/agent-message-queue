@@ -171,7 +171,8 @@ func runPageScript(t *testing.T, harness, block string) {
 		t.Fatal("Node.js is required to exercise page navigation")
 	}
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("page navigation script: %v\n%s", err, out)
 	}

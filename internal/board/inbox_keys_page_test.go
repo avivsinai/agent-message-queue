@@ -311,7 +311,8 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
 console.log("Inbox keyboard answer flow passed");
 `
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Inbox keyboard answer flow: %v\n%s", err, out)
 	}

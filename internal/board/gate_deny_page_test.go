@@ -63,7 +63,8 @@ vm.createContext(context);
   if (row.dataset.delivery !== "sent" || !actions.hidden) throw new Error("accepted denial did not close its controls");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("tool-denial confirmation behavior: %v\n%s", err, out)
 	}
