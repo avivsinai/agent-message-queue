@@ -630,8 +630,8 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	}
 	// A valid launch-close action-required report is the launch state, not an
 	// acquisition error. Its caller preserves the report and handles the exit.
-	if parsedLaunchCloseActionRequired(argv, stdout.buf, err) {
-		return stdout.buf, err
+	if parsedLaunchCloseActionRequired(argv, stdout.buf, cmd.ProcessState, err) {
+		return stdout.buf, exitcode.WithExitCode(exitcode.ExitActionRequired, err)
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -665,8 +665,8 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	return stdout.buf, nil
 }
 
-func parsedLaunchCloseActionRequired(argv []string, stdout []byte, err error) bool {
-	if len(argv) < 5 || argv[0] != "amq" || argv[1] != "launch" || argv[2] != "close" || argv[len(argv)-1] != "--json" || err == nil || exitcode.GetExitCode(err) != exitcode.ExitActionRequired {
+func parsedLaunchCloseActionRequired(argv []string, stdout []byte, state *os.ProcessState, err error) bool {
+	if len(argv) < 5 || argv[0] != "amq" || argv[1] != "launch" || argv[2] != "close" || argv[len(argv)-1] != "--json" || err == nil || state == nil || state.ExitCode() != exitcode.ExitActionRequired {
 		return false
 	}
 	var report ownerLaunchCloseReport
