@@ -204,13 +204,6 @@ func sessionPinMismatchWithPin(target string, pin sessionPin) (*SessionContextEr
 	return nil, nil
 }
 
-func isExplicitOwnBaseRootInspectionWithPin(common *commonFlags, target string, pin sessionPin) bool {
-	if common == nil || !common.rootExplicit() {
-		return false
-	}
-	return isPinnedBaseRootWithPin(target, pin)
-}
-
 func isPinnedBaseRoot(target string) bool {
 	pin, err := loadSessionPin()
 	if err != nil || !pin.Present {
