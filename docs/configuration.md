@@ -232,8 +232,10 @@ least one record is scheduled. `amq-chatwatch run` reads subscriptions and confi
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
-For owner-terminal capture, `amq-remote serve` reads the enabled
-seat's `extensions/instructions/capture.json` on each native prompt report.
+For owner-terminal capture, `amq-remote serve` reads the seat directory and
+`extensions/instructions/capture.json` on each native prompt report. More than
+512 entries refuses capture for every seat. Exactly one enabled configuration
+must match the live binding.
 Pi observed TUI input and Claude Code use only the live endpoint's exact
 native binding and prompt handler. Changing `enabled`, the exact native binding,
 or retention limits takes effect on the
