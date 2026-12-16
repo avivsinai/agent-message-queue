@@ -16,6 +16,12 @@ const (
 	PromiseStateDone = "done"
 
 	maxPromiseTextBytes = 64 << 10
+	// The writer bounds one promise's re-date history so many or long reasons
+	// cannot fill the 16 MiB owner view and hide current work. The owner
+	// sidecar reserves current rows first; promise text counts in its budget
+	// (see board.readInstructionList).
+	maxPromiseRedateCount        = 64
+	maxPromiseRedateReasonsBytes = 256 << 10
 	// promiseWritesReleased keeps writers closed while released readers learn
 	// the lifecycle operations. The writer release flips only this gate.
 	promiseWritesReleased = false
@@ -94,6 +100,14 @@ func validatePromiseAction(action Action) (Action, error) {
 	return action, nil
 }
 
+func promiseReasonBytes(promise *Promise) int {
+	total := 0
+	for i := range promise.History {
+		total += len(promise.History[i].Reason)
+	}
+	return total
+}
+
 func applyPromiseAction(lifecycle *Lifecycle, action Action) error {
 	if lifecycle.State != StateOpen || lifecycle.PromotionID == "" || action.ExpectedID != lifecycle.CurrentID {
 		return fmt.Errorf("%w: promise change is stale or the instruction is not open", ErrConflict)
@@ -124,6 +138,15 @@ func applyPromiseAction(lifecycle *Lifecycle, action Action) error {
 			// The reader requires a stored ID; the writer validates that question before writing.
 			if len(promise.History) >= 2 && action.EscalationID == "" {
 				return fmt.Errorf("%w: third and later promise re-dates require escalation", ErrConflict)
+			}
+			// The re-date count and the promise's total stored reason size are
+			// bounded at write time; the owner view reserves open rows first,
+			// so an unbounded history here would push current work out.
+			if len(promise.History) >= maxPromiseRedateCount {
+				return fmt.Errorf("%w: promise re-date history is full", ErrInvalidAction)
+			}
+			if promiseReasonBytes(promise)+len(action.Reason) > maxPromiseRedateReasonsBytes {
+				return fmt.Errorf("%w: promise re-date reasons exceed the total size bound", ErrInvalidAction)
 			}
 			promise.History = append(promise.History, PromiseRedate{PreviousDue: promise.Due, Reason: action.Reason,
 				RedatedAt: action.Created.UTC().Format(time.RFC3339Nano), EscalationID: action.EscalationID})
