@@ -632,7 +632,10 @@ func attachUsage(m *Model) {
 			for j := range agents {
 				a := &agents[j]
 				key := usage.RosterKey{Session: a.Session, Handle: a.Handle}
-				a.modelError, a.modelStop = stopped[key].Detail, stopped[key]
+				a.modelError, a.modelStop = "", stopped[key]
+				if !a.modelStop.InFlight {
+					a.modelError = a.modelStop.Detail
+				}
 				a.Usage, a.LimitReached, a.AccountActiveAt = perWorker[key], reached[key].limit, reached[key].active
 			}
 		}
