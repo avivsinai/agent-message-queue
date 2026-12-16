@@ -91,6 +91,7 @@ type rawConfig struct {
 	ShippedWindow         *string           `json:"shipped_window"`
 	DialogWait            *string           `json:"dialog_wait"`
 	AnswerHold            *string           `json:"answer_hold"`
+	DailyDigest           *string           `json:"daily_digest"`
 	OwnerQuestionReminder *string           `json:"owner_question_reminder"`
 	ObligationMaxAge      *string           `json:"obligation_max_age"`
 	DecidedWindow         *string           `json:"decided_window"`
@@ -413,6 +414,15 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	setDuration("ready_grace", raw.ReadyGrace, &cfg.Board.ReadyGrace)
 	setDuration("shipped_window", raw.ShippedWindow, &cfg.Board.ShippedWindow)
 	setDuration("dialog_wait", raw.DialogWait, &cfg.Board.DialogWait)
+	if v := raw.DailyDigest; v != nil {
+		if *v == "" {
+			cfg.Board.DailyDigest = ""
+		} else if _, err := time.Parse("15:04", *v); err != nil {
+			warn("%s: daily_digest %q is not a host-local HH:MM time; ignored", path, *v)
+		} else {
+			cfg.Board.DailyDigest = *v
+		}
+	}
 	if v := raw.OwnerQuestionReminder; v != nil {
 		if d, err := ParseDuration(*v); err != nil || d < 0 {
 			warn("%s: owner_question_reminder %q is not a non-negative duration; ignored", path, *v)

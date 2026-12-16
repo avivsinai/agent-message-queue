@@ -72,7 +72,10 @@ type Config struct {
 	OwnerQuestionReminder time.Duration
 	// AnswerHold is how long the page waits before it sends an answer.
 	// Zero sends at once.
-	AnswerHold    time.Duration
+	AnswerHold time.Duration
+	// DailyDigest is the optional host-local wall time for one owner digest.
+	// Empty disables it. It is server-only configuration, not a page fact.
+	DailyDigest   string `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
 }

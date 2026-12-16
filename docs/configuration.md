@@ -194,6 +194,17 @@ one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. B
 this setting with the rest of the board configuration, and an open page uses
 the refreshed value for new holds after a live update.
 
+## Board daily digest
+
+`daily_digest` in `~/.amq/board.json` or `.amq/board.json` is an optional
+host-local `HH:MM` wall time. Empty is off. One-shot sync ignores it. The
+existing `amq-board sync --watch --notify HANDLES --as OBSERVER` sends one
+owner digest per day after a successful floor pass at or after that time. A
+watch without the recipient pair logs that the digest is off and continues.
+A restarted watch catches up later that day. A skipped local time can fire
+early; a doubled local time sends once. The watch reloads this setting on
+each refresh; a refused edit keeps the last good value.
+
 ## Owner question reminders
 
 `owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a

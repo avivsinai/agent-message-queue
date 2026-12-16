@@ -283,6 +283,7 @@
     "Snapshot.Facts.value[\"codex-goals:/fixture/codex:119f0000-0000-4000-8000-000000000001\"].Fact.Title": false,
     "Snapshot.FactsDigest": false,
     "Snapshot.HostID": false,
+    "Snapshot.Input.Config.DailyDigest": false,
     "Snapshot.Input.Config.LandingView": false,
     "Snapshot.Input.Config.NavLayout": false,
     "Snapshot.Input.Config.Notifications.Popup": false,

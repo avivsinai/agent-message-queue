@@ -140,6 +140,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		return nil
 	}
 	obligations := board.NewObligationState()
+	daily := &dailyDigestNotifier{store: run.store, env: run.env, session: run.session, observer: observer, recipients: recipients, log: log}
 	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap, includeReadiness bool) (board.NotifyReport, error) {
 		var published *board.Snapshot
 		if passErr == nil {
@@ -154,7 +155,9 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env)}), nil
+		report := board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env)})
+		daily.after(ctx, cfg, report)
+		return report, nil
 	}, log: log}
 }
 
