@@ -27,11 +27,13 @@ var (
 	codersCSS string
 	//go:embed web/page.js
 	basePageJS string
+	//go:embed web/signoff.js
+	signoffJS string
 )
 
 var (
 	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS + "\n" + inboxCSS
-	pageJS  = basePageJS + "\n" + teamJS + "\n" + teamOrgJS + "\n" + inboxJS
+	pageJS  = signoffJS + "\n" + basePageJS + "\n" + teamJS + "\n" + teamOrgJS + "\n" + inboxJS
 )
 
 var pageTemplate = sync.OnceValue(loadPageTemplate)

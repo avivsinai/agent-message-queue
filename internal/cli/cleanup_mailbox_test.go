@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -25,6 +28,76 @@ func newCleanupMailboxRoot(t *testing.T, handle string) string {
 		t.Fatal(err)
 	}
 	return rootPath
+}
+
+func writeCleanupPictureQuestion(t *testing.T, root, recipient, id, image string) {
+	t.Helper()
+	message := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: "alice", To: []string{recipient},
+		Kind: format.KindQuestion, Created: time.Now().UTC().Format(time.RFC3339Nano),
+	}, Body: "Choose\n[image: " + image + "]"}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, recipient), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCleanupMailboxKeepsPictureNamedByUnreadQuestion(t *testing.T) {
+	root := newCleanupMailboxRoot(t, "alice")
+	delivery := openDeliveryRootForCLITest(t, root)
+	if err := delivery.EnsureAgentDirs(reservedHumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "question.png")
+	if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(image, []byte("picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCleanupPictureQuestion(t, root, reservedHumanHandle, "question", image)
+	err := runCleanup([]string{"--mailbox", "alice", "--root", root, "--yes", "--json"})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("cleanup removed a referenced sender mailbox: %v", err)
+	}
+	if _, err := os.Stat(image); err != nil {
+		t.Fatalf("referenced picture missing: %v", err)
+	}
+}
+
+func TestCleanupMailboxKeepsPictureNamedByReadOpenQuestion(t *testing.T) {
+	root := newCleanupMailboxRoot(t, "alice")
+	delivery := openDeliveryRootForCLITest(t, root)
+	if err := delivery.EnsureAgentDirs(reservedHumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "legacy.png")
+	if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(image, []byte("picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCleanupPictureQuestion(t, root, reservedHumanHandle, "question", image)
+	if err := os.Rename(
+		filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "question.md"),
+		filepath.Join(fsq.AgentInboxCur(root, reservedHumanHandle), "question.md"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	err := runCleanup([]string{"--mailbox", "alice", "--root", root, "--yes", "--json"})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("cleanup removed a read-open question's legacy attachment: %v", err)
+	}
+	if !strings.Contains(err.Error(), "answer") {
+		t.Fatalf("read-open refusal does not name the answer action: %v", err)
+	}
+	if _, err := os.Stat(image); err != nil {
+		t.Fatalf("read-open question picture missing: %v", err)
+	}
 }
 
 func TestCleanupMailboxRemovesEmptyMailboxThenReportsAbsent(t *testing.T) {

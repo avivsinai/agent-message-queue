@@ -1815,6 +1815,7 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 		d.req.Options, d.reply = permissionChoices(p.Permissions)
 	case methodToolUserInput:
 		d.req.Tool = "request_user_input"
+		d.req.QuestionCount = len(p.Questions)
 		for _, q := range p.Questions {
 			if q.Header != "" {
 				line("%s: %s", q.Header, q.Question)
@@ -1850,11 +1851,24 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 		return nil
 	}
 	if d.req.FreeText {
-		d.req.Kind = dialog.HistoryKindQuestion
+		boardQuestion := req.Method != methodToolUserInput
+		if req.Method == methodToolUserInput && len(p.Questions) > 0 {
+			boardQuestion = true
+			for _, q := range p.Questions {
+				if !q.IsOther {
+					boardQuestion = false
+					break
+				}
+			}
+		}
+		if boardQuestion {
+			d.req.Kind = dialog.HistoryKindQuestion
+		}
 	}
 	text := b.String()
 	if t, cut := protocol.TruncateText(text, maxDialogText); cut {
 		text = t + "\n… full text in the terminal"
+		d.req.Truncated = true
 	} else {
 		d.req.Complete = completeText != "" && text == completeText
 	}
@@ -2007,6 +2021,7 @@ func permissionChoices(requested json.RawMessage) ([]dialog.Option, func(dialog.
 // userQuestion is one request_user_input question.
 type userQuestion struct {
 	ID       string `json:"id"`
+	IsOther  bool   `json:"isOther"`
 	Header   string `json:"header"`
 	Question string `json:"question"`
 	Options  []struct {

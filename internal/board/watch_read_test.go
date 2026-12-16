@@ -203,3 +203,98 @@ func TestWatchIndexCompactRoundTripAndSwapDeleteReviewParents(t *testing.T) {
 		t.Fatalf("late parent match = %v, want [%s]", matched, danglingResp.Key)
 	}
 }
+
+// A fresh watch read rebuilds the Snapshot and must keep the public label
+// key, or the projection of a path-derived native container panics in
+// keyedLabel and a later ProjectCheckWith diverges from a full read.
+func TestReadWatchStateKeepsPublicLabelKey(t *testing.T) {
+	ctx := t.Context()
+	store, _ := acquisitionTestStore(t)
+	base, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A codex-goals task whose alias namespace is a filesystem path (the codex
+	// home) makes a card with a path-derived authority. Its public form needs
+	// the label key: publicContainerReferences -> card.Authority ->
+	// publicContainerAlias -> publicNativeNamespace -> publicContainerRef ->
+	// keyedLabel panics when the key is missing.
+	goalID := "119f0000-0000-4000-8000-000000000001"
+	alias := "codex-goals:/home/alice/.codex:" + goalID
+	item := Item{
+		Namespace: "/home/alice/.codex", Source: "codex-goals",
+		Ref:       Ref{Kind: "codex-goal", ID: goalID},
+		Container: "019f0000-0000-7000-8000-000000000001",
+		Title:     "goal", State: StateActive,
+	}
+	if base.Tasks == nil {
+		base.Tasks = map[string]Task{}
+	}
+	if base.Facts == nil {
+		base.Facts = map[string]AliasFact{}
+	}
+	if base.Anchors == nil {
+		base.Anchors = map[string]string{}
+	}
+	if base.Aliases == nil {
+		base.Aliases = map[string]string{}
+	}
+	base.Tasks["task-goal"] = Task{ID: "task-goal", Title: "goal", Fact: item, Authority: alias, Aliases: []string{alias}}
+	base.Facts[alias] = AliasFact{Alias: alias, Fact: item, ObservedAt: base.PublishedAt}
+	base.Anchors[alias] = "task-goal"
+	base.Aliases[alias] = "task-goal"
+	raw, err := snapshotBytes(&base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	watch, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatalf("ReadWatchState: %v", err)
+	}
+	full, err := store.ReadPublication(ctx, Snapshot{})
+	if err != nil {
+		t.Fatalf("ReadPublication: %v", err)
+	}
+	now := time.Unix(1700000000, 0).UTC()
+	cfg := DefaultConfig()
+	// The full read has the label key and produces the opaque public authority.
+	fullModel := full.ProjectCheckWith(cfg, now, Freshness{}, nil)
+	publicAuthority := cardAuthorityWithPrefix(fullModel, "codex-goals:")
+	if publicAuthority == "" {
+		t.Fatalf("full-read model has no codex-goals card authority: %+v", fullModel)
+	}
+	if strings.Contains(publicAuthority, "/home/alice") {
+		t.Fatalf("full-read authority leaked the private namespace: %q", publicAuthority)
+	}
+	// The watch read must derive the same public authority instead of
+	// panicking on the missing key.
+	watchModel := watch.ProjectCheckWith(cfg, now, Freshness{}, nil)
+	if got := cardAuthorityWithPrefix(watchModel, "codex-goals:"); got != publicAuthority {
+		t.Fatalf("watch public authority = %q, full read = %q", got, publicAuthority)
+	}
+}
+
+// cardAuthorityWithPrefix returns the first card authority or alias that starts
+// with prefix across the projected columns, historical, and forge cards.
+func cardAuthorityWithPrefix(m Model, prefix string) string {
+	cards := append([]Card{}, m.Historical...)
+	cards = append(cards, m.Forge...)
+	for _, col := range m.Columns {
+		cards = append(cards, col.Cards...)
+	}
+	for _, card := range cards {
+		if strings.HasPrefix(card.Authority, prefix) {
+			return card.Authority
+		}
+		for _, alias := range card.Aliases {
+			if strings.HasPrefix(alias, prefix) {
+				return alias
+			}
+		}
+	}
+	return ""
+}

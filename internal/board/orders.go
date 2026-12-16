@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -61,8 +62,8 @@ func StandingOrdersForSeat(entries []thread.Entry, session, role string) []Stand
 		key := "seat#" + entry.ID
 		s.Messages[key] = Message{
 			Key: key, Namespace: "seat", ID: entry.ID, From: entry.From, FromProject: entry.FromProject,
-			Kind: entry.Kind, Created: entry.Created, Body: entry.Body, Labels: entry.Labels,
-			Refs: entry.Refs, Context: entry.Context,
+			Kind: entry.Kind, Created: entry.Created, Body: picture.RedactBody(entry.Body), Labels: entry.Labels,
+			Refs: entry.Refs, Context: picture.PublicContext(entry.Context),
 		}
 	}
 	orders := s.standingOrders()

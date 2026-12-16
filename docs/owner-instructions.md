@@ -27,6 +27,38 @@ provenance remains `missing_provenance`.
 
 ## Observe an owner terminal
 
+On macOS, an unpinned owner can configure a live managed Claude tab with one
+command:
+
+```sh
+amq-remote instruction capture setup --root /path/to/queue --seat lead
+```
+
+The seat must have a live AMQ wake owner. Setup proves that owner against the
+native process and its registry entry, attaches the tab without creating a
+phone binding, takes the attachment instance from its sentinel, and writes the
+existing capture configuration. The endpoint runs under its own `remote`
+handle. When none runs, setup starts `amq-remote up --root ROOT` in the
+background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT$'`.
+Use the resolved root path, such as setup's printed root namespace or `realpath`
+output. The command shuts down the supervisor's `serve` child. Setup does not install a login
+service. Another seat with its own terminal needs no endpoint restart. Setup
+refuses a terminal already enabled for another seat and names that seat.
+
+Setup enables AMQ inspect, submit, IPC, and the prompt-capture sentinel for the
+tab. It does not install or repair hooks. Its output reports the prompt-hook
+state and any explicit installation remedy, including when the owner previously
+removed the hook. It also prints a JSON group for a tab started with custom
+`--settings`.
+
+The tab stays attached for AMQ inspect, submit, IPC, and the capture sentinel.
+The printed disable command stops capture only. Setup creates no phone binding,
+so `detach --self` does not undo this attachment. There is no owner undo
+command for the setup-created manifest attachment; it remains until the tab
+exits. Setup reads capture settings again just before it writes them, so a
+retention change made during attachment is kept. Setup still writes the
+binding and enables capture.
+
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
 owner authority from a name, role, paragraph, or the reserved `user` handle.
@@ -60,10 +92,12 @@ is reported once per change.
 
 For Pi, an enabled configuration that an older endpoint ignored becomes active
 after upgrade because the bridge generation survives an endpoint restart. For
-Claude Code, every endpoint start creates a new attachment instance. Find its
-`owner-*` filename under `~/.claude/sessions/amq-bound/<native-session>/`, then
-rerun configure from the owner terminal with that instance, as after any
-restart on main:
+Claude Code, every endpoint start creates a new attachment instance. On macOS,
+rerun `amq-remote instruction capture setup --root ROOT --seat SEAT` to refresh
+the binding. A new session ID (`/clear`, `/resume`) also ends capture. Run setup
+again. As a manual fallback, find the `owner-*` filename under
+`~/.claude/sessions/amq-bound/<native-session>/`, then rerun configure from the
+owner terminal with that instance, as after any restart on main:
 
 ```sh
 amq instruction configure --root /path/to/queue --me user --seat SEAT \

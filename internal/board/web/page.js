@@ -1497,9 +1497,11 @@
     }
     restoreAwayControls();
     var auditChoices = new WeakMap();
+    var signoff = null;
+    if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
-    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval]"); }
+    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
       var findings = [];
@@ -1513,7 +1515,7 @@
       if (!complete || !findings.length) { return null; }
       return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
     }
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], .own-words textarea"); }
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     var answerRows = new Map();
     var answerDeliveries = new Map();
@@ -1637,6 +1639,69 @@
       finally { button.removeAttribute("aria-busy"); }
     });
     content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-dialog-option], [data-dialog-text], [data-dialog-deny]");
+      if (!button) { return; }
+      var row = button.closest("[data-dialog-item]");
+      if (!row || button.disabled || row.dataset.delivery === "sending" || row.dataset.delivery === "holding") { return; }
+      var label = button.dataset.dialogLabel || button.textContent;
+      button.dataset.dialogLabel = label;
+      if (stale(row)) { delete row.dataset.dialogConfirm; button.textContent = label; return; }
+      var denial = button.dataset.dialogDeny !== undefined;
+      if (denial && row.dataset.dialogConfirm !== button.dataset.dialogDeny) {
+        row.dataset.dialogConfirm = button.dataset.dialogDeny;
+        button.textContent = "Confirm denial";
+        result(row, "Confirm denial of this permission request.", "No request has been sent.", false);
+        return;
+      }
+      var dialogID = row.dataset.dialogItem.slice("agent-dialog/".length);
+      var clickDigest = row.dataset.dialogDigest;
+      var payload = {action: "dialog.answer", item: row.dataset.dialogItem, expect: clickDigest};
+      if (button.dataset.dialogOption !== undefined) { payload.option = button.dataset.dialogOption; }
+      else if (denial) { payload.option = button.dataset.dialogDeny; }
+      else {
+        payload.text = row.querySelector(".own-words textarea").value;
+        if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
+      }
+      function failed(message) {
+        delete row.dataset.delivery; delete row.dataset.dialogConfirm;
+        button.textContent = label;
+        disable(row, false);
+        result(row, message, "The dialog remains authoritative. Update before retrying.", true);
+      }
+      function unconfirmed() {
+        row.dataset.delivery = "unconfirmed"; delete row.dataset.dialogConfirm;
+        button.textContent = label;
+        disable(row, false);
+        result(row, "Answer unconfirmed. Update to inspect the dialog state.", "Do not repeat a choice without checking it.", true);
+      }
+      async function sendAnswer(keepalive) {
+        if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); return; }
+        row.dataset.delivery = "sending";
+        disable(row, true);
+        button.textContent = "Sending…";
+        button.setAttribute("aria-busy", "true");
+        result(row, "Recording answer…", "The digest covers the request and binding.", false);
+        try {
+          var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload), keepalive: keepalive});
+          var reply = await response.json().catch(function () { return null; });
+          if (response.ok && reply && reply.ok && reply.id === dialogID) {
+            row.dataset.delivery = "sent";
+            row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
+            result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
+          } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
+            failed("Not recorded: " + reply.reason + ".");
+          } else { unconfirmed(); }
+        } catch (_) { unconfirmed(); }
+        finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+      }
+      var holdLabel = payload.text || button.dataset.dialogChoice || payload.option;
+      delete row.dataset.dialogConfirm;
+      button.textContent = label;
+      if (window.amqInboxKeys) {
+        window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, denial ? "deny" : "");
+      } else { return sendAnswer(false); }
+    });
+    content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-option], [data-answer], [data-audit-submit], [data-audit-decline]");
       if (!button) { return; }
       var row = button.closest("[data-question]");
@@ -1682,10 +1747,31 @@
           rememberDelivery(target);
         }
         try {
-          var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
-          if (keepalive) { request.keepalive = true; }
-          var response = await fetch("actions", request);
-          var reply = await response.json();
+          var response, reply;
+          if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+            if (!signoff) {
+              delete target.dataset.delivery;
+              disable(target, false);
+              result(target, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "", true);
+              answerDeliveries.delete(questionID);
+              return;
+            }
+            var signed = await signoff(target, payload, function (message, error) { result(target, message, "", error); });
+            if (!signed) {
+              delete target.dataset.delivery;
+              disable(target, false);
+              answerDeliveries.delete(questionID);
+              return;
+            }
+            if (!signed.response) { uncertain(); return; }
+            response = signed.response;
+            reply = signed.reply;
+          } else {
+            var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
+            if (keepalive) { request.keepalive = true; }
+            response = await fetch("actions", request);
+            reply = await response.json();
+          }
           target = currentRow();
           if (response.ok && reply.id) {
             target.dataset.delivery = "sent";
@@ -1704,7 +1790,9 @@
         finally { button.textContent = label; button.removeAttribute("aria-busy"); }
       }
       var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-      if (window.amqInboxKeys) {
+      if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+        sendAnswer(false);
+      } else if (window.amqInboxKeys) {
         window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, button.dataset.effect);
       } else { sendAnswer(false); }
     });
@@ -1776,7 +1864,7 @@
           row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
         }
         row.querySelector(".answer-controls").hidden = false;
-        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action]").forEach(function (node) { node.hidden = false; });
+        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny]").forEach(function (node) { node.hidden = false; });
         if (deliveryStates && deliveryStates.has(row.dataset.question)) { restoreDelivery(row, deliveryStates.get(row.dataset.question)); }
         if (!row.dataset.delivery) { stale(row); }
       });
@@ -1855,6 +1943,7 @@
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });
+      if (typeof amqSignoffPreserveRows === "function") { amqSignoffPreserveRows(view, nextView); }
       view.replaceWith(nextView);
     });
     views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
@@ -1971,6 +2060,9 @@
       stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
     }).finally(function () { refreshBusy(false); });
   }); });
+  window.addEventListener("pagehide", function () {
+    if (typeof amqSignoffCancelAll === "function") { amqSignoffCancelAll(); }
+  });
   window.setInterval(check, 15000);
   window.addEventListener("amq-hold-end", check);
 })();

@@ -91,6 +91,9 @@ func TestOutcomeLineShowsWhyADialogExpired(t *testing.T) {
 			t.Fatalf("outcomeLine(label %q) = %q; want %q", row.label, got, row.want)
 		}
 	}
+	if got := outcomeLine(dialog.Resolved{Outcome: dialog.OutcomeAnswered, Label: "private full answer", By: dialog.ByBoard}); got != "→ Answered from the owner board" {
+		t.Fatalf("board outcome = %q; want fixed text", got)
+	}
 }
 
 // Regression (idle profile of a machine agent): every open dialog, hours

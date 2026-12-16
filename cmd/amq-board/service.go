@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -932,23 +937,95 @@ func boardServeProcessMatches(u loginservice.Unit, r serveRecord) bool {
 	return err == nil && owner.ProcessStart == r.ProcessStart
 }
 
+// boardServeIPv4Only confirms that the published IPv4 board is live and has
+// no working localhost proof. A missing or stale record permits standalone
+// registration on the registration page's own localhost listener.
+func boardServeIPv4Only(ctx context.Context, r serveRecord) bool {
+	target := boardServeStatusURL(r)
+	parsed, err := url.Parse(target)
+	if err != nil || parsed.Hostname() != "127.0.0.1" {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target+"model.json", nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		Timeout:   500 * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = response.Body.Close()
+	return response.StatusCode == http.StatusOK
+}
+
 func boardServeStatusURL(r serveRecord) string {
 	if !isHex32(r.Token) || loginservice.HasControl(r.URL) {
 		return ""
 	}
 	parsed, err := url.Parse(r.URL)
-	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.User != nil || parsed.Opaque != "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+	// Records use the released IPv4 form; transitional serves used localhost.
+	if err != nil || parsed.Scheme != "http" || (parsed.Hostname() != "localhost" && parsed.Hostname() != "127.0.0.1") || parsed.User != nil || parsed.Opaque != "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return ""
 	}
 	port, err := strconv.Atoi(parsed.Port())
 	if err != nil || port < 1 || port > 65535 {
 		return ""
 	}
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	base := fmt.Sprintf("http://%s:%d", parsed.Hostname(), port)
 	if r.URL != base {
 		return ""
 	}
+	if boardServeLocalhostProven(r.Token, port) {
+		base = fmt.Sprintf("http://localhost:%d", port)
+	} else {
+		base = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
 	return base + "/" + r.Token + "/"
+}
+
+// boardServeLocalhostProven distinguishes a new dual-loopback serve from a
+// released IPv4-only serve without changing the sealed record. It sends no
+// token: only the board that holds the token and the [::1] listener can
+// answer the random challenge for that listener address.
+func boardServeLocalhostProven(token string, port int) bool {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return false
+	}
+	nonce := hex.EncodeToString(raw[:])
+	address := net.JoinHostPort("::1", strconv.Itoa(port))
+	req, err := http.NewRequest(http.MethodGet, "http://"+address+board.LoopbackProofPath+"?"+nonce, nil)
+	if err != nil {
+		return false
+	}
+	req.Host = net.JoinHostPort("localhost", strconv.Itoa(port))
+	transport := &http.Transport{
+		Proxy:             nil,
+		DialContext:       (&net.Dialer{Timeout: 250 * time.Millisecond}).DialContext,
+		DisableKeepAlives: true,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   500 * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 65))
+	return err == nil && response.StatusCode == http.StatusOK &&
+		hmac.Equal(body, []byte(board.LoopbackProof(token, address, nonce)))
 }
 
 func runServiceUninstall(asJSON bool) int {

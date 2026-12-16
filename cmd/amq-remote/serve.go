@@ -578,6 +578,11 @@ func serveStartupFrom(stateDir, root, handle, manifestFile string, mf manifest.F
 	}
 	store, ep, carrier, err := startupSequence(stateDir, root, handle, publish, carrierOut, wire, attachments...)
 	if err != nil {
+		for _, attachment := range attachments {
+			if cleanup, ok := attachment.(interface{ CleanupUnsubscribed() }); ok {
+				cleanup.CleanupUnsubscribed()
+			}
+		}
 		return store, ep, carrier, refusals, err
 	}
 	refusals = removeGoneTargets(manifestFile, refusals, warn)

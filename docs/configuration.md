@@ -182,10 +182,12 @@ per-key overlay. See [Session routing and safety](session-routing.md).
 ## Board answer hold
 
 `answer_hold` in `~/.amq/board.json` or `.amq/board.json` sets how long the
-live Inbox holds an answer before posting it. The default is `15s`; `0s`
-sends at once. A negative, malformed, or above-`10m` value is refused and
-keeps the last good value. The hold is local: `z`, `Esc`, or Undo cancels
-before any request. Snapshot replacement waits while a hold is pending;
+live Inbox holds an ordinary answer before posting it. The default is `15s`;
+`0s` sends at once. A negative, malformed, or above-`10m` value is refused and
+keeps the last good value. The ordinary hold is local: `z`, `Esc`, or Undo
+cancels before any answer request. A signed one-way answer always has a
+15-second Undo hold after successful passkey verification; `answer_hold` does
+not change it. `z`, `Esc`, or Undo cancels that hold without posting an answer. Snapshot replacement waits while a hold is pending;
 owner-instruction overlays still clear on the next poll. Hiding
 the page flushes a hold with a typed `allow` effect once with `keepalive`;
 one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. Board sync and serve reload

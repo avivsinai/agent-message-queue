@@ -86,19 +86,27 @@ type Status struct {
 // ReadStatus maps every store failure to a fail-closed state without exposing
 // Keychain paths or operating-system error text on a public board.
 func ReadStatus(ctx context.Context, store Store) Status {
+	status, _ := ReadStatusWithKey(ctx, store)
+	return status
+}
+
+// ReadStatusWithKey returns the sanitized status and, only when ready, the
+// registered public key for server-side assertion checks. It performs one read.
+func ReadStatusWithKey(ctx context.Context, store Store) (Status, *Key) {
 	m, err := store.Load(ctx)
 	switch {
 	case err == nil:
 		fingerprint, ferr := Fingerprint(m.Key)
 		if m.Validate() != nil || ferr != nil {
-			return Status{State: "unavailable", Detail: "Passkey metadata is invalid."}
+			return Status{State: "unavailable", Detail: "Passkey metadata is invalid."}, nil
 		}
-		return Status{State: "ready", Fingerprint: fingerprint, RegisteredAt: m.RegisteredAt.UTC().Format(time.RFC3339)}
+		key := m.Key
+		return Status{State: "ready", Fingerprint: fingerprint, RegisteredAt: m.RegisteredAt.UTC().Format(time.RFC3339)}, &key
 	case errors.Is(err, ErrNoKey):
-		return Status{State: "unregistered", Detail: "No passkey is registered."}
+		return Status{State: "unregistered", Detail: "No passkey is registered."}, nil
 	case errors.Is(err, ErrUnsupported):
-		return Status{State: "unavailable", Detail: "Passkey requires macOS Keychain."}
+		return Status{State: "unavailable", Detail: "Passkey requires macOS Keychain."}, nil
 	default:
-		return Status{State: "unavailable", Detail: "Passkey metadata is unavailable."}
+		return Status{State: "unavailable", Detail: "Passkey metadata is unavailable."}, nil
 	}
 }

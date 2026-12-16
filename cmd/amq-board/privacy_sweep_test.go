@@ -935,10 +935,14 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		}
 		live.Refresh(t.Context(), false)
 		defer live.Wait()
-		handler := live.Handler("privacy-route", "board.test")
 		for _, route := range liveRouteNames(t) {
 			t.Run(route, func(t *testing.T) {
 				t.Parallel()
+				host := "board.test"
+				if strings.HasPrefix(route, "signoff/") {
+					host = "localhost:1234"
+				}
+				handler := live.Handler("privacy-route", host)
 				method, status := http.MethodGet, http.StatusOK
 				requestPath := route
 				var body io.Reader
@@ -951,11 +955,21 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
+				case "signoff/challenge":
+					method, status = http.MethodPost, http.StatusForbidden
+					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go"}`)
+				case "signoff/cancel":
+					method, status = http.MethodPost, http.StatusOK
+					body = strings.NewReader(`{"nonce":"nonce"}`)
+				case "signoff/verify", "signoff/answer":
+					method, status = http.MethodPost, http.StatusForbidden
+					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go","nonce":"nonce","credential_id":"credential"}`)
 				case "refresh":
 					status = http.StatusAccepted
 				}
-				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+requestPath, body)
-				request.Header.Set("Origin", "http://board.test")
+				request := httptest.NewRequest(method, "http://"+host+"/privacy-route/"+requestPath, body)
+				request.Host = host
+				request.Header.Set("Origin", "http://"+host)
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-AMQ-Write-Token", "privacy-write-token")
 				out := httptest.NewRecorder()

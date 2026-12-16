@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
@@ -613,7 +614,7 @@ func (w *mailboxWatch) forward(newHits, curHits []mailprompt.Hit) (string, strin
 			continue
 		}
 		if msg.Header.Kind == string(format.KindStatus) {
-			progress = append(progress, w.b.Handle+": "+body)
+			progress = append(progress, mailboxStatusText(w.b.Handle, body))
 			continue
 		}
 		if created, _ := time.Parse(time.RFC3339Nano, msg.Header.Created); final == "" || !created.Before(newest) {
@@ -621,6 +622,10 @@ func (w *mailboxWatch) forward(newHits, curHits []mailprompt.Hit) (string, strin
 		}
 	}
 	return finalID, final, progress, nil
+}
+
+func mailboxStatusText(handle, body string) string {
+	return handle + ": " + picture.RedactBody(body)
 }
 
 // claimNew moves one reply from new to cur and forwards it. Only a

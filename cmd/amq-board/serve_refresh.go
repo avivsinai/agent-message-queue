@@ -8,6 +8,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -25,6 +26,7 @@ const (
 type serveRefreshInput struct {
 	srv          **http.Server
 	ln           net.Listener
+	v6           net.Listener
 	admitted     *serveAdmissions
 	dec          selfupgrade.Decision
 	refresh      *boardRefreshDriver
@@ -35,24 +37,34 @@ type serveRefreshInput struct {
 	// receiveStopped observes the production planned Serve stop in-process.
 	// runServe installs a closure that receives the existing buffered channel;
 	// a cancelled Serve therefore cannot leave a stale result for the resume.
-	receiveStopped func()
+	receiveStopped     func()
+	receiveIPv6Stopped func()
 	// Production waits for asynchronous page refreshes, bounded by the same
 	// action budget. Nil selects a handler-only test fixture.
 	waitPageWork func(time.Duration) bool
 }
 
-// stepBoardServeRefresh captures the listener before stopping admission. A
-// drain timeout returns before Arm, then resumes on the saved descriptor;
+// stepBoardServeRefresh captures both listeners before stopping admission. A
+// drain timeout returns before Arm, then resumes on the saved descriptors;
 // a returned Arm or Replace has the same resume behavior. The caller binds
-// a fresh result channel, re-enables keep-alives, and starts Serve again.
-func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutcome) {
+// fresh result channels, re-enables keep-alives, and starts Serve again.
+func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, net.Listener, serveRefreshOutcome) {
 	if in.ln == nil || in.srv == nil || *in.srv == nil || in.refresh == nil || in.admitted == nil {
-		return in.ln, serveHoldCandidate
+		return in.ln, in.v6, serveHoldCandidate
 	}
 	listenerFile, err := listenerDup(in.ln)
 	if err != nil {
 		in.logf("self-refresh listener hand-over failed: %v", err)
-		return in.ln, serveHoldCandidate
+		return in.ln, in.v6, serveHoldCandidate
+	}
+	var listenerIPv6File *os.File
+	if in.v6 != nil {
+		listenerIPv6File, err = listenerDup(in.v6)
+		if err != nil {
+			_ = listenerFile.Close()
+			in.logf("self-refresh IPv6 listener hand-over failed: %v", err)
+			return in.ln, in.v6, serveHoldCandidate
+		}
 	}
 	// Keep CLOEXEC throughout drain and Arm. Only Controller.Replace needs
 	// the cleared flag, after the bounded armed attempt has been recorded.
@@ -63,25 +75,45 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 	in.admitted.beginStopping()
 	oldServer.SetKeepAlivesEnabled(false)
 	_ = stopAdmission(in.ln)
+	if in.v6 != nil {
+		_ = stopAdmission(in.v6)
+	}
 	drained := in.admitted.waitAdmittedBounded(in.drainTimeout)
 	if in.receiveStopped != nil {
 		in.receiveStopped()
 	}
+	if in.v6 != nil && in.receiveIPv6Stopped != nil {
+		in.receiveIPv6Stopped()
+	}
 
-	resume := func() (net.Listener, serveRefreshOutcome) {
+	resume := func() (net.Listener, net.Listener, serveRefreshOutcome) {
 		_ = setCloseOnExec(listenerFile)
 		ln, wrapErr := net.FileListener(listenerFile)
 		_ = listenerFile.Close() // FileListener now owns its own descriptor.
 		if wrapErr != nil {
+			if listenerIPv6File != nil {
+				_ = listenerIPv6File.Close()
+			}
 			in.logf("self-refresh resume: %v", wrapErr)
-			return nil, serveAborted
+			return nil, nil, serveAborted
+		}
+		var v6 net.Listener
+		if listenerIPv6File != nil {
+			_ = setCloseOnExec(listenerIPv6File)
+			v6, wrapErr = net.FileListener(listenerIPv6File)
+			_ = listenerIPv6File.Close()
+			if wrapErr != nil {
+				_ = ln.Close()
+				in.logf("self-refresh IPv6 resume: %v", wrapErr)
+				return nil, nil, serveAborted
+			}
 		}
 		if drained {
 			*in.srv = newRefreshHTTPServer(oldServer)
 		}
 		(*in.srv).SetKeepAlivesEnabled(true)
 		in.admitted.resume()
-		return ln, serveResumedOld
+		return ln, v6, serveResumedOld
 	}
 
 	if !drained {
@@ -111,12 +143,25 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 		in.logf("self-refresh listener hand-over failed: %v", err)
 		return resume()
 	}
-	if err := in.refresh.replace(in.argv, withListenerFDInEnv(in.env, listenerFile, in.ln.Addr())); err != nil {
+	if listenerIPv6File != nil {
+		if err := clearCloseOnExec(listenerIPv6File); err != nil {
+			in.logf("self-refresh IPv6 listener hand-over failed: %v", err)
+			return resume()
+		}
+	}
+	env := withListenerFDInEnv(in.env, listenerFile, in.ln.Addr())
+	if listenerIPv6File != nil {
+		env = withListenerFDEnvInEnv(env, serveRefreshIPv6EnvName, listenerIPv6File, in.v6.Addr())
+	}
+	if err := in.refresh.replace(in.argv, env); err != nil {
 		in.logf("self-refresh deferred: %v", err)
 		return resume()
 	}
 	_ = listenerFile.Close()
-	return nil, serveRefreshedNext
+	if listenerIPv6File != nil {
+		_ = listenerIPv6File.Close()
+	}
+	return nil, nil, serveRefreshedNext
 }
 
 // newRefreshHTTPServer copies configuration only. It deliberately copies

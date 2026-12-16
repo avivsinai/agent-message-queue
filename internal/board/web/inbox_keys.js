@@ -113,13 +113,17 @@
   function onInboxKey(event) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.target.isContentEditable) { return; }
     if (event.target.closest("input, textarea, select, [contenteditable=true]")) { return; }
+    var held = event.target.closest("[data-dialog-item]");
+    held = held && holds.get(held);
+    if ((event.key === "z" || event.key === "Escape") && held) { event.preventDefault(); held.cancel(); return; }
     var row = event.target.closest("[data-question]");
     var currentInbox = document.getElementById("view-inbox");
     if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
     var key = event.key;
     var hold = holds.get(row);
-    if ((key === "z" || key === "Escape") && hold) {
-      event.preventDefault(); hold.cancel(); return;
+    if (key === "z" || key === "Escape") {
+      if (hold) { event.preventDefault(); hold.cancel(); return; }
+      if (row.amqSignoffCancel) { event.preventDefault(); row.amqSignoffCancel(); return; }
     }
     if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
       event.preventDefault();
@@ -151,7 +155,7 @@
       }
     } else if (key === "?") {
       event.preventDefault();
-      status(row, "1-9 pick · Enter send · e own words · j/k move · z undo");
+      status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move · z undo" : "1-9 pick · Enter send · e own words · j/k move · z undo");
     }
   }
   content.addEventListener("keydown", onInboxKey);
@@ -165,6 +169,7 @@
     var button = event.target.closest("[data-undo-answer]");
     if (!button) { return; }
     var row = button.closest("[data-question]");
+    if (!row) { row = button.closest("[data-dialog-item]"); }
     var hold = row && holds.get(row);
     if (hold) { event.preventDefault(); hold.cancel(); }
   });

@@ -138,6 +138,8 @@ func Classify(root Root, name string, data []byte) (Entry, error) {
 			return e, bad
 		}
 		e.Class = "receipt"
+	case "remote-files":
+		return e, fmt.Errorf("UNSUPPORTED_STATE: %q: pictures stay on their host; remove unreferenced pictures with 'amq cleanup --history-older-than <duration>' and stale staging with 'amq cleanup --tmp-older-than <duration>'", name)
 	case string(fsq.MailboxFollowUps):
 		if _, err := followup.DecodeTimer(file, data); err != nil {
 			return e, bad

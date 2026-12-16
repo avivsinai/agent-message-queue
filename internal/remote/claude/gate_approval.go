@@ -129,6 +129,10 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, fmt.Errorf("gate root has no authenticated queue scope")
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+	// Released gate readers recompute this request's digest with their own
+	// struct. Gated dialogs stay terminal-only, so board-only metadata must
+	// not enter the stored request bytes.
+	req.QuestionCount, req.Truncated = 0, false
 	req.Text = withGateDetail(req.Text, match.Detail)
 	req.Text = pullRequestApprovalText(req.Text, request)
 	if name != "" && request.Status != actiongate.Expired {

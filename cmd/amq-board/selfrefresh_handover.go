@@ -37,8 +37,8 @@ func listenerDup(ln net.Listener) (*os.File, error) {
 
 // listenerFDEnvEntry formats KEY=fd:addr for the inherited env. split(": ")
 // mirrors what inheritServeListener's fmt.Sscanf parses.
-func listenerFDEnvEntry(f *os.File, addr net.Addr) string {
-	return serveRefreshEnvName + "=" + fdString(f) + " " + addr.String()
+func listenerFDEnvEntryFor(name string, f *os.File, addr net.Addr) string {
+	return name + "=" + fdString(f) + " " + addr.String()
 }
 
 // fdString returns the decimal file-descriptor number of f.
@@ -74,10 +74,14 @@ func itoa(i int) string {
 // an existing entry (a prior failed refresh) is replaced so only the latest
 // listener is named.
 func withListenerFDInEnv(env []string, f *os.File, addr net.Addr) []string {
-	entry := listenerFDEnvEntry(f, addr)
+	return withListenerFDEnvInEnv(env, serveRefreshEnvName, f, addr)
+}
+
+func withListenerFDEnvInEnv(env []string, name string, f *os.File, addr net.Addr) []string {
+	entry := listenerFDEnvEntryFor(name, f, addr)
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
-		if lookupEnv([]string{kv}, serveRefreshEnvName) != "" {
+		if lookupEnv([]string{kv}, name) != "" {
 			continue
 		}
 		out = append(out, kv)

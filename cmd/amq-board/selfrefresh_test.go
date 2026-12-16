@@ -92,7 +92,7 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	}
 	host := "127.0.0.1:43210"
 	rec := serveRecord{
-		URL: "http://" + host, Token: strings.Repeat("a", 32), PID: pid,
+		URL: "http://localhost:43210", Token: strings.Repeat("a", 32), PID: pid,
 		StartedAt:    time.Now().UTC(),
 		ProcessStart: holder.ProcessStart,
 		WriteToken:   strings.Repeat("b", 32),
@@ -110,6 +110,23 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	}
 	if got.WriteToken != rec.WriteToken || got.Token != rec.Token {
 		t.Errorf("adopted tokens differ: got=%#v want=%#v", got, rec)
+	}
+	// Maintainer #2549 18:08 UTC: a main-written released record must also adopt.
+	rec.URL = "http://" + host
+	data, err = json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ownServeFile(pid)), append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adopted, reason := readServeRecordForAdoption(dir, pid, holder, host)
+	if reason != "" {
+		t.Fatalf("released IPv4 record rejected: %s", reason)
+	}
+	wantURL := "http://" + host + "/" + rec.Token + "/"
+	if got := boardServeStatusURL(adopted); got != wantURL {
+		t.Fatalf("adopted legacy URL = %q, want literal IPv4 URL %q", got, wantURL)
 	}
 }
 
@@ -138,7 +155,7 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 		{name: "different pid", mutate: func(r *serveRecord) { r.PID = pid + 1 }},
 		{name: "missing write token", mutate: func(r *serveRecord) { r.WriteToken = "" }},
 		{name: "missing secret", mutate: func(r *serveRecord) { r.Token = "" }},
-		{name: "address mismatch", mutate: func(r *serveRecord) { r.URL = "http://127.0.0.1:1" }},
+		{name: "address mismatch", mutate: func(r *serveRecord) { r.URL = "http://localhost:1" }},
 		{name: "trailing data", suffix: "{}"},
 		{name: "missing bound address", missingAddr: true},
 	}
@@ -149,7 +166,7 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := serveRecord{
-				URL: "http://" + host, Token: strings.Repeat("a", 32), PID: pid,
+				URL: "http://localhost:43210", Token: strings.Repeat("a", 32), PID: pid,
 				StartedAt:    time.Now().UTC(),
 				ProcessStart: holder.ProcessStart,
 				WriteToken:   strings.Repeat("b", 32),

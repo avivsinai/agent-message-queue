@@ -31,7 +31,7 @@ import (
 
 const serveUsage = `Usage: amq-board serve [--session <name>] [--no-self-upgrade]
 
-Serve the published board on 127.0.0.1. The token URL protects the page.
+Serve the published board on localhost. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
 Run amq-board sync --watch separately for source updates.
 Configuration reloads on refresh; a refused edit keeps the last good value.
@@ -58,17 +58,22 @@ func runServe(args []string) int {
 	if err := boardRunFromStore(version); err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 	}
-	// The inherited descriptor is consumed here regardless of later routing,
-	// ownership or adoption failures. It must never leak to answer actions.
+	// Inherited descriptors are consumed here regardless of later routing,
+	// ownership or adoption failures. They must never leak to answer actions.
 	inheritedLn, inheritErr := inheritServeListener(os.Environ())
+	inheritedV6, inheritV6Err := inheritServeIPv6Listener(os.Environ())
+	refreshHandoff := inheritedLn != nil || inheritErr != nil || inheritedV6 != nil || inheritV6Err != nil
 	adopted := false
 	_ = os.Unsetenv(serveRefreshEnvName)
+	_ = os.Unsetenv(serveRefreshIPv6EnvName)
 	defer func() {
-		// Before adoption we own the inbound listener. Once adopted, the
-		// concrete net.Listener transferred into http.Server.Serve on start
-		// and its serving loop owns it; do not close it from this defer.
+		// Before adoption we own the inbound listeners. Once adopted, their
+		// serving loops own them; do not close them from this defer.
 		if !adopted && inheritedLn != nil {
 			_ = inheritedLn.Close()
+		}
+		if inheritedV6 != nil {
+			_ = inheritedV6.Close()
 		}
 	}()
 	dir, err := os.Getwd()
@@ -101,7 +106,9 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
-	passkeyStatus := passkey.ReadStatus(ctx, passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID)))
+	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
+	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
+	host, signoffReason := "", ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
@@ -109,6 +116,9 @@ func runServe(args []string) int {
 			model := build(ctx, cfg, force)
 			status := passkeyStatus
 			model.Passkey = &status
+			if signoffReason != "" {
+				board.SetSignoffUnavailable(&model, signoffReason)
+			}
 			return model
 		},
 		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
@@ -117,6 +127,10 @@ func runServe(args []string) int {
 	if live.AnswerNotice != "" {
 		logf("warning: %s", live.AnswerNotice)
 	}
+	live.SetSignoffKey(signoffKey, func(ctx context.Context) *passkey.Key {
+		_, current := passkey.ReadStatusWithKey(ctx, passkeyStore)
+		return current
+	})
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
@@ -125,11 +139,8 @@ func runServe(args []string) int {
 	live.Submit = ownerAnswer(ctx, store, pinned)
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
 	live.GateApprovals = gateApprovals
-	live.ReadRequests()
-	live.Refresh(ctx, false)
-	if ctx.Err() != nil {
-		return 0
-	}
+	live.Dialog = ownerDialog(ctx, store, pinned, dialogCards)
+	live.Dialogs = dialogCards
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -186,7 +197,51 @@ func runServe(args []string) int {
 			return exitGeneral
 		}
 	}
-	host := ln.Addr().String()
+	if inheritV6Err != nil {
+		logf("self-refresh has no IPv6 listener: %s", board.PublicCommandDetail("IPv6 descriptor unreadable", inheritV6Err))
+	}
+	var v6 net.Listener
+	switch chooseServeIPv6(adopted, refreshHandoff, inheritedV6, ln) {
+	case serveIPv6Inherited:
+		v6, inheritedV6 = inheritedV6, nil
+	case serveIPv6Fresh:
+		v6, err = listenLocalhostIPv6(ln.Addr().String())
+		if err != nil {
+			_ = ln.Close()
+			_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable; serve refused:", err)
+			return exitGeneral
+		}
+	default:
+		if adopted && inheritedV6 != nil {
+			logf("self-refresh has no IPv6 listener: inherited address does not match the IPv4 port")
+		}
+	}
+	if inheritedV6 != nil {
+		_ = inheritedV6.Close()
+		inheritedV6 = nil
+	}
+	host = ln.Addr().String()
+	if v6 != nil {
+		host, err = servePublicHost(ln.Addr().String())
+		if err != nil {
+			_ = ln.Close()
+			_ = v6.Close()
+			fmt.Fprintln(os.Stderr, "amq-board serve:", err)
+			return exitGeneral
+		}
+	}
+	if v6 == nil {
+		signoffReason = board.SignoffIPv4OnlyReason
+	}
+	live.ReadRequests()
+	live.Refresh(ctx, false)
+	if ctx.Err() != nil {
+		return 0
+	}
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
+	if holder, herr := launch.HolderOf(pid); herr == nil {
+		record.ProcessStart = holder.ProcessStart
+	}
 	admitted := newServeAdmissions()
 	srv := &http.Server{
 		Handler:           admitted.wrap(live.Handler(secret, host)),
@@ -201,10 +256,6 @@ func runServe(args []string) int {
 		output = os.Stdout
 	}
 	_, _ = fmt.Fprint(output, serveAnnouncement(host, secret, serveRecordPath(), term.IsTerminal(int(os.Stdout.Fd()))))
-	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
-	if holder, herr := launch.HolderOf(pid); herr == nil {
-		record.ProcessStart = holder.ProcessStart
-	}
 	if err := writeServeFile(record); err != nil {
 		logf("serve.json not written; local clients will not find this server: %s", board.PublicCommandDetail("serve record write failed", err))
 	}
@@ -215,18 +266,28 @@ func runServe(args []string) int {
 	// Serve; I drain that channel immediately before starting the next
 	// Serve so a stale closed-listener error can never be misread as a
 	// post-resume failure in the intended current Serve call.
-	var served chan error
+	var served, servedV6 chan error
 	startServe := func(ln net.Listener) {
 		served = make(chan error, 1)
-		go func() { served <- srv.Serve(ln) }()
+		server := srv
+		go func() { served <- server.Serve(ln) }()
 	}
 	startServe(ln)
+	serveIPv6 := func(v6 net.Listener) {
+		servedV6 = nil
+		if v6 != nil {
+			servedV6 = make(chan error, 1)
+			server := srv
+			go func() { servedV6 <- server.Serve(v6) }()
+		}
+	}
+	serveIPv6(v6)
 
 	// The refresh driver has one controller per running pid. State lives beside
 	// serve.<pid>.json so a service sharing the same home does not race on
-	// the record. Replace hand-off captures the listener descriptor BEFORE
-	// the http server stops (so an unready candidate leaves the listener
-	// usable); the driver passes the new descriptor through env only.
+	// the record. Replace hand-off captures both listener descriptors BEFORE
+	// the http server stops (so an unready candidate leaves the listeners
+	// usable); the driver passes the new descriptors through env only.
 	stateDir := filepath.Join(pidDir, "board")
 	ctrl := newBoardServeController(stateDir, pid, *noSelfUpgrade, logf)
 	refresh := newServeRefreshDriver(ctrl, logf)
@@ -243,6 +304,10 @@ loop:
 		case <-ctx.Done():
 			break loop
 		case err := <-served:
+			_, _ = fmt.Fprintln(log, "amq-board:", err)
+			code = exitGeneral
+			break loop
+		case err := <-servedV6:
 			_, _ = fmt.Fprintln(log, "amq-board:", err)
 			code = exitGeneral
 			break loop
@@ -276,19 +341,25 @@ loop:
 			if !ready {
 				continue
 			}
-			nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
-				srv: &srv, ln: ln, admitted: admitted, dec: dec, refresh: refresh,
+			nextLn, nextV6, outcome := stepBoardServeRefresh(serveRefreshInput{
+				srv: &srv, ln: ln, v6: v6, admitted: admitted, dec: dec, refresh: refresh,
 				env: os.Environ(), argv: os.Args, logf: logf,
 				drainTimeout:   answerTimeout + 5*time.Second,
 				receiveStopped: func() { <-served },
-				waitPageWork:   live.WaitTimeout,
+				receiveIPv6Stopped: func() {
+					if servedV6 != nil {
+						<-servedV6
+					}
+				},
+				waitPageWork: live.WaitTimeout,
 			})
 			switch outcome {
 			case serveRefreshedNext:
 				break loop
 			case serveResumedOld:
-				ln = nextLn
+				ln, v6 = nextLn, nextV6
 				startServe(ln)
+				serveIPv6(v6)
 				continue
 			case serveAborted:
 				code = exitGeneral
@@ -489,6 +560,61 @@ func removeServeUpgradeFiles(dir string, pid int) {
 	state, lock := boardServeStatePaths(dir, pid)
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
+}
+
+// serveStoredURL keeps the released discovery record compatible with older readers.
+func serveStoredURL(listenAddr string) string { return "http://" + listenAddr }
+
+// servePublicHost is the owner-facing WebAuthn origin for a proven dual-
+// loopback serve. The discovery record keeps its literal listener URL, and
+// status preserves that host instead of assuming an old serve has IPv6.
+func servePublicHost(listenAddr string) (string, error) {
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort("localhost", port), nil
+}
+
+// listenLocalhostIPv6 holds [::1] on the board's port. A browser can resolve
+// localhost to IPv6 first, so another program on that port would receive the
+// token URL. A host without IPv6 continues with IPv4 only; any other error
+// (the port is held) refuses.
+func listenLocalhostIPv6(listenAddr string) (net.Listener, error) {
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return nil, err
+	}
+	v6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
+		return nil, nil
+	}
+	return v6, err
+}
+
+type serveIPv6Source int
+
+const (
+	serveIPv6Fresh serveIPv6Source = iota
+	serveIPv6Inherited
+	serveIPv6Absent
+)
+
+func chooseServeIPv6(adopted, refreshHandoff bool, inheritedV6, v4 net.Listener) serveIPv6Source {
+	if adopted && inheritedV6 != nil && sameServeLoopbackPort(v4, inheritedV6) {
+		return serveIPv6Inherited
+	}
+	if !refreshHandoff {
+		return serveIPv6Fresh
+	}
+	return serveIPv6Absent
+}
+
+func sameServeLoopbackPort(v4, v6 net.Listener) bool {
+	v4Addr, v4OK := v4.Addr().(*net.TCPAddr)
+	v6Addr, v6OK := v6.Addr().(*net.TCPAddr)
+	return v4OK && v6OK && v4Addr.IP.Equal(net.IPv4(127, 0, 0, 1)) &&
+		v6Addr.IP.Equal(net.IPv6loopback) && v4Addr.Port == v6Addr.Port
 }
 
 func serveAnnouncement(host, secret, recordPath string, terminal bool) string {

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -176,4 +178,77 @@ func TestServeRecordCarriesStoreDigest(t *testing.T) {
 	if record["store_digest"] != "01234567" {
 		t.Fatalf("serve record = %s", raw)
 	}
+}
+
+func TestServeRecordKeepsReleasedLoopbackForm(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: strings.Repeat("a", 32), PID: os.Getpid()}
+	if err := writeServeFile(record); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".amq", "board", "serve.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written serveRecord
+	if err := json.Unmarshal(raw, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.URL != "http://"+ln.Addr().String() || !regexp.MustCompile(`^http://127\.0\.0\.1:\d+$`).MatchString(written.URL) {
+		t.Fatalf("stored URL = %q", written.URL)
+	}
+}
+
+type serveListenerStub struct{ addr net.Addr }
+
+func (s serveListenerStub) Accept() (net.Conn, error) { panic("not a serving fixture") }
+func (s serveListenerStub) Close() error              { return nil }
+func (s serveListenerStub) Addr() net.Addr            { return s.addr }
+
+func TestChooseServeIPv6(t *testing.T) {
+	v4 := serveListenerStub{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}}
+	v6 := serveListenerStub{addr: &net.TCPAddr{IP: net.IPv6loopback, Port: 4242}}
+	for _, tc := range []struct {
+		name                    string
+		adopted, refreshHandoff bool
+		inherited               net.Listener
+		want                    serveIPv6Source
+	}{
+		{name: "fresh serve binds fresh IPv6", inherited: nil, want: serveIPv6Fresh},
+		{name: "adopted dual serve inherits IPv6", adopted: true, refreshHandoff: true, inherited: v6, want: serveIPv6Inherited},
+		{name: "adopted IPv4 only serve stays IPv4", adopted: true, refreshHandoff: true, want: serveIPv6Absent},
+		{name: "failed adoption never binds fresh IPv6", refreshHandoff: true, inherited: v6, want: serveIPv6Absent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := chooseServeIPv6(tc.adopted, tc.refreshHandoff, tc.inherited, v4); got != tc.want {
+				t.Fatalf("chooseServeIPv6 = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
+	squat, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer func() { _ = squat.Close() }()
+	_, port, _ := net.SplitHostPort(squat.Addr().String())
+	if v6, err := listenLocalhostIPv6(net.JoinHostPort("127.0.0.1", port)); err == nil {
+		_ = v6.Close()
+		t.Fatal("serve accepted a localhost IPv6 port held by another program")
+	}
+	_ = squat.Close()
+	v6, err := listenLocalhostIPv6(net.JoinHostPort("127.0.0.1", port))
+	if err != nil || v6 == nil {
+		t.Fatalf("free IPv6 port: listener=%v err=%v", v6, err)
+	}
+	_ = v6.Close()
 }

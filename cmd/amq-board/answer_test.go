@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -182,8 +184,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		if scenario == "permlearn" {
 			openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--labels", "permlearn", "--body", "Remember this command?", "--thread", "permlearn/publish", "--context", decisionContext, "--json"}
 		} else {
-			if scenario == "blocking" {
+			if scenario == "blocking" || scenario == "one_way" {
 				decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
+			}
+			if scenario == "one_way" {
+				decisionContext = `{"decision":{"blocking":true,"door":"one-way","options":[{"label":"Today"},{"label":"Later"}]}}`
 			}
 			openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 		}
@@ -1078,6 +1083,130 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 	}
 	value, _ := json.Marshal(filepath.Join(f.model.Dir, ".agent-mail") + "#" + entries[0].ID)
 	return string(value[1 : len(value)-1])
+}
+
+func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
+	if len(f.model.Inbox.Items) != 1 || f.model.Inbox.Items[0].Door != board.DoorOneWay {
+		t.Fatalf("one-way fixture did not project: %+v", f.model.Inbox.Items)
+	}
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
+		t.Fatalf("unsigned one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
+		t.Fatalf("free-text one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later"}
+	q.SetSignoffProof("", "credential")
+	_, credential := q.SignoffProof()
+	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, credential)
+	if err != nil || !oneWay {
+		t.Fatalf("digest = %q, %v, %v", digest, oneWay, err)
+	}
+	submit := ownerAnswer(t.Context(), f.store, f.env)
+	q.SetSignoffProof("stale-digest", credential)
+	if result := submit(t.Context(), q); result.ID != "" || !strings.Contains(result.Reason, "changed after the passkey challenge") || len(f.answers(t)) != 0 {
+		t.Fatalf("stale signed answer: %+v", result)
+	}
+	q.SetSignoffProof(digest, credential)
+	checkLocked := func() error {
+		release, acquired, err := lock.TryExclusive(filepath.Join(f.store.Dir, "owner-answer.lock"))
+		if err != nil {
+			return fmt.Errorf("probe owner answer lock: %w", err)
+		}
+		if acquired {
+			release()
+			return fmt.Errorf("signoff guard ran without the owner answer lock")
+		}
+		return nil
+	}
+	q.SetSignoffGuard(func(context.Context) error {
+		if err := checkLocked(); err != nil {
+			return err
+		}
+		return fmt.Errorf("the registered passkey was revoked; restart the board")
+	})
+	// Maintainer #2549 11:28 UTC: contention on a second handle proves the guard holds the lock.
+	if result := submit(t.Context(), q); !strings.Contains(result.Reason, "passkey was revoked") || len(f.answers(t)) != 0 {
+		t.Fatalf("revocation inside owner lock: %+v", result)
+	}
+	// Maintainer #2549 12:07 UTC: the fake AMQ question-open call marks the
+	// end of route and question validation. Earlier checks see the old key/time.
+	initial := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	deadline := initial.Add(time.Minute)
+	var validated atomic.Int32
+	validation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		validated.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer validation.Close()
+	clockEnv := f.env
+	runner := clockEnv.Run.(execRunner)
+	forward := runner.amqExe
+	runner.amqExe, err = os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.amqEnv = append(runner.amqEnv, "AMQ_BOARD_TEST_FORWARD_TO="+forward, "AMQ_BOARD_TEST_QUESTION_OPEN="+validation.URL)
+	clockEnv.Run = runner
+	clockEnv.Now = func() time.Time {
+		if validated.Load() == 0 {
+			return initial
+		}
+		return deadline
+	}
+	clockSubmit := ownerAnswer(t.Context(), f.store, clockEnv)
+	q.SetSignoffGuard(func(context.Context) error {
+		if err := checkLocked(); err != nil {
+			return err
+		}
+		if validated.Load() == 0 {
+			return nil
+		}
+		return fmt.Errorf("the registered passkey changed during preflight")
+	})
+	if result := clockSubmit(t.Context(), q); !strings.Contains(result.Reason, "changed during preflight") || len(f.answers(t)) != 0 {
+		t.Fatalf("replacement during preflight: validated=%d result=%+v", validated.Load(), result)
+	}
+	q.SetSignoffGuard(nil)
+	q.SetSignoffDeadline(deadline)
+	validated.Store(0)
+	if result := clockSubmit(t.Context(), q); !strings.Contains(result.Reason, "passkey challenge expired") || len(f.answers(t)) != 0 {
+		t.Fatalf("expiry after the lock wait: %+v", result)
+	}
+	q.SetSignoffDeadline(time.Time{})
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	keyReads := 0
+	q.SetSignoffGuard(func(context.Context) error {
+		if err := checkLocked(); err != nil {
+			return err
+		}
+		keyReads++
+		if keyReads == 2 {
+			cancel()
+		}
+		return nil
+	})
+	// Maintainer #2549 16:07 UTC: cancellation during the final key read wins before dispatch detaches.
+	if result := submit(cancelCtx, q); keyReads != 2 || !strings.Contains(result.Reason, "request ended before dispatch") || len(f.answers(t)) != 0 {
+		t.Fatalf("cancellation during final key read: reads=%d result=%+v", keyReads, result)
+	}
+	q.SetSignoffGuard(nil)
+	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
+		t.Fatalf("current signed answer: %+v", result)
+	}
+	textFixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
+	textAnswer := board.AnswerRequest{Action: "answer", Item: textFixture.model.Inbox.Items[0].ID, Text: "Later"}
+	textAnswer.SetSignoffProof("", credential)
+	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, credential)
+	if err != nil || !oneWay {
+		t.Fatalf("text digest = %q, %v, %v", textDigest, oneWay, err)
+	}
+	textAnswer.SetSignoffProof(textDigest, credential)
+	if result := ownerAnswer(t.Context(), textFixture.store, textFixture.env)(t.Context(), textAnswer); result.ID == "" || len(textFixture.answers(t)) != 1 {
+		t.Fatalf("current signed text answer: %+v", result)
+	}
 }
 
 // A stale page cannot answer a message that is no longer valid: the served

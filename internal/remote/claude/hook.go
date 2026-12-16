@@ -474,6 +474,12 @@ func promptHookEntry(home, bin, _ string) []byte {
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: promptHookCommand(home, bin), Timeout: promptHookTimeout})
 }
 
+// PromptHookGroup renders the exact UserPromptSubmit group for owner display.
+// It never writes settings or an opt-in record.
+func PromptHookGroup(home, bin string) json.RawMessage {
+	return json.RawMessage(promptHookEntry(home, bin, ""))
+}
+
 // StopHookPayload is the subset of Claude Code's Stop-hook stdin payload
 // the receiver consumes (session identity + completion). Claude Code writes
 // the transcript asynchronously, so the turn's final text may reach the
@@ -632,6 +638,19 @@ func bindStopSession(home, sessionID string, locator []byte) (string, error) {
 		return "", err
 	}
 	return token, nil
+}
+
+// pruneStalePromptEndpoints removes the sentinels an earlier endpoint left
+// for the same session, state directory, and target, except keep, the
+// caller's own. Only a subscribed attachment calls it: core.Register runs
+// after requests.Open takes the owner lock, while a serve that loses that
+// lock builds its adapters but never subscribes them.
+func pruneStalePromptEndpoints(home, sessionID, stateDir, target, keep string) {
+	for _, endpoint := range PromptEndpoints(home, sessionID) {
+		if endpoint.Instance != keep && endpoint.Target == target && filepath.Clean(endpoint.StateDir) == filepath.Clean(stateDir) {
+			unbindStopSession(home, sessionID, endpoint.Instance)
+		}
+	}
 }
 
 // PromptEndpoint is one attachment that serves a session, as its sentinel

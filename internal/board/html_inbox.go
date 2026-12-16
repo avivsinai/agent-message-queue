@@ -26,6 +26,7 @@ func actionButtonLabel(action Action, label string) string {
 type pageInbox struct {
 	Headline, More string
 	GateWarning    string
+	DialogWarning  string
 	Count          int
 	Items          []inboxTemplateItem
 	Older          *pageOlderObligations
@@ -113,6 +114,8 @@ type pageOldMailRow struct {
 
 type pageInboxItem struct {
 	QuestionKey, GateKey, CheckThread          string
+	DialogKey, DialogDigest                    string
+	DialogPermission, DialogFreeText           bool
 	GateExternal                               bool
 	ID, Prefix, Title, Summary                 string
 	LookFor, Effort                            string
@@ -146,6 +149,7 @@ type pageInboxItem struct {
 }
 
 type pageOption struct {
+	DialogOption   int
 	Label, Summary string
 	Recommended    bool
 	// Effect decides pagehide delivery. Empty and unknown values cancel.
@@ -217,6 +221,9 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
 	if inbox.ToolApprovalsUnavailable {
 		p.GateWarning = toolApprovalsUnavailableNotice()
+	}
+	if inbox.DialogsUnavailable {
+		p.DialogWarning = "Some agent dialogs could not be read. Healthy cards are shown; any missing prompt must be answered in its terminal."
 	}
 	blocking := 0
 	for i, it := range inbox.Items {
@@ -335,7 +342,7 @@ func (p pageInbox) link(id string) string {
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
-	if it.question != nil && it.Read != nil {
+	if it.question != nil && it.Read != nil && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
 	}
@@ -370,6 +377,10 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.GateKey = it.toolApprovalID
 		pi.Kind = "tool approval"
 		pi.GateExternal = it.ToolApproval != nil && it.ToolApproval.External
+	}
+	if it.dialog != nil {
+		pi.DialogKey, pi.DialogDigest = it.ID, it.dialog.Digest
+		pi.DialogPermission, pi.DialogFreeText = it.dialog.Permission, it.dialog.FreeText
 	}
 	if it.Bead != "" {
 		pi.Kind = "bead " + clean(it.Bead)
@@ -406,13 +417,17 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			ordered = append(ordered, o)
 		}
 	}
-	for _, o := range ordered {
+	for i, o := range ordered {
+		dialogOption := 0
+		if it.dialog != nil && i < len(it.dialog.OptionNumbers) {
+			dialogOption = it.dialog.OptionNumbers[i]
+		}
 		label := clean(o.Label)
 		effect := o.Effect
 		if effect != format.DecisionEffectAllow && effect != format.DecisionEffectDeny {
 			effect = ""
 		}
-		po := pageOption{Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow}
+		po := pageOption{DialogOption: dialogOption, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}

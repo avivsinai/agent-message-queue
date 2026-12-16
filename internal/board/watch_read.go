@@ -100,6 +100,12 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 	}
 	state, err := s.replayWatchState(ctx, base, journal, doc, held)
 	if !errors.Is(err, errFallbackToRaw) {
+		if err == nil {
+			// The replay builds a fresh Snapshot and would otherwise drop the
+			// public label key. Keep it so a later ProjectCheckWith derives the
+			// same public names as a full read instead of panicking.
+			state.labelKey = s.labelKey
+		}
 		return state, err
 	}
 

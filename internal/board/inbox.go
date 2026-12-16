@@ -22,18 +22,22 @@ type OwnerItem struct {
 	// The browser receives only the request ID in the rendered control.
 	toolApprovalID string
 	ToolApproval   *InboxToolApproval `json:"-"`
-	ID             string             `json:"id"`   // the card or request it links to
-	Kind           string             `json:"kind"` // question, review_request, todo, bead, task
-	Bead           string             `json:"bead,omitempty"`
-	Title          string             `json:"title"`
-	Summary        string             `json:"summary,omitempty"`
-	LookFor        string             `json:"look_for,omitempty"`
-	Effort         string             `json:"effort,omitempty"`
-	Links          []format.Link      `json:"links,omitempty"`
-	From           string             `json:"from,omitempty"`
-	Since          time.Time          `json:"since"`
-	ReplyBy        *time.Time         `json:"reply_by,omitempty"`
-	Blocking       bool               `json:"blocking"`
+	// dialog is the private ordinary-dialog write route. dialogPromptID joins
+	// the older terminal-only prompt card to its replacement.
+	dialog         *InboxDialog
+	dialogPromptID string
+	ID             string        `json:"id"`   // the card or request it links to
+	Kind           string        `json:"kind"` // question, review_request, todo, bead, task
+	Bead           string        `json:"bead,omitempty"`
+	Title          string        `json:"title"`
+	Summary        string        `json:"summary,omitempty"`
+	LookFor        string        `json:"look_for,omitempty"`
+	Effort         string        `json:"effort,omitempty"`
+	Links          []format.Link `json:"links,omitempty"`
+	From           string        `json:"from,omitempty"`
+	Since          time.Time     `json:"since"`
+	ReplyBy        *time.Time    `json:"reply_by,omitempty"`
+	Blocking       bool          `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
@@ -55,6 +59,8 @@ type OwnerItem struct {
 	// Notes carry facts the row's Details show as text, for example a pull
 	// request address refused as a link because it is not https.
 	Notes []Action `json:"notes,omitempty"`
+
+	signoffUnavailable bool
 }
 
 // OwnerOption is one option of a decision.
@@ -193,6 +199,9 @@ type Inbox struct {
 	// A companion read failure is not zero pending approvals and cannot be
 	// turned into a claim that every known request is shown.
 	ToolApprovalsUnavailable bool `json:"tool_approvals_unavailable,omitempty"`
+	// DialogsUnavailable means at least one dialog source failed; healthy
+	// sibling cards remain visible but the Inbox is not a complete reading.
+	DialogsUnavailable bool `json:"dialogs_unavailable,omitempty"`
 }
 
 // buildInbox fills m.Inbox from the one rule of what waits on the owner: the
@@ -668,13 +677,14 @@ func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Confi
 		summary = "Its terminal shows a permission prompt" + what + ". Only someone at that terminal can answer it."
 	}
 	it := OwnerItem{
-		ID:       "dialog/" + a.Session + "/" + a.Handle,
-		Kind:     "prompt",
-		Title:    title,
-		Summary:  summary,
-		From:     a.Session,
-		Since:    since,
-		Blocking: blocking,
+		ID:             "dialog/" + a.Session + "/" + a.Handle,
+		dialogPromptID: d.PromptID,
+		Kind:           "prompt",
+		Title:          title,
+		Summary:        summary,
+		From:           a.Session,
+		Since:          since,
+		Blocking:       blocking,
 	}
 	if check, ok := WakeCheck(sessionRoot, a.Session, a.Handle); ok {
 		it.Read = &check
