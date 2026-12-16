@@ -190,6 +190,9 @@ func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 				kind = "status"
 			}
 			args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle, "--kind", kind, "--body", "Pick"}
+			if tc.nonQuestion {
+				args = append(args, "--notify", "passive")
+			}
 			for _, path := range paths {
 				args = append(args, "--picture", path)
 			}
