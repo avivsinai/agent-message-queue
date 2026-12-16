@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 const nativeMarkerSuffix = "--native-fixture-marker"
@@ -235,6 +236,34 @@ func nativeInboxTriageMarkerFaces(t *testing.T, marked map[string]bool) map[stri
 			return []byte(out.String()), err
 		},
 	}
+}
+
+// Dialog privacy review: cards reuse only these reviewed OwnerItem
+// fields. The full DialogItem, request digest and binding stay server-only.
+func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	mark := func(path string) string {
+		marked[path] = true
+		return path + nativeMarkerSuffix
+	}
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1, Session: fixtureNativeSessionID,
+		Text: mark("OwnerItem.Title") + "\n" + mark("OwnerItem.Summary"), OpenedAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
+		Options: []dialog.Option{{N: 1, Label: mark("OwnerItem.Options[0].Label")}}}
+	generated := req.OpenedAt.Add(10 * time.Minute)
+	model := Model{GeneratedAt: generated, PublishedAt: generated, Config: DefaultConfig(), Version: "fixture"}
+	AttachDialogs(&model, []DialogItem{{ID: req.ID, Binding: "/private/binding", Request: req, Digest: "sha256:private-dialog-digest"}})
+	if len(model.Inbox.Items) != 1 {
+		panic("dialog privacy fixture did not project one card")
+	}
+	item := &model.Inbox.Items[0]
+	item.ID, item.Kind = mark("OwnerItem.ID"), mark("OwnerItem.Kind")
+	item.From = mark("OwnerItem.From")
+	item.NoAnswer = mark("OwnerItem.NoAnswer")
+	faces := nativeFaceRenderers(model)
+	out := make(map[string]func() ([]byte, error), len(faces))
+	for name, render := range faces {
+		out["dialog/"+name] = render
+	}
+	return out
 }
 
 func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
@@ -660,6 +689,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		faces[name] = render
 	}
 	for name, render := range nativeInboxTriageMarkerFaces(t, marked) {
+		faces[name] = render
+	}
+	for name, render := range nativeDialogMarkerFaces(marked) {
 		faces[name] = render
 	}
 	for name, render := range nativeCoderRemovalMarkerFaces(marked) {

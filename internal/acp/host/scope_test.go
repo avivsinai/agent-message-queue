@@ -44,4 +44,28 @@ func TestHostPermissionScopesKeepAnAlwaysChoiceExplicit(t *testing.T) {
 	if !req.Options[3].Deny {
 		t.Fatal("reject_always is not marked a deny option")
 	}
+	if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerTerminal {
+		t.Fatalf("persistent ACP denial is board-answerable: %+v", req)
+	}
+}
+
+func TestHostOneShotRejectionIsBoardDenial(t *testing.T) {
+	root := newRoot(t)
+	dir := bindRemote(t, root)
+	h, err := Open(Config{Root: root, Me: "grok", Cwd: root, Version: "test", Agent: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	h.setSession("s1")
+	params := json.RawMessage(`{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"build"},"options":[{"optionId":"once","name":"Once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}`)
+	answer := h.onRequest("session/request_permission", params)
+	done := make(chan any, 1)
+	go func() { got, _ := answer(); done <- got }()
+	req := waitDialog(t, dir)
+	if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerDeny {
+		t.Fatalf("one-shot ACP rejection is not board-deniable: %+v", req)
+	}
+	answerDialog(t, dir, req, 2)
+	<-done
 }

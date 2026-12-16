@@ -99,15 +99,17 @@ func ApproveOption(r Request) (Option, bool) {
 
 // Request is one open dialog.
 type Request struct {
-	ID       string    `json:"id"`                  // unique, filename-safe (NewID)
-	Harness  string    `json:"harness"`             // claude | codex | pi | acp
-	Session  string    `json:"session"`             // native session id when known
-	Tool     string    `json:"tool"`                // e.g. Bash, Edit, mcp__srv__tool, exec, apply_patch
-	Text     string    `json:"text"`                // the dialog body as Buzz shows it
-	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
-	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
-	Kind     string    `json:"kind,omitempty"`      // question or permission; empty in older requests
-	OpenedAt time.Time `json:"opened_at"`
+	ID            string    `json:"id"`                  // unique, filename-safe (NewID)
+	Harness       string    `json:"harness"`             // claude | codex | pi | acp
+	Session       string    `json:"session"`             // native session id when known
+	Tool          string    `json:"tool"`                // e.g. Bash, Edit, mcp__srv__tool, exec, apply_patch
+	Text          string    `json:"text"`                // the dialog body as Buzz shows it
+	Options       []Option  `json:"options"`             // empty for a free-text dialog without choices
+	FreeText      bool      `json:"free_text,omitempty"` // any reply text is the answer
+	QuestionCount int       `json:"question_count,omitempty"`
+	Truncated     bool      `json:"truncated,omitempty"` // producer cut the displayed text; full decision is terminal-only
+	Kind          string    `json:"kind,omitempty"`      // question or permission; empty in older requests
+	OpenedAt      time.Time `json:"opened_at"`
 	// ExpiresAt bounds external dialogs whose opening hook has already exited.
 	// Zero retains the receiver's existing seam-liveness behavior.
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
@@ -176,7 +178,7 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
-	// ByBoard marks a denial made through an authenticated board handler.
+	// ByBoard marks an answer made through an authenticated board handler.
 	// The gate receiver requires exact private denial proof and rejects board
 	// approval; this string alone is not evidence.
 	ByBoard = "board"

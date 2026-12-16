@@ -113,6 +113,9 @@
   function onInboxKey(event) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.target.isContentEditable) { return; }
     if (event.target.closest("input, textarea, select, [contenteditable=true]")) { return; }
+    var held = event.target.closest("[data-dialog-item]");
+    held = held && holds.get(held);
+    if ((event.key === "z" || event.key === "Escape") && held) { event.preventDefault(); held.cancel(); return; }
     var row = event.target.closest("[data-question]");
     var currentInbox = document.getElementById("view-inbox");
     if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
@@ -165,6 +168,7 @@
     var button = event.target.closest("[data-undo-answer]");
     if (!button) { return; }
     var row = button.closest("[data-question]");
+    if (!row) { row = button.closest("[data-dialog-item]"); }
     var hold = row && holds.get(row);
     if (hold) { event.preventDefault(); hold.cancel(); }
   });
