@@ -38,6 +38,7 @@ type GhosttyBackend struct {
 	logf        func(string, ...any)
 	hostname    func() (string, error)
 	getenv      func(string) string
+	verifyAdd   func(*fsq.DeliveryRoot, ExecutionTicket) error
 	mu          sync.Mutex
 	generations map[string]string
 }
@@ -169,7 +170,7 @@ func (b *GhosttyBackend) ghosttySeatSplitTarget(plan Plan, binding BindingRecord
 
 func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if req.JoinBinding != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}
+		return b.addDeclaredSeat(req, *req.JoinBinding)
 	}
 	preview, err := resolveCreatePlacement(LauncherGhostty, req)
 	if err != nil {

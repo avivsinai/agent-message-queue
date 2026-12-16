@@ -802,6 +802,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if _, ok := backend.(*TmuxBackend); !ok {
 		tmuxJoinJournal = false
 	}
+	ghosttyJoinJournal := joinBinding != nil && backendName == LauncherGhostty
+	if _, ok := backend.(*GhosttyBackend); !ok {
+		ghosttyJoinJournal = false
+	}
 	persistCandidate := func(candidate BindingRecord) error {
 		candidate.BootID = journal.BootID
 		candidate.CallerContext = cloneCallerContext(request.CallerContext)
@@ -828,12 +832,28 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
 			return result, err
 		}
-		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || tmuxJoinJournal) {
+		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || tmuxJoinJournal || ghosttyJoinJournal) {
 			journal, err = NewLaunchJournal(request, backendName, detect, plan, planDigest, nonce, plannedAgentResults(result.Agents, planned), plannedConversations(planned), time.Now())
 			if err != nil {
 				return result, err
 			}
 			journal.BootID = lease.holder.BootID
+			if ghosttyJoinJournal {
+				added := make([]plannedAgent, 0, 1)
+				for _, agent := range planned {
+					if agent.write {
+						added = append(added, agent)
+					}
+				}
+				if len(added) != 1 {
+					return result, errors.New("Ghostty coder add journal requires exactly one new seat")
+				}
+				journal.Plan = Plan{Version: PlanVersion, Agents: []AgentPlan{added[0].plan}}
+				journal.Agents = plannedAgentResults(result.Agents, added)
+				journal.Conversations = plannedConversations(added)
+				copied := *joinBinding
+				journal.JoinBinding = &copied
+			}
 			if tmuxJoinJournal {
 				migrated, err := tmuxJoinBaseline(request, lease, *joinBinding, detect)
 				if err != nil {
@@ -866,7 +886,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		var joinProgress func(JoinDelta) error
-		if journalActive && tmuxJoinJournal {
+		if journalActive && (tmuxJoinJournal || ghosttyJoinJournal) {
 			joinProgress = func(delta JoinDelta) error {
 				journal.JoinDeltas = append(journal.JoinDeltas, delta)
 				if err := WriteJournal(request.Root, lease, journal); err != nil {

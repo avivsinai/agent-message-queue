@@ -608,6 +608,34 @@ func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error
 	if err != nil {
 		return err
 	}
+	if j.JoinBinding != nil {
+		if ticket.State != ExecutionPending || j.CandidateBinding == nil || len(j.Plan.Agents) != 1 ||
+			len(j.Agents) != 1 || len(j.Conversations) != 1 || j.Plan.Agents[0].Handle != ticket.Handle || j.LaunchNonce != ticket.LaunchNonce {
+			return errors.New("ghostty ticket differs from pending coder add")
+		}
+		base, err := LoadBinding(root)
+		if err != nil || !reflect.DeepEqual(base, *j.JoinBinding) {
+			return errors.New("original Ghostty binding changed before coder add dispatch")
+		}
+		candidate := *j.CandidateBinding
+		if candidate.LaunchNonce != base.LaunchNonce || len(candidate.Resources.Resources) != len(base.Resources.Resources)+1 ||
+			!reflect.DeepEqual(candidate.Resources.Resources[:len(base.Resources.Resources)], base.Resources.Resources) {
+			return errors.New("ghostty coder add candidate changes sibling resources")
+		}
+		added := candidate.Resources.Resources[len(base.Resources.Resources)]
+		if added.Agent != ticket.Handle || added.OpaqueID == "" {
+			return errors.New("ghostty coder add candidate has the wrong terminal")
+		}
+		expected := base
+		expected.Revision = ticket.LaunchNonce
+		expected.BootID = j.BootID
+		expected.CallerContext = cloneCallerContext(j.CallerContext)
+		expected.Resources.Resources = append(slices.Clone(base.Resources.Resources), added)
+		if !reflect.DeepEqual(candidate, expected) {
+			return errors.New("ghostty coder add candidate differs from its journal")
+		}
+		return nil
+	}
 	g := ticket.GhosttySeat
 	if ticket.State != ExecutionPending {
 		return errors.New("ghostty ticket differs from pending seat recovery")

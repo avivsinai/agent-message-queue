@@ -326,12 +326,6 @@ func (record LaunchJournal) Validate() error {
 			record.JoinBinding.HostIdentity != record.HostIdentity || record.JoinBinding.InstanceIdentity != record.InstanceIdentity {
 			return fmt.Errorf("launch journal join binding context does not match")
 		}
-		sessionID, sessionName, err := parseTmuxSessionResource(*record.JoinBinding)
-		expectedSessionName, nameErr := tmuxSessionName(record.ProjectIdentity, record.Session)
-		if err != nil || nameErr != nil || sessionName != expectedSessionName {
-			return fmt.Errorf("launch journal join binding session does not match")
-		}
-		epoch := parseTmuxEpoch(*record.JoinBinding)
 		seenJoinHandles := make(map[string]struct{}, len(record.JoinDeltas))
 		for i, delta := range record.JoinDeltas {
 			if err := fsq.ValidateHandle(delta.Handle); err != nil {
@@ -341,10 +335,35 @@ func (record LaunchJournal) Validate() error {
 				return fmt.Errorf("duplicate launch journal join delta handle %q", delta.Handle)
 			}
 			seenJoinHandles[delta.Handle] = struct{}{}
-			if delta.SessionID != sessionID || delta.SessionName != sessionName || delta.SessionNonce != record.JoinBinding.LaunchNonce ||
-				delta.Epoch != epoch || delta.WindowID == "" || !tmuxPaneID(delta.PaneID) {
-				return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
+		}
+		switch record.Backend {
+		case LauncherTMux:
+			sessionID, sessionName, err := parseTmuxSessionResource(*record.JoinBinding)
+			expectedSessionName, nameErr := tmuxSessionName(record.ProjectIdentity, record.Session)
+			if err != nil || nameErr != nil || sessionName != expectedSessionName {
+				return fmt.Errorf("launch journal join binding session does not match")
 			}
+			epoch := parseTmuxEpoch(*record.JoinBinding)
+			for _, delta := range record.JoinDeltas {
+				if delta.SessionID != sessionID || delta.SessionName != sessionName || delta.SessionNonce != record.JoinBinding.LaunchNonce ||
+					delta.Epoch != epoch || delta.WindowID == "" || !tmuxPaneID(delta.PaneID) {
+					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
+				}
+			}
+		case LauncherGhostty:
+			windowID, nonce, err := parseGhosttyWindowResource(*record.JoinBinding)
+			if err != nil || nonce != record.JoinBinding.LaunchNonce {
+				return fmt.Errorf("launch journal Ghostty join window does not match")
+			}
+			for _, delta := range record.JoinDeltas {
+				_, parseErr := parseGhosttyOpaqueID(delta.PaneID)
+				if delta.SessionID != "" || delta.SessionName != "" || delta.Epoch != "" || delta.SessionNonce != nonce ||
+					delta.WindowID != windowID || parseErr != nil {
+					return fmt.Errorf("launch journal Ghostty join delta %q identity does not match its binding", delta.Handle)
+				}
+			}
+		default:
+			return fmt.Errorf("launch journal join backend %q is unsupported", record.Backend)
 		}
 	}
 	if !validUUID(record.LaunchNonce) {

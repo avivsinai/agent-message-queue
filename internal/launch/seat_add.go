@@ -3,6 +3,7 @@ package launch
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,8 +23,15 @@ type SeatAddRequest struct {
 
 // SeatAddPlan is the stable declaration for one new or incomplete coder.
 type SeatAddPlan struct {
-	Agent  ProjectAgentConfig
-	Config ProjectConfig
+	Agent               ProjectAgentConfig
+	Model               string
+	ProjectRoot         string
+	Config              ProjectConfig
+	DeclarationPath     string
+	DeclarationOriginal []byte
+	DeclarationUpdated  []byte
+	DeclarationMode     fs.FileMode
+	DeclarationWritten  bool
 }
 
 type seatAddCandidate struct {
@@ -122,7 +130,7 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 		if err := validateSeatAddModel(agent, request.Program, request.Model); err != nil {
 			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s: %w", agent.Handle, err)
 		}
-		return SeatAddPlan{Agent: agent, Config: request.Config}, nil
+		return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: request.Config}, nil
 	}
 	agent, err := newSeatAddAgent(request, candidates, selectedN)
 	if err != nil {
@@ -133,7 +141,7 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	if err := updated.Validate(); err != nil {
 		return SeatAddPlan{}, fmt.Errorf("new coder declaration is invalid: %w", err)
 	}
-	return SeatAddPlan{Agent: agent, Config: updated}, nil
+	return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: updated}, nil
 }
 
 func positionalCoderNumber(session, handle string) (int, bool) {

@@ -1,0 +1,232 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+var seatAddPrepare = launchapi.Prepare
+var seatAddApply = launchapi.ApplyWithPreflight
+
+func runLaunchSeatAdd(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("amq launch seat add", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {
+		fmt.Fprintln(stdout, "Usage: amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]")
+		fmt.Fprintln(stdout, "Add a coder to a running positional team. Supported launchers: tmux and Ghostty only.")
+		fs.PrintDefaults()
+	}
+	var session, explicitRoot, model, program string
+	var expectN int
+	var dryRun, jsonOut bool
+	fs.StringVar(&session, "session", "", "Session name")
+	fs.StringVar(&explicitRoot, "root", "", "Initialized session root")
+	fs.StringVar(&model, "model", "", "Model id (required)")
+	fs.StringVar(&program, "program", "", "Managed provider when no coder declaration exists")
+	fs.IntVar(&expectN, "expect-n", 0, "Refuse unless the selected positional number is N")
+	fs.BoolVar(&dryRun, "dry-run", false, "Prepare without writing")
+	fs.BoolVar(&jsonOut, "json", false, "Print JSON result")
+	handled, err := parseFlags(fs, args, fs.Usage)
+	if handled {
+		return err
+	}
+	if flagWasVisited(fs, "root") == flagWasVisited(fs, "session") {
+		return UsageError("select exactly one of --session or --root")
+	}
+	if explicitRoot != "" {
+		session = filepath.Base(filepath.Clean(explicitRoot))
+	}
+	if err := validateSessionName(session); err != nil {
+		return UsageError("invalid session: %v", err)
+	}
+	result, err := executeLaunchSeatAdd(session, explicitRoot, model, program, expectN, dryRun, stdout)
+	if jsonOut {
+		if err != nil {
+			result.ExitCode = exitcode.GetExitCode(err)
+			result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[result.ExitCode]
+			if result.Reason == "" {
+				result.Reason = "local_error"
+			}
+			why := err.Error()
+			result.Remedy = &why
+			result.Outcome = "error"
+			result.ActionRequired = result.ExitCode == ExitActionRequired
+		}
+		_ = writeJSON(stdout, result)
+	} else if result.Outcome == "planned" {
+		fmt.Fprintf(stdout, "Coder add planned: %s model=%s\nNothing was written.\n", result.Target.Handle, result.Model)
+	} else if err == nil {
+		fmt.Fprintf(stdout, "Coder added: %s mailbox=created wake=not-checked\n", result.Target.Handle)
+	}
+	return err
+}
+
+func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN int, dryRun bool, stdout io.Writer) (launch.SeatReplaceResult, error) {
+	result := launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: "add", Session: session, ExitCode: ExitSuccess}
+	if session == "" || model == "" || expectN < 0 {
+		return result, UsageError("--session, --model, and a non-negative --expect-n are required")
+	}
+	pinned, err := openLaunchCloseSession(session, explicitRoot)
+	if err != nil {
+		return result, err
+	}
+	defer func() { _ = pinned.Close() }()
+	if callerInTargetSession(session, pinned.Base()) {
+		return result, ActionRequiredError("run coder add from outside the target session")
+	}
+	if err := guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), session); err != nil {
+		return result, err
+	}
+	declarationPath, present, err := findProjectLaunchJSONPath()
+	if err != nil || !present {
+		return result, NotFoundError("launch declaration not found")
+	}
+	declarationData, err := os.ReadFile(declarationPath)
+	if err != nil {
+		return result, err
+	}
+	cfg, err := launch.ParseProjectConfig(declarationPath, declarationData)
+	if err != nil {
+		return result, err
+	}
+	binding, err := launch.LoadBinding(pinned)
+	if err != nil {
+		return result, ActionRequiredError("coder add requires a readable live binding: %v", err)
+	}
+	projectRoot := filepath.Dir(filepath.Dir(declarationPath))
+	request := launch.SeatAddRequest{ProjectRoot: projectRoot, Session: cfg.DefaultSession, Program: program, Model: model, Config: cfg, Binding: binding, ExpectN: expectN}
+	expectedRecord, err := collectSeatAddEvidence(pinned, &request)
+	if err != nil {
+		return result, err
+	}
+	plan, err := launch.PlanSeatAdd(request)
+	if err != nil {
+		return result, ActionRequiredError("%v", err)
+	}
+	plan, err = launch.PrepareSeatAddDeclaration(declarationPath, plan)
+	if err != nil {
+		return result, err
+	}
+	result.Target.Handle = plan.Agent.Handle
+	result.Model = plan.Model
+	result.DeclarationPath = declarationPath
+	applyRequest, err := prepareLaunchSeatAdd(pinned, plan, binding, dryRun, stdout)
+	if err != nil {
+		return result, err
+	}
+	if dryRun {
+		result.Outcome = "planned"
+		result.TrustDigest = applyRequest.SubjectDigest
+		return result, nil
+	}
+	zap, err := admitZapGate(pinned.Base())
+	if err != nil {
+		return result, err
+	}
+	defer zap.Release()
+	apply, err := seatAddApply(context.Background(), applyRequest, func() error {
+		return plan.WriteDeclarationLocked()
+	})
+	if err != nil || apply.Outcome == launch.ApplyOutcomeActionRequired {
+		rollbackSeatAddDeclaration(pinned, plan)
+		if err != nil {
+			return result, err
+		}
+		return result, ActionRequiredError("coder add was not applied: %s", apply.ReasonCode)
+	}
+	if request.HasTeamRecord {
+		worktree := ""
+		if plan.Agent.Worktree != nil {
+			worktree = plan.Agent.Worktree.Path
+		}
+		coder := team.Seat{Handle: plan.Agent.Handle, Program: plan.Agent.Command[0], Worktree: worktree, Model: plan.Model}
+		if _, err := team.AddCoder(filepath.Dir(pinned.Base()), expectedRecord, coder, apply.SubjectDigest, time.Now().UTC()); err != nil {
+			return result, ActionRequiredError("coder exists but its team record was not updated: %v", err)
+		}
+	}
+	result.Outcome = "added"
+	result.Binding = "updated"
+	result.TrustDigest = apply.SubjectDigest
+	result.Handle = plan.Agent.Handle
+	result.Target = launch.SeatReplaceTarget{Handle: plan.Agent.Handle, Mailbox: "created", Resource: seatResource(pinned, plan.Agent.Handle)}
+	for _, agent := range request.Config.Agents {
+		if agent.Handle != plan.Agent.Handle {
+			result.SiblingsUntouched = append(result.SiblingsUntouched, agent.Handle)
+		}
+	}
+	return result, nil
+}
+
+func rollbackSeatAddDeclaration(root *fsq.DeliveryRoot, plan launch.SeatAddPlan) {
+	if _, err := launch.LoadBinding(root); err == nil && seatResource(root, plan.Agent.Handle) != "" {
+		return
+	}
+	if _, err := launch.LoadExecutionTicket(root, plan.Agent.Handle); err == nil {
+		return
+	}
+	_ = plan.RollbackDeclarationLocked()
+}
+
+func seatResource(root *fsq.DeliveryRoot, handle string) string {
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		return ""
+	}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent == handle {
+			return resource.OpaqueID
+		}
+	}
+	return ""
+}
+
+func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, binding launch.BindingRecord, dryRun bool, stdout io.Writer) (launchapi.ApplyRequestV1, error) {
+	prepare := seatAddPrepareRequest(root, plan, binding)
+	request := launchapi.ApplyRequestV1{Prepare: prepare}
+	prepared, err := seatAddPrepare(context.Background(), prepare)
+	if err != nil {
+		return request, err
+	}
+	request.SubjectDigest = prepared.SubjectDigest
+	if len(prepared.RequiredActions) == 0 {
+		return request, nil
+	}
+	if dryRun {
+		return request, nil
+	}
+	if !launchIsTerminal() {
+		return request, ActionRequiredError("the coder add requires local trust confirmation in a terminal")
+	}
+	data, _ := json.MarshalIndent(plan.Config, "", "  ")
+	fmt.Fprintln(stdout, string(data))
+	confirmed, err := setupConfirm(launchInput(), "Trust this exact coder-add declaration and its commands?")
+	if err != nil {
+		return request, err
+	}
+	if !confirmed {
+		return request, ActionRequiredError("coder add trust was not confirmed; nothing was written")
+	}
+	for _, action := range prepared.RequiredActions {
+		trusted := false
+		for _, choice := range action.AllowedDecisions {
+			trusted = trusted || choice == launchapi.DecisionTrustExactSubject
+		}
+		if !trusted {
+			return request, ActionRequiredError("unsupported coder-add decision %s", action.Kind)
+		}
+		request.Decisions = append(request.Decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+	}
+	return request, nil
+}
