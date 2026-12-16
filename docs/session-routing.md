@@ -60,9 +60,10 @@ raw-root access, `--ignore-session-pin` requires a non-empty explicit `--root`.
 Explicitly empty root or session values are usage errors. `--base-root` gives
 `doctor` configuration authority only; it does not bypass the guard.
 
-`list` and `doctor --root` remain read-only inspection paths on a mismatch and
-report a warning. Doctor repairs are allowed for the authenticated pinned base
-root or with an explicit `--root` plus `--ignore-session-pin`. Other mismatch
+`list`, `team list`, and `doctor --root` remain read-only inspection paths on
+a mismatch and report a warning. Doctor repairs are allowed for the
+authenticated pinned base root or with an explicit `--root` plus
+`--ignore-session-pin`. Other mismatch
 repairs are skipped and reported as structured doctor errors while the doctor
 process continues with exit 0.
 
