@@ -26,16 +26,18 @@ build:
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-zap ./cmd/amq-zap
 
 # Every target that runs go test goes through this rule: the Go environment is
-# resolved from the real home first, then HOME points at a scratch directory
-# so no test can reach the developer's home. The scratch directory is a short
-# private child of the real home: unix-socket paths below it have a length
-# limit, and the --inject-via ancestor check refuses a home below a shared
-# directory such as /tmp.
+# resolved from the real home first, then HOME points at a scratch directory.
+# Harness-specific configuration paths take precedence over HOME, so remove
+# them to keep tests away from the developer's harness settings. The scratch
+# directory is a short private child of the real home: unix-socket paths below
+# it have a length limit, and the --inject-via ancestor check refuses a home
+# below a shared directory such as /tmp.
 define with_scratch_home
 @set -eu; \
 	export GOCACHE="$$(go env GOCACHE)" GOMODCACHE="$$(go env GOMODCACHE)" GOPATH="$$(go env GOPATH)" GOENV="$$(go env GOENV)"; \
 	scratch="$$(mktemp -d "$$HOME/.amq-th.XXXXXX")"; \
 	trap 'rm -rf "$$scratch"' EXIT; \
+	unset CLAUDE_CONFIG_DIR CODEX_HOME; \
 	HOME="$$scratch" USERPROFILE="$$scratch" $(1)
 endef
 
