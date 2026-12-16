@@ -43,9 +43,9 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 }
 
 func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
-	boardExe := filepath.Join(t.TempDir(), "amq-board")
-	if output, err := exec.Command("go", "build", "-o", boardExe, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build amq-board: %v: %s", err, output)
+	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
+	if err != nil {
+		t.Fatalf("build amq-board: %v", err)
 	}
 	amqExe := buildAnswerCLI(t)
 	fixture := newAnswerFixture(t, amqExe, "")
