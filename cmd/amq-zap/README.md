@@ -659,14 +659,20 @@ amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PAT
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. The [export](../../internal/workspace/zap_export.go) carries
-the committed HEAD, staged index and working files of linked worktrees.
-The main checkout stays in place as the anchor. Without a selection, each
-command processes all linked worktrees in its input. Export prints each
-worktree's ID and path. On [import](../../internal/workspace/zap_import.go),
-select by ID or recorded path and specify `--at ID=PATH` for **each**
-selected worktree. The summary prints the actual repository-relative
-destination paths.
+artifact path. Without `--worktree`, [export](../../internal/workspace/zap_export.go)
+includes the main checkout and every registered worktree. It carries each
+selected checkout's committed HEAD, staged index, and working files,
+including untracked files that are not ignored. Selecting `--worktree PATH`
+limits export to the named checkout; repeat the flag to select more than one.
+The source checkouts stay in place. Export prints each worktree's ID and path.
+
+Without `--worktree`, [import](../../internal/workspace/zap_import.go)
+processes every entry in the manifest. Select entries by ID or recorded path
+and specify `--at ID=PATH` for **each** selected worktree. The summary prints
+the actual repository-relative destination paths. These standalone commands
+transfer the selected Git checkouts, not a queue or an environment. The
+whole-environment `amq-zap plan` and push/pull flow remains limited to the
+linked worktrees declared in `.amq/zap.json`; its main checkout is the anchor.
 
 `amq-zap --version` prints the build version and exits 0. A usage error —
 unknown command, missing flag, or a malformed `--at` value — prints the
