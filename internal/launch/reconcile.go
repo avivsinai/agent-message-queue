@@ -849,6 +849,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, errors.New("Ghostty coder add journal requires exactly one new seat")
 				}
 				journal.Plan = Plan{Version: PlanVersion, Agents: []AgentPlan{added[0].plan}}
+				journal.PlanDigest, err = journal.Plan.SemanticDigest()
+				if err != nil {
+					return result, err
+				}
 				journal.Agents = plannedAgentResults(result.Agents, added)
 				journal.Conversations = plannedConversations(added)
 				copied := *joinBinding
@@ -1008,7 +1012,16 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, nil
 		}
 		journal.Phase, journal.Binding, journal.CandidateBinding = JournalCreated, candidate, nil
-		journal.Agents, journal.Conversations = plannedAgentResults(result.Agents, planned), plannedConversations(planned)
+		journalPlanned := planned
+		if ghosttyJoinJournal {
+			journalPlanned = nil
+			for _, agent := range planned {
+				if agent.write {
+					journalPlanned = append(journalPlanned, agent)
+				}
+			}
+		}
+		journal.Agents, journal.Conversations = plannedAgentResults(result.Agents, journalPlanned), plannedConversations(journalPlanned)
 		if err := WriteJournal(request.Root, lease, journal); err != nil {
 			return result, err
 		}

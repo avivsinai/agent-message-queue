@@ -91,8 +91,8 @@ func classifyOneLiveSeat(facts SeatFacts) SeatDisposition {
 	return SeatDisposition{Handle: facts.Handle, Decision: SeatRefused, ReasonCode: ReasonLiveParticipantRefused}
 }
 
-func tmuxOmittedPlacementJoinSupported(backend string, placement *Placement) bool {
-	return backend == LauncherTMux && placement == nil
+func omittedPlacementJoinSupported(backend string, placement *Placement) bool {
+	return (backend == LauncherTMux || backend == LauncherGhostty) && placement == nil
 }
 
 func onLiveKeepHandles(participants []PrepareParticipant) []string {
@@ -176,7 +176,7 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 		return seats, false, reason
 	}
 	if kept > 0 && created > 0 {
-		if !tmuxOmittedPlacementJoinSupported(binding.Backend, request.Placement) {
+		if !omittedPlacementJoinSupported(binding.Backend, request.Placement) {
 			return seats, false, PlacementUnsupportedReason
 		}
 		return seats, true, ""
