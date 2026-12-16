@@ -1151,8 +1151,8 @@ The board never edits the template.
 `amq-board check` reads the published snapshot, not sources. After
 `amq-board sync`:
 
-- `seat_model_error`: the last event in the ready Pi seat's session file is an
-  assistant model error. The floor and check show the first line (up to 120
+- `seat_model_error`: the last message in the ready Pi seat's session file is an
+  assistant model error. Rows that are not messages do not clear it. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
   turn clears the stop, and an open prompt takes precedence. A connection,
   timeout, or upstream 408/5xx failure receives automatic ordinary-wake retries
@@ -1319,6 +1319,20 @@ The configured `dialog_wait` still controls notices to the listed recipients.
   that fact. A failed disk read leaves the shared-activity incident without a
   disk claim. The disk value is not published. No seat or wake is restarted by
   this check.
+
+  Two or more counted seats of one session whose last turn ended on a model
+  connection failure also form one `fleet_stalled` incident, whatever the exact
+  error text and time of each failure. The incident names the cause and lists
+  the seats. It replaces their `seat_model_error`, `seat_stalled`,
+  `seat_silent_on_work` and `in_progress_not_worked` problems; the floor still
+  shows the state of each seat. Only the observer's session gets this notice.
+  - A session sends one notice for each outage. A seat that joins changes the
+    list on the board and sends no new notice.
+  - A seat leaves the list when the model answers it. A seat also leaves when
+    its failure is more than 45 minutes old and another seat of the session
+    completed a turn after that failure; its own problems are then reported.
+  - The next outage sends a new notice after no seat is left in the list and a
+    seat completed a turn after the last notice.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
