@@ -440,31 +440,35 @@ openai_base_url = "https://gateway.example.invalid/v1"
 ```
 
 This is the current [built-in provider
-override](https://developers.openai.com/codex/config-file/config-advanced#config-and-state-locations).
-For a separate provider entry, use `model_provider` and
-`model_providers.<id>.base_url` instead. Codex does not read
-`OPENAI_BASE_URL` as its provider endpoint. Current Codex requires a
-Responses-compatible gateway and rejects the former `wire_api = "chat"`
-setting. Do not put a token in this file or in provider argv; the external
-adapter owns authentication. For OpenCode or agy, keep the same role and
-wrapper boundary but consult the installed provider's own settings: AMQ
-does not translate Claude or Codex settings for another provider. The
-`acp` adapter reserves its own wrapper and does not permit this wrapper.
+override](https://learn.chatgpt.com/docs/config-file/config-advanced).
+For a separate provider entry, use `model_provider`,
+`model_providers.<id>.base_url` and `wire_api = "responses"`. Codex does
+not read `OPENAI_BASE_URL` as its provider endpoint. The user-config base
+URL must name the same gateway as the wrapper's health endpoint; otherwise
+the probe proves the wrong host. Check `<base_url>/health` when the base
+URL ends in `/v1` and that is the gateway's health contract. Do not put a
+token in this file or in provider argv; the external adapter owns
+authentication. For OpenCode or agy, keep the same role and wrapper
+boundary but consult the installed provider's own settings: AMQ does not
+translate Claude or Codex settings for another provider. The `acp` adapter
+reserves its own wrapper and does not permit this wrapper.
 
-Before any provider execution, the example requires
-`AUTH_ADAPTER_SOCK` to name an existing Unix socket. Its default is the
-example-only `/opt/amq-host-profiles/run/auth-adapter.sock`; replace that
-path on the host. A missing path or a non-socket file exits with one error
-before the health probe and before the provider starts. This proves the
-socket file exists, not that its service can authenticate.
+When the host uses a local auth adapter, the example requires its literal
+`AUTH_ADAPTER_SOCK` path to name an existing Unix socket. Replace the
+example-only `/opt/amq-host-profiles/run/auth-adapter.sock` on the host;
+delete the check when the gateway needs no local adapter. A missing path
+or a non-socket file exits with one error before the health probe and
+before the provider starts. Only the check reads this variable. This
+proves the socket file exists, not that its service can authenticate.
 
-The wrapper also has commented `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and
-`GIT_CONFIG_VALUE_n` pairs for a host-supplied Git proxy. These are
-zero-indexed runtime configuration pairs, not credentials. Uncomment and
-replace every example value only if the host adapter implements that Git
-proxy contract. Git's [environment
-settings](https://git-scm.com/docs/git-config#ENVIRONMENT) define the
-format.
+The wrapper also has a commented `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`
+and `GIT_CONFIG_VALUE_n` group for a host-supplied HTTP Git proxy. These
+are zero-indexed runtime configuration pairs, not credentials. Uncomment
+and replace both example values only if the host adapter implements that
+Git proxy contract. For a local SOCKS5 proxy, Git also accepts a value
+such as `socks5h://localhost/opt/amq-host-profiles/run/git-proxy.sock`.
+Git's [environment settings](https://git-scm.com/docs/git-config#ENVIRONMENT)
+define the format.
 
 On B, keep the role in the **user** scope and the wrapper outside the
 project. These example paths are literal, not variables that a seat can
@@ -556,10 +560,6 @@ After the operator accepts, a matching grant permits the same command
 from a headless supervisor with stdin closed. It starts tmux, resumes the
 saved conversation and attaches wake. A changed declaration requires
 another terminal trust decision.
-
-When using an explicit test tmux socket, name it with `tmux -S
-/path/to/test.sock`. `$TMUX` takes precedence over `TMUX_TMPDIR`; an
-unqualified `tmux` command can act on the caller's server.
 
 The launch prepares the seat and starts its wake. The wrapper checks the
 gateway beside the provider execution boundary; if the dependency or
