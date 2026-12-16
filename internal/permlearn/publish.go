@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -18,23 +19,35 @@ import (
 )
 
 const (
-	ReaskDelay    = 7 * 24 * time.Hour
-	QuestionLease = thread.DefaultObligationMaxAge
+	ReaskDelay                  = 7 * 24 * time.Hour
+	QuestionLease               = thread.DefaultObligationMaxAge
+	maxLearningQuestionPhoneLen = 3000
+	// SHORTCUT: enable the new consent shape after deployed answer and state readers accept its labels, kinds, proof, and summaries.
+	learningConsentWireEnabled = false
 )
+
+// AutoAllowConsentEnabled reports whether the new consent labels, kinds,
+// proof, and settings lifecycle may be emitted to deployed readers.
+func AutoAllowConsentEnabled() bool { return learningConsentWireEnabled }
 
 // Publish commits one stable decision-question identity before delivering it.
 // Repeating the same event reconciles that identity and never opens a second ask.
 // SHORTCUT: this adds one full-state read and lock (bounded at 1,000 records
 // and 4 MiB) after RecordEvent; merge those transactions if hook latency matters.
-func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) error {
-	question, data, ok, err := prepareQuestion(root, actor, event, now)
+func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath string) error {
+	return PublishWithSettings(root, actor, event, now, settingsPath, "")
+}
+
+// PublishWithSettings binds the final target and, when present, its original link.
+func PublishWithSettings(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath, settingsVia string) error {
+	question, data, ok, err := prepareQuestion(root, actor, event, now, settingsPath, settingsVia)
 	if err != nil || !ok {
 		return err
 	}
 	return publishPrepared(root, question, data, now)
 }
 
-func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) (Question, []byte, bool, error) {
+func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath, settingsVia string) (Question, []byte, bool, error) {
 	if root == nil || fsq.ValidateHandle(actor) != nil || now.IsZero() {
 		return Question{}, nil, false, fmt.Errorf("permission learning publisher is unavailable")
 	}
@@ -75,6 +88,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 		if open >= maxOpenQuestions {
 			return len(expired) > 0, nil
 		}
+		createdQuestion := false
 		if record.Question == nil || !record.SuppressUntil.IsZero() {
 			id, err := format.NewMessageID(now)
 			if err != nil {
@@ -82,10 +96,34 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			}
 			digest := sha256.Sum256([]byte(key))
 			record.Question = &Question{ID: id, Thread: "permlearn/" + hex.EncodeToString(digest[:]), From: actor, Created: now.UTC()}
+			createdQuestion = true
 			record.PhoneClosed = false
 			record.ClosePending = false
 		}
+		if record.Question.AutoAllowRule == "" && !record.Published && len(Offered(Class(record.Event))) > 1 {
+			bindRule := createdQuestion
+			if !bindRule {
+				exists, known := questionFilePresence(root, record.Question.ID)
+				bindRule = known && !exists
+			}
+			if bindRule {
+				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && ValidAutoAllowQuestionSettings(settingsPath, settingsVia) {
+					if identity, identityErr := AutoAllowSettingsIdentity(settingsPath); identityErr == nil {
+						record.Question.AutoAllowRule = rule
+						record.Question.SettingsPath = filepath.Clean(settingsPath)
+						record.Question.SettingsVia = filepath.Clean(settingsVia)
+						if settingsVia == "" {
+							record.Question.SettingsVia = ""
+						}
+						record.Question.SettingsIdentity = &identity
+					}
+				}
+			}
+		}
 		record.SuppressUntil = time.Time{}
+		if record.Question.AutoAllowRule != "" && !learningConsentWireEnabled {
+			clearAutoAllowQuestion(record.Question)
+		}
 		candidate, err := questionMessage(record, Class(event))
 		if err != nil {
 			return false, err
@@ -94,6 +132,19 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 		if !redigest && !record.Published {
 			exists, known := questionFilePresence(root, record.Question.ID)
 			redigest = known && !exists
+		}
+		if redigest && record.Question.AutoAllowRule != "" {
+			phoneLen, sizeErr := learningQuestionPhoneLen(candidate)
+			if sizeErr != nil {
+				return false, sizeErr
+			}
+			if phoneLen > maxLearningQuestionPhoneLen {
+				clearAutoAllowQuestion(record.Question)
+				candidate, err = questionMessage(record, Class(event))
+				if err != nil {
+					return false, err
+				}
+			}
 		}
 		if redigest {
 			digest := sha256.Sum256(candidate)
@@ -136,34 +187,105 @@ func markQuestionCloseDelivered(root *fsq.DeliveryRoot, questionID string) error
 	return err
 }
 
+func learningQuestionPhoneLen(data []byte) (int, error) {
+	message, err := format.ParseMessage(data)
+	if err != nil {
+		return 0, err
+	}
+	decision, ok, err := format.ParseDecision(message.Header.Context)
+	if err != nil || !ok {
+		return 0, fmt.Errorf("permission learning decision is missing")
+	}
+	// The phone also renders the actor, subject, recommended answer, rationale,
+	// and answer instructions. Reserve 256 bytes for those fixed and short fields.
+	size := len(strings.TrimSpace(message.Body)) + len(message.Header.Subject) + 256 + len("Options:\n")
+	for i, option := range decision.Options {
+		size += len(fmt.Sprintf("%d. %s", i+1, option.Label)) + 1
+		if option.Summary != "" {
+			size += 2 + len(option.Summary)
+		}
+	}
+	if decision.Recommended != "" {
+		size += len("Recommended: \n") + len(decision.Recommended)
+	}
+	if decision.Why != "" {
+		size += len("Why: \n") + len(decision.Why)
+	}
+	return size, nil
+}
+
+func clearAutoAllowQuestion(question *Question) {
+	question.AutoAllowRule = ""
+	question.SettingsPath = ""
+	question.SettingsVia = ""
+	question.SettingsIdentity = nil
+}
+
+func settingsIdentityText(question *Question) string {
+	if question != nil && question.SettingsIdentity != nil {
+		return "\nSettings file identity: " + question.SettingsIdentity.Digest()
+	}
+	return ""
+}
+
+func settingsViaText(question *Question) string {
+	if question != nil && question.SettingsVia != "" {
+		return "\nvia " + question.SettingsVia
+	}
+	return ""
+}
+
 func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	question := record.Question
 	if question == nil {
 		return nil, fmt.Errorf("permission learning question is missing")
 	}
-	options := make([]format.DecisionOption, 0, 4)
-	for _, kind := range Offered(class) {
-		label, _ := DecisionLabel(kind)
-		summary := "Remembered only. No settings change now."
-		if kind == KindBlock {
-			summary = "Keep this pattern blocked."
-		}
-		options = append(options, format.DecisionOption{Label: label, Summary: summary})
+	if question.AutoAllowRule != "" && question.SettingsIdentity == nil {
+		return nil, fmt.Errorf("permission learning settings identity is missing")
 	}
 	part := record.Event.Part
 	if part == "" {
 		part = record.Event.Tool
 	}
 	body := "A repeated permission pattern needs a learning decision.\n\nPattern: " + part +
-		"\nRisk: " + string(class) + "\n\nNo settings change now. A later AMQ update can apply remembered choices. The current permission result does not change.\n"
+		"\nRisk: " + string(class) + "\n"
+	var options []format.DecisionOption
+	recommended, why := LabelBlock, "The choice is remembered without changing settings."
+	if question.AutoAllowRule == "" {
+		// Match the released question exactly while answer and state readers are mixed.
+		options = make([]format.DecisionOption, 0, 4)
+		for _, kind := range Offered(class) {
+			label, _ := DecisionLabel(kind)
+			summary := "Remembered only. No settings change now."
+			if kind == KindBlock {
+				summary = "Keep this pattern blocked."
+			}
+			options = append(options, format.DecisionOption{Label: label, Summary: summary})
+		}
+		body += "\nNo settings change now. A later AMQ update can apply remembered choices. The current permission result does not change.\n"
+	} else {
+		options = []format.DecisionOption{
+			{Label: labelRememberNew, Summary: "Default. Record the choice and write no settings."},
+			{Label: WriteDecisionLabel(), Summary: WriteDecisionSummary(question)},
+			{Label: labelBlockNew, Summary: "Deny. Write no settings."},
+		}
+		recommended = labelRememberNew
+		why = "Remember only is the default. Settings change requires the separate explicit write option."
+		body += "\nRemember only is the default and writes no settings. Deny writes no settings.\n" +
+			"\nProposed auto-mode rule: " + question.AutoAllowRule +
+			"\nUser settings file: " + question.SettingsPath +
+			settingsViaText(question) + settingsIdentityText(question) +
+			"\n\nOnly the explicit Remember and write option writes this exact rule. It is user-wide, persistent classifier prose, " +
+			"not an enforced project boundary. Ordinary permissions and managed denies still apply. The current permission result does not change.\n"
+	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: question.ID, From: question.From, To: []string{thread.HumanHandle},
 		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
 		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
 		Context: map[string]any{
-			format.TaskRefKey: question.Thread,
-			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
-				Why: "The choice is remembered without changing settings."},
+			// The message format accepts 64 code points; the phone reconciler matches the prefix.
+			format.TaskRefKey:  question.Thread[:min(len(question.Thread), 64)],
+			format.DecisionKey: format.Decision{Options: options, Recommended: recommended, Blocking: false, Door: format.DoorTwoWay, Why: why},
 		},
 	}, Body: body}
 	return message.Marshal()
@@ -327,6 +449,26 @@ func suppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time, 
 	return err
 }
 
+func decisionKindForLabel(question *Question, label string) (Kind, bool) {
+	if question != nil && question.AutoAllowRule != "" && label == WriteDecisionLabel() {
+		return KindWrite, true
+	}
+	switch label {
+	case LabelRemember:
+		return KindAllow, true
+	case labelRememberNew:
+		return kindRememberNew, true
+	case LabelBlock, labelBlockNew:
+		return KindBlock, true
+	case LabelTool:
+		return KindTool, true
+	case LabelTeach:
+		return KindTeach, true
+	default:
+		return "", false
+	}
+}
+
 // RecordPhoneDecision consumes one delivered decision-question claim. The
 // existing signed-reply verifier remains the only verifier; this function binds
 // its proof to the stored question.
@@ -335,12 +477,6 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 	at = at.UTC().Round(0)
 	if at.After(time.Now().Add(ownerDecisionClockSkew)) {
 		return ErrInvalidDecision
-	}
-	var kind Kind
-	for _, candidate := range []Kind{KindAllow, KindTool, KindTeach, KindBlock} {
-		if option, _ := DecisionLabel(candidate); option == label {
-			kind = candidate
-		}
 	}
 	evicted, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
 		key := PatternKey("")
@@ -356,10 +492,17 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 		if key == "" {
 			return false, fs.ErrNotExist
 		}
+		kind, ok := decisionKindForLabel(state.Records[string(key)].Question, label)
+		if !ok {
+			return false, ErrInvalidDecision
+		}
 		decision := Decision{Key: key, Kind: kind, At: at, Proof: OwnerProof{
 			Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
 			AnswerMessageID: answerID, EventID: eventID,
 		}}
+		if kind == KindWrite {
+			decision.AutoAllowRule = state.Records[string(key)].Question.AutoAllowRule
+		}
 		if err := validateDecision(decision); err != nil {
 			return false, err
 		}

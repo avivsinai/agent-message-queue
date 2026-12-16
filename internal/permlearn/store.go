@@ -1,6 +1,7 @@
 package permlearn
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,9 @@ func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
 // Record applies the first verified owner decision. It never claims that a
 // settings fix, allow, or tool was applied.
 func (s *Store) Record(decision Decision) error {
+	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.RuleAddIntent || decision.AutoAllowForgotten || decision.AutoAllowRule != "" {
+		return ErrInvalidDecision
+	}
 	decision.At = decision.At.UTC().Round(0)
 	if decision.At.After(time.Now().Add(ownerDecisionClockSkew)) {
 		return ErrInvalidDecision
@@ -124,7 +128,8 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 	if record.Decision != nil {
 		existing := *record.Decision
 		existing.At = existing.At.UTC().Round(0)
-		if reflect.DeepEqual(existing, decision) {
+		if existing.Key == decision.Key && existing.Kind == decision.Kind && existing.At.Equal(decision.At) &&
+			reflect.DeepEqual(existing.Proof, decision.Proof) {
 			return false, nil
 		}
 		return false, ErrDecisionExists
@@ -157,7 +162,8 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 
 func validateDecision(decision Decision) error {
 	label, ok := DecisionLabel(decision.Kind)
-	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied {
+	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied && decision.AutoAllowRule == "" ||
+		decision.AutoAllowRule != "" && decision.Kind != KindWrite {
 		return ErrInvalidDecision
 	}
 	switch decision.Proof.Channel {
@@ -167,7 +173,12 @@ func validateDecision(decision Decision) error {
 			return ErrInvalidDecision
 		}
 	case "buzz":
-		if decision.Proof.OptionLabel != label || !validMessageID(decision.Proof.QuestionID) ||
+		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == LabelAllow ||
+			decision.Kind == KindBlock && (decision.Proof.OptionLabel == legacyLabelBlock || decision.Proof.OptionLabel == labelBlockNew)
+		if decision.Kind == KindWrite {
+			labelOK = decision.AutoAllowRule != "" && decision.Proof.OptionLabel == WriteDecisionLabel()
+		}
+		if !labelOK || !validMessageID(decision.Proof.QuestionID) ||
 			!validDigest(decision.Proof.QuestionDigest) || !validMessageID(decision.Proof.AnswerMessageID) ||
 			!validDigest(decision.Proof.EventID) {
 			return ErrInvalidDecision
@@ -181,6 +192,12 @@ func validateDecision(decision Decision) error {
 // Reset preserves the current file, even when corrupt, and then removes it.
 // Only an owner-terminal CLI caller should invoke it.
 func (s *Store) Reset(now time.Time) (bool, error) {
+	return s.ResetKeeping(nil, now)
+}
+
+// ResetKeeping preserves the pre-reset bytes and removes every record except
+// the named lifecycle records that still need owner reconciliation.
+func (s *Store) ResetKeeping(keep map[PatternKey]bool, now time.Time) (bool, error) {
 	if now.IsZero() {
 		return false, fmt.Errorf("permission learning reset requires a time")
 	}
@@ -212,6 +229,36 @@ func (s *Store) Reset(now time.Time) (bool, error) {
 		if _, err := s.root.WriteFileExclusive(recordStateDir, name, raw, 0o600); err != nil {
 			return err
 		}
-		return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+		var state recordedState
+		if err := json.Unmarshal(raw, &state); err != nil {
+			if len(keep) == 0 {
+				return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+			}
+			return err
+		}
+		if err := validateRecordedState(state); err != nil {
+			if len(keep) == 0 {
+				return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+			}
+			return err
+		}
+		for key, record := range state.Records {
+			liveRule := record.Decision != nil && record.Decision.AutoAllowRule != "" && !record.Decision.AutoAllowForgotten
+			if !keep[record.Key] && !liveRule {
+				delete(state.Records, key)
+			}
+		}
+		if len(state.Records) == 0 {
+			return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		if len(data) > maxRecordedState {
+			return fmt.Errorf("permission learning state exceeds %d bytes", maxRecordedState)
+		}
+		_, err = s.root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600)
+		return err
 	})
 }

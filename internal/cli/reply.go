@@ -476,6 +476,13 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateDecisionEnvelope(context, kind, labels, priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
+	policyFS := recipientQueue.config
+	if policyFS == nil {
+		policyFS = deliveryFS
+	}
+	if err := validateOwnerQuestionGuidance(policyFS, kind, []string{recipient}, context); err != nil {
+		return err
+	}
 
 	sourceSession := ""
 	if targetProject != "" || targetSession != "" {

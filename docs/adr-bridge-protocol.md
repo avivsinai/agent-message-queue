@@ -109,6 +109,12 @@ through its allowlist. Claimed handle, labels, prompt text, and remote paths
 are not authority. Multiple seats on one host are one host principal until a
 separate verified identity boundary proves otherwise.
 
+When filing a received record, the receiver rewrites the header: `From`
+becomes the qualified `<source_host>/<handle>`, and `To` becomes only the
+signed local destination agent (the agent component of `dest_alias`). Remote
+routing metadata (`reply_to`, `reply_project`, `from_project`) is cleared.
+The signed record, never the payload, is the authority for the destination.
+
 Each queue root has these bridge identity files:
 
 - `<root>/bridge/host-id` (mode `0600`): the local host alias. It must match

@@ -73,6 +73,43 @@ func TestInstructionConfigureAcceptsExactPiCapture(t *testing.T) {
 	}
 }
 
+// #2585 review: disable-then-move must remain available to the owner.
+func TestInstructionConfigureRefusesDuplicateSeatBinding(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	binding := []string{"--root", root, "--harness", "claude", "--native-session", "sess-abc",
+		"--target-id", "cc-lead", "--instance", "inst-abc", "--enable", "--json"}
+	args := append([]string{"--seat", "lead"}, binding...)
+	if _, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) }); err != nil {
+		t.Fatalf("enable lead: %v", err)
+	}
+	args = append([]string{"--seat", "team-lead"}, binding...)
+	_, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) })
+	if err == nil || !strings.Contains(err.Error(), `seat "lead"`) {
+		t.Fatalf("duplicate configure error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "agents", "team-lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("duplicate binding wrote a config: %v", statErr)
+	}
+	args = append([]string{"--seat", "lead"}, binding...)
+	if _, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) }); err != nil {
+		t.Fatalf("same-seat idempotent configure: %v", err)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--disable", "--json"})
+	}); err != nil {
+		t.Fatalf("disable before move: %v", err)
+	}
+	args = append([]string{"--seat", "team-lead"}, binding...)
+	if _, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) }); err != nil {
+		t.Fatalf("move disabled terminal to another seat: %v", err)
+	}
+}
+
 func TestLegacyPiCaptureCanBeDisabledMigratedAndCleaned(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
