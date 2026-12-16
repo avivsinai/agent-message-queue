@@ -709,7 +709,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, nil
 				}
 			}
-			if hasBinding && journalMatchesBinding(journal, binding) {
+			if isGhosttyAddJournal(journal, binding, request.Config) {
+				copied := binding
+				joinBinding = &copied
+			} else if hasBinding && journalMatchesBinding(journal, binding) {
 				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
@@ -718,7 +721,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
-			if !recoveredCreate {
+			if !recoveredCreate && joinBinding == nil {
 				// Reclaim proved the old generation absent. Recreate the exact trusted
 				// plan under the existing resume policy and journal generation.
 				if err := ClearJournal(request.Root, lease, journal); err != nil {
@@ -825,7 +828,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return nil
 		}
 		journal.CandidateBinding = &candidate
-		return WriteJournal(request.Root, lease, journal)
+		if err := WriteJournal(request.Root, lease, journal); err != nil {
+			return err
+		}
+		if ghosttyJoinJournal {
+			return callCrashHook(request.CrashHook, "add_candidate_written")
+		}
+		return nil
 	}
 
 	if !recoveredCreate {
@@ -840,14 +849,25 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			journal.BootID = lease.holder.BootID
 			if ghosttyJoinJournal {
 				added := make([]plannedAgent, 0, 1)
-				for _, agent := range planned {
-					if agent.write {
-						added = append(added, agent)
+				for i := range planned {
+					if planned[i].write {
+						oldNonce := planned[i].plan.LaunchNonce
+						planned[i].plan.LaunchNonce = joinBinding.LaunchNonce
+						for _, dynamic := range planned[i].plan.DynamicArgv {
+							if dynamic.Kind == DynamicArgLaunchNonce && dynamic.Index >= 0 && dynamic.Index < len(planned[i].plan.Argv) && planned[i].plan.Argv[dynamic.Index] == oldNonce {
+								planned[i].plan.Argv[dynamic.Index] = joinBinding.LaunchNonce
+							}
+						}
+						if planned[i].record.State == CapturePending {
+							planned[i].record.LaunchNonce = joinBinding.LaunchNonce
+						}
+						added = append(added, planned[i])
 					}
 				}
 				if len(added) != 1 {
 					return result, errors.New("Ghostty coder add journal requires exactly one new seat")
 				}
+				journal.LaunchNonce = joinBinding.LaunchNonce
 				journal.Plan = Plan{Version: PlanVersion, Agents: []AgentPlan{added[0].plan}}
 				journal.PlanDigest, err = journal.Plan.SemanticDigest()
 				if err != nil {
@@ -855,8 +875,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 				journal.Agents = plannedAgentResults(result.Agents, added)
 				journal.Conversations = plannedConversations(added)
-				copied := *joinBinding
-				journal.JoinBinding = &copied
 			}
 			if tmuxJoinJournal {
 				migrated, err := tmuxJoinBaseline(request, lease, *joinBinding, detect)
@@ -890,7 +908,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		var joinProgress func(JoinDelta) error
-		if journalActive && (tmuxJoinJournal || ghosttyJoinJournal) {
+		if journalActive && tmuxJoinJournal {
 			joinProgress = func(delta JoinDelta) error {
 				journal.JoinDeltas = append(journal.JoinDeltas, delta)
 				if err := WriteJournal(request.Root, lease, journal); err != nil {
@@ -921,6 +939,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
+			JoinCandidate:    journal.CandidateBinding,
+			JoinRevision:     ghosttyAddRevision(journal.PlanDigest),
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
 			PersistCandidate: candidateHook,
 		})
@@ -997,6 +1017,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.Placement = create.Binding.Placement
 			if err != nil {
 				return result, err
+			}
+			if ghosttyJoinJournal {
+				candidate.Revision = ghosttyAddRevision(journal.PlanDigest)
 			}
 			if candidate != nil {
 				candidate.BootID = journal.BootID
@@ -1241,6 +1264,9 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		hasBinding = false
 	}
 	if hasBinding {
+		if isGhosttyAddJournal(journal, binding, request.Config) {
+			return journal.Backend, backend, detect, CreateResult{}, false, nil
+		}
 		if !journalMatchesBinding(journal, binding) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
 		} else if journal.Phase != JournalCreated {

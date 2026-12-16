@@ -2,13 +2,67 @@ package launch
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func ghosttyAddRevision(planDigest string) string {
+	sum := sha256.Sum256([]byte("amq/ghostty-add-revision\x00" + planDigest))
+	sum[6] = sum[6]&0x0f | 0x40
+	sum[8] = sum[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
+func validGhosttyAddTicketLease(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket) bool {
+	journal, err := LoadJournal(root)
+	if err != nil || journal.Backend != LauncherGhostty || journal.JoinBinding != nil || journal.seatIntent() != nil ||
+		ticket.State != ExecutionPending || ticket.LaunchNonce != journal.LaunchNonce || len(journal.Plan.Agents) != 1 || journal.Plan.Agents[0].Handle != ticket.Handle {
+		return false
+	}
+	binding, err := LoadBinding(root)
+	if err != nil || binding.LaunchNonce != journal.LaunchNonce {
+		return false
+	}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent == ticket.Handle {
+			return false
+		}
+	}
+	return lease != nil && validUUID(lease.LaunchNonce())
+}
+
+func isGhosttyAddJournal(journal LaunchJournal, binding BindingRecord, config ProjectConfig) bool {
+	if journal.Backend != LauncherGhostty || journal.JoinBinding != nil || journal.seatIntent() != nil ||
+		binding.Backend != LauncherGhostty || journal.LaunchNonce != binding.LaunchNonce ||
+		len(journal.Plan.Agents) != 1 || len(journal.Agents) != 1 || len(journal.Conversations) != 1 || len(config.Agents) < 2 {
+		return false
+	}
+	handle := journal.Plan.Agents[0].Handle
+	if journal.Agents[0].Handle != handle || journal.Conversations[0].Handle != handle {
+		return false
+	}
+	declared := false
+	for _, agent := range config.Agents {
+		declared = declared || agent.Handle == handle
+	}
+	if !declared {
+		return false
+	}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent == handle {
+			return false
+		}
+	}
+	return true
+}
+
 func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingRecord) (CreateResult, error) {
-	if len(req.Plan.Agents) != 1 || req.PersistCandidate == nil || req.JoinProgress == nil {
+	if len(req.Plan.Agents) != 1 || req.PersistCandidate == nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: errors.New("ghostty coder add requires one journaled seat")}
 	}
 	if baseline.Backend != LauncherGhostty || baseline.Resources.Version != ResourceSetVersion {
@@ -47,23 +101,20 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 			extras = append(extras, id)
 		}
 	}
-	var delta *JoinDelta
-	for i := range req.JoinDeltas {
-		if req.JoinDeltas[i].Handle == agent.Handle {
-			delta = &req.JoinDeltas[i]
-			break
-		}
-	}
-	if len(extras) > 1 || len(extras) == 0 && delta != nil || len(extras) == 1 && delta == nil {
+	if len(extras) > 1 || len(extras) == 0 && req.JoinCandidate != nil || len(extras) == 1 && req.JoinCandidate == nil {
 		return CreateResult{}, errors.New("unclassified Ghostty add split; close only the recorded extra split, clean up the launch journal, and retry")
 	}
 	candidate := baseline
-	candidate.Revision = agent.LaunchNonce
+	candidate.Revision = req.JoinRevision
 	candidate.Resources.Resources = slices.Clone(baseline.Resources.Resources)
 	terminalID := ""
 	if len(extras) == 1 {
 		terminalID = extras[0]
-		if delta.PaneID != terminalID || delta.WindowID != windowID {
+		candidate.Resources.Resources = append(candidate.Resources.Resources, ResourceIdentity{OpaqueID: ghosttyTerminalPrefix + terminalID, Agent: agent.Handle})
+		marker := candidate
+		marker.BootID = req.JoinCandidate.BootID
+		marker.CallerContext = cloneCallerContext(req.JoinCandidate.CallerContext)
+		if !reflect.DeepEqual(marker, *req.JoinCandidate) {
 			return CreateResult{}, errors.New("recorded Ghostty add terminal differs from the live split")
 		}
 		ticket, err := LoadExecutionTicket(req.Root, agent.Handle)
@@ -90,9 +141,6 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		if err := candidate.Validate(); err != nil {
 			return CreateResult{}, err
 		}
-		if err := req.JoinProgress(JoinDelta{Handle: agent.Handle, WindowID: windowID, PaneID: terminalID, SessionNonce: baseline.LaunchNonce}); err != nil {
-			return CreateResult{}, err
-		}
 		if err := req.PersistCandidate(candidate); err != nil {
 			return CreateResult{}, err
 		}
@@ -110,9 +158,6 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		if _, err := b.run(context.Background(), "send-key-enter", terminalID); err != nil {
 			return CreateResult{}, fmt.Errorf("submit Ghostty coder command: %w", err)
 		}
-	}
-	if len(candidate.Resources.Resources) == len(baseline.Resources.Resources) {
-		candidate.Resources.Resources = append(candidate.Resources.Resources, ResourceIdentity{OpaqueID: ghosttyTerminalPrefix + terminalID, Agent: agent.Handle})
 	}
 	if err := candidate.Validate(); err != nil {
 		return CreateResult{}, err

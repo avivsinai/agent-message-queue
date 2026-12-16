@@ -713,7 +713,9 @@ func writeExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 		return err
 	}
 	if ticket.LaunchNonce != lease.LaunchNonce() {
-		return fmt.Errorf("execution ticket nonce does not match launch lease")
+		if !validGhosttyAddTicketLease(root, lease, ticket) {
+			return fmt.Errorf("execution ticket nonce does not match launch lease")
+		}
 	}
 	if !lease.holdsHandle(ticket.Handle) {
 		return fmt.Errorf("launch lease does not hold handle %q", ticket.Handle)

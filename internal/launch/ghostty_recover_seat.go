@@ -608,13 +608,13 @@ func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error
 	if err != nil {
 		return err
 	}
-	if j.JoinBinding != nil {
-		if ticket.State != ExecutionPending || j.CandidateBinding == nil || len(j.Plan.Agents) != 1 ||
+	if j.Backend == LauncherGhostty && j.JoinBinding == nil && j.seatIntent() == nil && len(j.Plan.Agents) == 1 {
+		if ticket.State != ExecutionPending || j.CandidateBinding == nil ||
 			len(j.Agents) != 1 || len(j.Conversations) != 1 || j.Plan.Agents[0].Handle != ticket.Handle || j.LaunchNonce != ticket.LaunchNonce {
 			return errors.New("ghostty ticket differs from pending coder add")
 		}
 		base, err := LoadBinding(root)
-		if err != nil || !reflect.DeepEqual(base, *j.JoinBinding) {
+		if err != nil || base.LaunchNonce != j.LaunchNonce {
 			return errors.New("original Ghostty binding changed before coder add dispatch")
 		}
 		candidate := *j.CandidateBinding
@@ -626,8 +626,11 @@ func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error
 		if added.Agent != ticket.Handle || added.OpaqueID == "" {
 			return errors.New("ghostty coder add candidate has the wrong terminal")
 		}
+		if candidate.Revision == "" || candidate.Revision == base.EffectiveGeneration() {
+			return errors.New("ghostty coder add candidate has no new revision")
+		}
 		expected := base
-		expected.Revision = ticket.LaunchNonce
+		expected.Revision = candidate.Revision
 		expected.BootID = j.BootID
 		expected.CallerContext = cloneCallerContext(j.CallerContext)
 		expected.Resources.Resources = append(slices.Clone(base.Resources.Resources), added)

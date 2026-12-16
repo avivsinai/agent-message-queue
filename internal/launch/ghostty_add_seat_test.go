@@ -60,13 +60,14 @@ func TestGhosttyReconcileAddRetryDoesNotRedispatchUnacknowledgedSplit(t *testing
 	}
 	request.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep, "demo-2": OnLiveKeep}
 	request.CrashHook = func(stage string) error {
-		if stage == "join_delta_written:demo-2" {
+		if stage == "add_candidate_written" {
 			return errors.New("injected crash after split")
 		}
 		return nil
 	}
-	if _, err := Reconcile(request); err == nil {
-		t.Fatal("add did not stop at the split crash point")
+	first, err := Reconcile(request)
+	if err != nil || first.AggregateCode != 6 {
+		t.Fatalf("add did not stop at the split crash point: %+v, %v", first, err)
 	}
 	request.CrashHook = nil
 	result, err := Reconcile(request)
@@ -107,10 +108,8 @@ func TestGhosttyAddDeclaredSeatSplitsOnceAndAppendsResource(t *testing.T) {
 		return nil
 	}
 	var candidate BindingRecord
-	var deltas []JoinDelta
 	joined, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "demo", Plan: Plan{Version: PlanVersion, Agents: []AgentPlan{agent}}, AMQPath: fakeAMQ, Root: root,
-		JoinBinding: &created.Binding, PersistCandidate: func(binding BindingRecord) error { candidate = binding; return nil },
-		JoinProgress: func(delta JoinDelta) error { deltas = append(deltas, delta); return nil }})
+		JoinBinding: &created.Binding, JoinRevision: newNonce, PersistCandidate: func(binding BindingRecord) error { candidate = binding; return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +120,8 @@ func TestGhosttyAddDeclaredSeatSplitsOnceAndAppendsResource(t *testing.T) {
 	if added.Agent != agent.Handle || !strings.HasPrefix(added.OpaqueID, ghosttyTerminalPrefix) {
 		t.Fatalf("added resource = %+v", added)
 	}
-	if len(deltas) != 1 || deltas[0].Handle != agent.Handle || candidate.Revision != newNonce {
-		t.Fatalf("deltas=%+v candidate=%+v", deltas, candidate)
+	if candidate.Revision != newNonce {
+		t.Fatalf("candidate=%+v", candidate)
 	}
 	after := fake.ops()
 	splits, inputs, enters := 0, 0, 0
