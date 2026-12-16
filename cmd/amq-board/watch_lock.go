@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,10 @@ import (
 func startBoardWatchLock(dir string, output io.Writer) (func(), error) {
 	path := filepath.Join(dir, "watch.lock")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		// Let the publication read report the established missing-board recovery text.
+		return func() {}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

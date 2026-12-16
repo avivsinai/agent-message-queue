@@ -5,13 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
 func TestBoardWatchLockRefusesSecondWatcherUntilRelease(t *testing.T) {
 	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	release, err := startBoardWatchLock(missing, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("missing board directory: %v", err)
+	}
+	release()
+	if _, err := os.Lstat(filepath.Join(missing, "watch.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing board lock: %v", err)
+	}
 	var output bytes.Buffer
-	release, err := startBoardWatchLock(dir, &output)
+	release, err = startBoardWatchLock(dir, &output)
 	if err != nil {
 		t.Fatal(err)
 	}
