@@ -351,6 +351,9 @@ func TestMain(m *testing.M) {
 		if amqTestDir != "" {
 			_ = os.RemoveAll(amqTestDir)
 		}
+		if boardTestDir != "" {
+			_ = os.RemoveAll(boardTestDir)
+		}
 	})
 }
 
