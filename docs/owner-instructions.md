@@ -39,8 +39,9 @@ native process and its registry entry, attaches the tab without creating a
 phone binding, takes the attachment instance from its sentinel, and writes the
 existing capture configuration. The endpoint runs under its own `remote`
 handle. When none runs, setup starts `amq-remote up --root ROOT` in the
-background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT$'`;
-it shuts down its `serve` child. Setup does not install a login
+background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT$'`.
+Use the resolved root path, such as setup's printed root namespace or `realpath`
+output. The command shuts down the supervisor's `serve` child. Setup does not install a login
 service. Another seat with its own terminal needs no endpoint restart. Setup
 refuses a terminal already enabled for another seat and names that seat.
 

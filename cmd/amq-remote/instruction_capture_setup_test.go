@@ -213,7 +213,29 @@ func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
 	}
 }
 
-// #2605 review: setup must preserve owner changes made during attachment.
+func TestInstructionCaptureSetupValidatesRootBeforeCanonicalizing(t *testing.T) {
+	for _, row := range []struct {
+		name, root, want string
+	}{
+		{"empty", "", "--root or AM_ROOT is required"},
+		{"relative", "relative-root", "--root must be absolute"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := t.TempDir()
+			t.Chdir(base)
+			t.Setenv("AM_ROOT", "")
+			out, code, err := runInstructionCaptureSetup([]string{"--root", row.root, "--seat", "lead", "--json"}, &jsonProbe{})
+			if out != nil || code != protocol.ExitUsage || err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("out=%#v code=%d err=%v, want exit 2 with %q", out, code, err, row.want)
+			}
+			entries, readErr := os.ReadDir(base)
+			if readErr != nil || len(entries) != 0 {
+				t.Fatalf("validation wrote files: entries=%v err=%v", entries, readErr)
+			}
+		})
+	}
+}
+
 func TestInstructionCaptureSetupCanonicalizesSymlinkRoot(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	canonical := fixture.rootPath
@@ -297,6 +319,7 @@ func TestServeStartupFailureRemovesOnlyLosingSentinel(t *testing.T) {
 	}
 }
 
+// #2605 review: setup must preserve owner changes made during attachment.
 func TestInstructionCaptureSetupPreservesConcurrentOwnerRetention(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	oldFeatures := captureEndpointFeatures

@@ -63,6 +63,9 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	if err := fsq.ValidateHandle(*seat); err != nil || *seat == thread.HumanHandle {
 		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "invalid owner-facing capture seat %q", *seat)
 	}
+	if _, err := c.stateDir(); err != nil {
+		return nil, protocol.ExitUsage, err
+	}
 	canonicalRoot, err := karegistry.CanonicalRoot(c.root)
 	if err != nil {
 		return nil, protocol.ExitActionRequired, fmt.Errorf("canonicalize root %s: %w", c.root, err)
@@ -150,7 +153,7 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	}
 	attachedNative, err := nativeSessionOf(stateDir, session.TargetID)
 	if isEndpointUnreachable(err) {
-		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "the tab is attached but the endpoint stopped; capture was not enabled; start the endpoint and run setup again")
+		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "the tab is attached but the endpoint stopped; the capture settings were not changed; start the endpoint and run setup again")
 	}
 	if err != nil {
 		return captureSetupAttachedFailure(err)
@@ -164,7 +167,7 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 		return captureSetupAttachedFailure(err)
 	}
 	if !endpointRunning {
-		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "the tab is attached but the endpoint stopped; capture was not enabled; start the endpoint and run setup again")
+		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "the tab is attached but the endpoint stopped; the capture settings were not changed; start the endpoint and run setup again")
 	}
 	instance, err := captureAttachmentInstance(stateDir, session.TargetID, native.ID)
 	if err != nil {

@@ -62,8 +62,9 @@ to refresh it. A new session ID (`/clear`, `/resume`) also ends capture. Run
 setup again. Setup leaves the tab attached; there is no owner undo command
 for this manifest attachment. The printed disable command stops capture only.
 When no endpoint runs, setup starts `amq-remote up --root ROOT` in the
-background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT$'`;
-it shuts down its `serve` child. Setup installs no login service.
+background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT$'`.
+Use the resolved root path, such as setup's printed root namespace or `realpath`
+output. The command shuts down the supervisor's `serve` child. Setup installs no login service.
 
 ## Commands
 
