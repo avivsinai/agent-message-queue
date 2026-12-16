@@ -446,7 +446,12 @@ func TestSignoffRouteUsesExactLocalhost(t *testing.T) {
 
 func TestIPv4OnlyBoardExplainsSignedAnswerUnavailable(t *testing.T) {
 	f := newSignoffFixture(t)
+	f.live.model.Inbox.Items = append(f.live.model.Inbox.Items, OwnerItem{ID: "peer", Door: DoorOneWay, NoAnswer: "the requester's project is not a configured peer"})
+	cached := f.live.model.Inbox.Items
 	SetSignoffUnavailable(&f.live.model, SignoffIPv4OnlyReason)
+	if cached[0].NoAnswer != "" || f.live.model.Inbox.Items[1].NoAnswer != cached[1].NoAnswer {
+		t.Errorf("IPv4-only reason rewrote the cached model or a card without a page answer: %q, %q", cached[0].NoAnswer, f.live.model.Inbox.Items[1].NoAnswer)
+	}
 	item := f.live.model.Inbox.Items[0]
 	item.Read = &Action{Command: "amq read --id opener"}
 	card := buildInboxItem(item, f.now)

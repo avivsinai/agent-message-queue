@@ -111,7 +111,7 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	if got.WriteToken != rec.WriteToken || got.Token != rec.Token {
 		t.Errorf("adopted tokens differ: got=%#v want=%#v", got, rec)
 	}
-	// C28 / maintainer 18:08 UTC: a main-written released record must also adopt.
+	// Maintainer #2549 18:08 UTC: a main-written released record must also adopt.
 	rec.URL = "http://" + host
 	data, err = json.MarshalIndent(rec, "", "  ")
 	if err != nil {

@@ -238,17 +238,22 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 // SetSignoffUnavailable removes page answer controls from one-way cards and
 // leaves their terminal actions beside the visible reason.
 func SetSignoffUnavailable(model *Model, reason string) {
-	refuse := func(items []OwnerItem) {
+	// The serve cache hands out its model by value: write only to copies.
+	refuse := func(items []OwnerItem) []OwnerItem {
+		items = slices.Clone(items)
 		for index := range items {
-			if items[index].Door == DoorOneWay {
+			if items[index].Door == DoorOneWay && items[index].question != nil {
 				items[index].signoffUnavailable = true
 				items[index].NoAnswer = reason
 			}
 		}
+		return items
 	}
-	refuse(model.Inbox.Items)
+	model.Inbox.Items = refuse(model.Inbox.Items)
 	if model.Inbox.Older != nil {
-		refuse(model.Inbox.Older.Owner)
+		older := *model.Inbox.Older
+		older.Owner = refuse(older.Owner)
+		model.Inbox.Older = &older
 	}
 }
 
