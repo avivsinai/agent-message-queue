@@ -624,7 +624,7 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		}
 	}
 	if stdout.over {
-		err := fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
+		err := &board.OutputLimitError{Program: argv[0], Max: maxOut}
 		logPrivateCommandError(argv, err)
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func promotedFixture(t *testing.T, actor, assignee string) (*fsq.DeliveryRoot, l
 		t.Fatalf("assignee = %q, want %q", lifecycle.Assignee, wantAssignee)
 	}
 	record, projected, err := Project(root, "", input.EventID)
-	if err != nil || record.Words != input.Words || projected != lifecycle {
+	if err != nil || record.Words != input.Words || !reflect.DeepEqual(projected, lifecycle) {
 		t.Fatalf("projected = %#v, %#v, %v", record, projected, err)
 	}
 	return root, input, action, lifecycle
@@ -100,6 +101,8 @@ func newTestAction(operation, actor, instructionID string) Action {
 	switch operation {
 	case ActionResolve:
 		created = created.Add(time.Minute)
+	case ActionAccept:
+		created = created.Add(90 * time.Second)
 	case ActionSupersede:
 		created = created.Add(2 * time.Minute)
 	}
@@ -675,6 +678,107 @@ func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	}
 }
 
+// Released readers must understand acceptance while its writer remains disabled.
+func TestLifecycleReadsAcceptWithWriterDisabled(t *testing.T) {
+	action := newTestAction(ActionAccept, thread.HumanHandle, "capture-1")
+	action.ExpectedID = "deviation-1"
+	message, err := actionMessage(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeAction(message, message.Header.Context[LifecycleContext])
+	if err != nil || decoded.Operation != ActionAccept || decoded.ExpectedID != action.ExpectedID {
+		t.Fatalf("decoded accept = %#v, %v", decoded, err)
+	}
+}
+
+func TestLifecycleAcceptRejectsPromiseFields(t *testing.T) {
+	for name, set := range map[string]func(*Action){
+		"promise":    func(action *Action) { action.Promise = 1 },
+		"due":        func(action *Action) { action.Due = "2026-12-16T18:00:00Z" },
+		"trigger":    func(action *Action) { action.Trigger = "release done" },
+		"escalation": func(action *Action) { action.EscalationID = "escalation-1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			action := newTestAction(ActionAccept, thread.HumanHandle, "capture-1")
+			action.ExpectedID = "deviation-1"
+			set(&action)
+			message, err := actionMessage(action)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := decodeAction(message, message.Header.Context[LifecycleContext]); !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("accept with %s decoded: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
+	deviatedFixture := func(t *testing.T) (*fsq.DeliveryRoot, lifecycleInput, Action, Lifecycle) {
+		root, input, _, current := promotedFixture(t, "lead", "coder")
+		resolution := newTestAction(ActionResolve, "coder", input.EventID)
+		resolution.ExpectedID, resolution.State = current.CurrentID, StateDeviated
+		resolution.Reason = "implemented the verified subset\n"
+		_, deviated, err := Apply(root, resolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root, input, resolution, deviated
+	}
+	t.Run("agent channel", func(t *testing.T) {
+		root, input, _, deviated := deviatedFixture(t)
+		agent := newTestAction(ActionAccept, "coder", input.EventID)
+		agent.ExpectedID = deviated.CurrentID
+		writeActionHistory(t, root, agent)
+		if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "refusal=agent_channel") {
+			t.Fatalf("agent acceptance error = %v", err)
+		}
+	})
+	t.Run("stale", func(t *testing.T) {
+		root, input, _, _ := deviatedFixture(t)
+		stale := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+		stale.MessageID = "accept-stale-" + input.EventID
+		stale.ExpectedID = "stale-current-id"
+		writeActionHistory(t, root, stale)
+		if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "refusal=stale_expected_id") {
+			t.Fatalf("stale acceptance error = %v", err)
+		}
+	})
+	t.Run("accepted and retained", func(t *testing.T) {
+		root, input, resolution, deviated := deviatedFixture(t)
+		accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+		accept.ExpectedID = deviated.CurrentID
+		writeActionHistory(t, root, accept)
+		_, accepted, err := Project(root, "", input.EventID)
+		if err != nil || accepted.State != StateDeviated || accepted.AcceptedID != accept.MessageID ||
+			accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason || accepted.Actor != "coder" {
+			t.Fatalf("accepted deviation = %#v, %v", accepted, err)
+		}
+		retained, err := ProjectRetained(root)
+		if err != nil || len(retained) != 1 || retained[0].Lifecycle.AcceptedID != accept.MessageID || retained[0].Lifecycle.State != StateDeviated {
+			t.Fatalf("retained accepted deviation = %#v, %v", retained, err)
+		}
+		repeat := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+		repeat.MessageID = "accept-repeat-" + input.EventID
+		repeat.ExpectedID = deviated.CurrentID
+		writeActionHistory(t, root, repeat)
+		if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "refusal=repeat_accept") ||
+			!strings.Contains(err.Error(), "accepted_id="+accept.MessageID) {
+			t.Fatalf("repeat acceptance error = %v", err)
+		}
+	})
+	t.Run("not deviated", func(t *testing.T) {
+		root, input, _, open := promotedFixture(t, "lead", "coder")
+		notDeviated := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+		notDeviated.ExpectedID = open.CurrentID
+		writeActionHistory(t, root, notDeviated)
+		if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "refusal=not_deviated") {
+			t.Fatalf("open acceptance error = %v", err)
+		}
+	})
+}
+
 func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	action := newTestAction(ActionResolve, "coder", input.EventID)
@@ -684,7 +788,7 @@ func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, replay, err := Apply(root, action)
-	if err != nil || replay != first {
+	if err != nil || !reflect.DeepEqual(replay, first) {
 		t.Fatalf("replay = %#v, %v", replay, err)
 	}
 	messages, err := readOwnerMessages(root)

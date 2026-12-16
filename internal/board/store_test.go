@@ -20,6 +20,33 @@ import (
 	"time"
 )
 
+// Owner-action readers accept instruction channel and deviation fields without enabling writers.
+func TestOwnerActionReadsInstructionAcceptFields(t *testing.T) {
+	dir := t.TempDir()
+	q := AnswerRequest{Action: ActionInstructionAccept, ActionID: "A-00000000-000000000000", Item: "capture-1", Expect: "deviation-1"}
+	fingerprint, err := ownerActionFingerprint(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: q.ActionID, Fingerprint: fingerprint,
+		State: OwnerActionDone, Terminal: true, Result: AnswerResult{ActionID: q.ActionID, Item: q.Item,
+			ID: "accept-1", DeviationID: q.Expect, Channel: "owner_terminal", Outcome: "accepted", OK: true}}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "owner-actions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ownerActionPath(dir, q.ActionID), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := (Store{Dir: dir}).LookupOwnerAction(q)
+	if err != nil || !found || got.Result.Channel != "owner_terminal" || got.Result.DeviationID != q.Expect {
+		t.Fatalf("read accept owner action = %#v, found=%v, err=%v", got, found, err)
+	}
+}
+
 func TestApplyRefusesUnknownMessageKeys(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()

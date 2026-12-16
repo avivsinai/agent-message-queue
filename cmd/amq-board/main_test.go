@@ -362,6 +362,10 @@ func TestProviderOutputStopsAtLimit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "output over 1048576 bytes") || out != nil {
 		t.Fatalf("RunLimited = %d bytes, %v; want an output-limit error and no output", len(out), err)
 	}
+	var limit *board.OutputLimitError
+	if !errors.As(err, &limit) || limit.Program != os.Args[0] || limit.Max != 1<<20 {
+		t.Fatalf("RunLimited error type = %#v", err)
+	}
 }
 
 // Regression: owner route checks lost a completed amq command's output when

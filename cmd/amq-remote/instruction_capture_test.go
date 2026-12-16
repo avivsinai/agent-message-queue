@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
@@ -393,3 +394,59 @@ func (f captureChannelFunc) Send(req ipc.PromptRequest, within time.Duration) (i
 	return f(req, within)
 }
 func (captureChannelFunc) Close() error { return nil }
+
+// Regression: a closed zap gate must refuse a live capture with no write.
+// Bead: agent-message-queue-rywg
+func TestOwnerPromptCaptureClosedGateRefuses(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-abc", TargetID: "cc-lead",
+		Instance: "inst-abc", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register the slot and close the gate.
+	control := t.TempDir() + "/control"
+	if err := zapgate.SlotAdd(path, control, "local", "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(path); err != nil {
+		t.Fatal(err)
+	}
+
+	words := "this prompt must not be recorded\n"
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	req := ipc.PromptRequest{TargetID: cfg.TargetID, Instance: cfg.Instance,
+		NativeSession: cfg.NativeSession, Mode: "default", Words: words,
+		EventID: "input-gate-001", ObservedAt: at.Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	verify := func(actual core.PromptReport) bool { return true }
+	var warnings bytes.Buffer
+	record := captureOwnerPrompt(verify, path, &warnings)
+	reply := record(req)
+	if reply.CaptureStatus != "refused" {
+		t.Fatalf("capture status = %q, want refused", reply.CaptureStatus)
+	}
+	if !strings.Contains(warnings.String(), "not recorded") {
+		t.Fatalf("no visible refusal: %q", warnings.String())
+	}
+	// No evidence file must exist.
+	_, err = instruction.Lookup(root, "", req.EventID)
+	if err == nil {
+		t.Fatal("capture wrote evidence despite closed gate")
+	}
+}

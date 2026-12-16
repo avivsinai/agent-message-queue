@@ -219,6 +219,7 @@ Useful JSON fields are:
 | `lifecycle.promoted_by` | The actual promoting actor. |
 | `lifecycle.assignee` | The agent that may record its own done/deviated result. |
 | `lifecycle.resolution_id` | The current done/deviated/supersede action. |
+| `lifecycle.accepted_id` | The owner action that accepted the exact deviation, when present. |
 | `lifecycle.actor` | The actual actor of that current resolution. |
 | `lifecycle.reason` | The exact deviation reason. |
 | `lifecycle.successor_id` | The linked replacement after owner supersession. |
@@ -238,6 +239,40 @@ the requested origin check only and never grants execution permission.
 
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
+
+## Promises and due times
+
+A promise belongs to one promoted instruction and its assignee, the doer. Its
+identity is `<instruction-message-id>#<number>`. Lifecycle actions
+`promise_add`, `promise_redate`, and `promise_close` project the promise text,
+current due time, optional trigger, state, re-date history, and close evidence.
+Every mutation names the expected current lifecycle action. A stale action,
+duplicate sequence, closed promise, or actor other than the assignee conflicts
+and writes nothing. Closing a promise does not resolve the instruction.
+
+Use `amq instruction promise list --json` at the owner terminal to inspect open
+promises; `--all` includes closed promises and `--instruction` selects one
+instruction. This reader release refuses add, re-date, and close with exit 6
+and zero new lifecycle entries. The writer remains closed until a later
+release; the reader learns the record shape first.
+
+Each re-date requires a reason and appends the previous due time to history.
+From the third re-date onward, the reader requires a non-empty escalation ID
+and stores it as given. A missing ID makes only that instruction a history
+error; other instructions still project. The reader does not look up the
+question because its state can change after the re-date.
+
+Before writing a third or later re-date, the writer release must check that the
+question is from the same doer to `user`, is unanswered and unsettled, and
+carries `context.task_ref` exactly equal to the instruction message ID. Missing,
+answered, settled, unrelated, or wrong-sender questions refuse that write.
+
+An open promise is overdue when the current time reaches its due time. The
+`promise_overdue` floor problem starts with `PROMISE OVERDUE` and shows only the
+promise identity and due time. Promise text and re-date reasons stay in the
+owner-only instruction view. The notification dedupe key is instruction ID,
+promise number, and due time. A re-date produces one new incident; a future
+re-date or close clears the previous problem immediately.
 
 ## Owner write identity
 
@@ -334,6 +369,38 @@ The instruction stays open and its current ID does not change. The message
 format appends a final newline when the captured words do not end with one;
 no other text is added.
 
+This release reads acceptance history. Accepting turns on in a later release,
+after deployed readers understand the operation and journal fields. Until then
+the CLI and board action refuse with `instruction acceptance turns on in a
+later release; nothing was written`, before writing lifecycle or journal data.
+
+When enabled, the owner can accept the exact current deviation without erasing
+its reason:
+
+```sh
+amq instruction accept <event-id> --me user --root <root> --expected <deviation-id> --json
+```
+
+Only the unpinned owner terminal can accept. The instruction must be deviated,
+and `--expected` must name its current deviation ID. Agent channels, open or
+done records, stale IDs, and repeat acceptance are refused. Acceptance sets
+`lifecycle.accepted_id` and advances `lifecycle.current_id`; it keeps the
+state `deviated` and retains `resolution_id` and `reason`. It grants no
+execution permission. The Owner instructions board retains deviated rows,
+shows their acceptance, and offers the action only while `accepted_id` is
+empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
+and durable owner-action journal as other board mutations once the writer is
+enabled.
+
+The board retains the newest 128 deviated rows within the sidecar room left
+by current open and error rows, including promise text, and reports how many
+rows were omitted. Current open instructions are independent of that cap,
+including their overdue alerts. If history is too large to read, the open rows
+still show and the page says the history was not read. When an older CLI
+rejects `--include-deviations`, the board retries open-only only for that exact
+unsupported-flag usage error. Other read errors leave the owner instruction
+read unavailable.
+
 For the board's overdue clock, dispatch the order with a direct reference:
 
 ```sh
@@ -363,12 +430,15 @@ different content is a conflict. Existing standing-order withdrawal remains a
 separate terminal fact. Lifecycle projection fails closed on unknown,
 unreadable, or divergent history.
 
-Promotion, resolution, and supersession are `event` messages with low priority,
-passive notification, structured `context.instruction_lifecycle`, and immutable
-`refs` links. Owner-inbox delivery is the commit point and protects referenced
-evidence. An outbox-only copy after a crash has no lifecycle effect until an
-identical re-apply, which then counts it once. Projection uses only the acting
-sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
+Promotion, resolution, acceptance, and supersession are `event` messages with
+low priority, passive notification, structured `context.instruction_lifecycle`,
+and immutable `refs` links. An agent action commits its sender outbox before
+owner-inbox delivery. An owner action commits directly to the owner outbox and
+needs no inbox redelivery. An agent outbox-only copy after a crash has no
+lifecycle effect until an identical re-apply, which then counts it once.
+Projection uses only the acting sender's matching outbox copy, so agent work is
+not credited to `user`. The channel field is an unpinned-terminal convention,
+not a signature.
 No lifecycle record grants approval or execution permission.
 
 Run `amq instruction list --json` from the owner terminal to read every record
