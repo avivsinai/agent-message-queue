@@ -471,6 +471,18 @@ func TestCleanupHistoryDeletesOnlyConfirmedEligibleFiles(t *testing.T) {
 	}
 }
 
+func TestCleanupHistoryUnreadableDLQNamesFileAndRemedy(t *testing.T) {
+	root := newCleanupMailboxRoot(t, "alice")
+	path := filepath.Join(fsq.AgentBase(root, "alice"), "dlq", "new", "corrupt.md")
+	if err := os.WriteFile(path, []byte("not a message"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runCleanup([]string{"--root", root, "--history-older-than", "1h", "--yes"})
+	if err == nil || !strings.Contains(err.Error(), "corrupt.md") || !strings.Contains(err.Error(), "dlq list") || !strings.Contains(err.Error(), "dlq purge") {
+		t.Fatalf("unreadable DLQ error lacks file and remedy: %v", err)
+	}
+}
+
 func TestCleanupHistoryKeepsTolerantStoredPictureReferences(t *testing.T) {
 	for name, body := range map[string]string{
 		"relative whole-line":        "[image: agents/user/remote-files/legacy.png]",

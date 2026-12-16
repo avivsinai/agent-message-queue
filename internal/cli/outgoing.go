@@ -112,10 +112,11 @@ type outgoingMessage struct {
 // outgoingOutcome is what sendOutgoing did after delivery: the message id,
 // the outbox copy's error, each requested clock, and the --wait-for result.
 type outgoingOutcome struct {
-	ID        string
-	OutboxErr error
-	FollowUp  *followUpResult
-	News      *followUpResult
+	ID            string
+	OutboxErr     error
+	OutboxWritten bool
+	FollowUp      *followUpResult
+	News          *followUpResult
 	// ClockErr names each requested clock that is not armed; the message is
 	// delivered either way.
 	ClockErr error
@@ -463,7 +464,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	if len(storedPictures) > 0 {
 		keepPictures = true
 		if err := picture.Publish(m.sourceFS, storedPictures); err != nil {
-			return o, UsageError("%v; message committed", err)
+			resultErr = reportDeliveryError(id, &fsq.CommittedDurabilityError{
+				FinalPath: filename, Recipient: m.recipients[0], Err: err,
+			})
 		}
 	}
 
@@ -476,9 +479,11 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	outboxDir := fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent)
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
+	} else {
+		o.OutboxWritten = true
 	}
 	if m.silent {
-		return o, nil
+		return o, resultErr
 	}
 
 	var followUpErr error
@@ -491,11 +496,11 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 
-	return o, nil
+	return o, resultErr
 }
 
-// printIndeterminateDelivery reports inbox state before a delivery error
-// ends the call. No outbox, wait, follow-up or news step ran in this path.
+// printIndeterminateDelivery reports inbox state after a delivery error.
+// Early errors have no later steps; publish errors include the outbox result.
 func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error) error {
 	var partial *fsq.PartialDeliveryError
 	var committed *fsq.CommittedDurabilityError
@@ -509,7 +514,11 @@ func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error)
 		return nil
 	}
 	out := outgoingJSONResult(m, o.ID)
-	out["outbox"] = map[string]any{"written": false}
+	outbox := outboxResult(o.OutboxErr)
+	if o.OutboxErr == nil {
+		outbox["written"] = o.OutboxWritten
+	}
+	out["outbox"] = outbox
 	delivery := map[string]any{
 		"delivered": []string{},
 		"pending":   []string{},

@@ -771,7 +771,7 @@ func referencedDLQFiles(root string, names map[string]bool) error {
 				}
 				envelope, body, err := fsq.ReadDLQEnvelope(delivery, filepath.Join("agents", agent, "dlq", box, entry.Name()))
 				if err != nil {
-					return err
+					return fmt.Errorf("cannot read dead letter %s while retaining pictures: %w; inspect it with 'amq dlq list --me %s' or purge it with 'amq dlq purge --me %s' before cleanup", filepath.Join(dir, entry.Name()), err, agent, agent)
 				}
 				if envelope.RetryState == fsq.RetryStateDelivered || envelope.RetryDelivered {
 					continue

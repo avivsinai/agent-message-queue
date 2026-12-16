@@ -5,12 +5,14 @@ package cli
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -222,6 +224,50 @@ func TestPicturePublicationSharesRemovalLock(t *testing.T) {
 	}
 	if err := runCleanup([]string{"--mailbox", "idle", "--root", root, "--yes"}); err == nil || !strings.Contains(err.Error(), "picture send or another cleanup") {
 		t.Fatalf("cleanup during publication = %v, want busy refusal", err)
+	}
+}
+
+func TestPicturePublishFailureReturnsCommittedAndFinishesSteps(t *testing.T) {
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+	path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
+	done := make(chan error, 1)
+	go func() {
+		done <- runSend([]string{"--root", root, "--me", "alice", "--to", reservedHumanHandle,
+			"--kind", "question", "--body", "Pick", "--picture", path, "--follow-up", "1h"})
+	}()
+	remote := fsq.AgentRemoteFiles(root, reservedHumanHandle)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entries, _ := os.ReadDir(remote)
+		staged := ""
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".incoming-") {
+				staged = entry.Name()
+				break
+			}
+		}
+		if staged != "" {
+			final := strings.TrimPrefix(staged, ".incoming-")
+			if err := os.WriteFile(filepath.Join(remote, final), []byte("collision"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("did not observe staged picture")
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+	err := <-done
+	var committed *fsq.CommittedDurabilityError
+	if !errors.As(err, &committed) || !strings.Contains(err.Error(), "committed delivery") {
+		t.Fatalf("publish failure = %v, want committed delivery error", err)
+	}
+	for _, dir := range []string{fsq.AgentOutboxSent(root, "alice"), fsq.AgentFollowUps(root, "alice"), fsq.AgentInboxNew(root, reservedHumanHandle)} {
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil || len(entries) != 1 {
+			t.Fatalf("remaining delivery steps did not finish in %s: %v, %v", dir, entries, readErr)
+		}
 	}
 }
 

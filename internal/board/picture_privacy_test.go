@@ -13,6 +13,33 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func TestFillInboxRedactsBeforeShortening(t *testing.T) {
+	for _, target := range []string{
+		"/private/queue/agents/alice/remote-files/" + strings.Repeat("a", 64) + ".png",
+		"~/queue/agents/alice/remote-files/" + strings.Repeat("b", 64) + ".png",
+		"file:///private/queue/agents/alice/remote-files/" + strings.Repeat("c", 64) + ".png",
+		`C:\queue\agents\alice\remote-files\` + strings.Repeat("d", 64) + ".png",
+	} {
+		t.Run(target[:4], func(t *testing.T) {
+			entry := thread.Entry{ID: "reply", From: "user", To: []string{"alice"}, Kind: format.KindAnswer,
+				Created: time.Now().UTC().Format(time.RFC3339Nano), Body: "[image: " + target + "]"}
+			snapshot := teamEvidenceFixture(t, "inbox-evidence", entry)
+			var key string
+			for key = range snapshot.Messages {
+			}
+			inbox := Inbox{Answered: []AnsweredItem{{ID: key}}, Decided: []DecidedRecord{{replyKey: key}}}
+			if err := snapshot.FillInbox(&inbox, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{inbox.Answered[0].Answer, inbox.Decided[0].Replied} {
+				if strings.Contains(text, target[:12]) || !strings.Contains(text, "[picture attached]") {
+					t.Fatalf("shortened inbox text leaked a path: %q", text)
+				}
+			}
+		})
+	}
+}
+
 func TestPublicPictureViewReloadsAmbiguousSummary(t *testing.T) {
 	entry := thread.Entry{
 		ID: "relative", From: "alice", To: []string{"user"}, Kind: format.KindQuestion,
