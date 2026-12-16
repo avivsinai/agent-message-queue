@@ -107,38 +107,70 @@ func TestNativeSessionIDTracksChangedRegistrySession(t *testing.T) {
 	if stale := PromptEndpoints(home, "session-old"); len(stale) != 0 {
 		t.Fatalf("old-session sentinels = %#v", stale)
 	}
+	staleToken, err := bindStopSession(home, "session-old", att.locator())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.Marshal(sessionRegistry{Pid: pid, SessionID: "session-old", Kind: "interactive"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registryDir(defaultConfigDir(home)), strconv.Itoa(pid)+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := att.NativeSessionID(); got != "session-old" {
+		t.Fatalf("resumed native session = %q", got)
+	}
+	resumed := PromptEndpoints(home, "session-old")
+	if len(resumed) != 1 || resumed[0].Instance == staleToken || resumed[0].Instance == oldToken {
+		t.Fatalf("crash-stale resumed-session sentinels = %#v", resumed)
+	}
+	if stale := PromptEndpoints(home, "session-new"); len(stale) != 0 {
+		t.Fatalf("previous-session sentinels = %#v", stale)
+	}
 }
 
-// #2605 review: a crash must not leave two sentinels for one attachment.
-func TestAttachReplacesOnlyMatchingStaleSentinels(t *testing.T) {
+// #2605 review: a crash must not leave two sentinels for one attachment,
+// and a serve that loses the owner lock must not remove the live one.
+func TestSubscribeReplacesOnlyMatchingStaleSentinels(t *testing.T) {
 	if !noFollowSupported {
 		t.Skip("stop-hook sentinels need no-follow files")
 	}
 	pid := os.Getpid()
 	home := tempHome(t, pid, &sessionRegistry{Pid: pid, SessionID: "session-crash", Kind: "interactive"})
 	stateA, stateB := filepath.Join(home, "state-a"), filepath.Join(home, "state-b")
-	stale, err := Attach(config{Pid: pid, Home: home, Target: "cc-owner"}, WithStateDir(stateA))
-	if err != nil {
-		t.Fatal(err)
+	attach := func(target, state string) *Attachment {
+		t.Helper()
+		att, err := Attach(config{Pid: pid, Home: home, Target: target}, WithStateDir(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return att
 	}
-	other, err := Attach(config{Pid: pid, Home: home, Target: "cc-other"}, WithStateDir(stateB))
-	if err != nil {
-		t.Fatal(err)
+	stale := attach("cc-owner", stateA)     // its endpoint was killed: never unsubscribed
+	otherRoot := attach("cc-owner", stateB) // another root's endpoint on the same tab
+	otherTarget := attach("cc-other", stateA)
+	replacement := attach("cc-owner", stateA)
+	unsubscribe := replacement.Subscribe(func(core.NativeEvent) {})
+	t.Cleanup(unsubscribe)
+	loser := attach("cc-owner", stateA) // a second serve builds it, then loses the owner lock
+	seen := map[string]bool{}
+	for _, endpoint := range PromptEndpoints(home, "session-crash") {
+		seen[endpoint.Instance] = true
 	}
-	replacement, err := Attach(config{Pid: pid, Home: home, Target: "cc-owner"}, WithStateDir(stateA))
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoints := PromptEndpoints(home, "session-crash")
-	if len(endpoints) != 2 {
-		t.Fatalf("sentinels after replacement = %#v", endpoints)
-	}
-	seen := map[string]string{}
-	for _, endpoint := range endpoints {
-		seen[endpoint.StateDir+"/"+endpoint.Target] = endpoint.Instance
-	}
-	if seen[stateA+"/cc-owner"] != replacement.boundToken || seen[stateA+"/cc-owner"] == stale.boundToken || seen[stateB+"/cc-other"] != other.boundToken {
-		t.Fatalf("stale or unrelated sentinel changed: %#v", seen)
+	for _, row := range []struct {
+		name, token string
+		want        bool
+	}{
+		{"stale", stale.boundToken, false},
+		{"other root", otherRoot.boundToken, true},
+		{"other target", otherTarget.boundToken, true},
+		{"live replacement", replacement.boundToken, true},
+		{"losing serve", loser.boundToken, true},
+	} {
+		if seen[row.token] != row.want {
+			t.Errorf("%s sentinel present = %v, want %v", row.name, seen[row.token], row.want)
+		}
 	}
 }
 

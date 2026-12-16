@@ -264,7 +264,6 @@ func Attach(cfg config, opts ...Option) (*Attachment, error) {
 	for _, opt := range opts {
 		opt(att)
 	}
-	pruneStalePromptEndpoints(home, reg.SessionID, att.stateDir, att.target)
 	token, err := bindStopSession(home, reg.SessionID, att.locator())
 	if err != nil && !errors.Is(err, errUnsupportedPlatform) {
 		return nil, fmt.Errorf("claude adapter: %w", err)
@@ -548,6 +547,7 @@ func (a *Attachment) trackBoundSession(sessionID string) {
 	a.boundSession = sessionID
 	token, _ := bindStopSession(a.home, sessionID, a.locator())
 	a.boundToken = token
+	pruneStalePromptEndpoints(a.home, sessionID, a.stateDir, a.target, token)
 	if prev != "" {
 		unbindStopSession(a.home, prev, prevToken)
 	}
@@ -634,6 +634,9 @@ const maxReleased = 4096
 func (a *Attachment) Subscribe(cb func(core.NativeEvent)) func() {
 	a.mu.Lock()
 	a.eventSink = cb
+	if !a.closed && a.boundSession != "" {
+		pruneStalePromptEndpoints(a.home, a.boundSession, a.stateDir, a.target, a.boundToken)
+	}
 	a.mu.Unlock()
 	return func() {
 		a.mu.Lock()

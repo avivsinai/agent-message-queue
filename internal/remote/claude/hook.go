@@ -640,12 +640,14 @@ func bindStopSession(home, sessionID string, locator []byte) (string, error) {
 	return token, nil
 }
 
-// pruneStalePromptEndpoints removes only sentinels left by a previous
-// endpoint for the same session, state directory, and target. The endpoint's
-// exclusive owner lock prevents a live replacement from reaching Attach too.
-func pruneStalePromptEndpoints(home, sessionID, stateDir, target string) {
+// pruneStalePromptEndpoints removes the sentinels an earlier endpoint left
+// for the same session, state directory, and target, except keep, the
+// caller's own. Only a subscribed attachment calls it: core.Register runs
+// after requests.Open takes the owner lock, while a serve that loses that
+// lock builds its adapters but never subscribes them.
+func pruneStalePromptEndpoints(home, sessionID, stateDir, target, keep string) {
 	for _, endpoint := range PromptEndpoints(home, sessionID) {
-		if endpoint.Target == target && filepath.Clean(endpoint.StateDir) == filepath.Clean(stateDir) {
+		if endpoint.Instance != keep && endpoint.Target == target && filepath.Clean(endpoint.StateDir) == filepath.Clean(stateDir) {
 			unbindStopSession(home, sessionID, endpoint.Instance)
 		}
 	}

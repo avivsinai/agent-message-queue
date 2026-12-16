@@ -142,6 +142,9 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 		return nil, protocol.ExitActionRequired, err
 	}
 	attachedNative, err := nativeSessionOf(stateDir, session.TargetID)
+	if isEndpointUnreachable(err) {
+		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "the tab is attached but the endpoint stopped; capture was not enabled; start the endpoint and run setup again")
+	}
 	if err != nil {
 		return captureSetupAttachedFailure(err)
 	}

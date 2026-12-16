@@ -54,8 +54,9 @@ The tab stays attached for AMQ inspect, submit, IPC, and the capture sentinel.
 The printed disable command stops capture only. Setup creates no phone binding,
 so `detach --self` does not undo this attachment. There is no owner undo
 command for the setup-created manifest attachment; it remains until the tab
-exits. Setup re-reads capture settings after attachment, so owner configure
-and retention changes made while it runs are preserved in the final write.
+exits. Setup reads capture settings again just before it writes them, so a
+retention change made during attachment is kept. Setup still writes the
+binding and enables capture.
 
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
