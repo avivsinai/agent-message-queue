@@ -368,19 +368,15 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 			out.state.Remedy = result.Remedy
 			return out, nil
 		}
-		out.state = launch.RebootState{Status: "eligible", Reason: "recovery_not_previewed"}
+		out.state = launch.RebootState{Status: "eligible", Reason: "recovery_not_previewed", Generation: out.state.Generation}
 		return out, nil
 	}
 	reconcile := launch.Reconcile
-	expected := launch.OutcomeCreated
-	if delegated {
-		expected = launch.OutcomeRecovered
-	} else {
+	if !delegated {
 		req.RebootGeneration = out.state.Generation
 	}
 	if dry {
 		reconcile = launch.PreviewReboot
-		expected = launch.OutcomeWouldCreate
 	} else {
 		admission, err := admitZapGate(root.Base())
 		if err != nil {
@@ -389,35 +385,47 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 		defer admission.Release()
 	}
 	result, reconcileErr := reconcile(req)
-	out.targets = reconcileSeatTargets(h.Root, result.Agents)
-	if delegated && result.Outcome == launch.OutcomeAttached {
-		for i := range out.targets {
-			if out.targets[i].Result.Code == 0 {
-				out.targets[i].Result.Code = 6
-				out.targets[i].Result.ConversationDisposition = launch.DispositionActionRequired
-				out.targets[i].Result.Reason = launch.RebootReasonSeatRecoveryUnavailable
-			}
-		}
-	}
+	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
 	if reconcileErr != nil {
 		return out, reconcileErr
 	}
+	return out, nil
+}
+
+func resumeReconcileOutcome(state launch.RebootState, root string, delegated, dry bool, result launch.ReconcileResult) (launch.RebootState, []resumeSeatTarget) {
+	targets := reconcileSeatTargets(root, result.Agents)
+	if delegated && result.Outcome == launch.OutcomeAttached {
+		for i := range targets {
+			if targets[i].Result.Code == 0 {
+				targets[i].Result.Code = 6
+				targets[i].Result.ConversationDisposition = launch.DispositionActionRequired
+				targets[i].Result.Reason = launch.RebootReasonSeatRecoveryUnavailable
+			}
+		}
+	}
+	expected := launch.OutcomeCreated
+	if delegated {
+		expected = launch.OutcomeRecovered
+	}
+	if dry {
+		expected = launch.OutcomeWouldCreate
+	}
 	if result.AggregateCode != 0 || result.Outcome != expected {
-		out.state.Status = "action_required"
-		out.state.Reason = result.Reason
-		if out.state.Reason == "" {
-			out.state.Reason = string(result.Outcome)
+		state.Status = "action_required"
+		state.Reason = result.Reason
+		if state.Reason == "" {
+			state.Reason = string(result.Outcome)
 		}
 		if delegated && result.Outcome == launch.OutcomeAttached {
-			out.state.Reason = launch.RebootReasonSeatRecoveryUnavailable
+			state.Reason = launch.RebootReasonSeatRecoveryUnavailable
 		}
-		out.state.Remedy = result.Remedy
-		return out, nil
+		state.Remedy = result.Remedy
+		return state, targets
 	}
 	if !dry {
-		out.state.Status = "started"
+		state.Status = "started"
 	}
-	return out, nil
+	return state, targets
 }
 
 func mergeResumeSeatRows(rows []resumeRow) {

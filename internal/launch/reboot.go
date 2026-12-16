@@ -95,9 +95,9 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			state := refuse(reason)
 			switch reason {
 			case RebootReasonMixedBootStaleSeats:
-				state.Remedy = "Seat " + handle + " exited on the current boot. Running amq session resume " + filepath.Base(root.Base()) + " from its project will restart both previous-boot and current-boot seats; use it only if that is intended."
+				state.Remedy = "Seat " + handle + " exited on a different boot than the binding. Running amq session resume " + filepath.Base(root.Base()) + " from its project will restart stale seats from both boots; use it only if that is intended."
 			case RebootReasonSeatRecoveryUnavailable:
-				state.Remedy = "Seat " + handle + " has no usable previous-boot recovery evidence. Exit the seats, run amq launch close --session " + filepath.Base(root.Base()) + " from the project, then launch again with recover_exited_seats enabled. The refusal repeats until that relaunch."
+				state.Remedy = "Seat " + handle + " has no usable previous-boot recovery evidence. Retry first if the holder check was transient. Otherwise exit the seats, run amq launch close --session " + filepath.Base(root.Base()) + " from the project, then launch again with recover_exited_seats enabled. The refusal repeats until that relaunch."
 			}
 			return state
 		}

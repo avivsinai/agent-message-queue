@@ -48,15 +48,37 @@ func TestWaitResumeWakeBatchPreservesLaunchFailure(t *testing.T) {
 	}
 }
 
-func TestPartialRecoveryRowsAreReadyFailedAndNotAttempted(t *testing.T) {
-	targets := []resumeSeatTarget{
-		{Root: "/one", Handle: "first", Result: launch.AgentReconcileResult{RecoveredPane: "new-pane", ConversationDisposition: launch.DispositionResumed}},
-		{Root: "/one", Handle: "second", Result: launch.AgentReconcileResult{Code: 6, ConversationDisposition: launch.DispositionActionRequired, Reason: "inspect_unknown"}},
-		{Root: "/one", Handle: "third", Result: launch.AgentReconcileResult{ConversationDisposition: launch.DispositionNotAttempted}},
-	}
-	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_, _ string, _ time.Time) (bool, string) { return true, "" })
-	if rows[0].Status != "ready" || rows[1].Status != "failed" || rows[2].Status != "not_attempted" {
-		t.Fatalf("partial recovery rows = %+v", rows)
+func TestResumeReconcileOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		result     launch.ReconcileResult
+		wantStatus string
+		wantReason string
+		wantSeats  []string
+	}{
+		{name: "attached", result: launch.ReconcileResult{Outcome: launch.OutcomeAttached, Agents: []launch.AgentReconcileResult{{Handle: "first"}}}, wantStatus: "action_required", wantReason: "seat_recovery_unavailable", wantSeats: []string{"failed"}},
+		{name: "partial", result: launch.ReconcileResult{Outcome: launch.OutcomeActionRequired, AggregateCode: 6, Reason: "inspect_unknown", Agents: []launch.AgentReconcileResult{
+			{Handle: "first", RecoveredPane: "new-pane", ConversationDisposition: launch.DispositionResumed},
+			{Handle: "second", Code: 6, ConversationDisposition: launch.DispositionActionRequired, Reason: "inspect_unknown"},
+			{Handle: "third", ConversationDisposition: launch.DispositionNotAttempted},
+		}}, wantStatus: "action_required", wantReason: "inspect_unknown", wantSeats: []string{"ready", "failed", "not_attempted"}},
+		{name: "recovered", result: launch.ReconcileResult{Outcome: launch.OutcomeRecovered, Agents: []launch.AgentReconcileResult{{Handle: "first", ConversationDisposition: launch.DispositionResumed}}}, wantStatus: "started", wantReason: launch.RebootReasonPresentLayoutSeatRecovery, wantSeats: []string{"ready"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, targets := resumeReconcileOutcome(launch.RebootState{Status: "eligible", Reason: launch.RebootReasonPresentLayoutSeatRecovery}, "/one", true, false, tc.result)
+			rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_, _ string, _ time.Time) (bool, string) { return true, "" })
+			if state.Status != tc.wantStatus || state.Reason != tc.wantReason {
+				t.Fatalf("state = %+v, want %s/%s", state, tc.wantStatus, tc.wantReason)
+			}
+			if len(rows) != len(tc.wantSeats) {
+				t.Fatalf("rows = %+v", rows)
+			}
+			for i, want := range tc.wantSeats {
+				if rows[i].Status != want {
+					t.Fatalf("rows = %+v, want %v", rows, tc.wantSeats)
+				}
+			}
+		})
 	}
 }
 

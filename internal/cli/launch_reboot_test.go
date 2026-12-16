@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,6 +280,53 @@ func TestLaunchResumeAllRejectsFocusOnlyDelegatedRecovery(t *testing.T) {
 	row := report.Sessions[0]
 	if row.Status != "action_required" || row.Reason != "seat_recovery_unavailable" || backend.focused != 1 || len(row.Seats) != 1 || row.Seats[0].Status != "failed" {
 		t.Fatalf("apply row = %+v, focuses = %d", row, backend.focused)
+	}
+}
+
+func TestLaunchResumeAllUnsupportedSeatFailsOtherwiseHealthySession(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "codex", Adapter: "codex", Command: []string{"codex"}, ResumePolicy: launch.ResumeEnabled})
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+	seedResumeTestWake(t, root)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("resume = %s, %v", out, err)
+	}
+	row := report.Sessions[0]
+	if row.Status != "action_required" || row.Reason != "seat_not_ready" || len(row.Seats) != 2 {
+		t.Fatalf("row = %+v", row)
+	}
+	if row.Seats[0].Status != "ready" || row.Seats[1].Status != "failed" || !strings.Contains(row.Seats[1].Reason, "adapter_not_registered") {
+		t.Fatalf("seats = %+v", row.Seats)
 	}
 }
 

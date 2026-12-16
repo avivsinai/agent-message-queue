@@ -41,10 +41,11 @@ created. Only Claude Code and Pi support this recovery; Codex is refused.
 Board-created teams do not enable `recover_exited_seats` today. A legacy
 layout without holder evidence or a holder without a boot ID returns
 `seat_recovery_unavailable`; its remedy is to exit the seats, close the
-layout, and launch again with recovery enabled. The refusal repeats until
-that relaunch. Mixed stale holders from different boots return
-`mixed_boot_stale_seats`; `amq session resume NAME` is the explicit remedy
-and also restarts the current-boot seat. A holder from the current boot is
+layout, and launch again with recovery enabled. An unverified holder has the
+same reason, but a retry may clear a transient inspection failure. Otherwise
+the refusal repeats until relaunch. Mixed stale holders from different boots
+return `mixed_boot_stale_seats`; `amq session resume NAME` is the explicit
+remedy and also restarts the other stale seat. A holder from the current boot is
 never revived by `launch resume`. A second resume after recovery is a no-op.
 Dry-run returns `recovery_not_previewed` for this path and does not claim
 `would_recover` or `would_attach`.
