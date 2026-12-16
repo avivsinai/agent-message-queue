@@ -392,8 +392,9 @@ func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool
 	defer unlock()
 	s.captureMu.Lock()
 	revocation := s.captureRevocation
+	binding := s.captureBinding
 	s.captureMu.Unlock()
-	valid := s.captureBinding == nil || s.captureBinding(req)
+	valid := binding == nil || binding(req)
 	s.captureMu.Lock()
 	defer s.captureMu.Unlock()
 	if revocation != s.captureRevocation {
@@ -426,8 +427,9 @@ func (s *Server) captureConsented(conn net.Conn, req PromptRequest) bool {
 	}
 	s.captureMu.Lock()
 	revocation := s.captureRevocation
+	binding := s.captureBinding
 	s.captureMu.Unlock()
-	valid := s.captureBinding == nil || s.captureBinding(req)
+	valid := binding == nil || binding(req)
 	s.captureMu.Lock()
 	defer s.captureMu.Unlock()
 	if revocation != s.captureRevocation {
