@@ -168,3 +168,45 @@ func TestTeamCreateRollbackConfinesSymlinkedDeclarationDirectory(t *testing.T) {
 		})
 	}
 }
+
+// Regression for lead review #2601: rollback preserves user-owned declarations.
+func TestTeamCreateRollbackPreservesSnapshotPreexistingDeclarations(t *testing.T) {
+	plan, project := teamDeclarationRollbackFixture(t)
+	files, created, err := teamDeclarationSnapshot(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("snapshot marked a pre-existing declaration directory as created")
+	}
+	plan.DeclarationFiles, plan.DeclarationDirCreated = files, created
+	result := rollbackTeamDeclaration(plan)
+	for _, name := range append(append([]string(nil), teamDeclarationPaths...), ".amq") {
+		if _, err := os.Lstat(filepath.Join(project, filepath.FromSlash(name))); err != nil {
+			t.Errorf("pre-existing %s was removed: %v", name, err)
+		}
+	}
+	if len(result.Removed) != 0 || len(result.Kept) != len(teamDeclarationPaths)+1 {
+		t.Fatalf("pre-existing declarations rollback = %+v", result)
+	}
+}
+
+// Regression for lead review #2601: a non-empty pre-existing directory survives.
+func TestTeamCreateRollbackPreservesPreexistingDirectoryContents(t *testing.T) {
+	plan, project := teamDeclarationRollbackFixture(t)
+	for i := range plan.DeclarationFiles {
+		plan.DeclarationFiles[i].Existing = true
+		plan.DeclarationFiles[i].SHA256 = ""
+	}
+	plan.DeclarationDirCreated = false
+	if err := os.WriteFile(filepath.Join(project, ".amq", "user-owned"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := rollbackTeamDeclaration(plan)
+	if len(result.Removed) != 0 {
+		t.Fatalf("pre-existing directory contents removed = %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".amq", "user-owned")); err != nil {
+		t.Fatalf("user-owned file was removed: %v", err)
+	}
+}
