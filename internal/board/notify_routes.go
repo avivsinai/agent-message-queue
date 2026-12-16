@@ -31,6 +31,7 @@ var noticeRoutes = map[ProblemKind]noticeRoute{
 	ProblemNotWorked:              routeFloorWithAffectedOwner,
 	ProblemReplyOverdue:           routeFloor,
 	ProblemInstructionOverdue:     routeFloor,
+	ProblemPromiseOverdue:         routeFloor,
 	ProblemNewsOverdue:            routeNews,
 	ProblemBoardStale:             routeFloor,
 	ProblemSourceFailed:           routeFloor,
