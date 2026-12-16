@@ -8,6 +8,26 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.277.0](https://github.com/avivsinai/agent-message-queue/compare/v0.276.0...v0.277.0) (2026-12-16)
+
+
+### Features
+
+* **board:** answer ordinary agent dialogs from the owner board ([#2564](https://github.com/avivsinai/agent-message-queue/issues/2564)) ([d926339](https://github.com/avivsinai/agent-message-queue/commit/d926339afb5b55b9ffbb8d6a81ad44157d52f726))
+* **board:** opt-in daily owner digest from the watch floor pass ([#2620](https://github.com/avivsinai/agent-message-queue/issues/2620)) ([6d70db7](https://github.com/avivsinai/agent-message-queue/commit/6d70db7471df63b661b291940c2b843cf9905757))
+* **board:** passkey-signed one-way answers on the live board ([#2549](https://github.com/avivsinai/agent-message-queue/issues/2549)) ([7b0f963](https://github.com/avivsinai/agent-message-queue/commit/7b0f963039c6b56913f99d9575716a8dc720d57d))
+* **board:** show unrecorded owner message summary ([#2587](https://github.com/avivsinai/agent-message-queue/issues/2587)) ([c6e3d86](https://github.com/avivsinai/agent-message-queue/commit/c6e3d863bf60af9bf3938779f9036e2c7d7a6ed6))
+* **remote:** one owner command to set up prompt capture for a Claude tab ([#2605](https://github.com/avivsinai/agent-message-queue/issues/2605)) ([8f2f457](https://github.com/avivsinai/agent-message-queue/commit/8f2f457db90fed5eeeb9aa95e19e40ed13fff43f))
+* **send:** attach local pictures to owner questions ([#2569](https://github.com/avivsinai/agent-message-queue/issues/2569)) ([2bc5036](https://github.com/avivsinai/agent-message-queue/commit/2bc5036ff17e033d170db1317b0fd4700b9fa914))
+* **send:** require wake or passive on a status ([#2618](https://github.com/avivsinai/agent-message-queue/issues/2618)) ([45c8891](https://github.com/avivsinai/agent-message-queue/commit/45c889133c52cac0f7bf7e03caaf5f06f08438cf))
+
+
+### Bug Fixes
+
+* **instruction:** bound promise re-date count and reason size ([#2616](https://github.com/avivsinai/agent-message-queue/issues/2616)) ([760a22b](https://github.com/avivsinai/agent-message-queue/commit/760a22b105d331dee47767c69d23e8384c8b2ee1))
+* **wake:** keep a half-typed line for five minutes when a hook delivers the mail ([#2621](https://github.com/avivsinai/agent-message-queue/issues/2621)) ([3d36840](https://github.com/avivsinai/agent-message-queue/commit/3d36840f2bcf83e399d1a325e29f8d687ffa0c35))
+* **wake:** reclaim unused Darwin restart stages ([#2619](https://github.com/avivsinai/agent-message-queue/issues/2619)) ([ced1ee4](https://github.com/avivsinai/agent-message-queue/commit/ced1ee409d284e6d9c3071ec94728be37d5975f5))
+
 ## [0.276.0](https://github.com/avivsinai/agent-message-queue/compare/v0.275.0...v0.276.0) (2026-12-16)
 
 
