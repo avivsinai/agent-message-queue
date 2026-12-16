@@ -38,6 +38,14 @@ esac
     printf '%s\n' 'provider-gateway: AMQ supplied no provider argv' >&2
     exit 2
 }
+# Replace this example-only path with the host's local auth-adapter socket.
+# Delete this block when the gateway needs no local adapter. -S rejects both
+# a missing path and every non-socket file type. Only this check reads it.
+AUTH_ADAPTER_SOCK=/opt/amq-host-profiles/run/auth-adapter.sock
+[ -S "$AUTH_ADAPTER_SOCK" ] || {
+    printf '%s\n' 'provider-gateway: AUTH_ADAPTER_SOCK is missing or not a socket' >&2
+    exit 1
+}
 command -v curl >/dev/null 2>&1 || {
     printf '%s\n' 'provider-gateway: missing dependency curl' >&2
     exit 1
@@ -63,6 +71,22 @@ command -v "$1" >/dev/null 2>&1 || {
     printf 'provider-gateway: missing provider dependency %s\n' "$1" >&2
     exit 1
 }
+# Keep the existing Claude wiring as the default. For a role whose provider
+# argv starts with codex, set its model in user-scope ~/.codex/config.toml.
+# Codex reads the base URL from openai_base_url (or model_providers.<id>.base_url),
+# not from OPENAI_BASE_URL. Set wire_api = "responses" for a separate
+# provider entry. The health endpoint and the Codex base URL must name the
+# same gateway; check /v1/health when that base URL ends in /v1.
 export ANTHROPIC_BASE_URL=$endpoint
 export ANTHROPIC_MODEL=$model
+
+# Optional non-secret, zero-indexed Git proxy configuration for a host that
+# routes https://git.example.invalid through its local auth adapter. Replace
+# both the URL and proxy address; do not put credentials in these values.
+# A local SOCKS5 proxy can instead use a value such as
+# socks5h://localhost/opt/amq-host-profiles/run/git-proxy.sock.
+# export GIT_CONFIG_COUNT=1
+# export GIT_CONFIG_KEY_0=http.https://git.example.invalid/.proxy
+# export GIT_CONFIG_VALUE_0=http://127.0.0.1:8118
+
 exec "$@"
