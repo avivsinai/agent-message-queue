@@ -33,6 +33,11 @@ const (
 	ActionGateDeny       = "gate.deny"
 	ActionStartAway      = "away.start"
 	ActionReturnAway     = "away.return"
+
+	ActionInstructionAccept = "instruction.accept"
+	ActionInstructionDone   = "instruction.done"
+	ActionInstructionDrop   = "instruction.drop"
+	ActionInstructionAgain  = "instruction.again"
 )
 
 func validGateRequestID(id string) bool {
@@ -63,6 +68,8 @@ type AnswerResult struct {
 	ActionID      string             `json:"action_id,omitempty"`
 	Reason        string             `json:"reason,omitempty"`
 	Outcome       string             `json:"outcome,omitempty"`
+	Channel       string             `json:"channel,omitempty"`
+	DeviationID   string             `json:"deviation_id,omitempty"`
 	CheckThread   string             `json:"check_thread,omitempty"`
 	Replayed      bool               `json:"replayed,omitempty"`
 	Indeterminate bool               `json:"indeterminate,omitempty"`
@@ -486,6 +493,10 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, q.Payload == "" && validDispatchShape(q)
+	case ActionInstructionAccept:
+		return q, ValidateInstructionAccept(q)
+	case ActionInstructionDone, ActionInstructionDrop, ActionInstructionAgain:
+		return q, q.Payload == "" && ValidateInstructionAction(q)
 	case ActionGateDeny:
 		// The state, actor/session and exact tool call come from the authorized
 		// store. The client selects only denial; agent text and claimed identity

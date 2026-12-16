@@ -155,7 +155,7 @@ func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
 	}
 	topics := map[string]string{"work": "build", "review": "review"}
 	for _, name := range []string{"work", "review"} {
-		ownerClose := "amq reply --me seat --id " + ids[name] + " --kind status --labels closed --body '<reason>'"
+		ownerClose := "amq reply --me seat --id " + ids[name] + " --kind status --labels closed --notify wake --body '<reason>'"
 		requesterSettle := "amq thread settle --me lead --thread " + topics[name] + " --owed-by seat --older-than 0"
 		ownerLineAt := strings.Index(err.Error(), ids[name]+"\": owner closes with ")
 		if ownerLineAt < 0 {
@@ -174,7 +174,7 @@ func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
 	// The seat cannot act as the retired requester under its pinned identity.
 	// Its own closing reply opens the next coordinated pull by itself.
 	_, _, closeErr := captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", root, "--me", "seat", "--id", ids["work"], "--kind", "status", "--labels", "closed", "--body", "request closed"})
+		return runReply([]string{"--root", root, "--me", "seat", "--id", ids["work"], "--kind", "status", "--labels", "closed", "--notify", "wake", "--body", "request closed"})
 	})
 	if closeErr != nil {
 		t.Fatal(closeErr)

@@ -398,7 +398,7 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 	if got := actionCommand(cards[refTodo], "complete"); !strings.Contains(got, "--kind status --labels done --notify wake --body -") {
 		t.Errorf("todo complete = %q", got)
 	}
-	if got := actionCommand(cards[refTodo], "acknowledge"); !strings.Contains(got, "--kind status --body -") {
+	if got := actionCommand(cards[refTodo], "acknowledge"); !strings.Contains(got, "--kind status --notify passive --body -") {
 		t.Errorf("todo acknowledge = %q", got)
 	}
 

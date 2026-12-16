@@ -499,7 +499,7 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 		t.Fatalf("initial notification: %+v %+v", r.calls, report)
 	}
 	for _, call := range r.calls {
-		if !strings.Contains(strings.Join(call.argv, " "), " --kind status --labels floor --subject Floor: news_overdue --body -") || call.body != report.Problems[0].Text {
+		if !strings.Contains(strings.Join(call.argv, " "), " --kind status --labels floor --notify wake --subject Floor: news_overdue --body -") || call.body != report.Problems[0].Text {
 			t.Fatalf("actual send: %+v", call)
 		}
 	}
@@ -1330,7 +1330,7 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 		// timestamp must not reset this same conversation's growing backoff.
 		stop.At = now
 		retry := r.calls[len(r.calls)-1]
-		if retry.argv[5] != "worker" || retry.argv[1] != "send" || !strings.Contains(retry.body, "Continue your current work") || slices.Contains(retry.argv, "--notify") {
+		if retry.argv[5] != "worker" || retry.argv[1] != "send" || !strings.Contains(retry.body, "Continue your current work") || !slices.Contains(retry.argv, "--notify") || retry.argv[slices.Index(retry.argv, "--notify")+1] != format.NotifyWake {
 			t.Fatalf("retry argv/body = %#v %q", retry.argv, retry.body)
 		}
 		before := len(r.calls)

@@ -4,21 +4,108 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
+
+type captureWarningSet struct {
+	mu   sync.Mutex
+	last map[string]string
+}
+
+func captureWarnings(optional []*captureWarningSet) *captureWarningSet {
+	if len(optional) != 0 && optional[0] != nil {
+		return optional[0]
+	}
+	return &captureWarningSet{last: map[string]string{}}
+}
+
+func (s *captureWarningSet) emit(stderr io.Writer, key, message, format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last[key] == message {
+		return
+	}
+	s.last[key] = message
+	_, _ = fmt.Fprintf(stderr, format, args...)
+}
+
+func (s *captureWarningSet) clear(key string) {
+	s.mu.Lock()
+	delete(s.last, key)
+	s.mu.Unlock()
+}
+
+func (s *captureWarningSet) retainSettings(active map[string]bool) {
+	s.mu.Lock()
+	for key := range s.last {
+		if len(key) > len("settings:") && key[:len("settings:")] == "settings:" && !active[key[len("settings:"):]] {
+			delete(s.last, key)
+		}
+	}
+	s.mu.Unlock()
+}
+
+func captureMatchWarningKey(req ipc.PromptRequest) string {
+	return "match:" + req.TargetID + "\x00" + req.Instance + "\x00" + req.NativeSession
+}
+
+// matchCaptureConfig selects one enabled candidate by the exact native binding.
+// A malformed candidate is local to that seat; other candidates remain usable.
+func matchCaptureConfig(root *fsq.DeliveryRoot, req ipc.PromptRequest, warn func(string, error), optionalRetain ...func(map[string]bool)) (instruction.CaptureConfig, bool, error) {
+	configs, issues, err := instruction.CaptureConfigs(root)
+	if err != nil {
+		return instruction.CaptureConfig{}, false, err
+	}
+	active := map[string]bool{}
+	for _, cfg := range configs {
+		active[cfg.Seat] = true
+	}
+	for _, issue := range issues {
+		active[issue.Seat] = true
+	}
+	if len(optionalRetain) != 0 && optionalRetain[0] != nil {
+		optionalRetain[0](active)
+	}
+	for _, cfg := range configs {
+		if warn != nil {
+			warn(cfg.Seat, nil)
+		}
+	}
+	for _, issue := range issues {
+		if warn != nil {
+			warn(issue.Seat, issue.Err)
+		}
+	}
+	var selected instruction.CaptureConfig
+	matched := false
+	for _, cfg := range configs {
+		if !cfg.Enabled || cfg.Harness != requestHarness(req) || cfg.NativeSession != req.NativeSession ||
+			cfg.TargetID != req.TargetID || cfg.Instance != req.Instance {
+			continue
+		}
+		if matched {
+			return instruction.CaptureConfig{}, false, fmt.Errorf("ambiguous owner capture binding for seats %s and %s", selected.Seat, cfg.Seat)
+		}
+		selected, matched = cfg, true
+	}
+	return selected, matched, nil
+}
 
 // captureOwnerPrompt observes the same prompt report as grant handoff. It
 // never changes its reply, and it requires the live bound terminal as well as
 // the operator's enabled capture configuration before writing owner evidence.
-func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, stderr io.Writer) func(ipc.PromptRequest) ipc.PromptReply {
+func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) func(ipc.PromptRequest) ipc.PromptReply {
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	warnings := captureWarnings(optionalWarnings)
 	return func(req ipc.PromptRequest) ipc.PromptReply {
 		if req.Words == "" || req.StubID != "" {
 			return ipc.PromptReply{CaptureStatus: "refused"}
@@ -48,12 +135,19 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		defer func() { _ = deliveryRoot.Close() }()
-		cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
+		cfg, matched, err := matchCaptureConfig(deliveryRoot, req, func(seat string, err error) {
+			if err == nil {
+				warnings.clear("settings:" + seat)
+				return
+			}
+			warnings.emit(stderr, "settings:"+seat, err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
+		}, warnings.retainSettings)
 		if err != nil {
-			warn(fmt.Errorf("cannot read capture settings: %w", err))
+			warnings.emit(stderr, captureMatchWarningKey(req), err.Error(), "owner-input capture %s: %v\n", req.EventID, err)
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
-		if !cfg.Enabled {
+		warnings.clear(captureMatchWarningKey(req))
+		if !matched {
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		report := promptReport(req)
@@ -62,11 +156,22 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		input := instruction.TerminalInput{
-			Harness: requestHarness(req), NativeSession: req.NativeSession, Seat: seat,
+			Harness: requestHarness(req), NativeSession: req.NativeSession, Seat: cfg.Seat,
 			TargetID: req.TargetID, Instance: req.Instance, EventID: req.EventID,
 			Interactive: true, Words: req.Words, ObservedAt: at,
 			SourceBodySHA256: req.SourceBodySHA256,
 		}
+		admission, gateErr := zapgate.Admit(deliveryRoot.Base())
+		if gateErr != nil {
+			var refusal *zapgate.Refusal
+			if errors.As(gateErr, &refusal) {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded, project is moving\n", req.EventID)
+			} else {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded: %v\n", req.EventID, gateErr)
+			}
+			return ipc.PromptReply{CaptureStatus: "refused"}
+		}
+		defer admission.Release()
 		result, err := instruction.CaptureTerminal(deliveryRoot, input)
 		if err == nil && result.Captured && result.Reason == "capture_staged" {
 			// The lifecycle lock ingests staged evidence before it releases.
@@ -117,7 +222,11 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 
 // ownerCaptureBinding answers a metadata-only probe. No prompt bytes or
 // digest are present when it checks the enabled configuration and live endpoint.
-func ownerCaptureBinding(verify func(core.PromptReport) bool, root, seat string) func(ipc.PromptRequest) bool {
+func ownerCaptureBinding(verify func(core.PromptReport) bool, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) func(ipc.PromptRequest) bool {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	warnings := captureWarnings(optionalWarnings)
 	return func(req ipc.PromptRequest) bool {
 		identity, err := fsq.SnapshotDeliveryRoot(root)
 		if err != nil {
@@ -128,12 +237,19 @@ func ownerCaptureBinding(verify func(core.PromptReport) bool, root, seat string)
 			return false
 		}
 		defer func() { _ = deliveryRoot.Close() }()
-		cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
-		if err != nil || !cfg.Enabled || cfg.Harness != requestHarness(req) ||
-			cfg.NativeSession != req.NativeSession || cfg.TargetID != req.TargetID || cfg.Instance != req.Instance {
+		_, matched, err := matchCaptureConfig(deliveryRoot, req, func(seat string, err error) {
+			if err == nil {
+				warnings.clear("settings:" + seat)
+				return
+			}
+			warnings.emit(stderr, "settings:"+seat, err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
+		}, warnings.retainSettings)
+		if err != nil {
+			warnings.emit(stderr, captureMatchWarningKey(req), err.Error(), "owner-input capture probe: %v\n", err)
 			return false
 		}
-		return verify(promptReport(req))
+		warnings.clear(captureMatchWarningKey(req))
+		return matched && verify(promptReport(req))
 	}
 }
 

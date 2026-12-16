@@ -122,7 +122,8 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 	return class, true
 }
 
-// PiModelStop identifies the session whose final event reports a model error.
+// PiModelStop identifies the session whose last turn ended in a model error
+// or an affirmative completion.
 type PiModelStop struct {
 	Model     string    `json:"model,omitempty"`
 	SessionID string    `json:"session_id"`
@@ -136,6 +137,10 @@ type PiModelStop struct {
 	// Completed records an affirmative final assistant completion in a
 	// verified file, not the disappearance of an old final error.
 	Completed bool `json:"completed,omitempty"`
+	// InFlight is true when a new turn follows a connection failure and no
+	// answer has arrived. The failure is neither resolved nor the state of
+	// the seat.
+	InFlight bool `json:"in_flight,omitempty"`
 }
 
 // ModelRetryClass contains everything the classifier examined. Queue state
@@ -148,7 +153,7 @@ type ModelRetryClass struct {
 
 var (
 	modelHTTPStatus       = regexp.MustCompile(`(?im)(?:^\s*(?:error(?::|\s+))?(?:HTTP\s+)?([1-5][0-9]{2})(?:\s|[^\p{L}\p{N}]|$)|\bHTTP\s+([1-5][0-9]{2})(?:\s|[^\p{L}\p{N}]|$))`)
-	modelConnectionError  = regexp.MustCompile(`(?i)\b(?:connection|connect|socket)\b[^\n]*\b(?:refused|reset|closed|failed|unreachable|aborted|error|broken)\b|\b(?:timeout|timed out|dns|tls|eof|circuit breaker|service unavailable|bad gateway|gateway timeout)\b`)
+	modelConnectionError  = regexp.MustCompile(`(?i)\b(?:connection|connect|socket)\b[^\n]*\b(?:refused|reset|closed|failed|unreachable|aborted|error|broken)\b|\b(?:no connection|could not be reached|timeout|timed out|dns|tls|eof|circuit breaker|service unavailable|bad gateway|gateway timeout)\b`)
 	modelNoAutomaticRetry = regexp.MustCompile(`(?i)\b(?:authentication|unauthorized|forbidden|invalid credentials?|api key|quota|credit balance|billing|rate limit|content filter|content_filter|safety)\b`)
 )
 
@@ -245,8 +250,10 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 					stop.Detail = modelErrorDetail(read.modelError)
 					stop.Class = class.Class
 					stop.Retry = class.Class == "connection"
+					stop.InFlight = read.inFlight
 				}
-				if read.modelError != "" || stop.Completed {
+				// Only a connection failure outlives the start of a new turn.
+				if read.modelError != "" && (stop.Retry || !stop.InFlight) || stop.Completed {
 					stops[path] = stop
 				}
 			}
@@ -389,6 +396,8 @@ type piFileRead struct {
 	finalModel       string
 	finalAt          time.Time
 	completed        bool
+	inFlight         bool
+	stopSkipped      int // the skipped lines before the last message row
 	file             *piFile
 	outcome          readOutcome
 	skipped          int
@@ -459,6 +468,37 @@ func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount
 	return l.ID, piCount{identity: sessionIdentity{provider: piProvider(provider)}, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}}, true
 }
 
+// observeTurn keeps how the last turn ended. Only message rows change it: the
+// harness also appends bookkeeping rows after a failed turn. A user row opens
+// a turn, so it leaves an earlier failure unresolved until an answer arrives.
+func (r *piFileRead) observeTurn(raw []byte) {
+	var row struct {
+		Type      string
+		Timestamp string
+		Message   struct{ Role, Model, StopReason, ErrorMessage string }
+		Error     string
+	}
+	if json.Unmarshal(raw, &row) != nil || row.Type != "message" {
+		return
+	}
+	switch row.Message.Role {
+	case "user":
+		r.completed, r.inFlight = false, true
+	case "assistant":
+		r.finalModel = row.Message.Model
+		r.finalAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
+		r.modelError, r.modelErrorReason, r.inFlight = "", "", false
+		if row.Message.StopReason == "error" {
+			r.modelError, r.modelErrorReason = row.Message.ErrorMessage, row.Error
+		}
+		// Tool use ends the assistant message, not the turn.
+		r.completed = row.Message.StopReason == "stop"
+	default:
+		return
+	}
+	r.stopSkipped = r.skipped
+}
+
 func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[piFileRead], caching bool) transcript[piFileRead] {
 	data := transcript[piFileRead]{window: readWindow{since: since}}
 	r := b.header(f)
@@ -499,35 +539,10 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.counts, read.prompts = slices.Clip(read.counts), slices.Clip(read.prompts)
 	}
 	read.file = file
-	if off < info.Size() {
-		read.modelError = ""
-		read.finalAt = time.Time{}
-		read.finalModel = ""
-		read.completed = false
-	}
 	var intern stringInterner
 	before := b.bytes
 	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
-		if off+before-b.bytes == info.Size() {
-			var row struct {
-				Type      string
-				Timestamp string
-				Message   struct{ Role, Model, StopReason, ErrorMessage string }
-				Error     string
-			}
-			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" {
-				read.finalModel = row.Message.Model
-				read.finalAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
-				switch row.Message.StopReason {
-				case "error":
-					read.modelError = row.Message.ErrorMessage
-					read.modelErrorReason = row.Error
-				case "stop", "toolUse":
-					// Tool use ends the assistant message, not the turn.
-					read.completed = row.Message.StopReason == "stop"
-				}
-			}
-		}
+		read.observeTurn(raw)
 		if bytes.Contains(raw, []byte(`"model_change"`)) {
 			var change struct {
 				Type     string
@@ -568,9 +583,9 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		data.window.include(c.ev.at)
 		return true
 	})
-	if off+before-b.bytes != info.Size() {
-		read.modelError = ""
-		read.completed = false
+	if read.skipped != read.stopSkipped {
+		// A line that was not read can hold the answer that ended the stop.
+		read.modelError, read.completed = "", false
 	}
 	read.counts = shrinkSlice(read.counts)
 	read.prompts = shrinkSlice(read.prompts)

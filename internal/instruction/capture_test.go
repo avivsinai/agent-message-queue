@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +43,48 @@ func captureFixture(t *testing.T) (*fsq.DeliveryRoot, string, CaptureConfig, Ter
 		TargetID: "cc-lead", Instance: "instance-1", EventID: testMessageID,
 		Interactive: true, ObservedAt: at}
 	return root, path, cfg, input
+}
+
+// #2585 review: neither writer starts with an enabled binding.
+func TestWriteCaptureConfigSerializesDuplicateSeatRefusal(t *testing.T) {
+	root, _, cfg, _ := captureFixture(t)
+	off := cfg
+	off.Enabled = false
+	if err := WriteCaptureConfig(root, off); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root.Base(), "team-lead"); err != nil {
+		t.Fatal(err)
+	}
+	other := cfg
+	other.Seat = "team-lead"
+	start := make(chan struct{})
+	errors := make(chan error, 2)
+	var writers sync.WaitGroup
+	for _, candidate := range []CaptureConfig{cfg, other} {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			<-start
+			errors <- WriteCaptureConfig(root, candidate)
+		}()
+	}
+	close(start)
+	writers.Wait()
+	close(errors)
+	var succeeded, refused int
+	for err := range errors {
+		if err == nil {
+			succeeded++
+		} else if strings.Contains(err.Error(), "already enabled for owner capture") {
+			refused++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	if succeeded != 1 || refused != 1 {
+		t.Fatalf("concurrent duplicate writes: succeeded=%d refused=%d", succeeded, refused)
+	}
 }
 
 func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {

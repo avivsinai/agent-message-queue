@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
@@ -52,7 +53,7 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 		return actual.TargetID == cfg.TargetID && actual.Instance == cfg.Instance && actual.Prompt.NativeSession == cfg.NativeSession
 	}
 	var warnings bytes.Buffer
-	record := captureOwnerPrompt(verify, path, "lead", &warnings)
+	record := captureOwnerPrompt(verify, path, &warnings)
 	record(req)
 	if checked != 1 {
 		t.Fatalf("native attachment checks = %d, want 1", checked)
@@ -105,7 +106,7 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 	// A quote in prompt text does not override a false attachment check.
 	req.EventID = "input-unverified-002"
 	checked = 0
-	record = captureOwnerPrompt(func(core.PromptReport) bool { checked++; return false }, path, "lead", &warnings)
+	record = captureOwnerPrompt(func(core.PromptReport) bool { checked++; return false }, path, &warnings)
 	record(req)
 	if checked != 1 {
 		t.Fatalf("refused attachment checks = %d, want 1", checked)
@@ -131,7 +132,7 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 			req.Words = tc.words
 			req.SourceBodySHA256 = instruction.Digest(req.Words)
 			warningsBefore = warnings.Len()
-			record = captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, "lead", &warnings)
+			record = captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &warnings)
 			record(req)
 			note := warnings.String()[warningsBefore:]
 			if tc.quiet && note != "" {
@@ -197,7 +198,7 @@ func TestOwnerPromptCaptureLogsStagedEvidenceAsStaged(t *testing.T) {
 		EventID: "input-staged-log-001", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		SourceBodySHA256: instruction.Digest(words)}
 	var warnings bytes.Buffer
-	record := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, cfg.Seat, &warnings)
+	record := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &warnings)
 	record(req)
 	unlock()
 	if err := <-lockDone; err != nil {
@@ -270,7 +271,7 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 	capture := captureOwnerPrompt(func(core.PromptReport) bool {
 		close(verified)
 		return true
-	}, path, cfg.Seat, &warnings)
+	}, path, &warnings)
 	done := make(chan struct{})
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		return ipc.PromptReply{Text: "must not be revived"}
@@ -357,7 +358,7 @@ func TestOwnerPromptCaptureWriteFailureIsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := "submitted capture whose evidence write fails"
-	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, cfg.Seat, io.Discard)(ipc.PromptRequest{
+	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, io.Discard)(ipc.PromptRequest{
 		TargetID: cfg.TargetID, Instance: cfg.Instance, NativeSession: cfg.NativeSession,
 		Words: words, EventID: "invalid/evidence-path", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		SourceBodySHA256: instruction.Digest(words),
@@ -393,3 +394,59 @@ func (f captureChannelFunc) Send(req ipc.PromptRequest, within time.Duration) (i
 	return f(req, within)
 }
 func (captureChannelFunc) Close() error { return nil }
+
+// Regression: a closed zap gate must refuse a live capture with no write.
+// Bead: agent-message-queue-rywg
+func TestOwnerPromptCaptureClosedGateRefuses(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-abc", TargetID: "cc-lead",
+		Instance: "inst-abc", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register the slot and close the gate.
+	control := t.TempDir() + "/control"
+	if err := zapgate.SlotAdd(path, control, "local", "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(path); err != nil {
+		t.Fatal(err)
+	}
+
+	words := "this prompt must not be recorded\n"
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	req := ipc.PromptRequest{TargetID: cfg.TargetID, Instance: cfg.Instance,
+		NativeSession: cfg.NativeSession, Mode: "default", Words: words,
+		EventID: "input-gate-001", ObservedAt: at.Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	verify := func(actual core.PromptReport) bool { return true }
+	var warnings bytes.Buffer
+	record := captureOwnerPrompt(verify, path, &warnings)
+	reply := record(req)
+	if reply.CaptureStatus != "refused" {
+		t.Fatalf("capture status = %q, want refused", reply.CaptureStatus)
+	}
+	if !strings.Contains(warnings.String(), "not recorded") {
+		t.Fatalf("no visible refusal: %q", warnings.String())
+	}
+	// No evidence file must exist.
+	_, err = instruction.Lookup(root, "", req.EventID)
+	if err == nil {
+		t.Fatal("capture wrote evidence despite closed gate")
+	}
+}

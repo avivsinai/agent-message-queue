@@ -22,6 +22,7 @@ const (
 	ProblemReplyOverdue       ProblemKind = "reply_overdue"
 	ProblemNewsOverdue        ProblemKind = "news_overdue"
 	ProblemInstructionOverdue ProblemKind = "instruction_overdue"
+	ProblemPromiseOverdue     ProblemKind = "promise_overdue"
 	ProblemBoardStale         ProblemKind = "board_stale"
 	ProblemSourceFailed       ProblemKind = "source_failed"
 	// ProblemDecisionWithoutOptions: a decision task waits on the owner and
@@ -115,6 +116,8 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Session, p.Request, p.CardID, fmt.Sprint(p.Rounds))
 	case ProblemReplyOverdue, ProblemNewsOverdue, ProblemInstructionOverdue:
 		parts = append(parts, p.Request)
+	case ProblemPromiseOverdue:
+		parts = append(parts, p.Request, p.CardID)
 	case ProblemSeatWakeDead:
 		// One incident per affected handle set: a fleet-wide drop notifies
 		// once, a seat that later dies alone notifies once, and the same
@@ -440,7 +443,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	}
 	problems = append(problems, checkDeadWakes(m, problems, cfg, now)...)
 	for _, ask := range m.Asks {
-		if ask.ReplyBy.IsZero() || !ask.ReplyBy.Before(now) || ask.mergedHead {
+		replyBy := ask.ReplyBy
+		if replyBy.IsZero() {
+			replyBy = ask.reminderBy
+		}
+		if replyBy.IsZero() || !replyBy.Before(now) || ask.mergedHead {
 			continue
 		}
 		// A requester this project cannot route to cannot be answered by
@@ -449,7 +456,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		if requesterUnreachable(ask, m.UnreachableRequesters) {
 			continue
 		}
-		wait := age(now.Sub(ask.ReplyBy))
+		wait := age(now.Sub(replyBy))
 		from := clean(participantLabel(ask.From))
 		subject := cleanTitle(ask.Subject)
 		problem := Problem{Kind: ProblemReplyOverdue, Request: ask.Key}
@@ -531,6 +538,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	}
 	problems = append(problems, mergedReviewProblems(m)...)
 	problems = append(problems, ownerInstructionProblems(m, now)...)
+	problems = append(problems, promiseProblems(m, now)...)
 	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
@@ -573,7 +581,7 @@ func problemSeverity(k ProblemKind) int {
 		return 13
 	case ProblemPRCIFailed:
 		return 14
-	case ProblemReplyOverdue, ProblemInstructionOverdue:
+	case ProblemReplyOverdue, ProblemInstructionOverdue, ProblemPromiseOverdue:
 		return 15
 	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead, ProblemMergedPRReviewOpen:
 		return 16

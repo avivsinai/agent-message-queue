@@ -139,8 +139,10 @@ func properInputGuardInstallation(settings, harness string, submitBinary func(st
 	}
 }
 
-// cursorSubmitBinary names the AMQ hook that confirms a prompt was emptied.
-// The older close form supplies no such proof and stays the plain guard.
+// cursorSubmitBinary names the AMQ hook that stamps a submit and so arms the
+// guard. The stamp does not prove the editor was emptied: a delivered queue
+// item runs the same hook. The older close form supplies no stamp and stays
+// the plain guard.
 func cursorSubmitBinary(path string) string {
 	commands, err := hookfile.MarkedCursorHookCommandsAt(path, "beforeSubmitPrompt", wakeDialogHookMarker)
 	if err != nil || len(commands) != 1 {

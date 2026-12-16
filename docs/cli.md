@@ -57,7 +57,9 @@ options not repeated here.
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
+- [amq instruction accept](#amq-instruction-accept)
 - [amq instruction supersede](#amq-instruction-supersede)
+- [amq instruction promise](#amq-instruction-promise)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -330,6 +332,7 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+A status without --notify keeps wake delivery and prints a stderr warning; choose wake for action now, passive for a record.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
 Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
@@ -343,6 +346,9 @@ Receipt example:
 
 Owner writes require an unpinned owner terminal outside an agent session.
 The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
+
+When owner_questions.require_guidance is true in meta/config.json, send and reply
+require owner questions to carry options, pros and cons, a recommendation and why (default off).
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -374,7 +380,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake)
+        Notification intent: wake or passive (default wake; status warns when omitted)
   -priority string
         Message priority: urgent, normal, low (default when --kind is set: low for status, normal otherwise)
   -project string
@@ -484,7 +490,9 @@ Subcommands:
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
+  accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
+  promise    List promises and record doer due-time changes
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -803,6 +811,8 @@ Usage:
 
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+An effective status without --notify keeps wake delivery and prints a stderr warning, including a status inferred from the original message.
+Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive without a warning.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
@@ -840,7 +850,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake)
+        Notification intent: wake or passive (default wake; a non-urgent done reply becomes passive without a warning; other status replies warn when omitted)
   -priority string
         Message priority: urgent, normal, low
   -reminder-notify string
@@ -1668,15 +1678,18 @@ Options:
 ```text
 $ amq instruction list --help
 Usage:
-  amq instruction list [--state open] --json [options]
+  amq instruction list [--state open] [--include-deviations] --json [options]
 
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
+--include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
+  -include-deviations
+        With --state open, retain deviated records for the owner board
   -json
         Emit JSON output
   -me string
@@ -1834,9 +1847,10 @@ Options:
 ```text
 $ amq instruction resolve --help
 Usage:
-  amq instruction resolve <instruction-id> --state done|deviated --expected <current-id> [--reason <text>] --json [options]
+  amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]
 
-Record an immutable done or deviated resolution linked to the expected current state.
+Record an immutable done, deviated or withdrawn resolution linked to the expected current state.
+The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.
 Only the promotion's assignee or an unpinned owner terminal can resolve.
 A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.
 Resolution does not grant approval or execution permission.
@@ -1859,7 +1873,38 @@ Options:
   -session string
         Owner session under the resolved base root
   -state string
-        Resolution: done or deviated
+        Resolution: done, deviated or owner-only withdrawn
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction accept
+
+```text
+$ amq instruction accept --help
+Usage:
+  amq instruction accept <instruction-id> --expected <deviation-id> --json [options]
+
+Accept the exact current deviation through the unpinned owner terminal.
+Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.
+Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.
+This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.
+
+Options:
+  -expected string
+        Current deviation ID returned by instruction show
+  -id string
+        Deviated instruction or promoted capture ID
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
@@ -1897,6 +1942,21 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -successor string
         Existing promoted successor instruction ID
+```
+
+## amq instruction promise
+
+```text
+$ amq instruction promise --help
+Usage:
+  amq instruction promise list [--instruction <id>] [--all] --json
+  amq instruction promise add <instruction-id> --expected <current-id> --text <text> --due <RFC3339> [--trigger <text>] --json
+  amq instruction promise redate <instruction-id> <number> --expected <current-id> --due <RFC3339> --reason <text> [--escalation <question-id>] --json
+  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text>] --json
+
+List shows open promises by default. Promise text stays at the owner instruction boundary.
+The reader release returns action required for add, re-date and close without writing.
+From the third re-date, the reader stores --escalation as given. A writer release validates that it names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
 ```
 
 ## amq thread open
