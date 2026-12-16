@@ -457,7 +457,8 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	needRead = needRead || newCapture
 	// A source-stage read ran before this history read, so a capture or
 	// lifecycle row in this watch delta may postdate it: read again.
-	readAttempted := sourceEnv.HasUnrecordedCapture && !(r.watch && newCapture)
+	historyArrived := r.watch && newCapture
+	readAttempted := sourceEnv.HasUnrecordedCapture && !historyArrived
 	if needRead && !readAttempted && historyReadOK(acquisition.Input.Results) &&
 		(unrecordedHas || newCapture || outsideWrite || slowRead || memo.retry) {
 		sourceEnv.HasUnrecordedCapture = true
