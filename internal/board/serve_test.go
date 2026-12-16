@@ -161,6 +161,26 @@ func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
 
 // Design 8 route contract (finding 15): every route needs the token; without
 // it model.json and refresh are 404 and a refresh is never started.
+func TestDialogOnlyResolverKeepsActionsRouteOpen(t *testing.T) {
+	const host = "127.0.0.1:4100"
+	calls := 0
+	live := &Live{WriteToken: "write-token", Dialog: func(context.Context, AnswerRequest) AnswerResult {
+		calls++
+		return AnswerResult{ID: "receipt", OK: true}
+	}}
+	body := `{"action":"dialog.answer","item":"request","expect":"sha256:` + strings.Repeat("0", 64) + `","option":"Deny"}`
+	req := httptest.NewRequest(http.MethodPost, "http://"+host+"/read/actions", strings.NewReader(body))
+	req.Host = host
+	req.Header.Set("Origin", "http://"+host)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-AMQ-Write-Token", "write-token")
+	response := httptest.NewRecorder()
+	live.Handler("read", host).ServeHTTP(response, req)
+	if response.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("dialog-only action HTTP %d calls=%d body=%q", response.Code, calls, response.Body.String())
+	}
+}
+
 func TestLiveRoutesNeedTheToken(t *testing.T) {
 	const token, host = "0123456789abcdef0123456789abcdef", "127.0.0.1:4100"
 	var logs []string

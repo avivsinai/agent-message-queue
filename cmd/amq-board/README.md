@@ -20,6 +20,7 @@ the tracker CLI `bd`; the board reads it but never writes it.
 ## Quick start
 
 ```sh
+brew install avivsinai/tap/amq       # install amq-board and its companions
 amq-board sync --init               # first init and acquire
 amq-board sync --watch              # react to changes; check all sources every 10 min
 amq-board                           # text first look
