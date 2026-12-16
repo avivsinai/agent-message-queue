@@ -181,7 +181,7 @@ var wakeSettingDefs = []wakeSettingDef{
 		func(s *wakeSettings) any { return &s.hookDoorbell }},
 	{"input_guard", "input-guard", "Type the doorbell only into a terminal that read no input since the wake's own write or the last submit (macOS, built-in typing); off uses the quiet window",
 		func(s *wakeSettings) any { return &s.inputGuard }},
-	{"input_stale_for", "input-stale-for", "Type a full doorbell after this long without another read on a guarded terminal (0 = never)",
+	{"input_stale_for", "input-stale-for", "Type a full doorbell after this long without another read on a guarded terminal (0 = never; at least 5m with the hook doorbell)",
 		func(s *wakeSettings) any { return &s.inputStaleFor }},
 	{"input_quiet_for", "input-quiet-for", "Quiet window before deferred injection (advisory only on Linux; tty atime granularity is ~8s)",
 		func(s *wakeSettings) any { return &s.inputQuietFor }},

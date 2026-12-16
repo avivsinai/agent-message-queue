@@ -1120,7 +1120,7 @@ Options:
   -input-quiet-for duration
         Quiet window before deferred injection (advisory only on Linux; tty atime granularity is ~8s) (default 1.2s)
   -input-stale-for duration
-        Type a full doorbell after this long without another read on a guarded terminal (0 = never) (default 30s)
+        Type a full doorbell after this long without another read on a guarded terminal (0 = never; at least 5m with the hook doorbell) (default 30s)
   -interrupt
         Enable interrupt injection for urgent interrupt messages (default true)
   -interrupt-cmd string
@@ -2556,7 +2556,7 @@ Options:
   -input-quiet-for duration
         Quiet window before deferred injection (advisory only on Linux; tty atime granularity is ~8s) (default 1.2s)
   -input-stale-for duration
-        Type a full doorbell after this long without another read on a guarded terminal (0 = never) (default 30s)
+        Type a full doorbell after this long without another read on a guarded terminal (0 = never; at least 5m with the hook doorbell) (default 30s)
   -interrupt
         Enable interrupt injection for urgent interrupt messages (default true)
   -interrupt-cooldown duration

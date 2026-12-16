@@ -218,6 +218,48 @@ func TestInputDecisionDraftBeforeNewerSubmitIsUnknown(t *testing.T) {
 	}
 }
 
+// agent-message-queue-1l1c live check 2 (0.276.0): on a seat whose doorbell is
+// the harness hook, the hook delivers the mail at the turn end or while idle,
+// so the wake does not need to type over a half-typed line after input_stale_for.
+// A hook seat waits at least five minutes before the stale release; a typed
+// seat keeps the setting as the release time.
+func TestInputDecisionHookChannelHoldsDraftFiveMinutes(t *testing.T) {
+	base := time.Now()
+	for _, tc := range []struct {
+		name    string
+		channel wakeChannel
+		age     time.Duration
+		want    wakeInputDecision
+	}{
+		{name: "hook, 1 minute old holds", channel: wakeChannelHook, age: time.Minute, want: inputUnknown},
+		{name: "hook, past five minutes releases", channel: wakeChannelHook, age: 5*time.Minute + time.Second, want: inputStale},
+		{name: "typed, 1 minute old releases", channel: wakeChannelTyped, age: time.Minute, want: inputStale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := base
+			cfg := wakeConfig{
+				injectMode:       wakeInjectModeRaw,
+				settings:         defaultWakeSettings(),
+				publishedChannel: tc.channel,
+			}
+			cfg.settings.inputGuard = true
+			cfg.settings.inputStaleFor = 30 * time.Second
+			cfg.doorbellNow = func() time.Time { return now }
+			cfg.inputGuard = &wakeInputGuard{
+				installation: func() string { return inputGuardProper },
+				submitTime:   func() time.Time { return now.Add(-time.Second) },
+				sample: func() (ttyInputState, error) {
+					return ttyInputState{hasLastRead: true, lastRead: now.Add(-tc.age)}, nil
+				},
+			}
+			got := cfg.inputDecision(false, inputGuardProper)
+			if got != tc.want {
+				t.Fatalf("inputDecision = %q, want %q (channel %q, draft %s old)", got, tc.want, tc.channel, tc.age)
+			}
+		})
+	}
+}
+
 // The input-guard brief for sy9c could not distinguish a held pass from a typed doorbell.
 func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})

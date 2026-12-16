@@ -162,10 +162,31 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 	if !g.lastOwnRead.After(now) && !state.lastRead.After(g.lastOwnRead) {
 		return inputCleanOwn
 	}
-	if stale := cfg.settings.inputStaleFor; stale > 0 && now.Sub(state.lastRead) >= stale {
+	if stale := cfg.staleReleaseFor(); stale > 0 && now.Sub(state.lastRead) >= stale {
 		return inputStale
 	}
 	return inputUnknown
+}
+
+// hookStaleReleaseTime is the minimum wait before a hook-doorbell seat
+// releases a held doorbell as stale. The harness hook delivers the mail at
+// the turn end or while idle, so the wake can wait; a shorter release joins
+// the doorbell with a half-typed draft. The limit keeps a seat with a
+// broken hook reachable.
+const hookStaleReleaseTime = 5 * time.Minute
+
+// staleReleaseFor reports the release time for a held doorbell: 0 stays 0
+// (never); the hook channel waits at least hookStaleReleaseTime; any other
+// channel keeps the setting as the release time.
+func (cfg *wakeConfig) staleReleaseFor() time.Duration {
+	stale := cfg.settings.inputStaleFor
+	if stale <= 0 || cfg.publishedChannel != wakeChannelHook {
+		return stale
+	}
+	if stale > hookStaleReleaseTime {
+		return stale
+	}
+	return hookStaleReleaseTime
 }
 
 // enterHeld reports whether an Enter that carries no text must not be
