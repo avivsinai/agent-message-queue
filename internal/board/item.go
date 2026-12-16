@@ -435,6 +435,7 @@ type Result struct {
 	Items              []Item
 	Instructions       []OwnerInstruction `json:"-"`
 	Unrecorded         []OwnerCapture     `json:"-"`
+	UnrecordedRead     bool               `json:"-"`
 	InstructionsRead   bool               `json:"-"`
 	Roster             []RosterEntry
 	AMQ                *AMQContext

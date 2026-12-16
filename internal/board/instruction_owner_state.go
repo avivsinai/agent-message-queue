@@ -30,13 +30,14 @@ const (
 // between the sidecar and snapshot writes from attaching stale instructions.
 // Revision matching also covers quiet updates within one generation.
 type ownerInstructionState struct {
-	Schema       int                `json:"schema"`
-	Generation   uint64             `json:"generation"`
-	Revision     string             `json:"revision"`
-	Read         bool               `json:"read"`
-	Instructions []OwnerInstruction `json:"instructions"`
-	Unrecorded   []OwnerCapture     `json:"unrecorded,omitempty"`
-	Roots        []string           `json:"roots,omitempty"`
+	Schema         int                `json:"schema"`
+	Generation     uint64             `json:"generation"`
+	Revision       string             `json:"revision"`
+	Read           bool               `json:"read"`
+	Instructions   []OwnerInstruction `json:"instructions"`
+	Unrecorded     []OwnerCapture     `json:"unrecorded,omitempty"`
+	UnrecordedRead bool               `json:"unrecorded_read"`
+	Roots          []string           `json:"roots,omitempty"`
 }
 
 func readOwnerInstructionRevision(dir string) (string, error) {
@@ -113,7 +114,8 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 			continue
 		}
 		doc := ownerInstructionState{Schema: ownerInstructionStateSchema, Generation: state.Generation,
-			Read: named.Result.InstructionsRead, Instructions: named.Result.Instructions, Unrecorded: named.Result.Unrecorded}
+			Read: named.Result.InstructionsRead, Instructions: named.Result.Instructions,
+			Unrecorded: named.Result.Unrecorded, UnrecordedRead: named.Result.UnrecordedRead}
 		if doc.Read {
 			doc.Roots = make([]string, len(doc.Instructions))
 			for i := range doc.Instructions {
@@ -174,6 +176,7 @@ func clearOwnerInstructions(state *Snapshot) {
 		if state.Input.Results[i].Name == "amq" {
 			state.Input.Results[i].Result.Instructions = nil
 			state.Input.Results[i].Result.Unrecorded = nil
+			state.Input.Results[i].Result.UnrecordedRead = false
 			state.Input.Results[i].Result.InstructionsRead = false
 		}
 	}
@@ -205,6 +208,7 @@ func (s Store) attachOwnerInstructions(state *Snapshot) {
 			continue
 		}
 		state.Input.Results[i].Result.Unrecorded = doc.Unrecorded
+		state.Input.Results[i].Result.UnrecordedRead = doc.UnrecordedRead
 		state.Input.Results[i].Result.InstructionsRead = doc.Read
 		if !doc.Read {
 			return

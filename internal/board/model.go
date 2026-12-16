@@ -164,6 +164,7 @@ type Model struct {
 	// Instructions are promoted owner records and their read-only lifecycle.
 	Instructions     []OwnerInstruction `json:"instructions"`
 	Unrecorded       []OwnerCapture     `json:"-"`
+	UnrecordedRead   bool               `json:"-"`
 	InstructionsRead bool               `json:"instructions_read"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
@@ -486,6 +487,7 @@ func Build(in Input) Model {
 		if nr.Name == "amq" {
 			amqStatus, amqDetail = r.Status, r.Detail
 			m.InstructionsRead = r.InstructionsRead
+			m.UnrecordedRead = r.UnrecordedRead
 			if r.AMQ != nil {
 				amqCtx = r.AMQ
 			}

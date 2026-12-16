@@ -176,6 +176,11 @@ func TestUnchangedWatchPassPublishesNothingButFreshness(t *testing.T) {
 
 func watchInstructionRun(t *testing.T, historyMode string) *syncRun {
 	t.Helper()
+	return watchInstructionRunWithCapture(t, historyMode, true)
+}
+
+func watchInstructionRunWithCapture(t *testing.T, historyMode string, heldCapture bool) *syncRun {
+	t.Helper()
 	run, _ := watchFixture(t)
 	exe, err := os.Executable()
 	if err != nil {
@@ -189,6 +194,9 @@ func watchInstructionRun(t *testing.T, historyMode string) *syncRun {
 	runner := run.env.Run.(execRunner)
 	runner.amqEnv = append(runner.amqEnv, historyFixtureEnv+"="+run.store.BaseRoot, historyInstructionEnv+"="+historyMode)
 	run.env.Run = runner
+	if !heldCapture {
+		return run
+	}
 	entry := thread.Entry{ID: "capture-1", Thread: "owner-instructions", From: "user", To: []string{"user"}, Kind: "event",
 		Created: "2026-01-02T03:04:05Z", Context: map[string]any{"owner_input": map[string]any{"schema": 1}}}
 	blob, err := json.Marshal(entry)
@@ -204,6 +212,99 @@ func watchInstructionRun(t *testing.T, historyMode string) *syncRun {
 	}
 	run.held = held
 	return run
+}
+
+func TestWatchPassShowsUnrecordedOwnerSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		historyMode string
+		heldCapture bool
+	}{
+		{name: "held capture uses acquisition gate", historyMode: "3", heldCapture: true},
+		{name: "new capture uses history refresh gate", historyMode: "4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearOwnerActionTestEnvironment()
+			run := watchInstructionRunWithCapture(t, tc.historyMode, tc.heldCapture)
+			if _, err := run.pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			state, err := run.store.ReadView(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := state.Project(board.DefaultConfig(), time.Now(), "test")
+			var text strings.Builder
+			if err := board.WriteViewText(&text, model, "instructions"); err != nil {
+				t.Fatal(err)
+			}
+			spec, err := board.SelectView(t.Context(), "instructions", state, &model, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields, err := json.Marshal(spec.JSONFields(model))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var html strings.Builder
+			if err := board.WriteHTML(&html, model, ""); err != nil {
+				t.Fatal(err)
+			}
+			for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
+				if !strings.Contains(output, "1 owner message not recorded") || !strings.Contains(output, "base root") {
+					t.Fatalf("%s omitted the synced unrecorded summary: %s", name, output)
+				}
+			}
+			if !strings.Contains(string(fields), `"count":1`) || !strings.Contains(string(fields), `"scope":"base_root"`) {
+				t.Fatalf("JSON summary = %s", fields)
+			}
+		})
+	}
+}
+
+func TestWatchPassReportsUnrecordedReadFailure(t *testing.T) {
+	clearOwnerActionTestEnvironment()
+	run := watchInstructionRunWithCapture(t, "5", true)
+	if _, err := run.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := run.store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), time.Now(), "test")
+	if !model.InstructionsRead {
+		t.Fatal("failed all-records read also failed the open-instruction read")
+	}
+	spec, err := board.SelectView(t.Context(), "instructions", state, &model, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := json.Marshal(spec.JSONFields(model))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fields), `"instructions_read":true`) ||
+		!strings.Contains(string(fields), `"unrecorded_owner_messages":{"read":false,"status":"not read","count":null,"oldest_age":null,"scope":"base_root"}`) {
+		t.Fatalf("failed-read JSON = %s", fields)
+	}
+	var text strings.Builder
+	if err := board.WriteViewText(&text, model, "instructions"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "Owner messages not recorded: not read; base root only.") ||
+		strings.Contains(text.String(), "0 owner messages not recorded") {
+		t.Fatalf("failed-read text = %q", text.String())
+	}
+	problems, err := board.Check(model, board.DefaultConfig(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range problems {
+		if problem.Kind == board.ProblemInstructionOverdue {
+			t.Fatalf("failed unrecorded read created a Floor problem: %#v", problem)
+		}
+	}
 }
 
 func TestWatchPromotionRefreshesOnceAndIdlePassStaysQuiet(t *testing.T) {
