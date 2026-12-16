@@ -98,7 +98,7 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 	if reused {
 		return held, nil
 	}
-	state, err := s.replayWatchState(ctx, base, journal, doc)
+	state, err := s.replayWatchState(ctx, base, journal, doc, held)
 	if !errors.Is(err, errFallbackToRaw) {
 		return state, err
 	}
@@ -183,7 +183,7 @@ func isWatchHistory(field string) bool {
 	return field == "messages" || field == "message_observations"
 }
 
-func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc document) (Snapshot, error) {
+func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc document, held Snapshot) (Snapshot, error) {
 	replay := watchReplay{hot: jnode{obj: make(map[string]*jnode)}, history: make(map[string]*watchHistoryMap)}
 	baseHash := sha256.New()
 	baseReader := io.NewSectionReader(base, 0, doc.baseBytes)
@@ -225,6 +225,14 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 	}
 	state.watch = newWatchIndex()
 	state.bodyless = true
+	// Reuse the held index only when it belongs to this exact store: same
+	// directory, same base root, same persisted tree identity. This is the
+	// same comparison matchesPublication uses; a held state from another
+	// directory or generation lineage is never reused.
+	var heldWatch *watchIndex
+	if held.publication.directory == s.Dir && held.BaseRoot == s.BaseRoot && fsq.SamePersistedTreeIdentity(held.BaseRootID, s.BaseRootID) {
+		heldWatch = held.watch
+	}
 	var checkedDirectory bool
 	evidence := make([]byte, 0, 64<<10)
 	var canonical bytes.Buffer
@@ -247,6 +255,22 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 		if !validWatchMessageKey(key, m) {
 			return errors.New("board message identity invalid; recovery required")
 		}
+
+		// Reuse an already-verified held row when the exact bytes the replay
+		// reads match the held row's verified canonical hash. Evidence is
+		// immutable and hash-named, and the held row passed verifyEntry for
+		// these same bytes, so the verified result is identical. Only the eager
+		// evidence read is skipped; on any mismatch, missing, or legacy row the
+		// full evidence read runs.
+		rowSum := sha256.Sum256(raw)
+		if heldWatch.matchRowHash(key, rowSum) {
+			state.watch.putMessage(m)
+			state.watch.setRowHash(key, rowSum)
+			if offset >= 0 {
+				state.watch.setBaseSpan(key, offset, int64(len(raw)))
+			}
+			return nil
+		}
 		if !checkedDirectory {
 			info, err := os.Lstat(filepath.Join(s.Dir, "evidence"))
 			if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -259,16 +283,20 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 			return err
 		}
 		state.watch.putMessage(verified)
-		if offset >= 0 {
-			// Compaction can copy only the exact bodyless row a full writer
-			// would emit. Verification can hydrate missing legacy metadata.
-			m = verified
-			m.Body = ""
-			canonical.Reset()
-			if err := encoder.Encode(&m); err != nil {
-				return err
-			}
-			if bytes.Equal(raw, bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'})) {
+		// Compaction can copy only the exact bodyless row a full writer would
+		// emit. Verification can hydrate missing legacy metadata. Record the
+		// verified canonical-byte hash for every row (base and journal), so a
+		// later replay can reuse it without re-reading evidence; only the
+		// baseSpan is specific to a base row's offset in this file.
+		m = verified
+		m.Body = ""
+		canonical.Reset()
+		if err := encoder.Encode(&m); err != nil {
+			return err
+		}
+		if bytes.Equal(raw, bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'})) {
+			state.watch.setRowHash(key, rowSum)
+			if offset >= 0 {
 				state.watch.setBaseSpan(key, offset, int64(len(raw)))
 			}
 		}
