@@ -15,7 +15,7 @@ func TestUnrecordedReadStateMatrix(t *testing.T) {
 	}{
 		{name: "ok", status: board.StatusOK, ok: true},
 		{name: "degraded", status: board.StatusDegraded},
-		{name: "failed", status: board.StatusDegraded, readFailed: true},
+		{name: "failed", status: board.StatusOK, readFailed: true},
 	}
 	for _, source := range states {
 		for _, history := range states {
