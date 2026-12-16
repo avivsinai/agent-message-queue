@@ -638,22 +638,30 @@ func (a *Attachment) Subscribe(cb func(core.NativeEvent)) func() {
 		pruneStalePromptEndpoints(a.home, a.boundSession, a.stateDir, a.target, a.boundToken)
 	}
 	a.mu.Unlock()
-	return func() {
-		a.mu.Lock()
-		a.eventSink = nil
-		a.closed = true
-		sid, token := a.boundSession, a.boundToken
-		a.boundSession = ""
-		a.boundToken = ""
-		stop := a.confirmCancel
-		a.confirmCancel = nil
-		a.mu.Unlock()
-		if sid != "" {
-			unbindStopSession(a.home, sid, token)
-		}
-		if stop != nil {
-			stop()
-		}
+	return a.unsubscribe
+}
+
+// CleanupUnsubscribed removes only this attachment's resources after a
+// startup loses the endpoint owner lock. It never prunes another attachment.
+func (a *Attachment) CleanupUnsubscribed() {
+	a.unsubscribe()
+}
+
+func (a *Attachment) unsubscribe() {
+	a.mu.Lock()
+	a.eventSink = nil
+	a.closed = true
+	sid, token := a.boundSession, a.boundToken
+	a.boundSession = ""
+	a.boundToken = ""
+	stop := a.confirmCancel
+	a.confirmCancel = nil
+	a.mu.Unlock()
+	if sid != "" {
+		unbindStopSession(a.home, sid, token)
+	}
+	if stop != nil {
+		stop()
 	}
 }
 

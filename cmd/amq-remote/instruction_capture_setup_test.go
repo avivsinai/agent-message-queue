@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
+	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
@@ -213,6 +214,89 @@ func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
 }
 
 // #2605 review: setup must preserve owner changes made during attachment.
+func TestInstructionCaptureSetupCanonicalizesSymlinkRoot(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	canonical := fixture.rootPath
+	alias := canonical + "-link"
+	t.Cleanup(func() { _ = os.Remove(alias) })
+	if err := os.Symlink(canonical, alias); err != nil {
+		t.Fatal(err)
+	}
+	fixture.rootPath = alias
+	t.Setenv("AM_ROOT", alias)
+	out, code, err := fixture.call(t, "lead")
+	if err != nil || code != 0 {
+		t.Fatalf("symlinked setup code=%d err=%v", code, err)
+	}
+	cfg := out["configuration"].(instruction.CaptureConfig)
+	if cfg.RootNamespace != canonical {
+		t.Fatalf("root namespace = %q, want canonical %q", cfg.RootNamespace, canonical)
+	}
+}
+
+// #2605 review: a disabled capture must stay disabled when setup finishes.
+func TestInstructionCaptureSetupRefusesConcurrentDisable(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
+		t.Fatalf("initial setup code=%d err=%v", code, err)
+	}
+	oldFeatures := captureEndpointFeatures
+	captureEndpointFeatures = func(stateDir string) (ipc.Features, bool, error) {
+		identity, err := fsq.SnapshotDeliveryRoot(fixture.rootPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := fsq.OpenDeliveryRoot(fixture.rootPath, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := instruction.ReadCaptureConfig(root, "lead")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Enabled = false
+		if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		_ = root.Close()
+		return oldFeatures(stateDir)
+	}
+	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
+	_, code, err := fixture.call(t, "lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "capture was disabled while setup ran; run setup again to enable it") {
+		t.Fatalf("concurrent disable code=%d err=%v", code, err)
+	}
+	if cfg := fixture.readConfig(t, "lead"); cfg.Enabled {
+		t.Fatal("setup re-enabled a concurrently disabled capture")
+	}
+}
+
+// #2605 review: a serve that loses the owner lock must remove only its token.
+func TestServeStartupFailureRemovesOnlyLosingSentinel(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
+		t.Fatalf("setup code=%d err=%v", code, err)
+	}
+	live := fixture.readConfig(t, "lead").Instance
+	mf := manifest.File{SchemaVersion: manifest.SchemaVersion, Adapters: []manifest.Adapter{{Kind: fixture.candidate.Kind, Target: fixture.candidate.Target, Config: fixture.candidate.Config}}}
+	raw, err := json.Marshal(mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fixture.stateDir, "losing-manifest.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"serve", "--root", fixture.rootPath, "--manifest", path}, strings.NewReader(""), &stdout, &stderr); code != protocol.ExitActionRequired {
+		t.Fatalf("losing serve code=%d stderr=%s", code, stderr.String())
+	}
+	endpoints := claude.PromptEndpoints(fixture.home, fixture.native.ID)
+	if len(endpoints) != 1 || endpoints[0].Instance != live {
+		t.Fatalf("sentinels after losing serve = %#v, live %q", endpoints, live)
+	}
+}
+
 func TestInstructionCaptureSetupPreservesConcurrentOwnerRetention(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	oldFeatures := captureEndpointFeatures
@@ -280,7 +364,7 @@ func TestInstructionCaptureSetupRefusesDuplicateTerminal(t *testing.T) {
 	if code == 0 || err == nil || !strings.Contains(err.Error(), `seat "lead"`) {
 		t.Fatalf("duplicate terminal code=%d err=%v", code, err)
 	}
-	for _, want := range []string{"tab is attached", "endpoint runs", "capture was not enabled", "run setup again"} {
+	for _, want := range []string{"tab is attached", "endpoint runs", "capture settings were not changed", "run setup again"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("post-attachment error omits %q: %v", want, err)
 		}

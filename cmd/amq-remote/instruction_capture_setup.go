@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	karegistry "github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -36,7 +37,7 @@ type captureBindingOutput struct {
 }
 
 func captureSetupAttachedFailure(err error) (any, int, error) {
-	return nil, protocol.ExitActionRequired, fmt.Errorf("%w; the tab is attached and the endpoint runs; capture was not enabled; correct this and run setup again", err)
+	return nil, protocol.ExitActionRequired, fmt.Errorf("%w; the tab is attached and the endpoint runs; capture settings were not changed; correct this and run setup again", err)
 }
 
 func instructionCommand(args []string, probe *jsonProbe) (any, int, error) {
@@ -62,6 +63,11 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	if err := fsq.ValidateHandle(*seat); err != nil || *seat == thread.HumanHandle {
 		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "invalid owner-facing capture seat %q", *seat)
 	}
+	canonicalRoot, err := karegistry.CanonicalRoot(c.root)
+	if err != nil {
+		return nil, protocol.ExitActionRequired, fmt.Errorf("canonicalize root %s: %w", c.root, err)
+	}
+	c.root = canonicalRoot
 	stateDir, err := c.stateDir()
 	if err != nil {
 		return nil, protocol.ExitUsage, err
@@ -98,6 +104,7 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	if err != nil {
 		return nil, protocol.ExitActionRequired, err
 	}
+	initiallyEnabled := cfg.Enabled
 	candidate, native, err := captureOwnerCandidateForSetup(root.Base(), *seat)
 	if err != nil {
 		return nil, protocol.ExitActionRequired, err
@@ -166,6 +173,9 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	cfg, err = instruction.ReadCaptureConfig(root, *seat)
 	if err != nil {
 		return captureSetupAttachedFailure(err)
+	}
+	if initiallyEnabled && !cfg.Enabled {
+		return captureSetupAttachedFailure(protocol.Refuse(protocol.CodeUnshared, "capture was disabled while setup ran; run setup again to enable it"))
 	}
 
 	newBinding := captureBindingOutput{Harness: candidate.Kind, NativeSession: native.ID, TargetID: session.TargetID, Instance: instance}

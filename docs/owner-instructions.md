@@ -39,7 +39,7 @@ native process and its registry entry, attaches the tab without creating a
 phone binding, takes the attachment instance from its sentinel, and writes the
 existing capture configuration. The endpoint runs under its own `remote`
 handle. When none runs, setup starts `amq-remote up --root ROOT` in the
-background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT'`;
+background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT$'`;
 it shuts down its `serve` child. Setup does not install a login
 service. Another seat with its own terminal needs no endpoint restart. Setup
 refuses a terminal already enabled for another seat and names that seat.
@@ -93,7 +93,8 @@ For Pi, an enabled configuration that an older endpoint ignored becomes active
 after upgrade because the bridge generation survives an endpoint restart. For
 Claude Code, every endpoint start creates a new attachment instance. On macOS,
 rerun `amq-remote instruction capture setup --root ROOT --seat SEAT` to refresh
-the binding. As a manual fallback, find the `owner-*` filename under
+the binding. A new session ID (`/clear`, `/resume`) also ends capture. Run setup
+again. As a manual fallback, find the `owner-*` filename under
 `~/.claude/sessions/amq-bound/<native-session>/`, then rerun configure from the
 owner terminal with that instance, as after any restart on main:
 
