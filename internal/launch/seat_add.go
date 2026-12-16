@@ -1,0 +1,245 @@
+package launch
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// SeatAddRequest carries only evidence needed to select one positional coder.
+type SeatAddRequest struct {
+	ProjectRoot, Session, Program, Model string
+	Config                               ProjectConfig
+	Binding                              BindingRecord
+	HasTeamRecord                        bool
+	RecordedCoders                       int
+	Mailboxes, Worktrees, TicketHandles  []string
+	ExpectN                              int
+}
+
+// SeatAddPlan is the stable declaration for one new or incomplete coder.
+type SeatAddPlan struct {
+	Agent  ProjectAgentConfig
+	Config ProjectConfig
+}
+
+type seatAddCandidate struct {
+	agent  ProjectAgentConfig
+	index  int
+	n      int
+	intact bool
+}
+
+// PlanSeatAdd selects a new coder or continues the one incomplete declaration.
+func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
+	if request.Session == "" || request.Config.DefaultSession != request.Session {
+		return SeatAddPlan{}, errors.New("seat add requires DefaultSession to equal the selected session")
+	}
+	if request.Binding.Backend != LauncherGhostty && request.Binding.Backend != LauncherTMux {
+		return SeatAddPlan{}, fmt.Errorf("seat add supports tmux and Ghostty; %q is not supported: nothing was written", request.Binding.Backend)
+	}
+	if request.Model == "" || strings.TrimSpace(request.Model) != request.Model || strings.ContainsRune(request.Model, 0) {
+		return SeatAddPlan{}, errors.New("--model is one non-empty value without surrounding whitespace")
+	}
+	if request.ExpectN < 0 || request.RecordedCoders < 0 {
+		return SeatAddPlan{}, errors.New("seat numbers must be positive")
+	}
+	occupied := map[string]bool{}
+	for _, handle := range request.Mailboxes {
+		occupied[handle] = true
+	}
+	for _, path := range request.Worktrees {
+		occupied[filepath.Base(filepath.Clean(path))] = true
+	}
+	for _, handle := range request.TicketHandles {
+		occupied[handle] = true
+	}
+	for _, resource := range request.Binding.Resources.Resources {
+		if resource.Agent != "" {
+			occupied[resource.Agent] = true
+		}
+	}
+	bound := map[string]bool{}
+	for _, resource := range request.Binding.Resources.Resources {
+		bound[resource.Agent] = true
+	}
+	tickets := map[string]bool{}
+	for _, handle := range request.TicketHandles {
+		tickets[handle] = true
+	}
+	maxN, nextN := 0, 1
+	candidates := []seatAddCandidate{}
+	incomplete := []seatAddCandidate{}
+	for i, agent := range request.Config.Agents {
+		n, ok := positionalCoderNumber(request.Session, agent.Handle)
+		if !ok {
+			continue
+		}
+		occupied[agent.Handle] = true
+		if n > maxN {
+			maxN = n
+		}
+		recorded := !request.HasTeamRecord || n <= request.RecordedCoders
+		candidate := seatAddCandidate{agent: agent, index: i, n: n, intact: bound[agent.Handle] && tickets[agent.Handle] && recorded}
+		candidates = append(candidates, candidate)
+		if !candidate.intact {
+			incomplete = append(incomplete, candidate)
+		}
+	}
+	if request.HasTeamRecord {
+		nextN = request.RecordedCoders + 1
+	} else {
+		nextN = maxN + 1
+	}
+	if nextN < 1 {
+		return SeatAddPlan{}, errors.New("no usable coder number remains")
+	}
+	if len(incomplete) > 1 {
+		handles := make([]string, 0, len(incomplete))
+		for _, candidate := range incomplete {
+			handles = append(handles, candidate.agent.Handle)
+		}
+		slices.Sort(handles)
+		return SeatAddPlan{}, fmt.Errorf("multiple incomplete coders require inspection before add: %s", strings.Join(handles, ", "))
+	}
+	selectedN := nextN
+	if len(incomplete) == 1 {
+		selectedN = incomplete[0].n
+		if request.HasTeamRecord && selectedN != nextN {
+			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s is not the next positional coder %s-%d", incomplete[0].agent.Handle, request.Session, nextN)
+		}
+	} else if request.HasTeamRecord && occupied[sessionCoderHandle(request.Session, nextN)] {
+		return SeatAddPlan{}, fmt.Errorf("next positional coder %s-%d already has state; inspect it instead of skipping its number", request.Session, nextN)
+	}
+	if request.ExpectN != 0 && request.ExpectN != selectedN {
+		return SeatAddPlan{}, fmt.Errorf("--expect-n %d does not match selected coder number %d", request.ExpectN, selectedN)
+	}
+	if len(incomplete) == 1 {
+		agent := incomplete[0].agent
+		if err := validateSeatAddModel(agent, request.Program, request.Model); err != nil {
+			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s: %w", agent.Handle, err)
+		}
+		return SeatAddPlan{Agent: agent, Config: request.Config}, nil
+	}
+	agent, err := newSeatAddAgent(request, candidates, selectedN)
+	if err != nil {
+		return SeatAddPlan{}, err
+	}
+	updated := request.Config
+	updated.Agents = append(slices.Clone(updated.Agents), agent)
+	if err := updated.Validate(); err != nil {
+		return SeatAddPlan{}, fmt.Errorf("new coder declaration is invalid: %w", err)
+	}
+	return SeatAddPlan{Agent: agent, Config: updated}, nil
+}
+
+func positionalCoderNumber(session, handle string) (int, bool) {
+	prefix := session + "-"
+	if !strings.HasPrefix(handle, prefix) {
+		return 0, false
+	}
+	text := strings.TrimPrefix(handle, prefix)
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 1 || strconv.Itoa(n) != text {
+		return 0, false
+	}
+	return n, true
+}
+
+func sessionCoderHandle(session string, n int) string {
+	return session + "-" + strconv.Itoa(n)
+}
+
+func validateSeatAddModel(agent ProjectAgentConfig, program, model string) error {
+	if agent.Wrapper != nil || len(agent.Env) != 0 || len(agent.Command) == 0 {
+		return errors.New("only direct managed provider commands without seat-specific environment are supported")
+	}
+	provider, err := ManagedProvider(agent.Command[0])
+	if err != nil || provider == "" || provider == ACPProvider {
+		return errors.New("only direct managed provider commands are supported")
+	}
+	if program != "" && provider != program {
+		return fmt.Errorf("provider %s does not match --program %s", provider, program)
+	}
+	command, err := modelDeclarationCommand(agent.Command, model)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(command, agent.Command) {
+		return fmt.Errorf("declared model differs from --model %s; retry with the original model", model)
+	}
+	if _, err := ValidateStaticProviderInput(command[0], command[1:], agent.Env); err != nil {
+		return err
+	}
+	return nil
+}
+
+func newSeatAddAgent(request SeatAddRequest, candidates []seatAddCandidate, n int) (ProjectAgentConfig, error) {
+	var sources []ProjectAgentConfig
+	provider := request.Program
+	for _, candidate := range candidates {
+		agent := candidate.agent
+		if agent.Wrapper != nil || len(agent.Env) != 0 || len(agent.Command) == 0 {
+			continue
+		}
+		current, err := ManagedProvider(agent.Command[0])
+		if err != nil || current == "" || current == ACPProvider {
+			continue
+		}
+		if provider != "" && current != provider {
+			continue
+		}
+		if provider == "" {
+			provider = current
+		}
+		if current != provider {
+			return ProjectAgentConfig{}, errors.New("sibling coders use different providers; pass --program")
+		}
+		sources = append(sources, agent)
+	}
+	if provider == "" {
+		return ProjectAgentConfig{}, errors.New("--program is required when no direct managed coder exists")
+	}
+	if len(sources) == 0 {
+		command := []string{provider, "--model", request.Model}
+		if _, err := ValidateStaticProviderInput(command[0], command[1:], nil); err != nil {
+			return ProjectAgentConfig{}, err
+		}
+		return ProjectAgentConfig{Handle: sessionCoderHandle(request.Session, n), Adapter: provider, Command: command,
+			ResumePolicy: ResumeEnabled,
+			Worktree:     &WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Session+"-coder-"+strconv.Itoa(n)))}}, nil
+	}
+	source := sources[len(sources)-1]
+	command, err := modelDeclarationCommand(source.Command, request.Model)
+	if err != nil {
+		return ProjectAgentConfig{}, err
+	}
+	if _, err := ValidateStaticProviderInput(command[0], command[1:], source.Env); err != nil {
+		return ProjectAgentConfig{}, err
+	}
+	policy := source.ResumePolicy
+	if policy == "" {
+		policy = ResumeEnabled
+	}
+	agent := ProjectAgentConfig{Handle: sessionCoderHandle(request.Session, n), Adapter: source.Adapter,
+		Command: command, Named: cloneBoolPointer(source.Named), ResumePolicy: policy,
+		Worktree: &WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Session+"-coder-"+strconv.Itoa(n)))}}
+	if agent.Adapter == "" {
+		agent.Adapter = provider
+	}
+	if source.Worktree != nil {
+		agent.Worktree.Base = source.Worktree.Base
+	}
+	return agent, nil
+}
+
+func cloneBoolPointer(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
