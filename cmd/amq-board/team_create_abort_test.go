@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,17 +24,12 @@ func startRealTeamChoices(t *testing.T, f teamRealCLIFixture, q board.AnswerRequ
 	return result
 }
 
-func abortRealTeam(t *testing.T, f teamRealCLIFixture, q board.AnswerRequest, operations teamCreateOperations) board.AnswerResult {
-	t.Helper()
-	result := startRealTeamChoices(t, f, q, operations)
-	q.Item = result.Choices[0].ActionID
-	q.Option = "abort"
-	return submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
-}
-
 func TestTeamCreateAbortRollsBackAndAllowsAnotherTeam(t *testing.T) {
 	f, q, request, _ := realTeamRecoveryFixture(t)
-	result := abortRealTeam(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
+	result := startRealTeamChoices(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
+	q.Item = result.Choices[0].ActionID
+	q.Option = "abort"
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, true, new(int)), func(context.Context) bool { return true })
 	if result.OK || !strings.Contains(result.Reason, "Removed .amqrc, .amq/launch.json, .amq/launch.local.json, .amq/.") || !strings.Contains(result.Reason, "session name recovery-team") {
 		t.Fatalf("Abort = %+v", result)
 	}
@@ -51,40 +47,58 @@ func TestTeamCreateAbortRollsBackAndAllowsAnotherTeam(t *testing.T) {
 	}
 }
 
-func TestTeamCreateAbortPreservesChangedAndPreexistingAMQRC(t *testing.T) {
+func teamDeclarationRollbackFixture(t *testing.T) (teamCreatePlan, string) {
+	t.Helper()
+	project := t.TempDir()
+	plan := teamCreatePlan{
+		Request:    board.TeamCreateRequest{Name: "recovery-team"},
+		Repository: board.TeamRepository{ProjectRoot: project, Harness: "claude-code", Models: map[string]string{"sonnet": "claude-sonnet"}, LauncherPreference: []string{"tmux", "commands"}},
+	}
+	var err error
+	plan.Fleet, _, err = teamFleet(plan.Request, plan.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := teamDeclarationBytes(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range expected {
+		if err := os.WriteFile(filepath.Join(project, filepath.FromSlash(name)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range teamDeclarationPaths {
+		plan.DeclarationFiles = append(plan.DeclarationFiles, teamDeclarationFileState{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(expected[name]))})
+	}
+	plan.DeclarationDirCreated = true
+	return plan, project
+}
+
+func TestTeamCreateRollbackPreservesChangedAndPreexistingAMQRC(t *testing.T) {
 	for _, preexisting := range []bool{false, true} {
 		t.Run(fmt.Sprintf("preexisting=%t", preexisting), func(t *testing.T) {
-			f, q, request, _ := realTeamRecoveryFixture(t)
-			path := filepath.Join(f.projects["example"], ".amqrc")
-			var original []byte
+			plan, project := teamDeclarationRollbackFixture(t)
+			path := filepath.Join(project, ".amqrc")
+			original := []byte("changed\n")
 			if preexisting {
-				original = []byte(fmt.Sprintf("{\n  \"root\": %q\n}\n", filepath.Join(f.base, request.Name)))
-				if err := os.WriteFile(path, original, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				plan.DeclarationFiles[0].Existing = true
+				plan.DeclarationFiles[0].SHA256 = ""
 			}
-			result := startRealTeamChoices(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
-			if !preexisting {
-				var err error
-				original, err = os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				original = append(original, '\n')
-				if err := os.WriteFile(path, original, 0o600); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.WriteFile(path, original, 0o600); err != nil {
+				t.Fatal(err)
 			}
-			q.Item = result.Choices[0].ActionID
-			q.Option = "abort"
-			result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, true, new(int)), func(context.Context) bool { return true })
+			result := rollbackTeamDeclaration(plan)
 			after, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(after, original) || !strings.Contains(result.Reason, ".amqrc") {
-				t.Fatalf("preserved .amqrc = %q, want %q, error=%v, Abort=%+v", after, original, err, result)
+			if err != nil || !bytes.Equal(after, original) || !strings.Contains(teamAbortReason(plan, result), ".amqrc") {
+				t.Fatalf("preserved .amqrc = %q, want %q, error=%v, rollback=%+v", after, original, err, result)
 			}
 			for _, name := range teamDeclarationPaths[1:] {
-				if _, err := os.Stat(filepath.Join(f.projects["example"], filepath.FromSlash(name))); !os.IsNotExist(err) {
-					t.Errorf("Abort left %s: %v", name, err)
+				if _, err := os.Stat(filepath.Join(project, filepath.FromSlash(name))); !os.IsNotExist(err) {
+					t.Errorf("rollback left %s: %v", name, err)
 				}
 			}
 		})
@@ -92,29 +106,25 @@ func TestTeamCreateAbortPreservesChangedAndPreexistingAMQRC(t *testing.T) {
 }
 
 // Regression for review E4: the exact kept list includes a pre-existing directory.
-func TestTeamCreateAbortPreservesPreexistingDeclarationDirectory(t *testing.T) {
-	f, q, _, _ := realTeamRecoveryFixture(t)
-	path := filepath.Join(f.projects["example"], ".amq")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	result := abortRealTeam(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
+func TestTeamCreateRollbackPreservesPreexistingDeclarationDirectory(t *testing.T) {
+	plan, project := teamDeclarationRollbackFixture(t)
+	path := filepath.Join(project, ".amq")
+	plan.DeclarationDirCreated = false
+	result := rollbackTeamDeclaration(plan)
 	wantKept := "Kept: .amq/, the session name recovery-team (choose a new name to start again)."
-	if info, err := os.Stat(path); err != nil || !info.IsDir() || !strings.Contains(result.Reason, wantKept) {
-		t.Fatalf("pre-existing .amq: info=%v error=%v Abort=%+v", info, err, result)
+	if info, err := os.Stat(path); err != nil || !info.IsDir() || !strings.Contains(teamAbortReason(plan, result), wantKept) {
+		t.Fatalf("pre-existing .amq: info=%v error=%v rollback=%+v", info, err, result)
 	}
 }
 
-// A symlinked .amq must not redirect Abort outside the repository.
-func TestTeamCreateAbortConfinesSymlinkedDeclarationDirectory(t *testing.T) {
+// A symlinked .amq must not redirect rollback outside the repository.
+func TestTeamCreateRollbackConfinesSymlinkedDeclarationDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX symlink permissions")
 	}
 	for _, outside := range []bool{true, false} {
 		t.Run(fmt.Sprintf("outside=%t", outside), func(t *testing.T) {
-			f, q, _, _ := realTeamRecoveryFixture(t)
-			choice := startRealTeamChoices(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
-			project := f.projects["example"]
+			plan, project := teamDeclarationRollbackFixture(t)
 			target := filepath.Join(project, ".amq-real")
 			linkTarget := ".amq-real"
 			if outside {
@@ -135,11 +145,9 @@ func TestTeamCreateAbortConfinesSymlinkedDeclarationDirectory(t *testing.T) {
 				}
 				before[name] = data
 			}
-			q.Item = choice.Choices[0].ActionID
-			q.Option = "abort"
-			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, true, new(int)), func(context.Context) bool { return true })
-			if !strings.Contains(result.Reason, ".amq/") || strings.Contains(result.Reason, target) {
-				t.Fatalf("symlink Abort reason = %q", result.Reason)
+			result := rollbackTeamDeclaration(plan)
+			if !strings.Contains(teamAbortReason(plan, result), ".amq/") || strings.Contains(teamAbortReason(plan, result), target) {
+				t.Fatalf("symlink rollback reason = %q", teamAbortReason(plan, result))
 			}
 			for _, name := range teamDeclarationPaths[1:] {
 				data, err := os.ReadFile(filepath.Join(target, filepath.Base(name)))
