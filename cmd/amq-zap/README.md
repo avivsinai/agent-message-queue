@@ -269,7 +269,7 @@ and selected trees. For example, set `note` to the path of that file.
 
 ```sh
 amq send --root "$root" --me builder --to builder --allow-self \
-  --kind status --labels zap-handoff --body "@$note"
+  --kind status --notify passive --labels zap-handoff --body "@$note"
 ```
 
 Repeat for every mailbox in each root. Use the child root for a session.
@@ -278,7 +278,7 @@ the following command in an unpinned terminal.
 
 ```sh
 amq send --root "$root" --me user --to user --allow-self \
-  --kind status --labels zap-handoff --body "Review the builder handoff on arrival."
+  --kind status --notify passive --labels zap-handoff --body "Review the builder handoff on arrival."
 ```
 
 [Handoff selection](plan_handoff.go) needs a self-addressed status in
@@ -296,6 +296,13 @@ on both hosts. [Process checks](../../internal/zapprocess/writers.go)
 and [writer locks](../../internal/zapgate/writers.go) can refuse a move.
 The queue gate cannot stop a Git edit. Leave the source gate open for
 `plan` and `push`. Manual pause is for offline operations.
+
+Prompt capture settings stay on the source host. Run
+`amq instruction configure` on the destination to set them up again.
+A staged capture must be saved before the move. While its prompt
+capture is still enabled, send any owner message:
+`amq send --me user --to SEAT --body TEXT`. A capture that you disable
+first cannot be saved this way.
 
 ### Register the slots
 

@@ -351,6 +351,9 @@ func TestMain(m *testing.M) {
 		if amqTestDir != "" {
 			_ = os.RemoveAll(amqTestDir)
 		}
+		if boardTestDir != "" {
+			_ = os.RemoveAll(boardTestDir)
+		}
 	})
 }
 
@@ -361,6 +364,10 @@ func TestProviderOutputStopsAtLimit(t *testing.T) {
 	out, err := execRunner{}.RunLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20)
 	if err == nil || !strings.Contains(err.Error(), "output over 1048576 bytes") || out != nil {
 		t.Fatalf("RunLimited = %d bytes, %v; want an output-limit error and no output", len(out), err)
+	}
+	var limit *board.OutputLimitError
+	if !errors.As(err, &limit) || limit.Program != os.Args[0] || limit.Max != 1<<20 {
+		t.Fatalf("RunLimited error type = %#v", err)
 	}
 }
 

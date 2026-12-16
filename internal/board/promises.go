@@ -27,9 +27,9 @@ func promiseIsOverdue(promise instruction.Promise, now time.Time) bool {
 	return err == nil && !now.Before(due)
 }
 
-func instructionPromiseRows(promiseList []instruction.Promise, now time.Time) []instructionPromiseRow {
-	rows := make([]instructionPromiseRow, 0, len(promiseList))
-	for _, promise := range promiseList {
+func instructionPromiseRows(owner OwnerInstruction, now time.Time) []instructionPromiseRow {
+	rows := make([]instructionPromiseRow, 0, len(owner.Promises))
+	for _, promise := range owner.Promises {
 		history := append([]instruction.PromiseRedate(nil), promise.History...)
 		for i := range history {
 			history[i].Reason = cleanInstructionWords(history[i].Reason)
@@ -37,7 +37,7 @@ func instructionPromiseRows(promiseList []instruction.Promise, now time.Time) []
 		}
 		rows = append(rows, instructionPromiseRow{Number: promise.Number, Text: cleanInstructionWords(promise.Text),
 			Trigger: cleanInstructionWords(promise.Trigger), State: clean(promise.State), Due: clean(promise.Due),
-			Overdue: promiseIsOverdue(promise, now), History: history, ClosedAt: clean(promise.ClosedAt),
+			Overdue: owner.State == "open" && promiseIsOverdue(promise, now), History: history, ClosedAt: clean(promise.ClosedAt),
 			CloseReason: cleanInstructionWords(promise.CloseReason)})
 	}
 	return rows

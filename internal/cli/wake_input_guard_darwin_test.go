@@ -177,6 +177,47 @@ func TestWakeHoldsDoorbellAfterInputSinceSubmit(t *testing.T) {
 	}
 }
 
+// agent-message-queue-1l1c: a queued or system item runs the same submit hook
+// as an owner's Enter, so a submit stamp newer than the last read never proves
+// the editor is empty. A draft read before that delivery must hold the
+// doorbell, not read as a clean submit that types into the draft.
+func TestInputDecisionDraftBeforeNewerSubmitIsUnknown(t *testing.T) {
+	base := time.Now()
+	draftRead := base.Add(-2 * time.Second) // the owner read a draft into the editor
+	queuedSubmit := base.Add(-time.Second)  // a queue/system delivery stamped later
+	for _, tc := range []struct {
+		name     string
+		staleFor time.Duration
+		want     wakeInputDecision
+	}{
+		{name: "within stale interval defers", staleFor: 30 * time.Second, want: inputUnknown},
+		{name: "past stale interval still types as stale", staleFor: time.Second, want: inputStale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := base
+			cfg := wakeConfig{
+				injectMode: wakeInjectModeRaw,
+				settings:   defaultWakeSettings(),
+			}
+			cfg.settings.inputGuard = true
+			cfg.settings.inputStaleFor = tc.staleFor
+			cfg.doorbellNow = func() time.Time { return now }
+			cfg.inputGuard = &wakeInputGuard{
+				installation: func() string { return inputGuardProper },
+				submitTime:   func() time.Time { return queuedSubmit },
+				sample: func() (ttyInputState, error) {
+					return ttyInputState{hasLastRead: true, lastRead: draftRead}, nil
+				},
+			}
+			// The guard is armed by the submit stamp; there is no own write.
+			got := cfg.inputDecision(false, inputGuardProper)
+			if got != tc.want {
+				t.Fatalf("inputDecision = %q, want %q (a newer submit stamp must not read as a clean submit)", got, tc.want)
+			}
+		})
+	}
+}
+
 // The input-guard brief for sy9c could not distinguish a held pass from a typed doorbell.
 func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
@@ -222,18 +263,25 @@ func TestClaudePasteSubmitStaysPlain(t *testing.T) {
 	}
 }
 
-func TestWakeCursorSubmitFactTypesPromptlyAndHoldsDraft(t *testing.T) {
+func TestWakeCursorSubmitFactTypesAfterStaleAndHoldsDraft(t *testing.T) {
 	// agent-message-queue-nkky: Cursor's beforeSubmitPrompt arrives with
 	// conversation_id, in the paste-mode seat, and provides the same submit
-	// fact the already covered raw Claude Code hook does.
+	// fact the already covered raw Claude Code hook does. The stamp only arms
+	// the guard: it no longer proves an empty editor, so the doorbell types
+	// after the stale interval, not promptly.
 	h, read, waits := doorbellOnPrivateTTY(t, true, wakeInjectModePaste, true, "cursor")
 	if got := h.cfg.inputGuard.status(h.cfg.settings); got != properInputGuard("cursor") {
 		t.Fatalf("Cursor installation status = %q, want proper (cursor)", got)
 	}
 	h.send("pending", "normal")
 	h.scan(h.cfg)
+	if len(h.injected) != 0 {
+		t.Fatalf("typed %q on a Cursor submit stamp alone before the stale interval", h.injected)
+	}
+	h.advance(30 * time.Second)
+	h.scan(h.cfg)
 	if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r"}) || *waits != 0 {
-		t.Fatalf("after Cursor submit: wrote %q with %d quiet waits", h.injected, *waits)
+		t.Fatalf("after the stale interval: wrote %q with %d quiet waits", h.injected, *waits)
 	}
 	h.cfg.inputDelivery.reset()
 	h.injected = nil
@@ -247,7 +295,10 @@ func TestWakeCursorSubmitFactTypesPromptlyAndHoldsDraft(t *testing.T) {
 
 // agent-message-queue-fsmt: an unchanged cohort sent bare Enter into a draft edited after the first ring.
 func TestNotifyNewMessagesReminderAfterInputSincePresentation(t *testing.T) {
-	h, read, _ := guardedClaudeDoorbell(t)
+	// The first ring now needs an own write, not a submit stamp, so use the
+	// plain guard: its first delivery goes through the quiet window and records
+	// an own write without advancing the fake clock past the real read time.
+	h, read, _ := guardedClaudeDoorbellMode(t, false, wakeInjectModeRaw)
 	h.send("pending", "normal")
 	h.scan(h.cfg)
 	if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r"}) {
@@ -255,6 +306,8 @@ func TestNotifyNewMessagesReminderAfterInputSincePresentation(t *testing.T) {
 	}
 	h.injected = nil
 	read("draft")
+	// A draft edited after the first ring holds the reminder at the retry
+	// deadline; it releases only once the draft is stale.
 	h.now = h.deadline()
 	h.scan(h.cfg)
 	if len(h.injected) != 0 {
@@ -276,6 +329,15 @@ func TestWakeTypesCleanAndStaleDoorbells(t *testing.T) {
 				h.advance(30 * time.Second)
 			}
 			h.send("pending", "normal")
+			// A submit stamp alone no longer proves an empty editor, so within
+			// the stale interval the doorbell holds; it types once stale.
+			if !stale {
+				h.scan(h.cfg)
+				if len(h.injected) != 0 {
+					t.Fatalf("typed %q on a submit stamp alone before the stale interval", h.injected)
+				}
+				h.advance(30 * time.Second)
+			}
 			h.scan(h.cfg)
 			if !slices.Equal(h.injected, []string{coopWakeDoorbell, "\r"}) || *waits != 0 {
 				t.Fatalf("wrote %q with %d quiet waits", h.injected, *waits)
@@ -349,6 +411,10 @@ func TestStaleInputAfterDoorbellTextRetriesWithFullDoorbell(t *testing.T) {
 		}
 	}
 	h.send("pending", "normal")
+	// A submit stamp alone no longer types promptly; advance past the stale
+	// interval so the doorbell types, and the settle-interval draft still
+	// holds its Enter.
+	h.advance(h.cfg.settings.inputStaleFor + time.Second)
 	h.scan(h.cfg)
 	if !slices.Equal(h.injected, []string{coopWakeDoorbell}) {
 		t.Fatalf("input before the draft aged = %q", h.injected)
