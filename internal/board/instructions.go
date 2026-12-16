@@ -71,23 +71,24 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
-	Root        string `json:"-"`
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	State       string `json:"state"`
-	Created     string `json:"created"`
-	SourceSeat  string `json:"source_seat,omitempty"`
-	PromotedBy  string `json:"promoted_by,omitempty"`
-	PromotionID string `json:"promotion_id,omitempty"`
-	CurrentID   string `json:"current_id,omitempty"`
-	AcceptedID  string `json:"accepted_id,omitempty"`
-	PromotedAt  string `json:"promoted_at,omitempty"`
-	ProgressAt  string `json:"progress_at,omitempty"`
-	Assignee    string `json:"assignee,omitempty"`
-	Words       string `json:"words,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	ErrorCode   string `json:"error_code,omitempty"`
-	Overdue     bool   `json:"overdue"`
+	Root        string                `json:"-"`
+	ID          string                `json:"id"`
+	Type        string                `json:"type"`
+	State       string                `json:"state"`
+	Created     string                `json:"created"`
+	SourceSeat  string                `json:"source_seat,omitempty"`
+	PromotedBy  string                `json:"promoted_by,omitempty"`
+	PromotionID string                `json:"promotion_id,omitempty"`
+	CurrentID   string                `json:"current_id,omitempty"`
+	AcceptedID  string                `json:"accepted_id,omitempty"`
+	PromotedAt  string                `json:"promoted_at,omitempty"`
+	ProgressAt  string                `json:"progress_at,omitempty"`
+	Assignee    string                `json:"assignee,omitempty"`
+	Words       string                `json:"words,omitempty"`
+	Reason      string                `json:"reason,omitempty"`
+	ErrorCode   string                `json:"error_code,omitempty"`
+	Overdue     bool                  `json:"overdue"`
+	Promises    []instruction.Promise `json:"promises,omitempty"`
 }
 
 func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Duration, bool) {
@@ -165,13 +166,14 @@ func cleanInstructionWords(s string) string {
 
 type instructionPageRow struct {
 	OwnerInstruction
-	Title      string
-	Age        string
-	Clock      string
-	CanAccept  bool
-	AcceptCopy string
-	CanAct     bool
-	CanAgain   bool
+	Title       string
+	Age         string
+	Clock       string
+	PromiseRows []instructionPromiseRow
+	CanAccept   bool
+	AcceptCopy  string
+	CanAct      bool
+	CanAgain    bool
 }
 
 func ownerInstructionAcceptCommand(row OwnerInstruction) string {
@@ -212,7 +214,8 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
-			CanAct: instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
+			PromiseRows: instructionPromiseRows(instruction.Promises, m.GeneratedAt),
+			CanAct:      instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
 		row.CanAccept = instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
 		if row.CanAccept {
 			row.AcceptCopy = ownerInstructionAcceptCommand(instruction)
@@ -283,6 +286,16 @@ func writeInstructions(b *strings.Builder, m Model) {
 		}
 		if instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
 			fmt.Fprintf(b, "  %s\n", ownerInstructionAcceptCommand(instruction))
+		}
+		for _, promise := range instructionPromiseRows(instruction.Promises, m.GeneratedAt) {
+			label := "PROMISE"
+			if promise.Overdue {
+				label = "PROMISE OVERDUE"
+			}
+			fmt.Fprintf(b, "  %s #%d due %s state=%s: %s\n", label, promise.Number, promise.Due, promise.State, firstLine(promise.Text))
+			for _, redate := range promise.History {
+				fmt.Fprintf(b, "    re-dated from %s at %s: %s\n", redate.PreviousDue, redate.RedatedAt, firstLine(redate.Reason))
+			}
 		}
 	}
 }
