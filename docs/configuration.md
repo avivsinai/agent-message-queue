@@ -104,6 +104,31 @@ geometry leaves the valid split tree in place and logs the reason without
 failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
 columns layout and report `layout_fallback`.
 
+## Owner question guidance
+
+A queue can require complete guidance on questions sent to the owner. Set
+`owner_questions.require_guidance` in `<root>/meta/config.json`:
+
+```json
+{
+  "owner_questions": {
+    "require_guidance": true
+  }
+}
+```
+
+The setting is off when absent or false. When enabled, `send` and `reply`
+refuse an owner-directed `--kind question` unless `context.decision` has 2 to
+6 options, at least one non-empty pro and con for every option, a
+`recommended` option, and a non-empty `why`. The refusal is a usage error
+that names the missing field, and no message is written. A session with a base
+config uses the base queue's setting. Questions to other recipients and other
+message kinds are unchanged. Priority keeps its normal default and the
+existing `--priority` flag.
+
+This is a write-side policy only. It does not change decision parsing, so
+existing messages without the extra guidance remain readable.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:
