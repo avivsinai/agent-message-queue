@@ -1,14 +1,82 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
+
+// An omitted status intent keeps the legacy wake header but asks the sender
+// to choose; an explicit choice and other kinds stay silent.
+func TestSendStatusAsksForNotifyWithoutChangingJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, notify string
+		silent       bool
+		wantWarning  bool
+	}{
+		{name: "omitted", wantWarning: true},
+		{name: "silent omitted", silent: true, wantWarning: true},
+		{name: "wake", notify: format.NotifyWake},
+		{name: "passive", notify: format.NotifyPassive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, agent := range []string{"alice", "bob"} {
+				if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			configureSendTestRoot(t, root, "alice", "bob")
+			args := []string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--body", "progress", "--json"}
+			if tc.notify != "" {
+				args = append(args, "--notify", tc.notify)
+			}
+			stdout, stderr, runErr := captureEnvOutput(t, func() error {
+				if tc.silent {
+					return reportOutgoing(outgoingMessage{kind: format.KindStatus, silent: true}, outgoingOutcome{}, nil)
+				}
+				return runSend(args)
+			})
+			if runErr != nil {
+				t.Fatal(runErr)
+			}
+			want := ""
+			if tc.wantWarning {
+				want = statusNotifyWarning + "\n"
+			}
+			if stderr != want {
+				t.Fatalf("stderr = %q, want %q", stderr, want)
+			}
+			var result map[string]any
+			if tc.silent {
+				if stdout != "" {
+					t.Fatalf("silent stdout = %q, want empty", stdout)
+				}
+				return
+			}
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatalf("JSON stdout = %q: %v", stdout, err)
+			}
+			entries, err := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("inbox entries = %d, err = %v", len(entries), err)
+			}
+			message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "bob"), entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message.Header.Notify != tc.notify {
+				t.Fatalf("notify = %q, want legacy header %q", message.Header.Notify, tc.notify)
+			}
+		})
+	}
+}
 
 func TestSendRootOnlyJSONUsesRootBasenameAsSession(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "custom-root", "clitest")

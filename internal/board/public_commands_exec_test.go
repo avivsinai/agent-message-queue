@@ -471,7 +471,11 @@ func (p publicExecProject) amq(t *testing.T, args ...string) []byte {
 
 func (p publicExecProject) send(t *testing.T, session, from, to, kind, threadID, body string) string {
 	t.Helper()
-	out := p.amq(t, "send", "--root", filepath.Join(p.base, session), "--me", from, "--to", to, "--kind", kind, "--thread", threadID, "--subject", body, "--body", body, "--json")
+	args := []string{"send", "--root", filepath.Join(p.base, session), "--me", from, "--to", to, "--kind", kind, "--thread", threadID, "--subject", body, "--body", body, "--json"}
+	if kind == format.KindStatus {
+		args = append(args, "--notify", format.NotifyPassive)
+	}
+	out := p.amq(t, args...)
 	var sent struct{ ID string }
 	if err := json.Unmarshal(out, &sent); err != nil || sent.ID == "" {
 		t.Fatalf("send response = %s, error %v", out, err)

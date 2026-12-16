@@ -787,7 +787,7 @@ func publishOrdinaryAsk(a askReply, root *fsq.DeliveryRoot, ack string) (string,
 	id, err := format.NewMessageID(now)
 	if err == nil {
 		err = mailprompt.Publish(root, id, now, mailprompt.Prompt{To: a.post.From, From: thread.HumanHandle,
-			Thread: a.post.Thread, Subject: "Buzz message", Kind: format.KindStatus,
+			Thread: a.post.Thread, Subject: "Buzz message", Kind: format.KindStatus, Notify: format.NotifyPassive,
 			Labels: []string{"buzz", "nostr:" + a.event.ID.Hex()}, Context: eventContext(a.event), Body: a.text})
 	}
 	if err != nil {

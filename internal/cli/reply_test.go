@@ -272,8 +272,18 @@ func TestReply_TodoDefaultsToStatus(t *testing.T) {
 	if _, err := deliverToInboxesForTest(t, root, []string{"alice"}, originalID+".md", data); err != nil {
 		t.Fatalf("DeliverToInboxes: %v", err)
 	}
-	if err := runReply([]string{"--me", "alice", "--root", root, "--id", originalID, "--body", "started", "--json"}); err != nil {
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runReply([]string{"--me", "alice", "--root", root, "--id", originalID, "--body", "started", "--json"})
+	})
+	if err != nil {
 		t.Fatalf("runReply: %v", err)
+	}
+	if got := strings.Count(stderr, statusNotifyWarning+"\n"); got != 1 {
+		t.Fatalf("stderr = %q, want one implicit-status notification choice", stderr)
+	}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("JSON stdout = %q: %v", stdout, err)
 	}
 	entries, _ := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
 	if len(entries) != 1 {

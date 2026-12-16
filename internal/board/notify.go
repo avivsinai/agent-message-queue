@@ -850,7 +850,7 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 		}
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
-		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
+		"--kind", "status", "--labels", "floor", "--notify", "wake", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
 	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != "" && problem.Session != plan.Session {
 		argv = append(argv, "--session", problem.Session)
 	}

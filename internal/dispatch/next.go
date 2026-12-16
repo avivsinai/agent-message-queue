@@ -135,7 +135,7 @@ func checkIdleRequests(r Request) error {
 		}
 		// The actor can close only its own requests under a pinned AM_ME.
 		// Give that supported command before a requester-side alternative.
-		args := []string{"amq", "reply", "--me", r.Actor, "--id", ob.Opener.ID, "--kind", format.KindStatus, "--labels", "closed", "--body", "<reason>"}
+		args := []string{"amq", "reply", "--me", r.Actor, "--id", ob.Opener.ID, "--kind", format.KindStatus, "--labels", "closed", "--notify", format.NotifyPassive, "--body", "<reason>"}
 		remedy := "owner closes with " + board.Quote(args)
 		if ob.Requester.Project == "" && ob.Requester.Session == owner.Session && ob.Opener.Thread != "" && !strings.ContainsFunc(ob.Opener.Thread, format.IsControl) {
 			remedy += "; or requester can settle this thread with " + board.Quote([]string{"amq", "thread", "settle", "--me", ob.Requester.Handle, "--thread", ob.Opener.Thread, "--owed-by", r.Actor, "--older-than", "0"})
