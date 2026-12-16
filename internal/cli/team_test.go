@@ -61,6 +61,70 @@ func teamCLIFixture(t *testing.T, name, origin string) (string, team.Record) {
 	return base, declaration
 }
 
+// PR2580 review: team list must inspect a different pinned base with a
+// warning, while the normal records in the seat's own base stay silent.
+func TestTeamListWarnsOnlyOnPinnedBaseMismatch(t *testing.T) {
+	top := t.TempDir()
+	pinnedParent := filepath.Join(top, "home")
+	otherParent := filepath.Join(top, "other")
+	for _, parent := range []string{pinnedParent, otherParent} {
+		if err := os.Mkdir(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", pinnedParent)
+	pinnedBase, _ := teamCLIFixture(t, "home", team.OriginDeclared)
+	pinnedRoot := filepath.Join(pinnedBase, "session1")
+	if err := fsq.EnsureAgentDirs(pinnedRoot, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, pinnedRoot, "worker")
+	t.Setenv("TMPDIR", otherParent)
+	otherBase, _ := teamCLIFixture(t, "other", team.OriginDeclared)
+	for _, base := range []string{pinnedBase, otherBase} {
+		if err := os.WriteFile(filepath.Join(base, ".amqrc"), []byte(`{"root":"."}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(envRoot, pinnedRoot)
+	t.Setenv(envBaseRoot, pinnedBase)
+	t.Setenv(envSession, "session1")
+	t.Setenv(envMe, "worker")
+	rootID, baseID := treeIdentityTokens(pinnedRoot, pinnedBase)
+	if rootID == "" || baseID == "" {
+		t.Fatal("missing test root identity")
+	}
+	t.Setenv(envRootID, rootID)
+	t.Setenv(envBaseRootID, baseID)
+
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runTeamList([]string{"--root", otherBase, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("team list inspection failed: %v", err)
+	}
+	if !strings.Contains(stdout, `"name": "other"`) {
+		t.Fatalf("team list omitted the target record: %s", stdout)
+	}
+	if !strings.Contains(stderr, "warning: session context mismatch") ||
+		!strings.Contains(stderr, otherBase) || !strings.Contains(stderr, pinnedBase) {
+		t.Fatalf("team list did not warn about actual and pinned roots: %s", stderr)
+	}
+
+	stdout, stderr, err = captureEnvOutput(t, func() error {
+		return runTeamList([]string{"--json"})
+	})
+	if err != nil {
+		t.Fatalf("team list in the pinned seat failed: %v", err)
+	}
+	if !strings.Contains(stdout, `"name": "home"`) {
+		t.Fatalf("team list omitted the pinned base record: %s", stdout)
+	}
+	if stderr != "" {
+		t.Fatalf("team list warned in the pinned seat: %s", stderr)
+	}
+}
+
 func TestTeamCloseUsesTheOwnerRouteAndKeepsHistory(t *testing.T) {
 	base, declaration := teamCLIFixture(t, "alpha", team.OriginDeclared)
 	before, err := team.ReadAll(base)
