@@ -79,9 +79,10 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
 			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
 			{ID: "picture-1", Type: "instruction", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Words: "Open [image: /private/queue/agents/user/remote-files/legacy.png]"},
+			{ID: "owner-open", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-owner", CurrentID: "promote-owner", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Assignee: thread.HumanHandle, Words: "Owner assigned row."},
 		},
 	}}}})
-	if len(m.Instructions) != 5 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 6 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -134,6 +135,28 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
+	}
+	if strings.Contains(html.String(), `data-dispatch-form="instruction.`) {
+		t.Fatal("read-only HTML contains instruction writers")
+	}
+	ownerPage := buildPage(m, "")
+	ownerPage.WriteToken = "owner-token"
+	var ownerHTML strings.Builder
+	if err := writePage(&ownerHTML, m, ownerPage, viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
+		if !strings.Contains(ownerHTML.String(), `data-dispatch-form="`+action+`" data-item="open-1" data-expect="promote-open-1"`) {
+			t.Errorf("owner HTML lacks %s for the current open row", action)
+		}
+	}
+	if !strings.Contains(ownerHTML.String(), `data-write-token="owner-token"`) {
+		t.Fatal("instructions-only owner page lacks its write-token binding")
+	}
+	if strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.done" data-item="done-1"`) ||
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="standing-1"`) ||
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="owner-open"`) {
+		t.Fatal("terminal, unassigned, or self-assigned row contains an invalid instruction action")
 	}
 }
 
