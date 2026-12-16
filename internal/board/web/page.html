@@ -10,7 +10,7 @@
 <link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>
-<body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}">
+<body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}" data-answer-hold-ms="{{.AnswerHoldMS}}">
 <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>

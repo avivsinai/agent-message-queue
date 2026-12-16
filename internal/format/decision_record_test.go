@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The door, decided, why and undo rules, at the JSON boundary: presence and
@@ -42,6 +43,9 @@ func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 		{"option label in another case", "context.decision.options[0].Label", `"options":[{"Label":"On"},{"label":"Off"}],"blocking":true`},
 		{"option unknown key", "context.decision.options[0].colour", `"options":[{"label":"On","colour":"red"},{"label":"Off"}],"blocking":true`},
 		{"option summary null", "context.decision.options[0].summary", `"options":[{"label":"On","summary":null},{"label":"Off"}],"blocking":true`},
+		{"ordinary option summary over 200", "context.decision.options[0].summary", `"options":[{"label":"On","summary":"` + strings.Repeat("x", 201) + `"},{"label":"Off"}],"blocking":true`},
+		{"settings consent summary over 200", "", `"options":[{"label":"On","summary":"` + DecisionSettingsConsentSummaryPrefix + strings.Repeat("x", 201) + `"},{"label":"Off"}],"blocking":true`},
+		{"settings consent summary over 2300", "context.decision.options[0].summary", `"options":[{"label":"On","summary":"` + DecisionSettingsConsentSummaryPrefix + strings.Repeat("x", 2301) + `"},{"label":"Off"}],"blocking":true`},
 		{"option pros element null", "context.decision.options[0].pros", `"options":[{"label":"On","pros":[null]},{"label":"Off"}],"blocking":true`},
 		{"option pros not a list", "context.decision.options[0].pros", `"options":[{"label":"On","pros":"cheap"},{"label":"Off"}],"blocking":true`},
 		{"option label null", "context.decision.options[0].label", `"options":[{"label":null},{"label":"Off"}],"blocking":true`},
@@ -89,6 +93,54 @@ func TestDecisionSummaryControlIsWriteOnly(t *testing.T) {
 	}
 	if err := ValidateDecisionForWrite(context); err == nil || !strings.Contains(err.Error(), "context.decision.options[0].summary") {
 		t.Fatalf("new write error = %v", err)
+	}
+}
+
+// Regression: released readers refuse summaries over 200 code points. New
+// writers enforce that boundary even though this build reads longer consent text.
+func TestDecisionSummaryRollingVersionWriteGate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		points  int
+		wantErr string
+	}{
+		{name: "consent 200", points: 200},
+		{name: "consent 201", points: 201, wantErr: "context.decision.options[0].summary: longer than 200 code points"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := DecisionSettingsConsentSummaryPrefix
+			summary := prefix + strings.Repeat("x", tc.points-utf8.RuneCountInString(prefix))
+			context := map[string]any{"decision": map[string]any{
+				"options": []any{
+					map[string]any{"label": "On", "summary": summary},
+					map[string]any{"label": "Off"},
+				},
+				"blocking": true,
+			}}
+			if _, ok, err := ParseDecision(context); err != nil || !ok {
+				t.Fatalf("read %d-codepoint consent: %t, %v", tc.points, ok, err)
+			}
+			err := ValidateDecisionForWrite(context)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Fatalf("write %d-codepoint consent: %v", tc.points, err)
+			}
+		})
+	}
+}
+
+func TestDecisionEffectValidationIsWriteOnly(t *testing.T) {
+	for _, effect := range []string{"", DecisionEffectAllow, DecisionEffectDeny, "ALLOW"} {
+		raw := `{"decision":{"options":[{"label":"On","effect":"` + effect + `"},{"label":"Off"}],"blocking":true}}`
+		var context map[string]any
+		if err := json.Unmarshal([]byte(raw), &context); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := ParseDecision(context); !ok || err != nil {
+			t.Fatalf("read effect %q: ok %t, %v", effect, ok, err)
+		}
+		if err := ValidateDecisionForWrite(context); err == nil || err.Error() != "context.decision.options[0].effect: unknown field" {
+			t.Fatalf("write effect %q: %v", effect, err)
+		}
 	}
 }
 

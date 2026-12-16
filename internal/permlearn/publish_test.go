@@ -1,6 +1,7 @@
 package permlearn
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,11 +12,28 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+func testQuestionSettingsPath() string {
+	path, err := filepath.Abs("settings.json")
+	if err != nil {
+		panic(err)
+	}
+	return path
+}
+
+func publishForTest(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) error {
+	return Publish(root, actor, event, now, testQuestionSettingsPath())
+}
+
+func prepareQuestionForTest(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) (Question, []byte, bool, error) {
+	return prepareQuestion(root, actor, event, now, testQuestionSettingsPath(), "")
+}
 
 func questionFiles(t *testing.T, root *fsq.DeliveryRoot) []string {
 	t.Helper()
@@ -57,14 +75,14 @@ func TestPublishCrashAfterCommitReusesOneQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, _, ok, err := prepareQuestion(root, "native", event, now)
+	question, _, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
 	if len(questionFiles(t, root)) != 0 {
 		t.Fatal("identity preparation published a question")
 	}
-	if err := Publish(root, "native", event, now.Add(time.Second)); err != nil {
+	if err := publishForTest(root, "native", event, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	record, err := (&Store{root: root}).Show(Key(event))
@@ -83,11 +101,11 @@ func TestPublishRetryKeepsCommittedActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, _, ok, err := prepareQuestion(root, "alpha", event, now)
+	question, _, ok, err := prepareQuestionForTest(root, "alpha", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
-	if err := Publish(root, "beta", event, now.Add(time.Second)); err != nil {
+	if err := publishForTest(root, "beta", event, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	message := readPublishedQuestion(t, root, question.ID)
@@ -103,7 +121,7 @@ func TestPublishDecisionBetweenCommitAndDeliveryClosesAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -130,7 +148,7 @@ func TestPublishCommittedQuestionReservesOpenSlot(t *testing.T) {
 		if _, err := RecordEvent(root, event); err != nil {
 			t.Fatal(err)
 		}
-		if err := Publish(root, "native", event, now.Add(time.Duration(i)*time.Second)); err != nil {
+		if err := publishForTest(root, "native", event, now.Add(time.Duration(i)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,11 +159,11 @@ func TestPublishCommittedQuestionReservesOpenSlot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	question, data, ok, err := prepareQuestion(root, "native", third, now.Add(2*time.Second))
+	question, data, ok, err := prepareQuestionForTest(root, "native", third, now.Add(2*time.Second))
 	if err != nil || !ok {
 		t.Fatalf("third prepare = %t, %v", ok, err)
 	}
-	if _, _, ok, err := prepareQuestion(root, "native", fourth, now.Add(3*time.Second)); err != nil || ok {
+	if _, _, ok, err := prepareQuestionForTest(root, "native", fourth, now.Add(3*time.Second)); err != nil || ok {
 		t.Fatalf("fourth reserved a fourth slot = %t, %v", ok, err)
 	}
 	if err := publishPrepared(root, question, data, now.Add(2*time.Second)); err != nil {
@@ -163,7 +181,7 @@ func TestPublishRetryAcceptsOlderRenderedText(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -190,7 +208,7 @@ func TestRecordPhoneDecisionRefusalsLeaveStateUnchanged(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-			question, data, ok, err := prepareQuestion(root, "native", event, now)
+			question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 			if err != nil || !ok {
 				t.Fatalf("prepare = %t, %v", ok, err)
 			}
@@ -256,7 +274,7 @@ func TestPublishDeliveryFailureClearsReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		if err := Publish(root, "native", event, now); err == nil {
+		if err := publishForTest(root, "native", event, now); err == nil {
 			t.Fatal("blocked inbox published")
 		}
 		record, err := (&Store{root: root}).Show(Key(event))
@@ -270,7 +288,7 @@ func TestPublishDeliveryFailureClearsReservation(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(root.Base(), "user"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", event, now); err != nil {
+	if err := publishForTest(root, "native", event, now); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 1 {
@@ -287,7 +305,7 @@ func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
 		if _, err := RecordEvent(root, events[i]); err != nil {
 			t.Fatal(err)
 		}
-		if err := Publish(root, "native", events[i], now); err != nil {
+		if err := publishForTest(root, "native", events[i], now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -295,7 +313,7 @@ func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
 	if _, err := RecordEvent(root, fourth); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", fourth, now.Add(14*24*time.Hour-time.Second)); err != nil {
+	if err := publishForTest(root, "native", fourth, now.Add(14*24*time.Hour-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 3 {
@@ -306,7 +324,7 @@ func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
 		t.Fatalf("early publish reserved a slot: %+v, %v", record.Question, err)
 	}
 	expiry := now.Add(14*24*time.Hour + time.Second)
-	if err := Publish(root, "native", fourth, expiry); err != nil {
+	if err := publishForTest(root, "native", fourth, expiry); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 7 {
@@ -335,7 +353,7 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	if err := Publish(root, "native", first, now); err != nil {
+	if err := publishForTest(root, "native", first, now); err != nil {
 		t.Fatal(err)
 	}
 	record, err := (&Store{root: root}).Show(Key(first))
@@ -349,7 +367,7 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 	}
 	defer func() { _ = os.Chmod(tmpDir, 0o700) }()
 	expired := now.Add(QuestionLease + time.Second)
-	if err := Publish(root, "native", second, expired); err == nil {
+	if err := publishForTest(root, "native", second, expired); err == nil {
 		t.Fatal("failed close delivery unexpectedly succeeded")
 	}
 	record, err = (&Store{root: root}).Show(Key(first))
@@ -359,7 +377,7 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 	if err := os.Chmod(tmpDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", second, expired.Add(time.Second)); err != nil {
+	if err := publishForTest(root, "native", second, expired.Add(time.Second)); err != nil {
 		t.Fatalf("close retry: %v", err)
 	}
 	if closes := questionCloseCount(t, root, questionID); closes != 1 {
@@ -377,7 +395,7 @@ func TestPublishLeaseCloseReasksAfterSuppression(t *testing.T) {
 		}
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	if err := Publish(root, "native", first, now); err != nil {
+	if err := publishForTest(root, "native", first, now); err != nil {
 		t.Fatal(err)
 	}
 	before, err := (&Store{root: root}).Show(Key(first))
@@ -385,10 +403,10 @@ func TestPublishLeaseCloseReasksAfterSuppression(t *testing.T) {
 		t.Fatal(err)
 	}
 	expired := now.Add(QuestionLease + time.Second)
-	if err := Publish(root, "native", second, expired); err != nil {
+	if err := publishForTest(root, "native", second, expired); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", first, expired.Add(ReaskDelay+time.Second)); err != nil {
+	if err := publishForTest(root, "native", first, expired.Add(ReaskDelay+time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	after, err := (&Store{root: root}).Show(Key(first))
@@ -412,7 +430,7 @@ func TestPublishUnknownPresenceKeepsReservation(t *testing.T) {
 	}
 	defer func() { _ = os.Chmod(newDir, 0o700) }()
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	if err := Publish(root, "native", event, now); err == nil {
+	if err := publishForTest(root, "native", event, now); err == nil {
 		t.Fatal("delivery into an unreadable inbox succeeded")
 	}
 	if err := os.Chmod(newDir, 0o700); err != nil {
@@ -468,7 +486,7 @@ func TestPublishReadFailureBetweenDeliveryAndMarkKeepsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -493,7 +511,7 @@ func TestPublishWriteFailureBetweenDeliveryAndMarkKeepsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -530,7 +548,7 @@ func TestPublishPhoneClosedBeforeMarkDoesNotCloseAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -555,7 +573,7 @@ func TestPublishPrepareAcceptsChangedTextAfterDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -570,12 +588,18 @@ func TestPublishPrepareAcceptsChangedTextAfterDelivery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", event, now.Add(time.Second)); err != nil {
+	if err := publishForTest(root, "native", event, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	record, err := (&Store{root: root}).Show(Key(event))
 	if err != nil || !record.Published || record.Question.Digest != question.Digest {
 		t.Fatalf("changed-render retry = %+v, %v", record, err)
+	}
+}
+
+func TestLearningAnswerWireStaysCompatible(t *testing.T) {
+	if LabelRemember != "Allow (remember only)" || LabelBlock != "Keep blocked" || KindRemember != KindAllow {
+		t.Fatalf("mixed-reader wire values changed: remember=%q block=%q kind=%q", LabelRemember, LabelBlock, KindRemember)
 	}
 }
 
@@ -586,7 +610,7 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	if err := Publish(root, "native", event, now); err != nil {
+	if err := publishForTest(root, "native", event, now); err != nil {
 		t.Fatal(err)
 	}
 	record, _ := (&Store{root: root}).Show(Key(event))
@@ -595,15 +619,52 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("decision = %+v, %t, %v", decision, ok, err)
 	}
+	if err := format.ValidateDecisionForWrite(message.Header.Context); err != nil {
+		t.Fatalf("published decision fails the shared write gate: %v", err)
+	}
 	labels := []string{}
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
 	}
-	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
-	if !reflect.DeepEqual(labels, want) {
-		t.Fatalf("labels = %v", labels)
+	wantOptions := []format.DecisionOption{
+		{Label: LabelAllow, Summary: "Remembered only. No settings change now."},
+		{Label: LabelTool, Summary: "Remembered only. No settings change now."},
+		{Label: LabelTeach, Summary: "Remembered only. No settings change now."},
+		{Label: LabelBlock, Summary: "Keep this pattern blocked."},
 	}
-	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
+	for _, option := range decision.Options {
+		if utf8.RuneCountInString(option.Summary) > format.DecisionWriteSummaryMax {
+			t.Fatalf("published summary exceeds the deployed-reader limit: %+v", option)
+		}
+	}
+	context, err := json.Marshal(message.Header.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(context), `"effect"`) {
+		t.Fatalf("published decision wrote an effect before deployed readers accepted it: %s", context)
+	}
+	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
+	if !reflect.DeepEqual(labels, want) || !reflect.DeepEqual(decision.Options, wantOptions) ||
+		decision.Recommended != LabelBlock || decision.Why != "The choice is remembered without changing settings." {
+		t.Fatalf("published decision = %+v", decision)
+	}
+	wire, err := json.Marshal(message.Header.Context[format.DecisionKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published struct {
+		Options []map[string]json.RawMessage `json:"options"`
+	}
+	if err := json.Unmarshal(wire, &published); err != nil {
+		t.Fatal(err)
+	}
+	for i, option := range published.Options {
+		if _, exists := option["effect"]; exists {
+			t.Fatalf("published option %d emits effect: %s", i, wire)
+		}
+	}
+	if ref, _ := message.Header.Context[format.TaskRefKey].(string); len(ref) != 64 || !strings.HasPrefix(ref, "permlearn/") || !strings.HasPrefix(record.Question.Thread, ref) {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])
 	}
 	hard := recordedEvent(t, "hard")
@@ -611,11 +672,23 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	if _, err := RecordEvent(root, hard); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", hard, now.Add(time.Second)); err != nil {
+	if err := publishForTest(root, "native", hard, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 1 {
 		t.Fatalf("hard class published a question: %d", len(files))
+	}
+}
+
+func TestWriteDecisionSummaryExactWhenGatePasses(t *testing.T) {
+	question := &Question{AutoAllowRule: "r", SettingsPath: "/settings.json"}
+	got := WriteDecisionSummary(question)
+	want := LabelWritePrefix + "r User-wide, persistent classifier prose in /settings.json; not an enforced project boundary."
+	if got != want {
+		t.Fatalf("consent summary changed:\n got %q\nwant %q", got, want)
+	}
+	if utf8.RuneCountInString(got) > format.DecisionWriteSummaryMax {
+		t.Fatalf("short consent does not pass the deployed-reader gate: %d", utf8.RuneCountInString(got))
 	}
 }
 
@@ -629,7 +702,7 @@ func TestPublishThreeOpenCapReleasesAfterDecision(t *testing.T) {
 		if _, err := RecordEvent(root, events[i]); err != nil {
 			t.Fatal(err)
 		}
-		if err := Publish(root, "native", events[i], events[i].At); err != nil {
+		if err := publishForTest(root, "native", events[i], events[i].At); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -644,7 +717,7 @@ func TestPublishThreeOpenCapReleasesAfterDecision(t *testing.T) {
 	if err := (&Store{root: root}).Record(decisionFor(first)); err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(root, "native", events[3], now.Add(4*time.Second)); err != nil {
+	if err := publishForTest(root, "native", events[3], now.Add(4*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 4 {
@@ -659,7 +732,7 @@ func TestPublishRechecksEvictedRecordAndClosesAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
 	if err != nil || !ok {
 		t.Fatalf("prepare = %t, %v", ok, err)
 	}
@@ -687,7 +760,7 @@ func TestPublishExpiredQuestionWaitsSevenDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	if err := Publish(root, "native", event, now); err != nil {
+	if err := publishForTest(root, "native", event, now); err != nil {
 		t.Fatal(err)
 	}
 	record, _ := (&Store{root: root}).Show(Key(event))
@@ -699,13 +772,13 @@ func TestPublishExpiredQuestionWaitsSevenDays(t *testing.T) {
 	if record.Published || !record.SuppressUntil.Equal(now.Add(7*24*time.Hour)) {
 		t.Fatalf("suppression = %+v", record)
 	}
-	if err := Publish(root, "native", event, now.Add(7*24*time.Hour-time.Second)); err != nil {
+	if err := publishForTest(root, "native", event, now.Add(7*24*time.Hour-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 1 {
 		t.Fatalf("early re-ask = %d", len(files))
 	}
-	if err := Publish(root, "native", event, now.Add(7*24*time.Hour)); err != nil {
+	if err := publishForTest(root, "native", event, now.Add(7*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	record, _ = (&Store{root: root}).Show(Key(event))
@@ -724,7 +797,7 @@ func TestRecordPhoneDecisionBindsDeliveredProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	if err := Publish(root, "native", event, now); err != nil {
+	if err := publishForTest(root, "native", event, now); err != nil {
 		t.Fatal(err)
 	}
 	record, _ := (&Store{root: root}).Show(Key(event))

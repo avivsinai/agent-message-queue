@@ -133,6 +133,13 @@ func (r *DeliveryRoot) mkdirAllNoFollow(dir string) error {
 // renames it into place. It resolves dir through the ambient namespace and
 // follows every symlink in it; state below a known root uses WriteStateFile.
 func WriteFileAtomicFollowLinks(dir, filename string, data []byte, perm os.FileMode) (string, error) {
+	return WriteFileAtomicFollowLinksChecked(dir, filename, data, perm, nil)
+}
+
+// WriteFileAtomicFollowLinksChecked runs beforeRename after the temporary file
+// is durable and immediately before replacement. A refused check removes the
+// temporary file and leaves the destination untouched.
+func WriteFileAtomicFollowLinksChecked(dir, filename string, data []byte, perm os.FileMode, beforeRename func(tmpPath string) error) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -145,6 +152,11 @@ func WriteFileAtomicFollowLinks(dir, filename string, data []byte, perm os.FileM
 	}
 	if err := SyncDir(dir); err != nil {
 		return "", cleanupTemp(tmpPath, err)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(tmpPath); err != nil {
+			return "", cleanupTemp(tmpPath, err)
+		}
 	}
 	if err := replaceFile(tmpPath, finalPath); err != nil {
 		return "", cleanupTemp(tmpPath, err)
