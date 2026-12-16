@@ -268,14 +268,20 @@ func TestMain(m *testing.M) {
 	clearOwnerActionTestEnvironment()
 	boardRunFromStore = func(string) error { return nil }
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
-		if notify := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); notify != "" && os.Args[1] == "reply" {
+		notify := func(endpoint string) {
 			client := http.Client{Timeout: 5 * time.Second}
-			resp, err := client.Get(notify)
+			resp, err := client.Get(endpoint)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			_ = resp.Body.Close()
+		}
+		if endpoint := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); endpoint != "" && os.Args[1] == "reply" {
+			notify(endpoint)
+		}
+		if endpoint := os.Getenv("AMQ_BOARD_TEST_QUESTION_OPEN"); endpoint != "" && os.Args[1] == "thread" && os.Args[2] == "open" {
+			notify(endpoint)
 		}
 		cmd := exec.Command(amq, os.Args[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

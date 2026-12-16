@@ -26,7 +26,7 @@ amq-board                           # text first look
 amq-board --json                    # full model, schema amq/board/v3
 amq-board --pane-json               # bounded native pane, amq/board-pane/v1
 amq-board --html --out board.html   # one self-contained page
-amq-board serve                     # live view on 127.0.0.1
+amq-board serve                     # live view on localhost
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board recover                   # inspect an interrupted publication
 amq-board recover --yes             # complete a verified interrupted publication
@@ -45,6 +45,11 @@ typed word on that terminal: `REGISTER`, `REMOVE`, or `LOST`. Standard input and
 output must both be terminals. A wrong or empty word makes no change and reads
 no Keychain item. WebAuthn user verification does not prove a specific
 authenticator type.
+
+Registration is refused before consent when the recorded board of this
+project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
+IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
+the same reason before signing and keep their terminal answer commands.
 
 After consent, one kernel file lock per owner profile serializes changes. A
 second mutation fails fast with `another passkey change is running`. The lock
@@ -72,13 +77,29 @@ save is read back with a fresh five-second context, even after cancellation.
 Keychain and decode errors use fixed sanitized classes. Registration and normal
 removal refuse off macOS.
 
+A named option on a one-way-door question needs a passkey assertion and a
+15-second Undo hold. The server verifies the assertion, consumes the challenge,
+and starts the hold after successful verification. The browser sends no answer
+during the hold; Undo cancels the verified record on the server and sends no
+answer. Verified records expire after 60 seconds. Live refresh keeps an active
+signoff row visible; a removed row or page hide cancels it. The final dispatch checks the current
+question, options, route, one-way mark, and credential. It checks the pinned
+key at owner-lock entry, then rechecks the key, verified-record expiry, and
+request cancellation immediately before delivery while still holding that lock.
+Wrong origins, relying parties, assertions, digests, replays, and expired or
+concurrent challenges write nothing. One-way free text is signed as exact bytes.
+Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
+protects against accidents and page mistakes, not against a hostile process
+that runs as you.
+
 `amq-board passkey status [--session NAME] [--json]` is read-only and takes no
 lock. It shows the fingerprint and registration time, or one sanitized status.
 Normal removal requires the current authenticator. `remove --lost` skips that
 check, prints and logs a loud warning, and requires typed `LOST`. Deny and
 terminal answers remain available while no key is registered. The served board
-reads Keychain once at startup. Restart it to show a change. CI uses fake stores
-and never accesses the real Keychain.
+reads Keychain once at startup. Restart it to show a change. A one-way answer
+reads Keychain again and is refused when the key was removed or replaced since
+startup. CI uses fake stores and never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.
@@ -434,9 +455,12 @@ With live answer controls, the focused Inbox card supports these keys:
 | `z` or `Esc` | Cancel a held answer before it sends. |
 | `?` | Show the key summary. Keys never act inside a text field. |
 
-Answers wait for `answer_hold` (default 15 s) before the page posts them.
-The hold names the answer, including a denial. Until it expires, nothing is
-sent, and Undo needs no retract message. Snapshot replacement waits so the
+Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
+them. A signed one-way answer always has a 15-second Undo hold after
+successful passkey verification; `answer_hold` does not change it. `z`, `Esc`,
+or Undo cancels either hold without posting an answer.
+The ordinary hold names the answer, including a denial. Until it expires,
+nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
 hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
 option requires reselection and never falls back to the recommendation.
 Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
@@ -1970,8 +1994,12 @@ harness home for a harness that writes no record; for example
 
 ## The page
 
-The live server binds 127.0.0.1 on a free port with a random token on
-every route and Host checks against DNS rebinding. The page opens on
+The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
+`http://localhost:<port>`, and uses a random token on every route except the
+tokenless `/loopback-proof` nonce challenge. Host checks refuse DNS rebinding
+except for the same-port localhost and 127.0.0.1 aliases. Existing
+`http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
+and Origin; signoff routes require localhost. The page opens on
 Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
 Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
@@ -2248,9 +2276,15 @@ Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
 and observer. Text status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
-verifying process-start identity. The address must be exactly
-`http://127.0.0.1:<port>`, with a numeric port from 1 to 65535 and no user info,
-path, query or fragment. An unresolved store withholds the URL. Otherwise,
+verifying process-start identity. The stored address is exactly
+`http://127.0.0.1:<port>` (or `http://localhost:<port>` from a transitional
+serve), with a numeric port from 1 to 65535 and no user info,
+path, query or fragment. Status presents localhost only after a fresh 32-byte
+nonce to `/loopback-proof` returns the expected HMAC-SHA256 for the listener's
+local address. The token keys the proof but is never sent. An IPv4-only,
+foreign, relayed, or otherwise unproven listener uses the IPv4 link, including
+for a transitional localhost record.
+An unresolved store withholds the URL. Otherwise,
 status names the expanded discovery path. JSON never prints that token and
 carries `store_digest`. Status and uninstall work after the board store is
 removed.

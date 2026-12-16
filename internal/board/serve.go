@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -100,6 +101,8 @@ type Live struct {
 	// increments the private cache revision before returning to the browser.
 	gateMu       sync.RWMutex
 	gateRevision uint64
+	signoffMu    sync.Mutex
+	signoff      signoffState
 	running      bool
 	refreshDone  chan struct{} // closed by the refresh that owns running
 	lastForce    time.Time
@@ -468,25 +471,38 @@ func set(xs []string) map[string]bool {
 	return m
 }
 
-// Handler serves the live view. Every route lives under the token:
+func loopbackHostAlias(published, requested string) bool {
+	publishedHost, publishedPort, publishedErr := net.SplitHostPort(published)
+	requestedHost, requestedPort, requestedErr := net.SplitHostPort(requested)
+	return publishedErr == nil && requestedErr == nil && publishedPort == requestedPort &&
+		((publishedHost == "localhost" && requestedHost == "127.0.0.1") || (publishedHost == "127.0.0.1" && requestedHost == "localhost"))
+}
+
+// With ReadRequests each of the three read routes rebuilds first.
+
+// Handler serves the live view. Except for the tokenless
+// /loopback-proof?<64 hex nonce> challenge, every route lives under the token:
 // /<token>/ (the page), /<token>/model.json (the last built model, the same
 // JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
 // /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
 // retained source of a current owner-audit question), and POST /<token>/actions. A
-// path without the exact token is 404, a Host other than host (the address
-// the view listens on) is refused against DNS rebinding. An authenticated
+// path without the exact token is 404. A Host other than host or the same-port
+// localhost/127.0.0.1 alias is refused against DNS rebinding. An authenticated
 // action rechecks its published authority. Owner messages use literal stdin
 // to checked base or team handles. Model changes also require an exact declared
 // team and append their model history through the team package.
-// With ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
-		if r.Host != host {
+		if r.Host != host && !loopbackHostAlias(host, r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == LoopbackProofPath {
+			ServeLoopbackProof(w, r, token)
 			return
 		}
 		seg, rest, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -494,8 +510,24 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+			l.handleSignoffChallenge(w, r, host)
+			return
+		}
+		if rest == "signoff/verify" && r.URL.EscapedPath() == "/"+token+"/signoff/verify" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+			l.handleSignoffVerify(w, r, host)
+			return
+		}
+		if rest == "signoff/cancel" && r.URL.EscapedPath() == "/"+token+"/signoff/cancel" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+			l.handleSignoffCancel(w, r, host)
+			return
+		}
+		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+			l.handleSignoffAnswer(w, r, host)
+			return
+		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {
-			l.handleAnswer(w, r, host)
+			l.handleAnswer(w, r, r.Host)
 			return
 		}
 		if r.Method != http.MethodGet {

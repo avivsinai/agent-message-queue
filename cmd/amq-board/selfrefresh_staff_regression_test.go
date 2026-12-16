@@ -76,7 +76,7 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	<-entered
 	const bound = 50 * time.Millisecond
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
-	next, outcome := stepBoardServeRefresh(serveRefreshInput{
+	next, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &server, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: bound,
@@ -195,7 +195,7 @@ func TestShutdownDeadlineReturnsToServingWithoutArmOrReplace(t *testing.T) {
 		t.Fatalf("admissions = %d, want 0", got)
 	}
 	ctrl := &recordingRefreshController{}
-	next, outcome := stepBoardServeRefresh(serveRefreshInput{
+	next, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &server, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: 10 * time.Millisecond,

@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -67,6 +69,48 @@ type AnswerRequest struct {
 	Labels                                      []string        `json:",omitempty"`
 	// Payload is strict action-owned JSON, never provider argv or a path.
 	Payload string
+	// Signoff fields are server-only proof bindings. Browser decoding and
+	// JSON marshaling cannot set or expose them.
+	signoffDigest     string
+	signoffCredential string
+	signoffDeadline   time.Time
+	signoffGuard      func(context.Context) error
+}
+
+// SetSignoffProof attaches the consumed challenge's action and credential.
+func (q *AnswerRequest) SetSignoffProof(digest, credential string) {
+	q.signoffDigest, q.signoffCredential = digest, credential
+}
+
+// SignoffProof returns the server-only proof bindings.
+func (q AnswerRequest) SignoffProof() (digest, credential string) {
+	return q.signoffDigest, q.signoffCredential
+}
+
+// SetSignoffDeadline carries the verified record's expiry into final dispatch.
+func (q *AnswerRequest) SetSignoffDeadline(deadline time.Time) {
+	q.signoffDeadline = deadline
+}
+
+// CheckSignoffDeadline refuses dispatch at or after the verified expiry.
+func (q AnswerRequest) CheckSignoffDeadline(now time.Time) error {
+	if !q.signoffDeadline.IsZero() && !now.Before(q.signoffDeadline) {
+		return errors.New("passkey challenge expired")
+	}
+	return nil
+}
+
+// SetSignoffGuard attaches the server-only final key recheck.
+func (q *AnswerRequest) SetSignoffGuard(guard func(context.Context) error) {
+	q.signoffGuard = guard
+}
+
+// CheckSignoffGuard runs the final key recheck inside the owner answer lock.
+func (q AnswerRequest) CheckSignoffGuard(ctx context.Context) error {
+	if q.signoffGuard == nil {
+		return nil
+	}
+	return q.signoffGuard(ctx)
 }
 
 type AnswerResult struct {
@@ -127,7 +171,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		return q.selectOverrule(inbox)
 	}
 	var match *OwnerItem
-	items := inbox.Items
+	items := slices.Clip(inbox.Items)
 	if inbox.Older != nil {
 		items = append(items, inbox.Older.Owner...)
 	}

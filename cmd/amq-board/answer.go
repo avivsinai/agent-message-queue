@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,11 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 		defer cancel()
 		var result board.AnswerResult
 		err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
+			if err := q.CheckSignoffGuard(ctx); err != nil {
+				result = board.AnswerResult{Reason: err.Error()}
+				result.MarkOwnerIdentityRefusal()
+				return
+			}
 			result = submitAnswer(ctx, store, env, state, q, versionMatches)
 		})
 		if err != nil {
@@ -223,6 +229,23 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 	}
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
+	if q.Action == "answer" {
+		signedDigest, signedCredential := q.SignoffProof()
+		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, signedCredential)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		if oneWay {
+			if signedDigest == "" {
+				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
+			}
+			if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
+				return refuse("the question or its options changed after the passkey challenge")
+			}
+		} else if signedDigest != "" || signedCredential != "" {
+			return refuse("passkey proof does not match an ordinary answer")
+		}
+	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
 		return refuse(err.Error())
@@ -278,6 +301,19 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	if !versionMatches(ctx) {
 		return refuse(amqChanged)
+	}
+	if ctx.Err() != nil {
+		return refuse("request ended before dispatch")
+	}
+	if err := q.CheckSignoffGuard(ctx); err != nil {
+		result := refuse(err.Error())
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
+	if err := q.CheckSignoffDeadline(env.Now()); err != nil {
+		result := refuse(err.Error())
+		result.MarkOwnerIdentityRefusal()
+		return result
 	}
 	if ctx.Err() != nil {
 		return refuse("request ended before dispatch")

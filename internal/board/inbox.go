@@ -59,6 +59,8 @@ type OwnerItem struct {
 	// Notes carry facts the row's Details show as text, for example a pull
 	// request address refused as a link because it is not https.
 	Notes []Action `json:"notes,omitempty"`
+
+	signoffUnavailable bool
 }
 
 // OwnerOption is one option of a decision.

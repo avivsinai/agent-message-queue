@@ -85,7 +85,7 @@ func TestListenerRemainsCloseOnExecThroughArm(t *testing.T) {
 	}}
 	ctrl.replaceErr = errors.New("returned exec")
 	srv := &http.Server{}
-	next, _ := stepBoardServeRefresh(serveRefreshInput{srv: &srv, ln: ln, admitted: newServeAdmissions(), dec: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: time.Second})
+	next, _, _ := stepBoardServeRefresh(serveRefreshInput{srv: &srv, ln: ln, admitted: newServeAdmissions(), dec: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: time.Second})
 	if next != nil {
 		_ = next.Close()
 	}
@@ -117,7 +117,7 @@ func TestAcceptedConnectionCannotEnterAfterStop(t *testing.T) {
 	var atArm int32
 	ctrl := &refreshArmObserver{atArm: func() { atArm = a.count() }}
 	ctrl.replaceErr = errors.New("returned exec")
-	next, _ := stepBoardServeRefresh(serveRefreshInput{srv: &srv, ln: ln, admitted: a, dec: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: time.Second, receiveStopped: func() {
+	next, _, _ := stepBoardServeRefresh(serveRefreshInput{srv: &srv, ln: ln, admitted: a, dec: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: time.Second, receiveStopped: func() {
 		<-done
 		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://board.test/", nil)
 		if err := req.Write(conn); err != nil {

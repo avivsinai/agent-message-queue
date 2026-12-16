@@ -109,7 +109,7 @@ func TestServeRefreshTimeoutResumesWithoutArming(t *testing.T) {
 	conn := dialAndWriteRequest(t, address, "Connection: close")
 	waitSignal(t, started)
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
-	nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted, dec: ctrl.decision,
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), env: []string{"PATH=/usr/bin"}, argv: []string{"amq-board", "serve"},
 		logf: t.Logf, drainTimeout: 30 * time.Millisecond,
@@ -162,7 +162,7 @@ func TestServeRefreshArmsOnceAndReturnedReplaceResumes(t *testing.T) {
 
 	ctrl := &recordingRefreshController{replaceErr: errors.New("injected exec refusal")}
 	decision := selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}
-	nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted, dec: decision,
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), env: []string{"PATH=/usr/bin"}, argv: []string{"amq-board", "serve", "--host", address},
 		logf: t.Logf, drainTimeout: time.Second,
@@ -334,7 +334,7 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 		t.Fatal("could not start page work")
 	}
 	ctrl := &recordingRefreshController{replaceErr: errors.New("injected exec refusal")}
-	nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},
@@ -373,7 +373,7 @@ func TestServeRefreshPageWorkTimeoutDoesNotArm(t *testing.T) {
 		t.Fatalf("could not start page work: %s", got)
 	}
 	ctrl := &recordingRefreshController{}
-	nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},

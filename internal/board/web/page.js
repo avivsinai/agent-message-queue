@@ -1497,6 +1497,8 @@
     }
     restoreAwayControls();
     var auditChoices = new WeakMap();
+    var signoff = null;
+    if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
     function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
@@ -1745,10 +1747,31 @@
           rememberDelivery(target);
         }
         try {
-          var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
-          if (keepalive) { request.keepalive = true; }
-          var response = await fetch("actions", request);
-          var reply = await response.json();
+          var response, reply;
+          if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+            if (!signoff) {
+              delete target.dataset.delivery;
+              disable(target, false);
+              result(target, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "", true);
+              answerDeliveries.delete(questionID);
+              return;
+            }
+            var signed = await signoff(target, payload, function (message, error) { result(target, message, "", error); });
+            if (!signed) {
+              delete target.dataset.delivery;
+              disable(target, false);
+              answerDeliveries.delete(questionID);
+              return;
+            }
+            if (!signed.response) { uncertain(); return; }
+            response = signed.response;
+            reply = signed.reply;
+          } else {
+            var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
+            if (keepalive) { request.keepalive = true; }
+            response = await fetch("actions", request);
+            reply = await response.json();
+          }
           target = currentRow();
           if (response.ok && reply.id) {
             target.dataset.delivery = "sent";
@@ -1767,7 +1790,9 @@
         finally { button.textContent = label; button.removeAttribute("aria-busy"); }
       }
       var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-      if (window.amqInboxKeys) {
+      if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+        sendAnswer(false);
+      } else if (window.amqInboxKeys) {
         window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, button.dataset.effect);
       } else { sendAnswer(false); }
     });
@@ -1918,6 +1943,7 @@
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });
+      if (typeof amqSignoffPreserveRows === "function") { amqSignoffPreserveRows(view, nextView); }
       view.replaceWith(nextView);
     });
     views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
@@ -2034,6 +2060,9 @@
       stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
     }).finally(function () { refreshBusy(false); });
   }); });
+  window.addEventListener("pagehide", function () {
+    if (typeof amqSignoffCancelAll === "function") { amqSignoffCancelAll(); }
+  });
   window.setInterval(check, 15000);
   window.addEventListener("amq-hold-end", check);
 })();

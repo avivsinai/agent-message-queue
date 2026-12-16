@@ -207,13 +207,16 @@ async function fromServe($: EngineInterface, cwd: string): Promise<BoardModel | 
   const token = field(record, 'token')
   const pid = field(record, 'pid')
   // Loopback only, and a token that is one path segment.
-  if (typeof url !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) return undefined
+  if (typeof url !== 'string' || !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(url)) return undefined
   if (typeof token !== 'string' || !/^[0-9a-f]+$/.test(token)) return undefined
   // A record whose serve is gone is stale.
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined
   if (!(await isAlive($, pid))) return undefined
+  // Pane data needs no WebAuthn origin. Use IPv4 even for a transitional
+  // localhost record so an unproven IPv6 listener cannot receive the token.
+  const fetchURL = url.replace(/^http:\/\/localhost:/, 'http://127.0.0.1:')
   try {
-    const res = await $.http.fetch(`${url}/${token}/pane.json`)
+    const res = await $.http.fetch(`${fetchURL}/${token}/pane.json`)
     if (!res.ok) return undefined
     const model = parseModel(res.text)
     if (!model) return undefined
