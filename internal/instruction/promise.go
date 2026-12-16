@@ -16,6 +16,10 @@ const (
 	PromiseStateDone = "done"
 
 	maxPromiseTextBytes = 64 << 10
+	// The writer bounds one promise's re-date history so that it cannot
+	// displace other instructions in the owner view; readers accept any length.
+	maxPromiseRedateCount        = 64
+	maxPromiseRedateReasonsBytes = 256 << 10
 	// promiseWritesReleased keeps writers closed while released readers learn
 	// the lifecycle operations. The writer release flips only this gate.
 	promiseWritesReleased = false
@@ -92,6 +96,35 @@ func validatePromiseAction(action Action) (Action, error) {
 		action.Due = due
 	}
 	return action, nil
+}
+
+func promiseReasonBytes(promise *Promise) int {
+	total := 0
+	for i := range promise.History {
+		total += len(promise.History[i].Reason)
+	}
+	return total
+}
+
+// checkPromiseHistoryBound refuses a re-date on a promise whose stored
+// history already fills the writer bound. The lifecycle holds the new entry,
+// so both comparisons are strict. Readers never call this: they accept any
+// stored history length.
+func checkPromiseHistoryBound(lifecycle Lifecycle, number int) error {
+	for i := range lifecycle.Promises {
+		if lifecycle.Promises[i].Number != number {
+			continue
+		}
+		promise := lifecycle.Promises[i]
+		if len(promise.History) > maxPromiseRedateCount {
+			return fmt.Errorf("%w: promise re-date history is full", ErrInvalidAction)
+		}
+		if promiseReasonBytes(&promise) > maxPromiseRedateReasonsBytes {
+			return fmt.Errorf("%w: promise re-date reasons exceed the total size bound", ErrInvalidAction)
+		}
+		return nil
+	}
+	return nil
 }
 
 func applyPromiseAction(lifecycle *Lifecycle, action Action) error {
