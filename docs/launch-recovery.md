@@ -27,10 +27,36 @@ legacy exact-plan grant. New confirmations write only the session record.
 
 A session qualifies when its binding records a different boot UUID on this
 host and the backend confirms the layout and every bound terminal are absent.
-Rex can restore pane IDs across server restarts, so its layouts require manual
+AMQ then reopens the layout with each seat's normal resume policy. Rex can
+restore pane IDs across server restarts, so its layouts require manual
 inspection after a reboot. A tmux window or split placed inside an existing
 session needs an operator to select its parent. A tmux layout created in its
 own session can reopen automatically.
+
+A present Ghostty layout, or a strict subset with named missing seats, can
+instead recover in place when execution evidence proves that a seat's holder
+died with the binding's previous boot. This requires
+`"recover_exited_seats": true` in the launch declaration when the layout is
+created. Only Claude Code and Pi support this recovery; Codex is refused.
+Board-created teams do not enable `recover_exited_seats` today. A legacy
+layout without holder evidence, a holder without a boot ID, or mixed stale
+holders from different boots returns `seat_recovery_unavailable`. A holder
+from the current boot is never revived. A second resume after recovery is a
+no-op. Dry-run returns `recovery_not_previewed` for this path and does not
+claim `would_recover` or `would_attach`.
+
+With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
+seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake and
+no Startup or delivery hold. Text output marks a failed seat `failed (look at
+the pane)`. Any failed seat makes its session `action_required` and the batch
+exits 6. Dry-run does not wait for wakes.
+
+When reopening replaces terminal IDs, AMQ compares the old and new bindings
+and lists old terminal IDs that remain present as idle shells. This is a
+read-only ID-only report. AMQ does not match tabs by title or working
+directory and never closes them. An unreadable candidate produces a named
+`stale_scan_unavailable` error.
+
 A session closed with `amq launch close` has no binding. An unresolved
 journal, missing boot ID, uncertain inventory, or absent layout on the same
 boot requires operator action. The batch continues through other sessions

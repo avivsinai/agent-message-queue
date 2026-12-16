@@ -12,6 +12,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+const (
+	RebootReasonPresentLayoutSeatRecovery = "present_layout_seat_recovery"
+	RebootReasonSeatRecoveryUnavailable   = "seat_recovery_unavailable"
+)
+
 type RebootState struct {
 	Status     string `json:"status"`
 	Reason     string `json:"reason"`
@@ -82,6 +87,16 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		}
 	}
 	inspected, err := backend.Inspect(InspectRequest{Root: root, Binding: b})
+	if boot == BootIDMismatch && b.Backend == LauncherGhostty && err == nil && !inspected.ActionRequired &&
+		(inspected.Status == InspectPresent || inspected.Status == InspectUnknown && len(inspected.MissingSeats) > 0) {
+		offer, reason := previousBootGhosttySeatRecovery(root, b)
+		if reason != "" {
+			return refuse(reason)
+		}
+		if offer {
+			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration()}
+		}
+	}
 	if err == nil && !inspected.ActionRequired && inspected.Status == InspectPresent {
 		return RebootState{Status: "skipped", Reason: "layout_present"}
 	}
@@ -105,6 +120,42 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		return refuse("layout_absent_same_boot")
 	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
+}
+
+// previousBootGhosttySeatRecovery limits present-layout recovery to holders
+// that died with the binding's boot. Mixed stale boots refuse because the
+// ordinary recovery path selects every stale seat, including current-boot ones.
+func previousBootGhosttySeatRecovery(root *fsq.DeliveryRoot, binding BindingRecord) (bool, string) {
+	seen := map[string]bool{}
+	previous, mixed := false, false
+	for _, resource := range binding.Resources.Resources {
+		handle := resource.Agent
+		if handle == "" || seen[handle] {
+			continue
+		}
+		seen[handle] = true
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil || ticket.GhosttySeat.Holder.BootID == "" {
+			return false, RebootReasonSeatRecoveryUnavailable
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, _ := InspectHolder(holder)
+		if state == LeaseUnverified {
+			return false, RebootReasonSeatRecoveryUnavailable
+		}
+		if state != LeaseStale {
+			continue
+		}
+		if holder.BootID != binding.BootID {
+			mixed = true
+			continue
+		}
+		previous = true
+	}
+	if previous && mixed {
+		return false, RebootReasonSeatRecoveryUnavailable
+	}
+	return previous, ""
 }
 
 func (b *TmuxBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {

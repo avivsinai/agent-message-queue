@@ -74,6 +74,11 @@ The owner's next standing-order action creates the cache after an upgrade or
 deletion. Orders made before the upgrade appear after that action. Seats do
 not scan the owner mailbox when the cache is missing.
 
+`amq launch resume --all` starts seats through this same SessionStart path.
+Every startup, resume, `/clear`, and compaction renders the current
+session-scoped standing orders. Restore does not replay a saved `resume_input`
+copy of the team rules.
+
 The hooks run `amq` only in sessions that take part: sessions with `AM_ME`
 set, which `amq coop exec` and `amq launch` do, and sessions bound with
 `amq coop join`. A plain `claude` that did neither gets no preamble and no

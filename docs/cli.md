@@ -1551,8 +1551,8 @@ $ amq launch resume --help
 Usage:
   amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
-Reopen sessions whose saved terminals are all absent after a proven host reboot.
-Unindexed pre-upgrade roots outside the current project are undiscoverable.
+Restore sessions after a proven host reboot and report per-seat readiness with --all.
+Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Old idle terminal IDs are listed read-only; AMQ never closes them.
 
 Options:
   -all
