@@ -279,8 +279,9 @@ the pairing, never run the block again.
 Mount the volume at the same absolute path on every node. The slot
 stores absolute paths; a different path fails with a missing-file
 error for that slot.json. Mount the same volume; never copy it. A
-copy at the registered path gets new inodes and the slot returns
-`SLOT_MOVED`. The identity check compares platform and inode, ignoring
+file copy at the registered path gets new inodes and the slot returns
+`SLOT_MOVED`. A block-level clone can keep the inodes and is not
+detected. The identity check compares platform and inode, ignoring
 the device number that a remount changes.
 
 Use a private HOME on the volume for the bootstrap job, for every later
@@ -326,6 +327,12 @@ amq-zap slot list --json
 **First start:** the operator pairs through the wrapper command (see
 above), once. The pairing and the slot are on the volume.
 
+Before the first push, verify the plan on the source host:
+
+```sh
+amq-zap plan demo --to hostb
+```
+
 **Reschedule:** the orchestrator mounts the volume at the same absolute
 path on another node. The slot, the gate, the bridge identity and the
 pinned peer all survive: every stored-vs-live identity comparison on the
@@ -337,12 +344,6 @@ After a reschedule, verify the slot on the destination:
 amq-zap slot list
 # SLOT_MOVED means the root identity changed. Mount the original volume
 # at its registered path; do not use a copy.
-```
-
-On the source host, verify the plan:
-
-```sh
-amq-zap plan demo --to hostb
 ```
 
 **One writer:** the scheduler must never mount the volume in two running
