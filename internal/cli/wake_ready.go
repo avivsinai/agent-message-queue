@@ -43,6 +43,17 @@ func seatWakeReady(root, handle string, now time.Time) (bool, string) {
 	return wakeLive(root, handle)
 }
 
+// WaitSeatWakeReady polls one seat until it is ready or deadline passes.
+// It shares the resume batch path so the helper files also stand alone.
+func WaitSeatWakeReady(ctx context.Context, root, handle string, deadline time.Time) (bool, string) {
+	targets := []resumeSeatTarget{{Root: root, Handle: handle, Result: launch.AgentReconcileResult{}}}
+	rows := waitResumeWakeBatch(ctx, targets, deadline, seatWakeReady)
+	if reason, failed := resumeSeatFailure(rows); failed {
+		return false, reason
+	}
+	return true, ""
+}
+
 func waitWakeReadyPoll(ctx context.Context, deadline time.Time) error {
 	delay := wakeReadyPoll
 	if remaining := time.Until(deadline); remaining < delay {

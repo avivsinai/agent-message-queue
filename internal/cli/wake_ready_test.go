@@ -91,6 +91,20 @@ func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
 	}
 }
 
+func TestWaitSeatWakeReadyChecksOnceAtPastDeadline(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	ready, reason := WaitSeatWakeReady(context.Background(), root, "claude", time.Now().Add(-time.Second))
+	if ready || !strings.Contains(reason, "failed (look at the pane)") || !strings.Contains(reason, "wake is not live") {
+		t.Fatalf("WaitSeatWakeReady() = (%t, %q), want one visible dead-wake failure", ready, reason)
+	}
+}
+
 func TestWakeReadyRejectsStartupAndDeliveryHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
