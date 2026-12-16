@@ -133,6 +133,48 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 }
 
+func TestOwnerInstructionViewShowsSourceSeatAndPromoter(t *testing.T) {
+	var rows []OwnerInstruction
+	if err := json.Unmarshal([]byte(`[{"id":"open-1","type":"instruction","state":"open","created":"2026-01-02T11:00:00Z","promotion_id":"promote-1","current_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","source_seat":"lead","promoted_by":"user","assignee":"worker-a","words":"Review the release evidence."}]`), &rows); err != nil {
+		t.Fatal(err)
+	}
+	m := Build(Input{Now: time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
+		Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Instructions: rows}}}})
+	var view *ViewSpec
+	for i := range boardViews {
+		if boardViews[i].ID == "instructions" {
+			view = &boardViews[i]
+			break
+		}
+	}
+	fields, err := json.Marshal(view.fields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	view.text(&text, m)
+	var html strings.Builder
+	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
+		for _, want := range []string{"lead", "user"} {
+			if !strings.Contains(output, want) {
+				t.Errorf("%s omits %q", name, want)
+			}
+		}
+	}
+	if !strings.Contains(text.String(), "typed_in=lead") || !strings.Contains(text.String(), "promoted_by=user") {
+		t.Fatalf("text source seat/promoter = %s", text.String())
+	}
+	if strings.Contains(text.String(), "author=") || strings.Contains(string(fields), "author") {
+		t.Fatalf("source seat was mislabeled as author: %s %s", text.String(), fields)
+	}
+	if !strings.Contains(html.String(), "Typed in: lead") || !strings.Contains(html.String(), "Promoted by: user") {
+		t.Fatalf("HTML source seat/promoter = %s", html.String())
+	}
+}
+
 func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 	m := Model{GeneratedAt: time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC), Instructions: []OwnerInstruction{}}
 	var view *ViewSpec

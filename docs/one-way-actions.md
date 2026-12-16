@@ -378,6 +378,25 @@ directly.
   The gate sees every tool call, so it refuses the call before the subagent
   starts. The refusal goes only to the gate decision log, not approval or
   permission-learning state.
+- `require_recursive_delete_approval`: defaults to `false`. When `true`,
+  recursive deletion asks for owner approval with the `recursive_delete`
+  action. This covers `rm -r`, `rm -R`, and `--recursive`, `find -delete`
+  and `find -exec` deletion, recursive `git rm`, the `rimraf` command (also
+  through `npx` and `bunx`), and inline interpreter code that calls
+  `rmtree`, `remove_tree`, `rm_rf`, `rimraf`, `rmSync`, or `fs.rm`. Deny
+  blocks the tool call. Plain `rm` of one file stays ordinary, and omitting
+  the flag preserves the old behavior. The flag is one of the default rules,
+  so `use_default_rules: false` turns it off. `git clean -fdx` and `-ffdx`
+  already ask as `clean_destructive` through their own default rule. The
+  outside-worktree rule checks `rm`, `unlink`, and `git rm` operands for `..`
+  and symlink escapes with or without this flag; `find` and interpreter
+  deletions outside the worktree ask only through this flag. This is accident
+  protection, not a sandbox. Script files, package and Makefile scripts,
+  `rsync --delete`, PowerShell and `cmd` deletes, non-Bash delete tools, and
+  text built at run time are not recognized. A here-document line or
+  `git rm -r --cached` that looks like a recursive delete also asks. The
+  interpreter check scans every argument, so a file named `test_rmtree.py`
+  can also ask. Older AMQ versions ignore this field.
 - `approval_ttl_seconds`: approval reuse window, default `3600`. Zero also
   selects the default. It does not stop a running tool.
 - `use_default_rules`: defaults to `true`. Set it to `false` only to replace

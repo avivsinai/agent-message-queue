@@ -5,6 +5,8 @@
     <article class="strip" id="instruction-{{.ID}}"><div class="item-main">
       <div class="owner-head"><h2 class="title">{{.Title}}</h2>{{if .Overdue}}<span class="flag flag-you">Overdue</span>{{end}}</div>
       <p class="item-meta">{{.Type}} · {{.State}}{{if .Assignee}} · {{.Assignee}}{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></p>
+      {{if .SourceSeat}}<p class="item-meta">Typed in: {{.SourceSeat}}</p>{{end}}
+      {{if .PromotedBy}}<p class="item-meta">Promoted by: {{.PromotedBy}}</p>{{end}}
       {{if .Clock}}<p class="item-meta">{{.Clock}}</p>{{end}}
       {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
       {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
