@@ -91,6 +91,7 @@ type rawConfig struct {
 	ShippedWindow    *string           `json:"shipped_window"`
 	DialogWait       *string           `json:"dialog_wait"`
 	AnswerHold       *string           `json:"answer_hold"`
+	DailyDigest      *string           `json:"daily_digest"`
 	ObligationMaxAge *string           `json:"obligation_max_age"`
 	DecidedWindow    *string           `json:"decided_window"`
 	OwnerAudit       *rawOwnerAudit    `json:"owner_audit"`
@@ -412,6 +413,13 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	setDuration("ready_grace", raw.ReadyGrace, &cfg.Board.ReadyGrace)
 	setDuration("shipped_window", raw.ShippedWindow, &cfg.Board.ShippedWindow)
 	setDuration("dialog_wait", raw.DialogWait, &cfg.Board.DialogWait)
+	if v := raw.DailyDigest; v != nil {
+		if _, err := time.Parse("15:04", *v); err != nil {
+			warn("%s: daily_digest %q is not a host-local HH:MM time; ignored", path, *v)
+		} else {
+			cfg.Board.DailyDigest = *v
+		}
+	}
 	if v := raw.AnswerHold; v != nil {
 		if d, err := ParseDuration(*v); err != nil || d < 0 || d > 10*time.Minute {
 			warn("%s: answer_hold %q is not a duration from 0s to 10m; ignored", path, *v)

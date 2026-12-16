@@ -1337,6 +1337,34 @@ that pass. Seat notices stay scoped to the notifier's routed session (and base-r
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 
+Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
+with `--notify` and `--as`, for example `daily_digest: "06:30"` with
+`amq-board sync --watch --notify lead --as observer`. The unset default is off,
+and a digest time without the recipient pair is refused. After a successful
+floor pass at or after that time, the watch sends one normal-priority wake
+`status` named `Daily owner digest YYYY-MM-DD`. A restarted watch catches up
+later that day. A skipped or doubled local hour across a DST change is accepted.
+The sent message is the dedupe record: before sending, the watch reads only
+same-day timestamped observer outbox files for the day label and exact
+recipient set. One send-then-crash or restart therefore sends no duplicate. A
+healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
+are logged; a failed send retries on a later pass, with the same failure logged
+at most once per day.
+
+The digest uses the existing check output once. Its complete kind table is:
+
+| Group | Included problem kinds |
+| --- | --- |
+| `PROMISE OVERDUE` | `promise_overdue` |
+| `UNRECORDED` | `instruction_overdue` only for the typed unrecorded-owner-messages request |
+| `OVERDUE` | `reply_overdue`, `news_overdue`, and other `instruction_overdue` rows |
+| `WAITING ON OWNER` | `decision_without_options`, `door_without_go`, `seat_waits_on_dialog` |
+| `ORPHANED` | `in_progress_not_worked`, `seat_silent_on_work` |
+
+Every other kind stays in the lead's ordinary floor flow. Each group shows at
+most five safe check lines plus `+N more`; the whole body is capped at 3400
+bytes for the phone mirror. Promise text and owner words stay out of the body.
+
 Eligible model-connection retries use label `model-retry` and the ordinary
 wake default. Their schedules live in `extensions/board/model-retries.json`
 under the notification lock. It reserves the next attempt before `amq send`:

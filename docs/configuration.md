@@ -167,6 +167,16 @@ one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. B
 this setting with the rest of the board configuration, and an open page uses
 the refreshed value for new holds after a live update.
 
+## Board daily digest
+
+`daily_digest` in `~/.amq/board.json` or `.amq/board.json` is an optional
+host-local `HH:MM` wall time. Empty is off. It requires the existing
+`amq-board sync --watch --notify HANDLES --as OBSERVER` recipient pair and
+sends one owner digest per day after a successful floor pass at or after that
+time. A restarted watch catches up later that day. A skipped or doubled local
+hour across DST is accepted. The watch reloads this setting on each refresh;
+a refused edit keeps the last good value.
+
 ## Hot reload
 
 A long-running AMQ process must re-read its configuration while it runs.
