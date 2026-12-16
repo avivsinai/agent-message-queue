@@ -337,9 +337,9 @@ recovered or replaced source shows on the next pass. An unreadable source uses
 the existing not-read state and never retains stale open rows. No mailbox message
 is modified. Only candidate records get the fail-closed lifecycle projection.
 
-Instruction rows are owner-only. Each row shows the author from the capture's
-source seat, or the reserved owner handle for a legacy record, and the promoter
-from the existing lifecycle record. They stay out of the shared board snapshot
+Instruction rows are owner-only. The words are the owner's. A captured row
+labels its source seat as `typed_in`; a legacy record omits that seat. The
+promoter comes from the existing lifecycle record. Rows stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
 no instruction rows in static HTML or JSON. An independent mode-0600 revision

@@ -300,7 +300,7 @@
     "Snapshot.Input.Results[0].Result.Coverage.Window": false,
     "Snapshot.Input.Results[0].Result.Detail": false,
     "Snapshot.Input.Results[0].Result.Instructions[0].Assignee": true,
-    "Snapshot.Input.Results[0].Result.Instructions[0].Author": true,
+    "Snapshot.Input.Results[0].Result.Instructions[0].SourceSeat": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].Created": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].CurrentID": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ErrorCode": true,

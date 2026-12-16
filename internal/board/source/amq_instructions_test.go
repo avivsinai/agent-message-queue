@@ -42,7 +42,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	}
 }
 
-func TestReadInstructionListProjectsAuthorAndPromoter(t *testing.T) {
+func TestReadInstructionListProjectsSourceSeatAndPromoter(t *testing.T) {
 	rows, err := readInstructionList([]byte(`[
 		{"record":{"message_id":"open-1","type":"instruction","words":"Review","created":"2026-01-02T11:00:00Z","capture":{"source":{"seat":"lead"}}},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","promoted_by":"user","assignee":"worker-a"}},
 		{"record":{"message_id":"legacy-1","type":"instruction","words":"Legacy","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-2","promotion_id":"promote-2","promoted_at":"2026-01-02T12:00:00Z","promoted_by":"user","assignee":"worker-b"}}
@@ -50,7 +50,7 @@ func TestReadInstructionListProjectsAuthorAndPromoter(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("rows=%#v err=%v", rows, err)
 	}
-	for i, want := range []string{"lead", "user"} {
+	for i, want := range []string{"lead", ""} {
 		data, err := json.Marshal(rows[i])
 		if err != nil {
 			t.Fatal(err)
@@ -59,8 +59,12 @@ func TestReadInstructionListProjectsAuthorAndPromoter(t *testing.T) {
 		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatal(err)
 		}
-		if got["author"] != want || got["promoted_by"] != "user" {
-			t.Fatalf("projected author/promoter = %#v, want author %q", got, want)
+		seat, present := got["source_seat"]
+		if want == "" && present || want != "" && (!present || seat != want) || got["promoted_by"] != "user" {
+			t.Fatalf("projected source seat/promoter = %#v, want source seat %q", got, want)
+		}
+		if _, present := got["author"]; present {
+			t.Fatalf("source seat was mislabeled as author: %#v", got)
 		}
 	}
 }
