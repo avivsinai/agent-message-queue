@@ -42,7 +42,7 @@ func TestListWarnsOnPinnedSessionMismatch(t *testing.T) {
 func TestListWarnsWhenAmbientRootDriftsToPinnedBase(t *testing.T) {
 	parent := t.TempDir()
 	baseRoot := filepath.Join(parent, ".agent-mail")
-	_ = sessionRoot(t, parent, "session1", "alice")
+	sessionRoot := sessionRoot(t, parent, "session1", "alice")
 	if err := fsq.EnsureAgentDirs(baseRoot, "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +50,12 @@ func TestListWarnsWhenAmbientRootDriftsToPinnedBase(t *testing.T) {
 	t.Setenv("AM_ROOT", baseRoot)
 	t.Setenv("AM_BASE_ROOT", baseRoot)
 	t.Setenv("AM_SESSION", "session1")
+	rootID, baseID := treeIdentityTokens(sessionRoot, baseRoot)
+	if rootID == "" || baseID == "" {
+		t.Fatal("missing test root identity")
+	}
+	t.Setenv("AM_ROOT_ID", rootID)
+	t.Setenv("AM_BASE_ROOT_ID", baseID)
 	stdout, stderr, err := captureEnvOutput(t, func() error {
 		return runList([]string{"--me", "alice", "--new", "--json"})
 	})
