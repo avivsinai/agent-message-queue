@@ -27,9 +27,10 @@ func readGateLearningState(t *testing.T, home string) (string, struct {
 	Records map[string]struct {
 		Sources []string `json:"sources"`
 		Event   struct {
-			Denied    bool   `json:"denied"`
-			Project   string `json:"project"`
-			ProjectID string `json:"project_id"`
+			Denied      bool   `json:"denied"`
+			Project     string `json:"project"`
+			ProjectRoot string `json:"project_root"`
+			ProjectID   string `json:"project_id"`
 		} `json:"event"`
 	} `json:"records"`
 }) {
@@ -42,9 +43,10 @@ func readGateLearningState(t *testing.T, home string) (string, struct {
 		Records map[string]struct {
 			Sources []string `json:"sources"`
 			Event   struct {
-				Denied    bool   `json:"denied"`
-				Project   string `json:"project"`
-				ProjectID string `json:"project_id"`
+				Denied      bool   `json:"denied"`
+				Project     string `json:"project"`
+				ProjectRoot string `json:"project_root"`
+				ProjectID   string `json:"project_id"`
 			} `json:"event"`
 		} `json:"records"`
 	}
@@ -576,15 +578,20 @@ func TestGateLearningUsesCanonicalGitCommonDir(t *testing.T) {
 	learningGit(t, firstRoot, "worktree", "add", "--quiet", "--detach", linked)
 	runLearningHook(t, home, subfolder)
 	runLearningHook(t, home, linked)
-	data, state := readGateLearningState(t, home)
+	_, state = readGateLearningState(t, home)
 	if len(state.Records) != 2 {
 		t.Fatalf("subfolder or linked worktree split the project: %d records", len(state.Records))
 	}
-	if strings.Contains(data, base) {
-		t.Fatalf("state retained a repository path: %s", data)
+	canonical := func(path string) string {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolved
 	}
+	wantRoots := map[string]bool{canonical(firstRoot): true, canonical(secondRoot): true}
 	for _, record := range state.Records {
-		if record.Event.Project != "shared" || len(record.Event.ProjectID) != 64 {
+		if record.Event.Project != "shared" || len(record.Event.ProjectID) != 64 || !wantRoots[record.Event.ProjectRoot] {
 			t.Fatalf("project metadata = %+v", record.Event)
 		}
 	}

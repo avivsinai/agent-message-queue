@@ -104,6 +104,31 @@ geometry leaves the valid split tree in place and logs the reason without
 failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
 columns layout and report `layout_fallback`.
 
+## Owner question guidance
+
+A queue can require complete guidance on questions sent to the owner. Set
+`owner_questions.require_guidance` in `<root>/meta/config.json`:
+
+```json
+{
+  "owner_questions": {
+    "require_guidance": true
+  }
+}
+```
+
+The setting is off when absent or false. When enabled, `send` and `reply`
+refuse an owner-directed `--kind question` unless `context.decision` has 2 to
+6 options, at least one non-empty pro and con for every option, a
+`recommended` option, and a non-empty `why`. The refusal is a usage error
+that names the missing field, and no message is written. A session with a base
+config uses the base queue's setting. Questions to other recipients and other
+message kinds are unchanged. Priority keeps its normal default and the
+existing `--priority` flag.
+
+This is a write-side policy only. It does not change decision parsing, so
+existing messages without the extra guidance remain readable.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:
@@ -153,6 +178,36 @@ runs. See [Hook doorbell](wake-operations.md#hook-doorbell).
 
 Root routing is a separate chain with its own eligibility rules, not a
 per-key overlay. See [Session routing and safety](session-routing.md).
+
+## Board answer hold
+
+`answer_hold` in `~/.amq/board.json` or `.amq/board.json` sets how long the
+live Inbox holds an answer before posting it. The default is `15s`; `0s`
+sends at once. A negative, malformed, or above-`10m` value is refused and
+keeps the last good value. The hold is local: `z`, `Esc`, or Undo cancels
+before any request. Snapshot replacement waits while a hold is pending;
+owner-instruction overlays still clear on the next poll. Hiding
+the page flushes a hold with a typed `allow` effect once with `keepalive`;
+one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. Board sync and serve reload
+this setting with the rest of the board configuration, and an open page uses
+the refreshed value for new holds after a live update.
+
+## Owner question reminders
+
+`owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a
+queue into a reminder time for questions to the owner that have no
+explicit `reply_by`. For example, `{"owner_question_reminder":"48h"}`
+creates a `reply_overdue` problem after 48 hours and uses the existing
+notification path. The notice goes to the `--notify` recipients; `user` must
+be in that list to remind the owner. Unset keeps the previous behavior: no
+reminder time. `0s` disables a user-file setting in a project file. The
+question still has no default answer. Explicit reply clocks, rulings,
+permission-learning questions, and non-owner questions are unchanged. A
+malformed or negative duration is ignored with a warning.
+
+A reminder at or above `obligation_max_age` (default 14 d) never fires
+because the request expires first. The first enablement sends one notice for
+each open question already past the limit.
 
 ## Hot reload
 

@@ -2643,6 +2643,10 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	addRadarFlowCards(&m, now)
 	for i := range m.Asks {
 		if m.Asks[i].Human && m.Asks[i].Kind == "question" && !m.Asks[i].Ruling {
+			permissionLearning := m.Asks[i].question != nil && slices.Contains(m.Asks[i].question.Labels, "permlearn")
+			if m.Asks[i].ReplyBy.IsZero() && cfg.OwnerQuestionReminder > 0 && !permissionLearning {
+				m.Asks[i].reminderBy = pausedDeadline(m.Asks[i].Opened, m.Asks[i].Opened.Add(cfg.OwnerQuestionReminder), s.AwayPeriods)
+			}
 			m.Asks[i].ReplyBy = pausedDeadline(m.Asks[i].Opened, m.Asks[i].ReplyBy, s.AwayPeriods)
 		}
 	}
