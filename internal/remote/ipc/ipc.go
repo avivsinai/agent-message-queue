@@ -298,8 +298,11 @@ type Server struct {
 
 	captureMu         sync.Mutex
 	captureConnMu     sync.Mutex
+	captureSaveMu     sync.RWMutex
+	captureContentMu  sync.Map
 	captureBinding    func(PromptRequest) bool
 	captureGeneration uint64
+	captureRevocation uint64
 	captureBindings   map[string]captureBindingState
 	captureConns      map[net.Conn]captureConnection
 	selfUpgrade       func() *selfupgrade.Status
@@ -310,7 +313,12 @@ func (s *Server) SetPromptHandler(h PromptHandler) { s.prompt = h }
 
 // SetCaptureBinding installs the live consent check for capture connections.
 // Call it before Serve. A nil check relies on the prompt handler's consent.
-func (s *Server) SetCaptureBinding(check func(PromptRequest) bool) { s.captureBinding = check }
+func (s *Server) SetCaptureBinding(check func(PromptRequest) bool) {
+	s.captureMu.Lock()
+	s.captureBinding = check
+	s.captureRevocation++
+	s.captureMu.Unlock()
+}
 
 // SetActivityHandler installs the activity stream handler. Call it before
 // Serve.
@@ -386,9 +394,19 @@ func (s *Server) updateCaptureBindingLocked(key captureBindingKey, valid bool) {
 }
 
 func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool {
+	unlock := s.lockCaptureTarget(req.TargetID)
+	defer unlock()
+	s.captureMu.Lock()
+	revocation := s.captureRevocation
+	binding := s.captureBinding
+	s.captureMu.Unlock()
+	valid := binding == nil || binding(req)
 	s.captureMu.Lock()
 	defer s.captureMu.Unlock()
-	valid := s.captureBinding == nil || s.captureBinding(req)
+	if revocation != s.captureRevocation {
+		_ = conn.Close()
+		return false
+	}
 	key := captureRequestKey(req)
 	s.updateCaptureBindingLocked(key, valid)
 	if !valid {
@@ -403,16 +421,27 @@ func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool
 	return true
 }
 
-// captureConsentedLocked checks the connection generation against current
-// live consent. The caller holds captureMu.
-func (s *Server) captureConsentedLocked(conn net.Conn, req PromptRequest) bool {
+// captureConsented checks the connection generation against current live
+// consent. The caller holds this target's lock, so an older same-target probe
+// cannot replace a newer binding after its live check returns.
+func (s *Server) captureConsented(conn net.Conn, req PromptRequest) bool {
 	s.captureConnMu.Lock()
 	state, ok := s.captureConns[conn]
 	s.captureConnMu.Unlock()
 	if !ok {
 		return false
 	}
-	valid := s.captureBinding == nil || s.captureBinding(req)
+	s.captureMu.Lock()
+	revocation := s.captureRevocation
+	binding := s.captureBinding
+	s.captureMu.Unlock()
+	valid := binding == nil || binding(req)
+	s.captureMu.Lock()
+	defer s.captureMu.Unlock()
+	if revocation != s.captureRevocation {
+		_ = conn.Close()
+		return false
+	}
 	key := captureRequestKey(req)
 	s.updateCaptureBindingLocked(key, valid)
 	current, ok := s.captureBindings[key.target]
@@ -423,15 +452,22 @@ func (s *Server) captureConsentedLocked(conn net.Conn, req PromptRequest) bool {
 	return true
 }
 
-// lockCaptureContent revalidates consent before any content bytes are read.
-// On success captureMu stays held through the content frame and its reply.
-func (s *Server) lockCaptureContent(conn net.Conn, req PromptRequest) bool {
-	s.captureMu.Lock()
-	if !s.captureConsentedLocked(conn, req) {
-		s.captureMu.Unlock()
-		return false
+func (s *Server) lockCaptureTarget(target string) func() {
+	lock, _ := s.captureContentMu.LoadOrStore(target, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// lockCaptureContent serializes content on one target, not all targets.
+// captureMu protects binding state, never a live check, connection read or save.
+func (s *Server) lockCaptureContent(conn net.Conn, req PromptRequest) (func(), bool) {
+	unlock := s.lockCaptureTarget(req.TargetID)
+	if !s.captureConsented(conn, req) {
+		unlock()
+		return nil, false
 	}
-	return true
+	return unlock, true
 }
 
 func (s *Server) forgetCaptureConnection(conn net.Conn) {
@@ -465,8 +501,13 @@ func (s *Server) dropCaptureConnectionsForTarget(target string) {
 func (s *Server) RevokeCaptureBindings() {
 	// Rebind and shutdown close channels before waiting for a content read.
 	s.dropCaptureConnections()
+	// A consent check and its save hold the read side. Revocation does not
+	// return while such a save can still commit under the old binding.
+	s.captureSaveMu.Lock()
+	defer s.captureSaveMu.Unlock()
 	s.captureMu.Lock()
 	s.captureGeneration++
+	s.captureRevocation++
 	s.dropCaptureConnections()
 	clear(s.captureBindings)
 	s.captureMu.Unlock()
@@ -641,10 +682,11 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 const captureContentWait = 2 * time.Second
 
 func (s *Server) handleCaptureContent(conn net.Conn, probe PromptRequest) {
-	if !s.lockCaptureContent(conn, probe) {
+	unlock, ok := s.lockCaptureContent(conn, probe)
+	if !ok {
 		return
 	}
-	defer s.captureMu.Unlock()
+	defer unlock()
 	_ = conn.SetReadDeadline(time.Now().Add(captureContentWait))
 	req, _, err := readRecordLimit[Request](conn, PromptRecordBytes)
 	if err == nil && (req.Prompt == nil || req.Prompt.CaptureProbe || req.Prompt.Words == "" || req.Prompt.StubID != "" || captureRequestKey(*req.Prompt) != captureRequestKey(probe)) {
@@ -653,7 +695,9 @@ func (s *Server) handleCaptureContent(conn net.Conn, probe PromptRequest) {
 	if err != nil {
 		return
 	}
-	if !s.captureConsentedLocked(conn, probe) {
+	s.captureSaveMu.RLock()
+	defer s.captureSaveMu.RUnlock()
+	if !s.captureConsented(conn, probe) {
 		writeRecord(conn, Response{Reply: mustJSON(PromptReply{CaptureStatus: "refused"})})
 		return
 	}

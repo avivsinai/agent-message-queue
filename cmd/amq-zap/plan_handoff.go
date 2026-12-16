@@ -44,7 +44,7 @@ func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff,
 		}
 		candidate, ok := selected[key]
 		if !ok {
-			return nil, fmt.Errorf("HANDOFF_MISSING: %s:%s: send a handoff with amq send --to %s --allow-self --kind status --labels zap-handoff --body @handoff.md", mailbox.Root, mailbox.Seat, mailbox.Seat)
+			return nil, fmt.Errorf("HANDOFF_MISSING: %s:%s: send a handoff with amq send --to %s --allow-self --kind status --notify passive --labels zap-handoff --body @handoff.md", mailbox.Root, mailbox.Seat, mailbox.Seat)
 		}
 		result = append(result, zapstate.Handoff{Root: mailbox.Root, Seat: mailbox.Seat, ID: candidate.ID})
 	}

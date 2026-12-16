@@ -22,10 +22,10 @@ func TestDispatchFinishIgnoresClosedForeignTodo(t *testing.T) {
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "conflicting request") {
 		t.Fatalf("open foreign todo refusal = %v, want conflict", err)
 	}
-	if !strings.Contains(err.Error(), "amq reply --me peer --id "+foreign+" --kind status --labels closed") {
+	if !strings.Contains(err.Error(), "amq reply --me peer --id "+foreign+" --kind status --labels closed --notify wake") {
 		t.Errorf("open foreign todo refusal lacks requester close remedy: %v", err)
 	}
-	if err := runReply([]string{"--root", root, "--me", "peer", "--id", foreign, "--kind", "status", "--labels", "closed", "--body", "Closed"}); err != nil {
+	if err := runReply([]string{"--root", root, "--me", "peer", "--id", foreign, "--kind", "status", "--labels", "closed", "--notify", "wake", "--body", "Closed"}); err != nil {
 		t.Fatal(err)
 	}
 	out, err := finish()

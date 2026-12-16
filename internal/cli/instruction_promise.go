@@ -235,5 +235,6 @@ func runInstructionPromiseAction(common *commonFlags, session string, ignorePin 
 		return err
 	}
 	record.Type = lifecycle.Type
-	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Record: record, Lifecycle: lifecycle, Permission: "not_granted"})
+	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Operation: action.Operation, InstructionID: record.MessageID,
+		Channel: channel, Record: record, Lifecycle: lifecycle, Permission: "not_granted"})
 }

@@ -53,21 +53,22 @@ func (AMQ) Discover(env board.Env) (bool, string) {
 
 // AMQCapture is the raw output of every AMQ command one read runs.
 type AMQCapture struct {
-	Env             []byte
-	EnvErr          error
-	SessionList     []byte
-	SessionErr      error
-	Who             []byte
-	WhoErr          error
-	Doctor          map[string][]byte // session name -> doctor --ops --json
-	DoctorErr       map[string]error
-	ClosePreview    map[string][]byte // session name -> launch close --dry-run --json
-	CloseErr        map[string]error
-	ThreadOpen      []byte
-	ThreadErr       error
-	InstructionList []byte
-	InstructionErr  error
-	ObservedAt      time.Time
+	Env                      []byte
+	EnvErr                   error
+	SessionList              []byte
+	SessionErr               error
+	Who                      []byte
+	WhoErr                   error
+	Doctor                   map[string][]byte // session name -> doctor --ops --json
+	DoctorErr                map[string]error
+	ClosePreview             map[string][]byte // session name -> launch close --dry-run --json
+	CloseErr                 map[string]error
+	ThreadOpen               []byte
+	ThreadErr                error
+	InstructionList          []byte
+	InstructionErr           error
+	InstructionHistoryUnread bool
+	ObservedAt               time.Time
 }
 
 func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
@@ -87,6 +88,10 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
 		if env.HasInstructionLifecycle {
 			c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
+			if tooLarge := instructionHistoryTooLarge(c.InstructionErr); tooLarge || instructionDeviationsFlagUnsupported(c.InstructionErr) {
+				c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListOpenRootArgv(instructionBaseRoot(c.Env)))
+				c.InstructionHistoryUnread = tooLarge
+			}
 		} else {
 			c.InstructionList = []byte("[]")
 		}
@@ -351,7 +356,9 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
 	}
 	if c.InstructionErr == nil && c.InstructionList != nil {
-		res.Instructions, err = readInstructionList(c.InstructionList)
+		rows, truncated, readErr := readInstructionList(c.InstructionList)
+		res.Instructions, res.InstructionsTruncated, err = rows, truncated, readErr
+		res.InstructionHistoryUnread = c.InstructionHistoryUnread
 		if err == nil {
 			res.InstructionsRead = true
 		}
@@ -359,25 +366,64 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	return res
 }
 
-func instructionListArgv(envData []byte) []string {
+func instructionBaseRoot(envData []byte) string {
 	var env struct {
 		BaseRoot string `json:"base_root"`
 	}
+	if json.Unmarshal(envData, &env) == nil {
+		return env.BaseRoot
+	}
+	return ""
+}
+
+func instructionListArgv(envData []byte) []string {
+	return instructionListRootArgv(instructionBaseRoot(envData))
+}
+
+func instructionListOpenRootArgv(baseRoot string) []string {
 	argv := []string{"amq", "instruction", "list"}
-	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
-		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
+	if baseRoot != "" {
+		argv = append(argv, "--root", baseRoot, "--ignore-session-pin")
 	}
 	return append(argv, "--me", reservedHuman, "--state", "open", "--json")
 }
 
-func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
+func instructionListRootArgv(baseRoot string) []string {
+	argv := instructionListOpenRootArgv(baseRoot)
+	return slices.Insert(argv, len(argv)-1, "--include-deviations")
+}
+
+func instructionDeviationsFlagUnsupported(err error) bool {
+	return exitcode.GetExitCode(err) == exitcode.ExitUsage && strings.Contains(err.Error(), "flag provided but not defined: -include-deviations")
+}
+
+// instructionHistoryTooLarge reports that the history-inclusive list
+// outgrew the command output bound; open rows are then read alone.
+func instructionHistoryTooLarge(err error) bool {
+	var limit *board.OutputLimitError
+	return errors.As(err, &limit)
+}
+
+const ownerInstructionDeviationLimit = 128
+
+// ownerInstructionRowBytes is a row's encoded size in the owner sidecar.
+func ownerInstructionRowBytes(row board.OwnerInstruction) int {
+	data, _ := json.Marshal(row)
+	root, _ := json.Marshal(row.Root)
+	return len(data) + len(root) + 2
+}
+
+func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
 	var projections []instruction.Projection
 	if err := json.Unmarshal(data, &projections); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	rows := make([]board.OwnerInstruction, 0, len(projections))
+	var history []int
+	current := 0
 	for _, projection := range projections {
-		if projection.ErrorCode == "" && (projection.Lifecycle.State != instruction.StateOpen || projection.Lifecycle.PromotionID == "") {
+		retainedState := projection.Lifecycle.State == instruction.StateOpen || projection.Lifecycle.State == instruction.StateDeviated
+		if projection.ErrorCode == "" && (!retainedState || projection.Lifecycle.PromotionID == "") {
 			continue
 		}
 		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
@@ -388,7 +434,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 			State: projection.Lifecycle.State, Created: projection.Record.Created,
 			PromotedBy:  projection.Lifecycle.PromotedBy,
 			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
-			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
+			AcceptedID: projection.Lifecycle.AcceptedID, Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
 			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode, Promises: projection.Lifecycle.Promises,
 		}
 		if projection.Record.Capture != nil && projection.Record.Capture.Source.Seat != "" {
@@ -400,9 +446,40 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 		if row.ErrorCode != "" {
 			row.State = "error"
 		}
+		if row.ErrorCode == "" && row.State == instruction.StateDeviated {
+			history = append(history, len(rows))
+		} else {
+			current += ownerInstructionRowBytes(row)
+		}
 		rows = append(rows, row)
 	}
-	return rows, nil
+	// Current rows are never budgeted. History keeps its most recent lifecycle
+	// changes inside the sidecar room the current rows leave.
+	slices.SortStableFunc(history, func(a, b int) int {
+		if c := strings.Compare(rows[b].CurrentID, rows[a].CurrentID); c != 0 {
+			return c
+		}
+		return strings.Compare(rows[b].ID, rows[a].ID)
+	})
+	budget := board.OwnerInstructionStateLimit - (64 << 10) - current
+	drop := map[int]bool{}
+	for n, index := range history {
+		size := ownerInstructionRowBytes(rows[index])
+		if n >= ownerInstructionDeviationLimit || size > budget {
+			for _, rest := range history[n:] {
+				drop[rest] = true
+			}
+			break
+		}
+		budget -= size
+	}
+	kept := rows[:0]
+	for index, row := range rows {
+		if !drop[index] {
+			kept = append(kept, row)
+		}
+	}
+	return kept, len(drop), nil
 }
 
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
@@ -1132,18 +1209,23 @@ func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot strin
 		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
 			continue
 		}
-		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--state", "open", "--json"}
-		out, err := env.Run.Run(ctx, env.Dir, argv)
+		out, err := env.Run.Run(ctx, env.Dir, instructionListRootArgv(baseRoot))
+		tooLarge := instructionHistoryTooLarge(err)
+		if tooLarge || instructionDeviationsFlagUnsupported(err) {
+			out, err = env.Run.Run(ctx, env.Dir, instructionListOpenRootArgv(baseRoot))
+		}
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 			results[i].Result.InstructionsRead = false
 			return
 		}
-		rows, err := readInstructionList(out)
+		rows, truncated, err := readInstructionList(out)
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 		}
 		results[i].Result.Instructions, results[i].Result.InstructionsRead = rows, err == nil
+		results[i].Result.InstructionsTruncated = truncated
+		results[i].Result.InstructionHistoryUnread = tooLarge
 		return
 	}
 }
