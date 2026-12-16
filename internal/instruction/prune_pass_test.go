@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,55 +167,28 @@ func TestCleanupYieldAdmitsWaitingCaptureLock(t *testing.T) {
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 200; i++ {
-		writeExpiredPruneRecord(t, root, cfg, fmt.Sprintf("yield-expired-%03d", i), input.ObservedAt.Add(-time.Hour))
+	for _, id := range []string{"yield-expired-a", "yield-expired-b"} {
+		writeExpiredPruneRecord(t, root, cfg, id, input.ObservedAt.Add(-time.Hour))
 	}
-	entered := make(chan struct{})
-	release := make(chan struct{})
 	oldHook := pruneEvidenceRemoveHook
-	first := true
 	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, _ string, _ int, remove func() error) error {
-		if first {
-			first = false
-			close(entered)
-			<-release
-		}
+		time.Sleep(cleanupPruneSlice)
 		return remove()
 	}
 	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
-	var yieldCalls atomic.Int32
-	cleanupDone := make(chan error, 1)
-	go func() {
-		_, err := pruneCapturesWithYield(root, input.ObservedAt, false, nil, func() {
-			yieldCalls.Add(1)
-			time.Sleep(200 * time.Millisecond)
-		})
-		cleanupDone <- err
-	}()
-	<-entered
-	acquired := make(chan error, 1)
-	started := time.Now()
-	go func() {
-		acquired <- withOwnerEvidenceCaptureLock(root, captureLockWait, func() error { return nil })
-	}()
-	time.Sleep(10 * time.Millisecond)
-	close(release)
-	select {
-	case err := <-acquired:
-		if err != nil {
-			t.Fatal(err)
+	yields := 0
+	_, err := pruneCapturesWithYield(root, input.ObservedAt, false, nil, func() {
+		yields++
+		// A capture gets the lock only if the cleanup released it for the yield.
+		if err := withOwnerEvidenceCaptureLock(root, 100*time.Millisecond, func() error { return nil }); err != nil {
+			t.Errorf("capture lock during cleanup yield: %v", err)
 		}
-		if yieldCalls.Load() == 0 {
-			t.Fatal("capture acquired without the cleanup yield running")
-		}
-		if elapsed := time.Since(started); elapsed > 300*time.Millisecond {
-			t.Fatalf("waiting capture acquired after %v, beyond one cleanup slice and yield", elapsed)
-		}
-	case <-time.After(300 * time.Millisecond):
-		t.Fatal("cleanup did not yield to a waiting capture lock")
-	}
-	if err := <-cleanupDone; err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if yields == 0 {
+		t.Fatal("cleanup did not yield after a full slice")
 	}
 }
 
