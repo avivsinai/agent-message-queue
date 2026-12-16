@@ -1009,6 +1009,30 @@ func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
 	}
 }
 
+func TestPasskeyRegisterRefusesIPv4OnlyBoardBeforeConsent(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	token := strings.Repeat("a", 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/"+token+"/model.json" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	if err := writeServeFile(serveRecord{URL: server.URL, Token: token, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	code, err := runPasskeyWithEnv(context.Background(), []string{"register"}, strings.NewReader(""), io.Discard, store, passkeyTestEnv(t))
+	if code != exitGeneral || err == nil || err.Error() != board.SignoffIPv4OnlyReason || store.loads != 0 {
+		t.Fatalf("IPv4-only registration code=%d err=%v Keychain reads=%d", code, err, store.loads)
+	}
+}
+
 func TestPasskeyRegisterConsentPrecedesRead(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	for _, input := range []string{"\n", "WRONG\n"} {

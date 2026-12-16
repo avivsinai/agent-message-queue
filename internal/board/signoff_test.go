@@ -444,6 +444,21 @@ func TestSignoffRouteUsesExactLocalhost(t *testing.T) {
 	}
 }
 
+func TestIPv4OnlyBoardExplainsSignedAnswerUnavailable(t *testing.T) {
+	f := newSignoffFixture(t)
+	SetSignoffUnavailable(&f.live.model, SignoffIPv4OnlyReason)
+	item := f.live.model.Inbox.Items[0]
+	item.Read = &Action{Command: "amq read --id opener"}
+	card := buildInboxItem(item, f.now)
+	if card.QuestionKey != "" || card.NoAnswer != SignoffIPv4OnlyReason {
+		t.Errorf("IPv4-only card question key = %q, reason = %q", card.QuestionKey, card.NoAnswer)
+	}
+	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Option: "go"}, "127.0.0.1:1234", "http://127.0.0.1:1234", "write-token")
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), SignoffIPv4OnlyReason) || len(f.live.signoff.entries) != 0 {
+		t.Fatalf("IPv4-only signoff HTTP %d entries=%d body=%q", response.Code, len(f.live.signoff.entries), response.Body.String())
+	}
+}
+
 func TestOrdinaryAnswerAcceptsLegacyLoopbackHost(t *testing.T) {
 	f := newSignoffFixture(t)
 	f.live.model.Inbox.Items[0].Door = ""

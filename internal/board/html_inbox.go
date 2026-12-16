@@ -335,7 +335,7 @@ func (p pageInbox) link(id string) string {
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
-	if it.question != nil && it.Read != nil {
+	if it.question != nil && it.Read != nil && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
 	}

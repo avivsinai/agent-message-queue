@@ -106,6 +106,11 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 		if err := ownerproof.GuardWrite(route.BaseRoot, thread.HumanHandle); err != nil {
 			return 0, err
 		}
+		if args[0] == "register" {
+			if record, ok := readServeRecord(serveRecordPath()); ok && boardServeIPv4Only(ctx, record) {
+				return exitGeneral, errors.New(board.SignoffIPv4OnlyReason)
+			}
+		}
 		word := "REGISTER"
 		if args[0] == "remove" {
 			word = "REMOVE"

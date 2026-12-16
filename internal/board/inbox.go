@@ -20,20 +20,21 @@ type OwnerItem struct {
 	messageKey string // exact private selection key; never serialized
 	// ToolApproval is private server-side routing for the owner resolver.
 	// The browser receives only the request ID in the rendered control.
-	toolApprovalID string
-	ToolApproval   *InboxToolApproval `json:"-"`
-	ID             string             `json:"id"`   // the card or request it links to
-	Kind           string             `json:"kind"` // question, review_request, todo, bead, task
-	Bead           string             `json:"bead,omitempty"`
-	Title          string             `json:"title"`
-	Summary        string             `json:"summary,omitempty"`
-	LookFor        string             `json:"look_for,omitempty"`
-	Effort         string             `json:"effort,omitempty"`
-	Links          []format.Link      `json:"links,omitempty"`
-	From           string             `json:"from,omitempty"`
-	Since          time.Time          `json:"since"`
-	ReplyBy        *time.Time         `json:"reply_by,omitempty"`
-	Blocking       bool               `json:"blocking"`
+	toolApprovalID     string
+	signoffUnavailable bool
+	ToolApproval       *InboxToolApproval `json:"-"`
+	ID                 string             `json:"id"`   // the card or request it links to
+	Kind               string             `json:"kind"` // question, review_request, todo, bead, task
+	Bead               string             `json:"bead,omitempty"`
+	Title              string             `json:"title"`
+	Summary            string             `json:"summary,omitempty"`
+	LookFor            string             `json:"look_for,omitempty"`
+	Effort             string             `json:"effort,omitempty"`
+	Links              []format.Link      `json:"links,omitempty"`
+	From               string             `json:"from,omitempty"`
+	Since              time.Time          `json:"since"`
+	ReplyBy            *time.Time         `json:"reply_by,omitempty"`
+	Blocking           bool               `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.

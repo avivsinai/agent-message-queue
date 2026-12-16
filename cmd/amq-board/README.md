@@ -46,6 +46,11 @@ output must both be terminals. A wrong or empty word makes no change and reads
 no Keychain item. WebAuthn user verification does not prove a specific
 authenticator type.
 
+Registration on a running IPv4-only board is refused before consent: signed
+answers need a localhost board. Restart the board service on a host with
+IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
+the same reason before signing and keep their terminal answer commands.
+
 After consent, one kernel file lock per owner profile serializes changes. A
 second mutation fails fast with `another passkey change is running`. The lock
 covers the first read, comparison, mutation, and read-back. First registration

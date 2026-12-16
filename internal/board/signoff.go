@@ -25,6 +25,10 @@ const (
 	signoffLifetime = 60 * time.Second
 	signoffUndoHold = 15 * time.Second
 	signoffMaxLive  = 16
+
+	// SignoffIPv4OnlyReason is the shared card, route, and registration refusal
+	// for a serve that has no proven localhost listener.
+	SignoffIPv4OnlyReason = "signed answers are not available on this IPv4-only board; restart the board service, or answer in the terminal or on the phone"
 )
 
 // SignoffChallenge returns the WebAuthn bytes that bind one answer and nonce.
@@ -231,8 +235,29 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 	return wire, ""
 }
 
+// SetSignoffUnavailable removes page answer controls from one-way cards and
+// leaves their terminal actions beside the visible reason.
+func SetSignoffUnavailable(model *Model, reason string) {
+	refuse := func(items []OwnerItem) {
+		for index := range items {
+			if items[index].Door == DoorOneWay {
+				items[index].signoffUnavailable = true
+				items[index].NoAnswer = reason
+			}
+		}
+	}
+	refuse(model.Inbox.Items)
+	if model.Inbox.Older != nil {
+		refuse(model.Inbox.Older.Owner)
+	}
+}
+
 func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host string) bool {
 	parsed, err := url.Parse("http://" + host)
+	if err == nil && parsed.Hostname() == "127.0.0.1" {
+		writeSignoffError(w, http.StatusForbidden, SignoffIPv4OnlyReason)
+		return false
+	}
 	if err == nil && parsed.Hostname() == "localhost" && loopbackHostAlias(host, r.Host) && r.Header.Get("Origin") == "http://"+r.Host {
 		writeSignoffError(w, http.StatusForbidden, "signed answers need the page opened on localhost; change 127.0.0.1 to localhost in the address bar and answer again")
 		return false

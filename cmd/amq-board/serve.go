@@ -108,6 +108,7 @@ func runServe(args []string) int {
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
 	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
 	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
+	host, signoffReason := "", ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
@@ -115,6 +116,9 @@ func runServe(args []string) int {
 			model := build(ctx, cfg, force)
 			status := passkeyStatus
 			model.Passkey = &status
+			if signoffReason != "" {
+				board.SetSignoffUnavailable(&model, signoffReason)
+			}
 			return model
 		},
 		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
@@ -135,12 +139,6 @@ func runServe(args []string) int {
 	live.Submit = ownerAnswer(ctx, store, pinned)
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
 	live.GateApprovals = gateApprovals
-	live.ReadRequests()
-	live.Refresh(ctx, false)
-	if ctx.Err() != nil {
-		return 0
-	}
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
@@ -215,7 +213,11 @@ func runServe(args []string) int {
 			logf("self-refresh has no IPv6 listener: inherited address does not match the IPv4 port")
 		}
 	}
-	host := ln.Addr().String()
+	if inheritedV6 != nil {
+		_ = inheritedV6.Close()
+		inheritedV6 = nil
+	}
+	host = ln.Addr().String()
 	if v6 != nil {
 		host, err = servePublicHost(ln.Addr().String())
 		if err != nil {
@@ -224,6 +226,14 @@ func runServe(args []string) int {
 			fmt.Fprintln(os.Stderr, "amq-board serve:", err)
 			return exitGeneral
 		}
+	}
+	if v6 == nil {
+		signoffReason = board.SignoffIPv4OnlyReason
+	}
+	live.ReadRequests()
+	live.Refresh(ctx, false)
+	if ctx.Err() != nil {
+		return 0
 	}
 	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
@@ -291,6 +301,10 @@ loop:
 		case <-ctx.Done():
 			break loop
 		case err := <-served:
+			_, _ = fmt.Fprintln(log, "amq-board:", err)
+			code = exitGeneral
+			break loop
+		case err := <-servedV6:
 			_, _ = fmt.Fprintln(log, "amq-board:", err)
 			code = exitGeneral
 			break loop
