@@ -262,7 +262,7 @@ func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string,
 		t.Fatal("hermetic tmux server disappeared before teardown")
 	}
 	if requireServer && !wakeFound {
-		wake, waitErr := waitForHermeticWakeLock(sessionRoot, handle, wakeProcessExitTimeout)
+		wake, waitErr := waitForHermeticWakeLockOrServerGone(socketDir, sessionRoot, handle)
 		if waitErr != nil {
 			t.Fatal(waitErr)
 		}
@@ -310,25 +310,37 @@ func hermeticTmuxProcesses(socketDir, sessionRoot, handle string) ([]hermeticTmu
 
 const hermeticWakeLockPollInterval = 10 * time.Millisecond
 
-func waitForHermeticWakeLock(sessionRoot, handle string, timeout time.Duration) (wakeLockInspection, error) {
-	return waitForHermeticWakeLockNow(sessionRoot, handle, timeout, time.Now, time.Sleep)
-}
+// hermeticWakeLockAppearTimeout bounds how long teardown waits for the wake
+// supervisor to write its lock after the provider has logged its argv. The
+// lock write is asynchronous and lags the provider argv on a loaded runner;
+// the earlier wait reused wakeProcessExitTimeout (5 s, an exit budget), so a
+// slow macOS runner failed with "no wake lock" though the supervisor was
+// still starting (agent-message-queue-oufy). The wait follows the real event
+// and ends early if the hermetic server dies, so a real defect still fails
+// fast rather than at the deadline.
+const hermeticWakeLockAppearTimeout = 30 * time.Second
 
-func waitForHermeticWakeLockNow(sessionRoot, handle string, timeout time.Duration, now func() time.Time, sleep func(time.Duration)) (wakeLockInspection, error) {
-	deadline := now().Add(timeout)
-	var wake wakeLockInspection
+// waitForHermeticWakeLockOrServerGone waits for the wake lock like
+// waitForProviderLog waits for the argv: bounded by the hermetic server's
+// life, not a fixed exit budget. When the server dies before the lock appears
+// the launch is defective, so the wait fails fast with that evidence.
+func waitForHermeticWakeLockOrServerGone(socketDir, sessionRoot, handle string) (wakeLockInspection, error) {
+	deadline := time.Now().Add(hermeticWakeLockAppearTimeout)
 	for {
-		wake = inspectWakeLock(sessionRoot, handle)
+		wake := inspectWakeLock(sessionRoot, handle)
 		if wake.Exists && wake.PID > 0 {
 			return wake, nil
 		}
-		if now().After(deadline) {
-			if wake.Exists && wake.PID <= 0 {
-				return wake, fmt.Errorf("hermetic wake lock has invalid pid %d", wake.PID)
-			}
-			return wake, fmt.Errorf("hermetic tmux pane had no wake lock for %s", handle)
+		if wake.Exists && wake.PID <= 0 {
+			return wake, fmt.Errorf("hermetic wake lock has invalid pid %d", wake.PID)
 		}
-		sleep(hermeticWakeLockPollInterval)
+		if _, serverFound, _, err := hermeticTmuxProcesses(socketDir, "", ""); err == nil && !serverFound {
+			return wake, fmt.Errorf("hermetic tmux server gone before the wake lock appeared for %s", handle)
+		}
+		if time.Now().After(deadline) {
+			return wake, fmt.Errorf("hermetic tmux pane had no wake lock for %s after %s", handle, hermeticWakeLockAppearTimeout)
+		}
+		time.Sleep(hermeticWakeLockPollInterval)
 	}
 }
 
