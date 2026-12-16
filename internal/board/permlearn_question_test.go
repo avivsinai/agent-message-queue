@@ -33,7 +33,7 @@ func TestPermissionLearningQuestionRefusesBoardAnswers(t *testing.T) {
 	if _, err := permlearn.RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
-	if err := permlearn.Publish(root, "native", event, now); err != nil {
+	if err := permlearn.Publish(root, "native", event, now, ""); err != nil {
 		t.Fatal(err)
 	}
 	store := permlearn.StoreFromRoot(root)
@@ -44,7 +44,7 @@ func TestPermissionLearningQuestionRefusesBoardAnswers(t *testing.T) {
 	if record.Question == nil || !strings.HasPrefix(record.Question.Thread, "permlearn/") {
 		t.Fatalf("learning thread changed: %+v", record.Question)
 	}
-	if err := permlearn.Publish(root, "native", event, now.Add(time.Second)); err != nil {
+	if err := permlearn.Publish(root, "native", event, now.Add(time.Second), ""); err != nil {
 		t.Fatal(err)
 	}
 	matches, err := filepath.Glob(filepath.Join(home, "agents", thread.HumanHandle, "inbox", "new", "*.md"))
