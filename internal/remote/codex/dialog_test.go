@@ -154,12 +154,15 @@ func TestRequestUserInputBoardAuthority(t *testing.T) {
 		name      string
 		questions string
 		wantClass dialog.BoardAnswerClass
+		text      string
 		wantReply string
 	}{
 		{name: "install MCP approval", questions: `{"id":"install","header":"Install MCP servers?","question":"Install MCP servers?","isOther":false,"options":[{"label":"Install"},{"label":"Cancel"}]}`, wantClass: dialog.BoardAnswerTerminal, wantReply: `{"answers":{"install":{"answers":["Install"]}}}`},
 		{name: "app tool approval", questions: `{"id":"approval","question":"Approve app tool call?","isOther":false,"options":[{"label":"Allow"},{"label":"Deny"}]}`, wantClass: dialog.BoardAnswerTerminal, wantReply: `{"answers":{"approval":{"answers":["Allow"]}}}`},
 		{name: "missing isOther", questions: `{"id":"branch","question":"Which branch?","options":[{"label":"main"}]}`, wantClass: dialog.BoardAnswerTerminal, wantReply: `{"answers":{"branch":{"answers":["main"]}}}`},
 		{name: "model question", questions: `{"id":"branch","question":"Which branch?","isOther":true,"options":[{"label":"main"}]}`, wantClass: dialog.BoardAnswerQuestion, wantReply: `{"answers":{"branch":{"answers":["main"]}}}`},
+		{name: "mixed true and false", questions: `{"id":"branch","question":"Which branch?","isOther":true},{"id":"approval","question":"Approve app tool call?","isOther":false,"options":[{"label":"Allow"},{"label":"Deny"}]}`, wantClass: dialog.BoardAnswerTerminal, text: "main\nAllow", wantReply: `{"answers":{"approval":{"answers":["Allow"]},"branch":{"answers":["main"]}}}`},
+		{name: "empty questions", questions: ``, wantClass: dialog.BoardAnswerTerminal},
 	}
 	for i, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -167,6 +170,13 @@ func TestRequestUserInputBoardAuthority(t *testing.T) {
 			id := strconv.Itoa(30 + i)
 			h.srv.sendServerRequest(t, id, methodToolUserInput, `{"threadId":"t1","turnId":"tui-1","itemId":"u`+id+`","questions":[`+test.questions+`]}`)
 			req := h.opened("")
+			wantKind := dialog.HistoryKindPermission
+			if test.wantClass == dialog.BoardAnswerQuestion {
+				wantKind = dialog.HistoryKindQuestion
+			}
+			if req.Kind != wantKind {
+				t.Fatalf("history kind = %q, want %q: %+v", req.Kind, wantKind, req)
+			}
 			if got := dialog.ClassifyBoardRequest(req); got != test.wantClass {
 				t.Fatalf("classification = %v, want %v: %+v", got, test.wantClass, req)
 			}
@@ -187,9 +197,18 @@ func TestRequestUserInputBoardAuthority(t *testing.T) {
 				if !errors.Is(err, dialog.ErrBoardApprovalRequired) {
 					t.Fatalf("board write error = %v, want ErrBoardApprovalRequired", err)
 				}
-				h.answer(dialog.Answer{ID: req.ID, Option: 1})
 			} else if err != nil {
 				t.Fatalf("board write: %v", err)
+			}
+			if test.wantReply == "" {
+				return
+			}
+			answer := dialog.Answer{ID: req.ID, Option: 1}
+			if test.text != "" {
+				answer = dialog.Answer{ID: req.ID, Text: test.text}
+			}
+			if test.wantClass == dialog.BoardAnswerTerminal {
+				h.answer(answer)
 			}
 			if got := h.reply(id); got != test.wantReply {
 				t.Fatalf("response = %s, want %s", got, test.wantReply)
