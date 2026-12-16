@@ -1686,6 +1686,8 @@
         finally { button.textContent = label; button.removeAttribute("aria-busy"); }
       }
       var holdLabel = payload.text || button.dataset.dialogChoice || payload.option;
+      delete row.dataset.dialogConfirm;
+      button.textContent = label;
       if (window.amqInboxKeys) {
         window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, denial ? "deny" : "");
       } else { return sendAnswer(false); }
