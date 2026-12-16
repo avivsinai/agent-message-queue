@@ -83,6 +83,12 @@ func TestStagedCaptureRefusesScanner(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected UNSETTLED_STATE for staged capture")
 	}
+	if !strings.Contains(err.Error(), "UNSETTLED_STATE") {
+		t.Fatalf("expected UNSETTLED_STATE, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "amq send --me user") {
+		t.Fatalf("expected ingest step in error, got: %v", err)
+	}
 }
 
 // Malformed generation file refuses.
@@ -100,5 +106,11 @@ func TestMalformedGenerationRefuses(t *testing.T) {
 	_, err := offline("export", base, file, "")
 	if err == nil {
 		t.Fatal("expected refusal for malformed generation")
+	}
+	if !strings.Contains(err.Error(), "UNSUPPORTED_STATE") {
+		t.Fatalf("expected UNSUPPORTED_STATE, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), ".instruction-capture-generation") {
+		t.Fatalf("expected file name in error, got: %v", err)
 	}
 }
