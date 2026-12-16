@@ -165,10 +165,12 @@ type Model struct {
 	AnsweredDoors map[string]bool `json:"-"`
 	withdrawnPRs  map[string]bool
 	// Instructions are promoted owner records and their read-only lifecycle.
-	Instructions     []OwnerInstruction `json:"instructions"`
-	Unrecorded       []OwnerCapture     `json:"-"`
-	UnrecordedRead   bool               `json:"-"`
-	InstructionsRead bool               `json:"instructions_read"`
+	Instructions             []OwnerInstruction `json:"instructions"`
+	InstructionsRead         bool               `json:"instructions_read"`
+	InstructionsTruncated    int                `json:"instructions_truncated,omitempty"`
+	InstructionHistoryUnread bool               `json:"instruction_history_unread,omitempty"`
+	Unrecorded               []OwnerCapture     `json:"-"`
+	UnrecordedRead           bool               `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way
@@ -490,6 +492,8 @@ func Build(in Input) Model {
 		if nr.Name == "amq" {
 			amqStatus, amqDetail = r.Status, r.Detail
 			m.InstructionsRead = r.InstructionsRead
+			m.InstructionsTruncated = r.InstructionsTruncated
+			m.InstructionHistoryUnread = r.InstructionHistoryUnread
 			m.UnrecordedRead = r.UnrecordedRead
 			if r.AMQ != nil {
 				amqCtx = r.AMQ

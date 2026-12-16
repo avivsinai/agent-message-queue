@@ -70,6 +70,7 @@ func init() {
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated resolution"},
+				{Name: "accept", Summary: "Accept the exact current deviation through the unpinned owner terminal"},
 				{Name: "supersede", Summary: "Link an instruction successor through the unpinned owner terminal"},
 				{Name: "promise", Summary: "List promises and record doer due-time changes"},
 			},

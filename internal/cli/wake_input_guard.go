@@ -9,6 +9,9 @@ import (
 
 // A submit and an observed terminal drain are different evidence. Only the
 // latter can qualify a reminder that sends Enter without presenting text.
+// A harness also runs its submit hook for items it delivers from a queue, so
+// a submit stamp never shows what the editor holds: it only keeps the guard
+// armed and the terminal sampled. The same rule holds for Claude and Cursor.
 type wakeInputGuard struct {
 	submitTime   func() time.Time
 	sample       func() (ttyInputState, error)
@@ -30,11 +33,10 @@ const (
 type wakeInputDecision string
 
 const (
-	inputPlain       wakeInputDecision = "plain"
-	inputCleanSubmit wakeInputDecision = "clean_submit"
-	inputCleanOwn    wakeInputDecision = "clean_own"
-	inputUnknown     wakeInputDecision = "unknown"
-	inputStale       wakeInputDecision = "stale"
+	inputPlain    wakeInputDecision = "plain"
+	inputCleanOwn wakeInputDecision = "clean_own"
+	inputUnknown  wakeInputDecision = "unknown"
+	inputStale    wakeInputDecision = "stale"
 )
 
 func (g *wakeInputGuard) status(settings wakeSettings) string {
@@ -93,7 +95,10 @@ func (cfg *wakeConfig) guardedInputEnabled() bool {
 }
 
 // An unrelated, late hook cannot disarm a seat by replacing its stamp.
-// A new wake starts with no evidence from the previous target.
+// A new wake starts with no evidence from the previous target. The stamp
+// only arms the guard and keeps the terminal sampled: a harness also runs
+// its submit hook for items it delivers from a queue, so the stamp never
+// proves the editor is empty.
 func (cfg *wakeConfig) hasCurrentSubmit() bool {
 	if !cfg.guardedInputEnabled() {
 		return false
@@ -101,6 +106,9 @@ func (cfg *wakeConfig) hasCurrentSubmit() bool {
 	return cfg.observeSubmit(cfg.inputGuard.installation())
 }
 
+// observeSubmit records the newest submit stamp and reports whether one is
+// current. The stamp arms the guard; it is not evidence that the editor is
+// empty, because a queued or system item runs the same submit hook.
 func (cfg *wakeConfig) observeSubmit(status string) bool {
 	g := cfg.inputGuard
 	if !inputGuardHasSubmit(status) {
@@ -153,9 +161,6 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 	}
 	if !g.lastOwnRead.After(now) && !state.lastRead.After(g.lastOwnRead) {
 		return inputCleanOwn
-	}
-	if !owedEnter && armed && !state.lastRead.After(g.lastSubmit) {
-		return inputCleanSubmit
 	}
 	if stale := cfg.settings.inputStaleFor; stale > 0 && now.Sub(state.lastRead) >= stale {
 		return inputStale

@@ -9,6 +9,7 @@ package board
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -429,17 +430,19 @@ type NativeScope struct {
 }
 
 type Result struct {
-	NativeScopes       map[string]NativeScope `json:"native_scopes,omitempty"`
-	UnboundClaudeLists []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
-	Namespace          string                 `json:"namespace,omitempty"`
-	Items              []Item
-	Instructions       []OwnerInstruction `json:"-"`
-	Unrecorded         []OwnerCapture     `json:"-"`
-	UnrecordedRead     bool               `json:"-"`
-	InstructionsRead   bool               `json:"-"`
-	Roster             []RosterEntry
-	AMQ                *AMQContext
-	Status             SourceStatus
+	NativeScopes             map[string]NativeScope `json:"native_scopes,omitempty"`
+	UnboundClaudeLists       []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
+	Namespace                string                 `json:"namespace,omitempty"`
+	Items                    []Item
+	Instructions             []OwnerInstruction `json:"-"`
+	InstructionsRead         bool               `json:"-"`
+	InstructionsTruncated    int                `json:"-"`
+	InstructionHistoryUnread bool               `json:"-"`
+	Unrecorded               []OwnerCapture     `json:"-"`
+	UnrecordedRead           bool               `json:"-"`
+	Roster                   []RosterEntry
+	AMQ                      *AMQContext
+	Status                   SourceStatus
 	// ReadFailed is true when the read of this source failed in this pass
 	// (for several homes, at least one home read failed); its cards may be
 	// from an earlier pass or absent. A healthy partial or unavailable
@@ -469,6 +472,16 @@ type Result struct {
 // RunLimited holds at most maxOut bytes of stdout: a command that writes more
 // is stopped and its run is an error, so output is never buffered past the
 // limit.
+// OutputLimitError reports a command stopped at its stdout bound.
+type OutputLimitError struct {
+	Program string
+	Max     int
+}
+
+func (e *OutputLimitError) Error() string {
+	return fmt.Sprintf("%s: output over %d bytes", e.Program, e.Max)
+}
+
 type Runner interface {
 	Run(ctx context.Context, dir string, argv []string) ([]byte, error)
 	RunLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error)

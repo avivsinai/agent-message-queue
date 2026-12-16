@@ -33,7 +33,7 @@ type ownerEvidenceGenerationState struct {
 }
 
 func readOwnerEvidenceGenerations(root *fsq.DeliveryRoot) (ownerEvidenceGenerationState, error) {
-	data, err := root.ReadRegularNoFollow("agents/" + thread.HumanHandle + "/.instruction-capture-generation")
+	data, err := root.ReadRegularNoFollow("agents/" + thread.HumanHandle + "/" + fsq.OwnerEvidenceGenerationFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return ownerEvidenceGenerationState{}, nil
 	}
@@ -79,7 +79,7 @@ func advanceOwnerEvidenceGenerations(root *fsq.DeliveryRoot, plan bool) error {
 	data := []byte(fmt.Sprintf("%d %d\n", state.Writes, state.Plan))
 	// No prune plan survives a process crash, so this live coordination value
 	// needs atomic replacement but not the fsync cost of an evidence decision.
-	return root.WriteHeartbeatFile("agents/"+thread.HumanHandle, ".instruction-capture-generation", data, 0o600)
+	return root.WriteHeartbeatFile("agents/"+thread.HumanHandle, fsq.OwnerEvidenceGenerationFile, data, 0o600)
 }
 
 func advanceCaptureGeneration(root *fsq.DeliveryRoot) error {
@@ -119,9 +119,9 @@ func withOwnerEvidenceLockMode(root *fsq.DeliveryRoot, wait time.Duration, mode 
 	if err := root.EnsureAgentDirs(thread.HumanHandle); err != nil {
 		return err
 	}
-	lockName := ".instruction-capture.lock"
+	lockName := fsq.OwnerEvidenceCaptureLock
 	if mode == ownerEvidenceCleanup {
-		lockName = ".instruction-cleanup.lock"
+		lockName = fsq.OwnerEvidenceCleanupLock
 	}
 	f, err := root.OpenLockFile("agents/"+thread.HumanHandle, lockName, 0o600)
 	if err != nil {
@@ -160,7 +160,7 @@ func withOwnerEvidenceLockMode(root *fsq.DeliveryRoot, wait time.Duration, mode 
 }
 
 func ownerEvidenceCleanupActive(root *fsq.DeliveryRoot) (bool, error) {
-	f, err := root.OpenLockFile("agents/"+thread.HumanHandle, ".instruction-cleanup.lock", 0o600)
+	f, err := root.OpenLockFile("agents/"+thread.HumanHandle, fsq.OwnerEvidenceCleanupLock, 0o600)
 	if err != nil {
 		return false, err
 	}
