@@ -432,6 +432,7 @@ func TestOwnerModelChangeRefusesInvalidTeamBeforeReservation(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newModelChangeFixture(t)
 			id := modelChangeTestID("abababababab")
 			tc.fail(t, f)

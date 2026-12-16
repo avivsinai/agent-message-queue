@@ -224,7 +224,7 @@ func fileLocked(root string, snap Snapshot, sealed Sealed, dest Handle) error {
 	if _, err := os.Stat(inboxNew); err != nil {
 		return fmt.Errorf("%w: %s", ErrNO, ReasonDest)
 	}
-	body, err := stampFrom(sealed.Payload(), snap.Peer, rec.Handle())
+	body, err := localizeHeader(sealed.Payload(), snap.Peer, rec.Handle(), agent)
 	if err != nil {
 		return err
 	}
@@ -289,14 +289,18 @@ func destFromStage(path string, snap Snapshot) (Handle, error) {
 	return Handle{}, fmt.Errorf("%w: %s", ErrNO, ReasonDest)
 }
 
-func stampFrom(payload []byte, peer Host, handle Handle) ([]byte, error) {
+// localizeHeader rewrites the sender to the qualified peer/handle and the
+// recipients to the signed local destination agent alone. The signed record,
+// never the payload, is the authority for the destination: a remote To like
+// hostb/worker is not a valid local handle and would make the filed message
+// unreadable. Remote routing metadata never selects a local route.
+func localizeHeader(payload []byte, peer Host, handle Handle, agent string) ([]byte, error) {
 	msg, err := format.ParseMessage(payload)
 	if err != nil {
 		return nil, err
 	}
 	msg.Header.From = peer.s + "/" + handle.s
-	// Remote routing metadata never selects a local route. The qualified
-	// sender and preserved thread are sufficient for the reply path.
+	msg.Header.To = []string{agent}
 	msg.Header.ReplyProject = ""
 	msg.Header.ReplyTo = ""
 	msg.Header.FromProject = ""

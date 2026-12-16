@@ -386,9 +386,13 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 		row := board.OwnerInstruction{
 			Root: projection.Record.Namespace, ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
 			State: projection.Lifecycle.State, Created: projection.Record.Created,
+			PromotedBy:  projection.Lifecycle.PromotedBy,
 			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
 			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
 			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode, Promises: projection.Lifecycle.Promises,
+		}
+		if projection.Record.Capture != nil && projection.Record.Capture.Source.Seat != "" {
+			row.SourceSeat = projection.Record.Capture.Source.Seat
 		}
 		if row.Type == "" {
 			row.Type = projection.Record.Type

@@ -35,9 +35,9 @@ func TestFileIdempotentAcrossRelock(t *testing.T) {
 	}
 }
 
-func TestStampFromStripsRemoteRoutingMetadata(t *testing.T) {
+func TestLocalizeHeaderStripsRemoteRoutingMetadata(t *testing.T) {
 	message := format.Message{Header: format.Header{
-		Schema: 1, ID: "remote", From: "claude", To: []string{"grok"},
+		Schema: 1, ID: "remote", From: "claude", To: []string{"hostb/grok"},
 		Thread: "p2p/claude__grok", Created: "2026-12-10T14:00:00Z",
 		ReplyTo: "claude@foreign", ReplyProject: "foreign", FromProject: "foreign",
 	}}
@@ -45,7 +45,7 @@ func TestStampFromStripsRemoteRoutingMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamped, err := stampFrom(payload, mustHost(t, "mac"), mustHandle(t, "claude"))
+	stamped, err := localizeHeader(payload, mustHost(t, "mac"), mustHandle(t, "claude"), "grok")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +53,64 @@ func TestStampFromStripsRemoteRoutingMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Header.From != "mac/claude" || stored.Header.ReplyTo != "" || stored.Header.ReplyProject != "" || stored.Header.FromProject != "" {
+	if stored.Header.From != "mac/claude" || len(stored.Header.To) != 1 || stored.Header.To[0] != "grok" || stored.Header.ReplyTo != "" || stored.Header.ReplyProject != "" || stored.Header.FromProject != "" {
 		t.Fatalf("bridge routing fields = %#v", stored.Header)
+	}
+}
+
+// Regression for b36b: mail sent to host/agent must be readable on the
+// receiving host. The filed header takes To from the signed local
+// destination, so the normal header validation accepts it, and a reply
+// addresses the qualified peer sender on the preserved thread.
+func TestReceivedHostAddressedMailIsReadableAndReplyable(t *testing.T) {
+	root, snap, localKey, _, _ := setupRecv(t, "m-hostaddr")
+	payload := testPayload(t, "m-hostaddr", "lead", "hostb/grok")
+	msg, err := format.ParseMessage(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Header.Thread = "p2p/lead__grok"
+	payload, err = msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := NewRecord(snap.Peer, mustHandle(t, "lead"), mustDest(t, "box/grok"), mustMessage(t, "m-hostaddr"), mustThread(t, "p2p/lead__grok"), payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x33}, 32))
+	signed, err := Sign(peerKey, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := File(root, snap, signed, payload, localKey); err != nil {
+		t.Fatalf("file: %v", err)
+	}
+	files := inboxFiles(t, root, "grok")
+	if len(files) != 1 {
+		t.Fatalf("filings = %d, want 1", len(files))
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "agents", "grok", "inbox", "new", files[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := format.ParseMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Header.From != "mac/lead" {
+		t.Fatalf("from = %q, want mac/lead", stored.Header.From)
+	}
+	if len(stored.Header.To) != 1 || stored.Header.To[0] != "grok" {
+		t.Fatalf("to = %v, want [grok]", stored.Header.To)
+	}
+	if stored.Header.Thread != "p2p/lead__grok" {
+		t.Fatalf("thread = %q, want p2p/lead__grok", stored.Header.Thread)
+	}
+	// The normal header validation must accept the filed recipient; the
+	// qualified sender then routes a reply to mac/lead on the same thread.
+	if err := fsq.ValidateHandle(stored.Header.To[0]); err != nil {
+		t.Fatalf("filed recipient is not a valid local handle: %v", err)
 	}
 }
 
@@ -91,7 +147,7 @@ func TestRecoverIntentWithStagePublishes(t *testing.T) {
 	if err := os.MkdirAll(rxDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body, err := stampFrom(sealed.Payload(), snap.Peer, rec.Handle())
+	body, err := localizeHeader(sealed.Payload(), snap.Peer, rec.Handle(), rec.Dest().Agent().String())
 	if err != nil {
 		t.Fatal(err)
 	}
