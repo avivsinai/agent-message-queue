@@ -115,6 +115,7 @@ options not repeated here.
 - [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
+- [amq launch seat add](#amq-launch-seat-add)
 - [amq launch seat replace](#amq-launch-seat-replace)
 - [amq launch seat remove](#amq-launch-seat-remove)
 
@@ -1579,6 +1580,7 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
+  add      Add one positional coder to a running team (tmux or Ghostty only).
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
@@ -3566,6 +3568,14 @@ Options:
         Emit JSON output
   -root string
         Source AMQ root (default: resolved like other commands)
+```
+
+## amq launch seat add
+
+```text
+$ amq launch seat add --help
+Usage: amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]
+Add a coder to a running positional team. Supported launchers: tmux and Ghostty only.
 ```
 
 ## amq launch seat replace
