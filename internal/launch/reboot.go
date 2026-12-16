@@ -15,6 +15,7 @@ import (
 const (
 	RebootReasonPresentLayoutSeatRecovery = "present_layout_seat_recovery"
 	RebootReasonSeatRecoveryUnavailable   = "seat_recovery_unavailable"
+	RebootReasonMixedBootStaleSeats       = "mixed_boot_stale_seats"
 )
 
 type RebootState struct {
@@ -87,11 +88,18 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		}
 	}
 	inspected, err := backend.Inspect(InspectRequest{Root: root, Binding: b})
-	if boot == BootIDMismatch && b.Backend == LauncherGhostty && err == nil && !inspected.ActionRequired &&
-		(inspected.Status == InspectPresent || inspected.Status == InspectUnknown && len(inspected.MissingSeats) > 0) {
-		offer, reason := previousBootGhosttySeatRecovery(root, b)
+	if boot == BootIDMismatch && b.Backend == LauncherGhostty && err == nil &&
+		(inspected.Status == InspectPresent && !inspected.ActionRequired || inspected.Status == InspectUnknown && len(inspected.MissingSeats) > 0) {
+		offer, reason, handle := previousBootGhosttySeatRecovery(root, b)
 		if reason != "" {
-			return refuse(reason)
+			state := refuse(reason)
+			switch reason {
+			case RebootReasonMixedBootStaleSeats:
+				state.Remedy = "Seat " + handle + " exited on the current boot. Running amq session resume " + filepath.Base(root.Base()) + " from its project will restart both previous-boot and current-boot seats; use it only if that is intended."
+			case RebootReasonSeatRecoveryUnavailable:
+				state.Remedy = "Seat " + handle + " has no usable previous-boot recovery evidence. Exit the seats, run amq launch close --session " + filepath.Base(root.Base()) + " from the project, then launch again with recover_exited_seats enabled. The refusal repeats until that relaunch."
+			}
+			return state
 		}
 		if offer {
 			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration()}
@@ -125,9 +133,9 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 // previousBootGhosttySeatRecovery limits present-layout recovery to holders
 // that died with the binding's boot. Mixed stale boots refuse because the
 // ordinary recovery path selects every stale seat, including current-boot ones.
-func previousBootGhosttySeatRecovery(root *fsq.DeliveryRoot, binding BindingRecord) (bool, string) {
+func previousBootGhosttySeatRecovery(root *fsq.DeliveryRoot, binding BindingRecord) (bool, string, string) {
 	seen := map[string]bool{}
-	previous, mixed := false, false
+	previous, mixed := false, ""
 	for _, resource := range binding.Resources.Resources {
 		handle := resource.Agent
 		if handle == "" || seen[handle] {
@@ -136,26 +144,26 @@ func previousBootGhosttySeatRecovery(root *fsq.DeliveryRoot, binding BindingReco
 		seen[handle] = true
 		ticket, err := LoadExecutionTicket(root, handle)
 		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil || ticket.GhosttySeat.Holder.BootID == "" {
-			return false, RebootReasonSeatRecoveryUnavailable
+			return false, RebootReasonSeatRecoveryUnavailable, handle
 		}
 		holder := *ticket.GhosttySeat.Holder
 		state, _ := InspectHolder(holder)
 		if state == LeaseUnverified {
-			return false, RebootReasonSeatRecoveryUnavailable
+			return false, RebootReasonSeatRecoveryUnavailable, handle
 		}
 		if state != LeaseStale {
 			continue
 		}
-		if holder.BootID != binding.BootID {
-			mixed = true
+		if CompareBootID(holder.BootID, binding.BootID) != BootIDMatch {
+			mixed = handle
 			continue
 		}
 		previous = true
 	}
-	if previous && mixed {
-		return false, RebootReasonSeatRecoveryUnavailable
+	if previous && mixed != "" {
+		return false, RebootReasonMixedBootStaleSeats, mixed
 	}
-	return previous, ""
+	return previous, "", ""
 }
 
 func (b *TmuxBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {

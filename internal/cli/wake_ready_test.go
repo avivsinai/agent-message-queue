@@ -48,16 +48,46 @@ func TestWaitResumeWakeBatchPreservesLaunchFailure(t *testing.T) {
 	}
 }
 
+func TestPartialRecoveryRowsAreReadyFailedAndNotAttempted(t *testing.T) {
+	targets := []resumeSeatTarget{
+		{Root: "/one", Handle: "first", Result: launch.AgentReconcileResult{RecoveredPane: "new-pane", ConversationDisposition: launch.DispositionResumed}},
+		{Root: "/one", Handle: "second", Result: launch.AgentReconcileResult{Code: 6, ConversationDisposition: launch.DispositionActionRequired, Reason: "inspect_unknown"}},
+		{Root: "/one", Handle: "third", Result: launch.AgentReconcileResult{ConversationDisposition: launch.DispositionNotAttempted}},
+	}
+	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_, _ string, _ time.Time) (bool, string) { return true, "" })
+	if rows[0].Status != "ready" || rows[1].Status != "failed" || rows[2].Status != "not_attempted" {
+		t.Fatalf("partial recovery rows = %+v", rows)
+	}
+}
+
 func TestMergeResumeSeatRowsMakesSessionActionRequired(t *testing.T) {
 	rows := []resumeRow{
 		{RebootState: launch.RebootState{Status: "started"}, Seats: []resumeSeatRow{{Handle: "ready", Status: "ready"}}},
 		{RebootState: launch.RebootState{Status: "started"}, Seats: []resumeSeatRow{{Handle: "bad", Status: "failed", Reason: "wake is not live"}, {Handle: "later", Status: "not_attempted"}}},
 	}
-	if !mergeResumeSeatRows(rows) {
+	if resumeSessionsFailed(rows) {
+		t.Fatal("ready rows failed the batch before merging")
+	}
+	mergeResumeSeatRows(rows)
+	if !resumeSessionsFailed(rows) {
 		t.Fatal("failed seat did not fail the batch")
 	}
 	if rows[0].Status != "started" || rows[1].Status != "action_required" || rows[1].Reason != "seat_not_ready" || !strings.Contains(rows[1].Remedy, "failed (look at the pane)") {
 		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	ready, reason := seatWakeReady(root, "claude", time.Now())
+	if ready || !strings.Contains(reason, "wake is not live") {
+		t.Fatalf("seatWakeReady() = (%t, %q), want dead wake", ready, reason)
 	}
 }
 

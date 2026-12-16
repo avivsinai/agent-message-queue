@@ -1552,7 +1552,7 @@ Usage:
   amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
 Restore sessions after a proven host reboot and report per-seat readiness with --all.
-Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Old idle terminal IDs are listed read-only; AMQ never closes them.
+Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
 
 Options:
   -all

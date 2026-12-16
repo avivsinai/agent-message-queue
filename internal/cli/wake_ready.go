@@ -43,20 +43,6 @@ func seatWakeReady(root, handle string, now time.Time) (bool, string) {
 	return wakeLive(root, handle)
 }
 
-// WaitSeatWakeReady polls one seat until it is ready or deadline passes.
-// It is shared with seat-add; resume uses the batch helper below.
-func WaitSeatWakeReady(ctx context.Context, root, handle string, deadline time.Time) (bool, string) {
-	for {
-		ready, reason := seatWakeReady(root, handle, time.Now())
-		if ready || !time.Now().Before(deadline) {
-			return ready, reason
-		}
-		if err := waitWakeReadyPoll(ctx, deadline); err != nil {
-			return false, err.Error()
-		}
-	}
-}
-
 func waitWakeReadyPoll(ctx context.Context, deadline time.Time) error {
 	delay := wakeReadyPoll
 	if remaining := time.Until(deadline); remaining < delay {
@@ -77,11 +63,13 @@ func waitWakeReadyPoll(ctx context.Context, deadline time.Time) error {
 
 func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadline time.Time, ready func(string, string, time.Time) (bool, string)) []resumeSeatRow {
 	rows := make([]resumeSeatRow, len(targets))
+	baseReasons := make([]string, len(targets))
 	pending := make([]int, 0, len(targets))
 	for i, target := range targets {
 		rows[i] = resumeSeatRow{Handle: target.Handle, Reason: target.Result.Reason}
+		baseReasons[i] = target.Result.Reason
 		switch {
-		case target.Result.Code != 0 && target.Result.ConversationDisposition == launch.DispositionNotAttempted:
+		case target.Result.ConversationDisposition == launch.DispositionNotAttempted:
 			rows[i].Status = "not_attempted"
 		case target.Result.Code != 0:
 			rows[i].Status = "failed"
@@ -100,6 +88,9 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 			case ok:
 				rows[i].Status, rows[i].Reason = "ready", ""
 			case !time.Now().Before(deadline):
+				if baseReasons[i] != "" && reason != "" {
+					reason = baseReasons[i] + ": " + reason
+				}
 				rows[i].Status, rows[i].Reason = "failed", reason
 			default:
 				rows[i].Reason = reason

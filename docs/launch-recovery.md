@@ -39,11 +39,15 @@ died with the binding's previous boot. This requires
 `"recover_exited_seats": true` in the launch declaration when the layout is
 created. Only Claude Code and Pi support this recovery; Codex is refused.
 Board-created teams do not enable `recover_exited_seats` today. A legacy
-layout without holder evidence, a holder without a boot ID, or mixed stale
-holders from different boots returns `seat_recovery_unavailable`. A holder
-from the current boot is never revived. A second resume after recovery is a
-no-op. Dry-run returns `recovery_not_previewed` for this path and does not
-claim `would_recover` or `would_attach`.
+layout without holder evidence or a holder without a boot ID returns
+`seat_recovery_unavailable`; its remedy is to exit the seats, close the
+layout, and launch again with recovery enabled. The refusal repeats until
+that relaunch. Mixed stale holders from different boots return
+`mixed_boot_stale_seats`; `amq session resume NAME` is the explicit remedy
+and also restarts the current-boot seat. A holder from the current boot is
+never revived by `launch resume`. A second resume after recovery is a no-op.
+Dry-run returns `recovery_not_previewed` for this path and does not claim
+`would_recover` or `would_attach`.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake and
@@ -51,11 +55,11 @@ no Startup or delivery hold. Text output marks a failed seat `failed (look at
 the pane)`. Any failed seat makes its session `action_required` and the batch
 exits 6. Dry-run does not wait for wakes.
 
-When reopening replaces terminal IDs, AMQ compares the old and new bindings
-and lists old terminal IDs that remain present as idle shells. This is a
-read-only ID-only report. AMQ does not match tabs by title or working
-directory and never closes them. An unreadable candidate produces a named
-`stale_scan_unavailable` error.
+AMQ reopens a layout only after proving every terminal ID in its old binding
+is absent. Tabs that Ghostty restored under new IDs were never recorded in
+that binding and are not detected. Close those old tabs by hand. A future
+read-only Ghostty inventory step could name them; resume does not claim to do
+so today.
 
 A session closed with `amq launch close` has no binding. An unresolved
 journal, missing boot ID, uncertain inventory, or absent layout on the same

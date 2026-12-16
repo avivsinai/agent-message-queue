@@ -2,6 +2,7 @@ package launch
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -9,10 +10,15 @@ const previousRebootBootID = "00000000-0000-0000-0000-000000000000"
 
 func setGhosttyRebootHolder(t *testing.T, f *ghosttyRecoveryFixture, holderBoot *string, processStart string) {
 	t.Helper()
+	setGhosttyRebootHolderForSeat(t, f, "first", holderBoot, processStart)
+}
+
+func setGhosttyRebootHolderForSeat(t *testing.T, f *ghosttyRecoveryFixture, handle string, holderBoot *string, processStart string) {
+	t.Helper()
 	binding := f.binding(t)
 	binding.BootID = previousRebootBootID
 	writeGhosttyMissingSeatBinding(t, f.request, binding)
-	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	ticket, err := LoadExecutionTicket(f.request.Root, handle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,15 +33,16 @@ func setGhosttyRebootHolder(t *testing.T, f *ghosttyRecoveryFixture, holderBoot 
 		t.Fatal(err)
 	}
 	defer func() { _ = lease.Release() }()
-	if err := lease.LockHandles("first"); err != nil {
+	if err := lease.LockHandles(handle); err != nil {
 		t.Fatal(err)
 	}
 	if holderBoot != nil && *holderBoot == "" {
+		ticket.GhosttySeat.Holder.PID = 1 << 30
 		raw, err := json.Marshal(ticket)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		if _, err := f.request.Root.WriteFileAtomic(executionDirectory, handle+".json", raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -43,6 +50,13 @@ func setGhosttyRebootHolder(t *testing.T, f *ghosttyRecoveryFixture, holderBoot 
 	if err := WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func setGhosttyRebootBindingBoot(t *testing.T, f *ghosttyRecoveryFixture, boot string) {
+	t.Helper()
+	binding := f.binding(t)
+	binding.BootID = boot
+	writeGhosttyMissingSeatBinding(t, f.request, binding)
 }
 
 func TestInspectRebootOffersOnlyPreviousBootSeatRecovery(t *testing.T) {
@@ -98,9 +112,88 @@ func TestInspectRebootRefusesLegacyRecoveryEvidence(t *testing.T) {
 			f := newGhosttyRecoveryFixture(t, "first")
 			setGhosttyRebootHolder(t, f, tc.holderBoot, "previous process start")
 			state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
-			if state.Status != "action_required" || state.Reason != "seat_recovery_unavailable" {
-				t.Fatalf("InspectReboot() = %+v; want named recovery refusal", state)
+			if state.Status != "action_required" || state.Reason != "seat_recovery_unavailable" || !strings.Contains(state.Remedy, "recover_exited_seats") {
+				t.Fatalf("InspectReboot() = %+v; want recovery-evidence refusal and relaunch remedy", state)
 			}
 		})
+	}
+}
+
+func TestInspectRebootBootIDComparisonIgnoresCase(t *testing.T) {
+	boot := "f1421125-ef57-4914-b4e9-4bf2d1d08950"
+	upper := strings.ToUpper(boot)
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &upper, "previous process start")
+	setGhosttyRebootBindingBoot(t, f, boot)
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "eligible" || state.Reason != RebootReasonPresentLayoutSeatRecovery {
+		t.Fatalf("InspectReboot() = %+v; want case-insensitive boot match", state)
+	}
+}
+
+func TestInspectRebootSameBootDoesNotOfferRecovery(t *testing.T) {
+	current, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &current.BootID, "previous process start")
+	setGhosttyRebootBindingBoot(t, f, current.BootID)
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "skipped" || state.Reason != "layout_present" {
+		t.Fatalf("InspectReboot() = %+v; want same-boot layout left alone", state)
+	}
+}
+
+func TestInspectRebootOffersStrictSubsetRecovery(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first", "second")
+	setGhosttyRebootHolderForSeat(t, f, "first", &previous, "previous process start")
+	setGhosttyRebootHolderForSeat(t, f, "second", &previous, "previous process start")
+	f.closeSeatTerminal(t, "second")
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "eligible" || state.Reason != RebootReasonPresentLayoutSeatRecovery {
+		t.Fatalf("InspectReboot() = %+v; want strict-subset recovery", state)
+	}
+}
+
+func TestInspectRebootRefusesUnverifiedHolder(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles("first"); err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder.PIDNamespace = "another namespace"
+	if err := WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "action_required" || state.Reason != RebootReasonSeatRecoveryUnavailable {
+		t.Fatalf("InspectReboot() = %+v; want unverified-holder refusal", state)
+	}
+}
+
+func TestInspectRebootRefusesMixedBootStaleSeats(t *testing.T) {
+	current, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first", "second")
+	setGhosttyRebootHolderForSeat(t, f, "first", &previous, "previous process start")
+	setGhosttyRebootHolderForSeat(t, f, "second", &current.BootID, "previous process start")
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "action_required" || state.Reason != RebootReasonMixedBootStaleSeats || !strings.Contains(state.Remedy, "second") || !strings.Contains(state.Remedy, "amq session resume") {
+		t.Fatalf("InspectReboot() = %+v; want mixed-boot refusal with named remedy", state)
 	}
 }

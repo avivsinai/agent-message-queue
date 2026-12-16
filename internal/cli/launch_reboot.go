@@ -21,15 +21,12 @@ type resumeRow struct {
 	launch.RebootState
 	Seats []resumeSeatRow `json:"seats,omitempty"`
 
-	targets  []resumeSeatTarget
-	previous []string
-	current  []string
+	targets []resumeSeatTarget
 }
 
 type registeredResume struct {
-	state             launch.RebootState
-	targets           []resumeSeatTarget
-	previous, current []string
+	state   launch.RebootState
+	targets []resumeSeatTarget
 }
 
 func runLaunchResumeAll(args []string) error {
@@ -39,7 +36,7 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Old idle terminal IDs are listed read-only; AMQ never closes them.")
+	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
@@ -94,7 +91,6 @@ func runLaunchResumeAll(args []string) error {
 	}
 	slices.SortFunc(hints, func(a, b launch.LaunchRoot) int { return strings.Compare(a.Root, b.Root) })
 	rows := []resumeRow{}
-	failed := false
 	contextMismatch := false
 	backends := launchBackends()
 	for _, h := range hints {
@@ -113,10 +109,8 @@ func runLaunchResumeAll(args []string) error {
 		}
 		row.RebootState = state
 		row.targets = resumed.targets
-		row.previous, row.current = resumed.previous, resumed.current
 		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
-		failed = failed || row.Status == "action_required"
 	}
 	if *all {
 		var targets []resumeSeatTarget
@@ -132,16 +126,13 @@ func runLaunchResumeAll(args []string) error {
 				rows[target.Session].Seats = append(rows[target.Session].Seats, seatRows[i])
 			}
 		}
-		failed = mergeResumeSeatRows(rows) || failed
+		mergeResumeSeatRows(rows)
 	}
-	staleTerminals, staleScanError := resumeStaleTerminals(context.Background(), backends, rows)
 	if *asJSON {
 		if err := writeJSON(os.Stdout, struct {
-			DryRun         bool        `json:"dry_run"`
-			Sessions       []resumeRow `json:"sessions"`
-			StaleTerminals []string    `json:"stale_terminals,omitempty"`
-			StaleScanError string      `json:"stale_scan_error,omitempty"`
-		}{DryRun: *dry, Sessions: rows, StaleTerminals: staleTerminals, StaleScanError: staleScanError}); err != nil {
+			DryRun   bool        `json:"dry_run"`
+			Sessions []resumeRow `json:"sessions"`
+		}{DryRun: *dry, Sessions: rows}); err != nil {
 			return err
 		}
 	} else if len(rows) == 0 {
@@ -161,21 +152,11 @@ func runLaunchResumeAll(args []string) error {
 				}
 			}
 		}
-		for _, id := range staleTerminals {
-			if err := writeStdout("left %s: previous launch tab is idle; close it by hand if not needed\n", id); err != nil {
-				return err
-			}
-		}
-		if staleScanError != "" {
-			if err := writeStdout("left stale terminals: stale_scan_unavailable: %s\n", staleScanError); err != nil {
-				return err
-			}
-		}
 	}
 	if contextMismatch {
 		return ContextMismatchError("one or more sessions are outside the pinned context")
 	}
-	if failed {
+	if resumeSessionsFailed(rows) {
 		return ActionRequiredError("one or more sessions require attention")
 	}
 	return nil
@@ -341,10 +322,6 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 			return skip("root_changed")
 		}
 	}
-	if binding, err := launch.LoadBinding(root); err == nil {
-		out.previous = ghosttyBindingTerminalIDs(binding)
-		out.current = append([]string(nil), out.previous...)
-	}
 	host, _ := launchHostname()
 	out.state = launch.InspectReboot(root, host, backends)
 	if out.state.Status != "eligible" {
@@ -391,7 +368,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 			out.state.Remedy = result.Remedy
 			return out, nil
 		}
-		out.state = launch.RebootState{Status: "skipped", Reason: "recovery_not_previewed"}
+		out.state = launch.RebootState{Status: "eligible", Reason: "recovery_not_previewed"}
 		return out, nil
 	}
 	reconcile := launch.Reconcile
@@ -413,10 +390,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	result, reconcileErr := reconcile(req)
 	out.targets = reconcileSeatTargets(h.Root, result.Agents)
-	if binding, err := launch.LoadBinding(root); err == nil {
-		out.current = ghosttyBindingTerminalIDs(binding)
-	}
-	if delegated && result.Outcome != launch.OutcomeRecovered {
+	if delegated && result.Outcome == launch.OutcomeAttached {
 		for i := range out.targets {
 			if out.targets[i].Result.Code == 0 {
 				out.targets[i].Result.Code = 6
@@ -446,8 +420,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	return out, nil
 }
 
-func mergeResumeSeatRows(rows []resumeRow) bool {
-	failed := false
+func mergeResumeSeatRows(rows []resumeRow) {
 	for i := range rows {
 		reason, bad := resumeSeatFailure(rows[i].Seats)
 		if !bad {
@@ -458,9 +431,16 @@ func mergeResumeSeatRows(rows []resumeRow) bool {
 			rows[i].Reason = "seat_not_ready"
 			rows[i].Remedy = reason
 		}
-		failed = true
 	}
-	return failed
+}
+
+func resumeSessionsFailed(rows []resumeRow) bool {
+	for _, row := range rows {
+		if row.Status == "action_required" {
+			return true
+		}
+	}
+	return false
 }
 
 func reconcileSeatTargets(root string, agents []launch.AgentReconcileResult) []resumeSeatTarget {
@@ -469,62 +449,6 @@ func reconcileSeatTargets(root string, agents []launch.AgentReconcileResult) []r
 		targets = append(targets, resumeSeatTarget{Root: root, Handle: agent.Handle, Result: agent})
 	}
 	return targets
-}
-
-func ghosttyBindingTerminalIDs(binding launch.BindingRecord) []string {
-	if binding.Backend != launch.LauncherGhostty {
-		return nil
-	}
-	seen := map[string]bool{}
-	var ids []string
-	for _, resource := range binding.Resources.Resources {
-		const prefix = "ghostty:v1:terminal:"
-		if !strings.HasPrefix(resource.OpaqueID, prefix) || seen[resource.OpaqueID] {
-			continue
-		}
-		seen[resource.OpaqueID] = true
-		ids = append(ids, strings.TrimPrefix(resource.OpaqueID, prefix))
-	}
-	slices.Sort(ids)
-	return ids
-}
-
-func staleTerminalCandidates(rows []resumeRow) []string {
-	previous, current := map[string]bool{}, map[string]bool{}
-	for _, row := range rows {
-		for _, id := range row.previous {
-			previous[id] = true
-		}
-		for _, id := range row.current {
-			current[id] = true
-		}
-	}
-	var candidates []string
-	for id := range previous {
-		if !current[id] {
-			candidates = append(candidates, id)
-		}
-	}
-	slices.Sort(candidates)
-	return candidates
-}
-
-func resumeStaleTerminals(ctx context.Context, backends map[string]launch.Backend, rows []resumeRow) ([]string, string) {
-	candidates := staleTerminalCandidates(rows)
-	if len(candidates) == 0 {
-		return nil, ""
-	}
-	backend, ok := backends[launch.LauncherGhostty].(*launch.GhosttyBackend)
-	if !ok {
-		return nil, "Ghostty backend unavailable"
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	idle, err := backend.IdleTerminals(probeCtx, candidates)
-	if err != nil {
-		return nil, err.Error()
-	}
-	return idle, ""
 }
 
 func sessionRebootStatus(path, host string, backends map[string]launch.Backend) launch.RebootState {

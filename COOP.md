@@ -76,8 +76,8 @@ not scan the owner mailbox when the cache is missing.
 
 `amq launch resume --all` starts seats through this same SessionStart path.
 Every startup, resume, `/clear`, and compaction renders the current
-session-scoped standing orders. Restore does not replay a saved `resume_input`
-copy of the team rules.
+session-scoped standing orders. Restore adds no `resume_input` carrier for
+team rules.
 
 The hooks run `amq` only in sessions that take part: sessions with `AM_ME`
 set, which `amq coop exec` and `amq launch` do, and sessions bound with
