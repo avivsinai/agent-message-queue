@@ -35,6 +35,7 @@ type ownerInstructionState struct {
 	Revision     string             `json:"revision"`
 	Read         bool               `json:"read"`
 	Instructions []OwnerInstruction `json:"instructions"`
+	Unrecorded   []OwnerCapture     `json:"unrecorded,omitempty"`
 	Roots        []string           `json:"roots,omitempty"`
 }
 
@@ -112,7 +113,7 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 			continue
 		}
 		doc := ownerInstructionState{Schema: ownerInstructionStateSchema, Generation: state.Generation,
-			Read: named.Result.InstructionsRead, Instructions: named.Result.Instructions}
+			Read: named.Result.InstructionsRead, Instructions: named.Result.Instructions, Unrecorded: named.Result.Unrecorded}
 		if doc.Read {
 			doc.Roots = make([]string, len(doc.Instructions))
 			for i := range doc.Instructions {
@@ -172,6 +173,7 @@ func clearOwnerInstructions(state *Snapshot) {
 	for i := range state.Input.Results {
 		if state.Input.Results[i].Name == "amq" {
 			state.Input.Results[i].Result.Instructions = nil
+			state.Input.Results[i].Result.Unrecorded = nil
 			state.Input.Results[i].Result.InstructionsRead = false
 		}
 	}
@@ -202,6 +204,7 @@ func (s Store) attachOwnerInstructions(state *Snapshot) {
 		if state.Input.Results[i].Name != "amq" {
 			continue
 		}
+		state.Input.Results[i].Result.Unrecorded = doc.Unrecorded
 		state.Input.Results[i].Result.InstructionsRead = doc.Read
 		if !doc.Read {
 			return

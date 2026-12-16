@@ -2,12 +2,14 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
@@ -28,7 +30,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if !result.InstructionsRead || len(result.Instructions) != 2 {
+	if !result.InstructionsRead || len(result.Instructions) != 2 || len(result.Unrecorded) != 0 {
 		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
 	open, conflict := result.Instructions[0], result.Instructions[1]
@@ -38,6 +40,54 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	}
 	if conflict.ID != "conflict-1" || conflict.State != "error" || conflict.ErrorCode != "conflict" {
 		t.Fatalf("conflict = %#v", conflict)
+	}
+}
+
+func verifiedCaptureProjection(id, created, words string) instruction.Projection {
+	return instruction.Projection{Record: instruction.Record{MessageID: id, Created: created, Words: words,
+		Capture: &instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created,
+			BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal, Harness: "claude",
+				NativeSession: "native", Seat: "lead", TargetID: "target", Instance: "instance", EventID: id, Method: "UserPromptSubmit"}}},
+		Lifecycle: instruction.Lifecycle{State: instruction.StateUnpromoted}}
+}
+
+func TestUnrecordedInstructionTimesRequireVerifiedOldCaptures(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	valid := verifiedCaptureProjection("capture-old", created, "old words")
+	invalid := verifiedCaptureProjection("capture-bad", created, "changed words")
+	invalid.Record.Capture.BodySHA256 = strings.Repeat("0", 64)
+	recent := verifiedCaptureProjection("capture-new", now.Add(-14*time.Minute).UTC().Format(time.RFC3339Nano), "new words")
+	promoted := verifiedCaptureProjection("capture-promoted", created, "promoted words")
+	promoted.Lifecycle.State, promoted.Lifecycle.PromotionID = instruction.StateOpen, "promote-1"
+	resolved := verifiedCaptureProjection("capture-resolved", created, "resolved words")
+	resolved.Lifecycle.State = instruction.StateDone
+	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readUnrecordedInstructionTimes(data, now)
+	if err != nil || len(rows) != 1 || rows[0].Created != created {
+		t.Fatalf("unrecorded times = %#v, %v", rows, err)
+	}
+}
+
+func TestAMQReadsUnrecordedTimesSeparately(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	data, err := json.Marshal([]instruction.Projection{verifiedCaptureProjection("capture-old", created, "old words")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := captureRunner{
+		"amq env --json": []byte(`{}`), "amq session list --json": []byte(`{"sessions":[]}`), "amq who --json": []byte(`[]`),
+		"amq thread open --all-sessions --json":              []byte(`{"schema":"amq/thread-open/v1"}`),
+		"amq instruction list --me user --state open --json": []byte(`[]`),
+		"amq instruction list --me user --json":              data,
+	}
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner, HasInstructionLifecycle: true, HasUnrecordedCapture: true})
+	if !result.InstructionsRead || len(result.Instructions) != 0 || len(result.Unrecorded) != 1 || result.Unrecorded[0].Created != created {
+		t.Fatalf("separate owner reads = %#v", result)
 	}
 }
 

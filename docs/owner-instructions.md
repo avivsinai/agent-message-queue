@@ -331,16 +331,24 @@ That mode reuses a header only when its settled device, inode and ctime
 identity is unchanged. A recent file is always read, so same-size,
 same-mtime replacement cannot hide a new promotion. Platforms without a
 kernel change time always read. Empty and legacy-only roots write no derived
-files. The board runs this command only when its held publication contains
+files. The board runs the open-only command when its held publication contains
 lifecycle evidence. Every pass, idle watch passes included, runs it, so a
-recovered or replaced source shows on the next pass. An unreadable source uses
+recovered or replaced source shows on the next pass. A separate all-records
+read runs only when the existing history holds a capture at least 15 minutes
+old that no lifecycle action references. That read keeps only creation times
+from captures whose immutable words and origin pass `Verify().OwnerVerified`.
+The times live in a hidden model field and the owner sidecar's `unrecorded`
+field; capture IDs, words, types and lifecycle rows do not enter public views.
+Promoted and resolved records do not count as unrecorded. An unreadable source uses
 the existing not-read state and never retains stale open rows. No mailbox message
 is modified. Only candidate records get the fail-closed lifecycle projection.
 
 Instruction rows are owner-only. They stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
-no instruction rows in static HTML or JSON. An independent mode-0600 revision
+no instruction rows in static HTML or JSON. The separate `unrecorded` field
+contains only capture times and follows the same owner-proof attachment and
+clearing rules. An independent mode-0600 revision
 marks every quiet owner-state update. Live-view caching reloads when that
 revision changes, even at one snapshot generation and freshness stamp. An
 unchanged owner result keeps its revision. A pending revision precedes the

@@ -9,9 +9,13 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const ownerInstructionOverdueAfter = 24 * time.Hour
+const (
+	ownerInstructionOverdueAfter = 24 * time.Hour
+	OwnerUnrecordedAfter         = 15 * time.Minute
+)
 
 // HasInstructionLifecycle reports whether the held publication contains an
 // action that can make an owner instruction visible. Captures alone cannot.
@@ -50,6 +54,53 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 		}
 	}
 	return false
+}
+
+// HasUnrecordedCaptureMessages gates the expensive all-records read to old
+// captures that no lifecycle action references.
+func HasUnrecordedCaptureMessages(messages []Message, now time.Time) bool {
+	linked := map[string]bool{}
+	for _, message := range messages {
+		if hasInstructionLifecycle(message) {
+			for _, ref := range message.Refs {
+				linked[ref] = true
+			}
+		}
+	}
+	for _, message := range messages {
+		if message.Thread != instruction.CaptureThread || message.Kind != format.KindEvent ||
+			message.From != thread.HumanHandle || hasInstructionLifecycle(message) || linked[message.ID] {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err == nil && now.Sub(created) >= OwnerUnrecordedAfter {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Snapshot) HasUnrecordedCapture(ctx context.Context, now time.Time) bool {
+	var messages []Message
+	s.HistoryRange(func(message Message) bool {
+		if message.Thread != instruction.CaptureThread {
+			return true
+		}
+		if message.Context == nil {
+			full, err := loadHistoryEnvelope(ctx, s, message.Key)
+			if err == nil {
+				message = full
+			}
+		}
+		messages = append(messages, message)
+		return true
+	})
+	return HasUnrecordedCaptureMessages(messages, now)
+}
+
+// OwnerCapture retains only a verified capture's creation time.
+type OwnerCapture struct {
+	Created string `json:"created"`
 }
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
@@ -228,6 +279,21 @@ func writeInstructions(b *strings.Builder, m Model) {
 
 func ownerInstructionProblems(m Model, now time.Time) []Problem {
 	var problems []Problem
+	unrecorded := 0
+	var oldest time.Duration
+	for _, capture := range m.Unrecorded {
+		created, err := time.Parse(time.RFC3339Nano, capture.Created)
+		if err != nil {
+			continue
+		}
+		age := now.Sub(created)
+		if age >= OwnerUnrecordedAfter {
+			unrecorded++
+			if age > oldest {
+				oldest = age
+			}
+		}
+	}
 	for _, instruction := range m.Instructions {
 		if !ownerInstructionIsOverdue(instruction, now) {
 			continue
@@ -241,6 +307,14 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 				clean(instruction.ID), now.Sub(clock).Round(time.Second)),
 		}
 		problems = append(problems, problem)
+	}
+	if unrecorded > 0 {
+		noun := "messages"
+		if unrecorded == 1 {
+			noun = "message"
+		}
+		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: ":unrecorded-owner-messages",
+			Text: fmt.Sprintf("%d owner %s not recorded for at least 15 minutes; oldest %s. Promote the captured owner words to an instruction or decision.", unrecorded, noun, oldest.Round(time.Second))})
 	}
 	return problems
 }

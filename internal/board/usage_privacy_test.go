@@ -374,6 +374,7 @@ func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
 		PromotionID: "fixture-promotion", CurrentID: "fixture-current", PromotedAt: at.Add(-24 * time.Hour).Format(time.RFC3339),
 		Assignee: "fixture-coop-lead", Words: "Review the exact release evidence.", Reason: "Earlier resolution evidence.", ErrorCode: "conflict",
 	}}
+	snapshot.Input.Results[0].Result.Unrecorded = []OwnerCapture{{Created: at.Add(-time.Minute).Format(time.RFC3339Nano)}}
 	snapshot.Input.Results[0].Result.Roster = append(snapshot.Input.Results[0].Result.Roster, RosterEntry{
 		Session: "fixture-coop", Handle: "fixture-coop-1", Role: "coder", Harness: usage.Pi,
 		Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,

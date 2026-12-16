@@ -312,6 +312,7 @@
     "Snapshot.Input.Results[0].Result.Instructions[0].State": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].Type": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].Words": true,
+    "Snapshot.Input.Results[0].Result.Unrecorded[0].Created": false,
     "Snapshot.Input.Results[0].Result.Namespace": false,
     "Snapshot.Input.Results[0].Result.Roster[0].CountError": false,
     "Snapshot.Input.Results[0].Result.Roster[0].Cwd": false,
