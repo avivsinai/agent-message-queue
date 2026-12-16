@@ -41,10 +41,6 @@ func (l listItem) GetRawTime() time.Time {
 }
 
 func warnListSessionMismatch(common *commonFlags, root string) error {
-	return warnListSessionMismatchForCommand(common, root, true)
-}
-
-func warnListSessionMismatchForCommand(common *commonFlags, root string, allowOwnBase bool) error {
 	pin, pinErr := loadSessionPin()
 	if pinErr != nil {
 		if GetExitCode(pinErr) != ExitContextMismatch {
@@ -84,7 +80,7 @@ func warnListSessionMismatchForCommand(common *commonFlags, root string, allowOw
 	if mismatch == nil {
 		return nil
 	}
-	if allowOwnBase && isExplicitOwnBaseRootInspectionWithPin(common, root, pin) {
+	if isPinnedBaseRootWithPin(root, pin) {
 		decision := sessionguard.Decide(sessionguard.Input{
 			Kind: sessionguard.KindList,
 			Pin:  sessionGuardPinStateFor(pin), Relation: sessionguard.TargetOwnPinnedBase,

@@ -241,7 +241,7 @@ var sessionGuardSiteMappings = []sessionGuardSiteMapping{
 	{site: "internal/cli/monitor.go:runMonitor/revalidation", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "revalidation"},
 	{site: "internal/cli/list.go:runList/cwd warning", kind: KindList, rows: []string{RowR10ListMismatchWarn}, phase: "cwd warning"},
 	{site: "internal/cli/list.go:runList/warning", kind: KindList, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR06ListOwnBase, RowR10ListMismatchWarn, RowR11ListInvalidWarn}, phase: "warning"},
-	{site: "internal/cli/team.go:runTeamList/warning", kind: KindList, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR10ListMismatchWarn, RowR11ListInvalidWarn}, phase: "warning"},
+	{site: "internal/cli/team.go:runTeamList/warning", kind: KindList, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR06ListOwnBase, RowR10ListMismatchWarn, RowR11ListInvalidWarn}, phase: "warning"},
 	{site: "internal/cli/dlq.go:runDLQList", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
 	{site: "internal/cli/dlq.go:runDLQRead", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
 	{site: "internal/cli/dlq.go:runDLQRetry", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
