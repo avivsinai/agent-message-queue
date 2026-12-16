@@ -83,6 +83,10 @@ func allowlistedOwnerArgv(argv []string) bool {
 	switch argv[1] {
 	case "send":
 		return true
+	case "instruction":
+		return len(argv) == 11 && argv[2] == "resolve" && argv[3] != "" && !strings.HasPrefix(argv[3], "-") &&
+			argv[4] == "--expected" && argv[5] != "" && argv[6] == "--state" &&
+			(argv[7] == "done" || argv[7] == "withdrawn") && argv[8] == "--me" && argv[9] == thread.HumanHandle && argv[10] == "--json"
 	case "dispatch":
 		if len(argv) < 5 {
 			return false
@@ -217,6 +221,12 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		return refuse("update first: the published view is stale")
 	}
 	var projection board.Model
+	if board.IsInstructionAction(q.Action) {
+		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+		if _, err := board.SelectView(ctx, "instructions", state, &projection, false); err != nil {
+			return refuse("owner instructions are unavailable")
+		}
+	}
 	if q.Action == board.ActionChangeModel {
 		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 		if !recovering {

@@ -342,7 +342,26 @@ amq instruction resolve <event-id> --root <root> --expected <current-id> --state
 
 An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
-instruction.
+instruction. The owner instructions page's Done button uses this existing
+`resolve --state done` operation.
+
+This release reads `resolve --state withdrawn` history. The Drop writer turns
+on in a later release after deployed readers understand that state. Until
+then the CLI and board action refuse with `instruction drop turns on in a
+later release; nothing was written`, before writing lifecycle or journal data.
+Only the unpinned owner terminal can drop an instruction.
+
+Ask again reuses ordinary delivery instead of adding a lifecycle operation.
+It sends the exact current words to the current assignee as a todo referencing
+the instruction ID:
+
+```sh
+amq send --me user --to <assignee> --kind todo --refs <event-id> --body @words.txt --json
+```
+
+The instruction stays open and its current ID does not change. The message
+format appends a final newline when the captured words do not end with one;
+no other text is added.
 
 For the board's overdue clock, dispatch the order with a direct reference:
 

@@ -1,4 +1,4 @@
-<section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
+<section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
   <div class="view-heading"><h1 id="heading-{{.ID}}">{{.Title}}</h1></div>
   {{if not .Data.Read}}<div class="empty"><h2>Owner instructions not read.</h2><p>The rest of the board is still available.</p></div>{{else}}
   <div class="work-list">{{range .Data.Rows}}
@@ -11,6 +11,11 @@
       {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
       {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
       {{if .Reason}}<p class="item-meta">Resolution reason: {{.Reason}}</p>{{end}}
+      {{if and $.WriteToken .CanAct}}<div class="owner-actions">
+        <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+        <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" title="Drop turns on in a later release">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+        {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>{{end}}
+      </div>{{end}}
     </div></article>
   {{else}}<div class="empty"><h2>No open promoted owner instructions.</h2></div>{{end}}</div>
   {{end}}

@@ -454,6 +454,53 @@ func TestProjectOpenLookupErrorFails(t *testing.T) {
 	}
 }
 
+// Released readers must understand a withdrawn resolution before its writer is enabled.
+func TestLifecycleReadsWithdrawnResolution(t *testing.T) {
+	action := newTestAction(ActionResolve, thread.HumanHandle, "capture-1")
+	action.State = StateWithdrawn
+	action.ExpectedID = "promote-1"
+	message, err := actionMessage(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeAction(message, message.Header.Context[LifecycleContext])
+	if err != nil || decoded.State != StateWithdrawn {
+		t.Fatalf("decoded withdrawn resolution = %#v, %v", decoded, err)
+	}
+}
+
+// Drop remains a no-write refusal until its gated writer is explicitly enabled.
+func TestLifecycleWithdrawnResolutionWriterGate(t *testing.T) {
+	root, input, _, promoted := promotedFixture(t, "lead", "coder")
+	action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
+	action.State = StateWithdrawn
+	action.ExpectedID = promoted.CurrentID
+	if _, _, err := Apply(root, action); err == nil || err.Error() != WithdrawnResolveWritesDisabledMessage {
+		t.Fatalf("gated withdrawn apply error = %v", err)
+	}
+	_, unchanged, err := Project(root, "", input.EventID)
+	if err != nil || unchanged.State != StateOpen || unchanged.CurrentID != promoted.CurrentID {
+		t.Fatalf("gated withdrawn apply changed lifecycle = %#v, %v", unchanged, err)
+	}
+	writeActionHistory(t, root, action)
+	_, withdrawn, err := Project(root, "", input.EventID)
+	if err != nil || withdrawn.State != StateWithdrawn || withdrawn.ResolutionID != action.MessageID || withdrawn.Actor != thread.HumanHandle {
+		t.Fatalf("owner-written withdrawn history = %#v, %v", withdrawn, err)
+	}
+}
+
+// Reader validation refuses an agent-written withdrawal even if a caller bypasses the CLI.
+func TestLifecycleWithdrawnResolutionRequiresOwnerChannel(t *testing.T) {
+	root, input, _, promoted := promotedFixture(t, "lead", "coder")
+	action := newTestAction(ActionResolve, "coder", input.EventID)
+	action.State = StateWithdrawn
+	action.ExpectedID = promoted.CurrentID
+	writeActionHistory(t, root, action)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("agent-written withdrawal error = %v", err)
+	}
+}
+
 func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 	t.Run("explicit assignee", func(t *testing.T) {
 		root, input, _, current := promotedFixture(t, "lead", "coder")
