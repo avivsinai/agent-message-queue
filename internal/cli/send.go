@@ -74,6 +74,8 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	kindFlag := fs.String("kind", "", "Message kind: "+format.ValidKindsList())
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
+	var pictureFlags multiStringFlag
+	fs.Var(&pictureFlags, "picture", "Attach a local PNG or JPEG to an owner question (repeatable)")
 
 	// Cross-session flag
 	sessionFlag := fs.String("session", "", "Target session (delivers to a different session's inbox)")
@@ -98,6 +100,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
+		"Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.",
 		"Owner writes require an unpinned owner terminal outside an agent session.",
 		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",
@@ -684,6 +687,11 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		jsonExtra:                  map[string]any{"source_root": sourceRoot},
 		propagateOutboxReportError: true,
 	}
+	pictures, err := preparePictures(m, "", body, pictureFlags)
+	if err != nil {
+		return err
+	}
+	m.pictures = pictures
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}

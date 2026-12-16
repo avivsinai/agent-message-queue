@@ -255,9 +255,9 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		return 0
 	}
 	options, sessionRules := dialogOptions(in)
-	asked, isQuestion := question{}, false
+	asked, isQuestion, questionCount := question{}, false, 0
 	if in.ToolName == toolAskUserQuestion {
-		asked, isQuestion = singleQuestion(in.ToolInput)
+		asked, questionCount, isQuestion = singleQuestion(in.ToolInput)
 	}
 	tool := in.ToolName
 	kind := dialog.HistoryKindPermission
@@ -267,7 +267,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	if in.ToolName == toolAskUserQuestion || in.ToolName == toolExitPlanMode {
 		tool = ""
 	}
-	text, complete := dialogText(in.ToolName, in.Cwd, in.ToolInput)
+	text, complete, truncated := dialogTextCut(in.ToolName, in.Cwd, in.ToolInput)
 	if in.ToolName != "Bash" {
 		// R6 starts narrow: only a Bash command's text is proven whole.
 		complete = false
@@ -275,9 +275,11 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	opened := h.now()
 	req := dialog.Request{
 		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: tool,
-		FreeText: isQuestion,
-		Kind:     kind,
-		Text:     text, Complete: complete, Options: options,
+		FreeText:      isQuestion,
+		QuestionCount: questionCount,
+		Truncated:     truncated,
+		Kind:          kind,
+		Text:          text, Complete: complete, Options: options,
 		OpenedAt: opened.UTC(), PID: os.Getpid(),
 		PromptID: dialog.ClaudePromptID(in.SessionID, in.AgentID, in.ToolName, in.ToolUseID),
 	}
@@ -432,7 +434,11 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				}
 				if approval == nil {
 					if resolve(outcome, opt.Label, answerBy(a)) {
-						_ = writeDecision(stdout, opt.Value, sessionRules, nil, "")
+						reason := ""
+						if opt.Deny && answerBy(a) == dialog.ByBoard {
+							reason = "Denied from owner board"
+						}
+						_ = writeDecision(stdout, opt.Value, sessionRules, nil, reason)
 					}
 					return 0
 				}
@@ -661,23 +667,27 @@ type askedQuestions struct {
 // singleQuestion returns the question of input when it is exactly one
 // single-select question with a text and at least two options whose labels
 // are not empty and differ.
-func singleQuestion(input json.RawMessage) (question, bool) {
+func singleQuestion(input json.RawMessage) (question, int, bool) {
 	var in askedQuestions
-	if json.Unmarshal(input, &in) != nil || len(in.Questions) != 1 {
-		return question{}, false
+	if json.Unmarshal(input, &in) != nil {
+		return question{}, 0, false
+	}
+	count := len(in.Questions)
+	if count != 1 {
+		return question{}, count, false
 	}
 	q := in.Questions[0]
 	if q.MultiSelect || strings.TrimSpace(q.Question) == "" || len(q.Options) < 2 {
-		return question{}, false
+		return question{}, count, false
 	}
 	seen := map[string]bool{}
 	for _, o := range q.Options {
 		if strings.TrimSpace(o.Label) == "" || seen[o.Label] {
-			return question{}, false
+			return question{}, count, false
 		}
 		seen[o.Label] = true
 	}
-	return question{Text: q.Question, Options: q.Options}, true
+	return question{Text: q.Question, Options: q.Options}, count, true
 }
 
 // answeredInput is input with the answer to q: the form Claude Code takes
@@ -707,7 +717,7 @@ func dialogOptions(in permissionInput) ([]dialog.Option, []json.RawMessage) {
 	// allow or a deny cannot carry.
 	switch in.ToolName {
 	case toolAskUserQuestion:
-		q, ok := singleQuestion(in.ToolInput)
+		q, _, ok := singleQuestion(in.ToolInput)
 		if !ok {
 			return nil, nil
 		}
@@ -865,6 +875,11 @@ func chosen(options []dialog.Option, n int) (dialog.Option, bool) {
 // shows the harness's working directory when the hook gives one; only the
 // complete mark stays strict.
 func dialogText(tool string, cwd string, input json.RawMessage) (text string, complete bool) {
+	text, complete, _ = dialogTextCut(tool, cwd, input)
+	return text, complete
+}
+
+func dialogTextCut(tool string, cwd string, input json.RawMessage) (text string, complete bool, truncated bool) {
 	var in struct {
 		Command      string `json:"command"`
 		Description  string `json:"description"`
@@ -974,7 +989,7 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 	text = strings.TrimRight(raw, "\n")
 	if t, cut := protocol.TruncateText(text, maxDialogText); cut {
 		text = t + "\n… full text in the terminal"
-		complete = false
+		complete, truncated = false, true
 	}
 	// A qualifying shape keeps the exact rendered text: trimming a trailing
 	// newline changes the command (or a cwd that ends in one), and a text
@@ -982,7 +997,7 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 	if complete && text != raw {
 		complete = false
 	}
-	return text, complete
+	return text, complete, truncated
 }
 
 // strictBashKeys reports whether input is one JSON object whose keys are

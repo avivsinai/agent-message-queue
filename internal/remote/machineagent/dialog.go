@@ -887,6 +887,8 @@ func outcomeLine(r dialog.Resolved) string {
 			return "→ Expired: " + r.Label
 		}
 		return "→ Expired"
+	case r.By == dialog.ByBoard:
+		return "→ Answered from the owner board"
 	}
 	label := r.Label
 	if label == "" {

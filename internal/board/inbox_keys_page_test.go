@@ -242,7 +242,7 @@ const context = {document, window, Map, WeakMap, Number, console, Event:function
   }};
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
-answerClick = clicks.find(fn => fn.toString().includes("payload.option"));
+answerClick = clicks.find(fn => fn.toString().includes('action: "answer"') && fn.toString().includes("payload.option"));
 function key(value, target, extra) {
   const event = Object.assign({key:value, target:target || row, preventDefault(){this.defaultPrevented = true;}}, extra || {});
   keydown(event);

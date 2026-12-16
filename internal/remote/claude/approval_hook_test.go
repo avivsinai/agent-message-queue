@@ -2,6 +2,8 @@ package claude
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -885,6 +887,37 @@ func TestGatePermissionDeniesCallWithoutAReservation(t *testing.T) {
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 1 || requests[0].Status != actiongate.Pending || requests[0].DialogID != "" {
 		t.Fatalf("unreserved call consumed another reservation: %+v", requests)
+	}
+}
+
+func TestGateLongDialogKeepsReleasedRequestShape(t *testing.T) {
+	command := "gh pr merge 42 --body " + strings.Repeat("x", 4000)
+	home, dir, _, input := approvalFixture(t, t.TempDir(), command)
+	wait := runHook(t, input)
+	req := openRequest(t, dir)
+	if req.Truncated || req.QuestionCount != 0 {
+		t.Fatalf("gated request carries board-only fields: truncated=%t question_count=%d", req.Truncated, req.QuestionCount)
+	}
+	if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerTerminal {
+		t.Fatal("gated request is ordinary-board answerable")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "requests", req.ID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"truncated"`)) || bytes.Contains(raw, []byte(`"question_count"`)) {
+		t.Fatalf("gated request contains unknown released-reader keys: %s", raw)
+	}
+	requests := pendingGateRequests(t, home)
+	digest := sha256.Sum256(raw)
+	if len(requests) != 1 || requests[0].DialogDigest != hex.EncodeToString(digest[:]) {
+		t.Fatalf("released-reader digest mismatch: requests=%+v stored_sha256=%x", requests, digest)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: req.ID, Option: len(req.Options), By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("long gated denial = %v", decision)
 	}
 }
 

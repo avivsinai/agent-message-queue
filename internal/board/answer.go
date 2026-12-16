@@ -31,6 +31,7 @@ const (
 	ActionDispatchMove   = "dispatch.move"
 	ActionDispatchFinish = "dispatch.finish"
 	ActionGateDeny       = "gate.deny"
+	ActionDialogAnswer   = "dialog.answer"
 	ActionStartAway      = "away.start"
 	ActionReturnAway     = "away.return"
 
@@ -48,6 +49,14 @@ func validGateRequestID(id string) bool {
 	return err == nil && id[2:] == strings.ToLower(id[2:])
 }
 
+func validDialogRequestDigest(digest string) bool {
+	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
+		return false
+	}
+	_, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
+	return err == nil && digest == strings.ToLower(digest)
+}
+
 type AnswerRequest struct {
 	Action, Item, Option, Text                  string
 	ActionID, Session, Handle, Kind, Generation string
@@ -61,32 +70,38 @@ type AnswerRequest struct {
 }
 
 type AnswerResult struct {
-	Recipient     string             `json:"recipient,omitempty"`
-	Session       string             `json:"session,omitempty"`
-	ID            string             `json:"id,omitempty"`
-	Thread        string             `json:"thread,omitempty"`
-	ActionID      string             `json:"action_id,omitempty"`
-	Reason        string             `json:"reason,omitempty"`
-	Outcome       string             `json:"outcome,omitempty"`
-	Channel       string             `json:"channel,omitempty"`
-	DeviationID   string             `json:"deviation_id,omitempty"`
-	CheckThread   string             `json:"check_thread,omitempty"`
-	Replayed      bool               `json:"replayed,omitempty"`
-	Indeterminate bool               `json:"indeterminate,omitempty"`
-	Item          string             `json:"item,omitempty"`
-	Assignee      string             `json:"assignee,omitempty"`
-	Tracker       string             `json:"tracker,omitempty"`
-	BusClosed     bool               `json:"bus_closed,omitempty"`
-	OK            bool               `json:"ok,omitempty"`
-	Choices       []TeamCreateChoice `json:"choices,omitempty"`
-	LogStep       string             `json:"-"`
-	LogCause      string             `json:"-"`
-	forbidden     bool
+	Recipient            string             `json:"recipient,omitempty"`
+	Session              string             `json:"session,omitempty"`
+	ID                   string             `json:"id,omitempty"`
+	Thread               string             `json:"thread,omitempty"`
+	ActionID             string             `json:"action_id,omitempty"`
+	Reason               string             `json:"reason,omitempty"`
+	Outcome              string             `json:"outcome,omitempty"`
+	Channel              string             `json:"channel,omitempty"`
+	DeviationID          string             `json:"deviation_id,omitempty"`
+	CheckThread          string             `json:"check_thread,omitempty"`
+	Replayed             bool               `json:"replayed,omitempty"`
+	Indeterminate        bool               `json:"indeterminate,omitempty"`
+	Item                 string             `json:"item,omitempty"`
+	Assignee             string             `json:"assignee,omitempty"`
+	Tracker              string             `json:"tracker,omitempty"`
+	BusClosed            bool               `json:"bus_closed,omitempty"`
+	OK                   bool               `json:"ok,omitempty"`
+	Choices              []TeamCreateChoice `json:"choices,omitempty"`
+	LogStep              string             `json:"-"`
+	LogCause             string             `json:"-"`
+	forbidden            bool
+	ownerIdentityRefusal bool
 }
 
 // MarkOwnerIdentityRefusal selects HTTP 403 without exposing internal roots
 // or adding a client-visible JSON field.
 func (r *AnswerResult) MarkOwnerIdentityRefusal() {
+	r.forbidden, r.ownerIdentityRefusal = true, true
+}
+
+// MarkForbidden selects HTTP 403 for an action that needs stronger owner proof.
+func (r *AnswerResult) MarkForbidden() {
 	r.forbidden = true
 }
 
@@ -226,6 +241,10 @@ type SubmitAnswer func(context.Context, AnswerRequest) AnswerResult
 // its actor, session, tool binding, digest or root.
 type SubmitGateDecision func(context.Context, AnswerRequest) AnswerResult
 
+// SubmitDialogAnswer resolves one ordinary dialog.answer through the fresh
+// projected dialog route and the dialog package's single write seam.
+type SubmitDialogAnswer func(context.Context, AnswerRequest) AnswerResult
+
 // answerTextMaxBytes is the UTF-8 byte limit for one interactive answer.
 const answerTextMaxBytes = 64 << 10
 
@@ -284,17 +303,19 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		return
 	}
 	result := AnswerResult{Reason: "owner action resolver is unavailable"}
-	if request.Action == ActionGateDeny {
-		if l.Gate != nil {
-			l.gateMu.Lock()
+	if request.Action == ActionGateDeny || request.Action == ActionDialogAnswer {
+		l.gateMu.Lock()
+		if request.Action == ActionGateDeny && l.Gate != nil {
 			result = l.Gate(r.Context(), request)
-			if result.ID != "" && result.Reason == "" && !result.Indeterminate {
-				l.mu.Lock()
-				l.gateRevision++
-				l.mu.Unlock()
-			}
-			l.gateMu.Unlock()
+		} else if request.Action == ActionDialogAnswer && l.Dialog != nil {
+			result = l.Dialog(r.Context(), request)
 		}
+		if result.ID != "" && result.Reason == "" && !result.Indeterminate {
+			l.mu.Lock()
+			l.gateRevision++
+			l.mu.Unlock()
+		}
+		l.gateMu.Unlock()
 	} else if l.Submit != nil {
 		result = l.Submit(r.Context(), request)
 		if request.Action == ActionTeamCreate && result.LogStep != "" && l.Logf != nil {
@@ -319,7 +340,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
-	if result.forbidden && l.Logf != nil {
+	if result.ownerIdentityRefusal && l.Logf != nil {
 		l.Logf("owner-proof action=%s op=%s cause=agent-identity", request.ActionID, request.Action)
 	}
 	status := http.StatusOK
@@ -493,6 +514,16 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, q.Payload == "" && validDispatchShape(q)
+	case ActionDialogAnswer:
+		if len(fields) != 4 || q.Item == "" || !validDialogRequestDigest(q.Expect) || (q.Option != "") == (q.Text != "") {
+			return AnswerRequest{}, false
+		}
+		for key := range fields {
+			if key != "action" && key != "item" && key != "expect" && key != "option" && key != "text" {
+				return AnswerRequest{}, false
+			}
+		}
+		return q, true
 	case ActionInstructionAccept:
 		return q, ValidateInstructionAccept(q)
 	case ActionInstructionDone, ActionInstructionDrop, ActionInstructionAgain:

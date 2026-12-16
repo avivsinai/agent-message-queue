@@ -723,6 +723,9 @@ func TestPermissionHookAnswersAQuestionWithTheChosenLabel(t *testing.T) {
 			if req.Tool != "" || !req.FreeText || req.Kind != dialog.HistoryKindQuestion || len(req.Options) != 2 || req.Options[0].Label != "Postgres" || req.Options[1].Label != "SQLite" {
 				t.Fatalf("question request = %+v", req)
 			}
+			if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerQuestion {
+				t.Fatalf("real Claude question is not board-answerable: %+v", req)
+			}
 			if !strings.Contains(req.Text, "Which database?") || !strings.Contains(req.Text, "- Postgres: relational") {
 				t.Fatalf("question text = %q", req.Text)
 			}
@@ -745,6 +748,27 @@ func TestPermissionHookAnswersAQuestionWithTheChosenLabel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPermissionHookCutsLongQuestionOutOfBoardAnswers(t *testing.T) {
+	dir := boundHookEnv(t)
+	input := map[string]any{"questions": []any{map[string]any{
+		"question": strings.Repeat("q", 4000) + "drop the users table?", "multiSelect": false,
+		"options": []any{map[string]any{"label": "Yes"}, map[string]any{"label": "No"}},
+	}}}
+	stdin, _ := json.Marshal(map[string]any{
+		"session_id": "s-1", "hook_event_name": "PermissionRequest",
+		"tool_name": "AskUserQuestion", "tool_input": input,
+	})
+	wait := runHook(t, string(stdin))
+	req := openRequest(t, dir)
+	if !req.Truncated || dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerTerminal {
+		t.Fatalf("cut Claude question is board-answerable: truncated=%t class=%v", req.Truncated, dialog.ClassifyBoardRequest(req))
+	}
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeTerminal, By: dialog.ByTerminal}); err != nil {
+		t.Fatal(err)
+	}
+	_ = wait()
 }
 
 // A multi-part question or a plan cannot be answered with a single choice.

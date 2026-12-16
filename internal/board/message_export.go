@@ -3,6 +3,8 @@ package board
 import (
 	"context"
 	"fmt"
+
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
 // FillInbox verifies the answers and replies printed by a detailed inbox.
@@ -17,7 +19,9 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 		if row.settledInChat {
 			continue
 		}
-		row.Answer = answerText(s.verifiedMessage(row.ID))
+		answer := s.verifiedMessage(row.ID)
+		answer.Body = picture.RedactBody(answer.Body)
+		row.Answer = answerText(answer)
 	}
 	rows := inbox.Decided
 	if bounded {
@@ -25,7 +29,7 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 	}
 	for i := range rows {
 		if key := rows[i].replyKey; key != "" {
-			rows[i].Replied = firstLine(s.verifiedMessage(key).Body)
+			rows[i].Replied = firstLine(picture.RedactBody(s.verifiedMessage(key).Body))
 		}
 	}
 	return s.EvidenceError()

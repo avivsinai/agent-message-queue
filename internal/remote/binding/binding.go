@@ -9,6 +9,8 @@
 package binding
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -691,6 +693,36 @@ func ReadNamed(name string) (Binding, error) {
 	}
 	b.Name = name
 	return b, nil
+}
+
+// ReadNamedIncarnation reads one binding without the decoded-record cache and
+// returns a digest of the exact bytes it validated. Any file rewrite changes
+// the incarnation, including a rewrite that preserves SessionIdentity.
+func ReadNamedIncarnation(name string) (Binding, string, error) {
+	if !noFollowSupported {
+		return Binding{}, "", errors.New("the binding needs a no-follow file open, which this platform lacks")
+	}
+	path, err := FilePath(name)
+	if name == LegacyName {
+		path, err = confinedPath(false)
+	}
+	if err != nil {
+		return Binding{}, "", err
+	}
+	raw, err := fsq.ReadRegularNoFollowBounded(path, maxBindingBytes)
+	if err != nil {
+		return Binding{}, "", err
+	}
+	var b Binding
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return Binding{}, "", err
+	}
+	if err := b.Valid(); err != nil {
+		return Binding{}, "", err
+	}
+	b.Name = name
+	sum := sha256.Sum256(raw)
+	return b, "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // FilePath is the file that holds the binding called name: the binding file

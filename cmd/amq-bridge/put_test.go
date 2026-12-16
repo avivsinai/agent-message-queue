@@ -26,15 +26,7 @@ func TestRunPutWritesPinnedTransferFromPayloadSource(t *testing.T) {
 	if err := bridge.WriteIdentity(root, key); err != nil {
 		t.Fatal(err)
 	}
-	host, _ := xferv3.ParseHost("mac")
-	handle, _ := xferv3.ParseHandle("claude")
-	peer, err := xferv3.NewPeer(host, []xferv3.Handle{handle}, [32]byte{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := xferv3.StorePeer(root, peer); err != nil {
-		t.Fatal(err)
-	}
+	writePutPeer(t, root)
 	message := testPutMessage(t, "put-source", "codex", "mac/claude")
 	read, write, err := os.Pipe()
 	if err != nil {
@@ -59,15 +51,7 @@ func TestRunPutRefusesInvalidSourceOrUnpinnedHost(t *testing.T) {
 	clearAgentSession(t)
 	root := newBridgeRoot(t, "codex")
 	writeHostID(t, root, "box")
-	host, _ := xferv3.ParseHost("mac")
-	handle, _ := xferv3.ParseHandle("claude")
-	peer, err := xferv3.NewPeer(host, []xferv3.Handle{handle}, [32]byte{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := xferv3.StorePeer(root, peer); err != nil {
-		t.Fatal(err)
-	}
+	writePutPeer(t, root)
 	unpinnedRoot := newBridgeRoot(t, "codex")
 	writeHostID(t, unpinnedRoot, "box")
 	for _, test := range []struct {
@@ -100,15 +84,7 @@ func TestRunPutRejectsSpoofedSourcePinnedRootEscapeAndDestinationMismatch(t *tes
 	clearAgentSession(t)
 	root := newBridgeRoot(t, "codex")
 	writeHostID(t, root, "box")
-	host, _ := xferv3.ParseHost("mac")
-	handle, _ := xferv3.ParseHandle("claude")
-	peer, err := xferv3.NewPeer(host, []xferv3.Handle{handle}, [32]byte{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := xferv3.StorePeer(root, peer); err != nil {
-		t.Fatal(err)
-	}
+	writePutPeer(t, root)
 	for _, test := range []struct {
 		name string
 		me   string
@@ -166,6 +142,19 @@ func clearPutPin(t *testing.T) {
 				_ = os.Unsetenv(key)
 			}
 		})
+	}
+}
+
+func writePutPeer(t *testing.T, root string) {
+	t.Helper()
+	host, _ := xferv3.ParseHost("mac")
+	handle, _ := xferv3.ParseHandle("claude")
+	peer, err := xferv3.NewPeer(host, []xferv3.Handle{handle}, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
 	}
 }
 

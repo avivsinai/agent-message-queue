@@ -344,6 +344,7 @@ Cross-session example:
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
 
+Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner writes require an unpinned owner terminal outside an agent session.
 The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
@@ -381,6 +382,8 @@ Options:
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
         Notification intent: wake or passive (a status requires an explicit choice; omitted is refused)
+  -picture value
+        Attach a local PNG or JPEG to an owner question (repeatable)
   -priority string
         Message priority: urgent, normal, low (default when --kind is set: low for status, normal otherwise)
   -project string
@@ -647,9 +650,11 @@ owner record stops the command before any deletion and names its path.
 armed follow-up timer is never removed.
 --mailbox uses --root as given and removes <root>/agents/<handle>, with its
 read history (inbox/cur), outbox, and receipts. It refuses (exit 6) while
-inbox/tmp, inbox/new, any dlq leaf, or extensions/ holds an entry, or while a
-live or uncertain wake holds the handle. One lock (meta/removing.lock)
-serializes removals under a root; a second run exits 6 (busy). A dry run,
+inbox/tmp, inbox/new, any dlq leaf, or extensions/ holds an entry, while
+remote-files holds a picture named by unread mail, an open obligation, or
+a retryable dead letter, or while a live or uncertain wake holds the handle.
+One lock (meta/removing.lock) serializes removals under a root; a picture
+send holds the shared side. A second cleanup exits 6 (busy). A dry run,
 and a run that finds nothing to remove, write nothing. The mailbox moves to
 meta/removing/<handle>-<nonce>, is checked, checked again after 250 ms, and
 is put back if anything arrived. A delivery that stalls longer than that
@@ -681,7 +686,7 @@ Options:
   -launch-journal
         Remove one exact stuck managed-launch recovery journal
   -mailbox string
-        Remove one agent mailbox under --root when it holds no unread mail, dead letters, extension data, or live wake
+        Remove one agent mailbox under --root when it holds no unread mail, dead letters, referenced pictures, extension data, or live wake
   -me string
         Agent handle (or AM_ME)
   -root string
@@ -818,6 +823,7 @@ Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
+Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.
 Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
@@ -851,6 +857,8 @@ Options:
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
         Notification intent: wake or passive (a non-urgent done reply becomes passive; other status replies require an explicit choice and are refused when omitted)
+  -picture value
+        Attach a local PNG or JPEG to an owner question (repeatable)
   -priority string
         Message priority: urgent, normal, low
   -reminder-notify string

@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
 const (
@@ -431,7 +433,7 @@ func teamMessageBefore(a, b teamMessageCandidate) bool {
 }
 
 func teamChatMessage(message Message, member teamMemberRef) TeamChatMessage {
-	body, cut := teamClipRunes(message.Body, teamMessageRunesLimit)
+	body, cut := teamClipRunes(picture.RedactBody(message.Body), teamMessageRunesLimit)
 	subject, _ := teamClipRunes(message.Subject, 200)
 	kind, _ := teamClipRunes(message.Kind, 40)
 	out := TeamChatMessage{ID: message.ID, From: message.From, FromRole: member.Role, To: append([]string(nil), message.To...), Subject: teamMaskText(subject), Kind: kind, Created: message.Created, Body: teamMaskText(body), BodyCut: cut}
