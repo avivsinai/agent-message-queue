@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 
 // Regression test for the floor-notice timeout: replaying a held index that is
 // one generation old must not re-read the evidence of every unchanged row.
-// With N unchanged rows plus one new row, only the new row's evidence is
-// opened; the reused result must equal a from-scratch cold read in every field.
+// Unchanged base and journal rows are reused; only a new row's evidence is
+// opened, and the reused index must equal a from-scratch cold read in every
+// field a later step uses, including refs and review-task links.
 func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 	ctx := t.Context()
 	store, _ := acquisitionTestStore(t)
@@ -22,17 +24,13 @@ func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const unchanged = 5
 	if base.Messages == nil {
 		base.Messages = map[string]Message{}
 	}
 	if base.Observations == nil {
 		base.Observations = map[string]MessageObservation{}
 	}
-	writeMsg := func(id string) Message {
-		entry := thread.Entry{ID: id, Thread: "work", From: "worker", To: []string{"user"},
-			Subject: "Subject " + id, Body: "body " + id, Kind: "question",
-			Created: time.Unix(100, 0).UTC().Format(time.RFC3339Nano)}
+	writeMsg := func(entry thread.Entry) Message {
 		blob, err := json.Marshal(entry)
 		if err != nil {
 			t.Fatal(err)
@@ -48,11 +46,22 @@ func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 		base.Observations[msg.Key] = MessageObservation{FirstSeen: time.Unix(10, 0).UTC()}
 		return msg
 	}
-	oldKeys := make([]string, 0, unchanged)
-	for i := 0; i < unchanged; i++ {
-		m := writeMsg("m" + string(rune('a'+i)))
-		oldKeys = append(oldKeys, m.Key)
+	mk := func(id string) thread.Entry {
+		return thread.Entry{ID: id, Thread: "work", From: "worker", To: []string{"user"},
+			Subject: "Subject " + id, Body: "body " + id, Kind: "question",
+			Created: time.Unix(100, 0).UTC().Format(time.RFC3339Nano)}
 	}
+	// One plain row, one row carrying refs, one review_request with a task ref.
+	plain := writeMsg(mk("mplain"))
+	withRefs := mk("mrefs")
+	withRefs.Refs = []string{"gh-1", "gh-2"}
+	refs := writeMsg(withRefs)
+	review := mk("mreview")
+	review.Kind = "review_request"
+	review.Context = map[string]any{"task_ref": "abc123"}
+	rev := writeMsg(review)
+	oldKeys := []string{plain.Key, refs.Key, rev.Key}
+
 	raw, err := snapshotBytes(&base)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +69,6 @@ func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Empty journal: base only.
 	if err := os.WriteFile(filepath.Join(store.Dir, journalName), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,43 +80,53 @@ func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 		t.Fatal("cold read did not build a watch index")
 	}
 
-	// Add one new row through the journal so the held index is one generation old.
-	newEntry := thread.Entry{ID: "mnew", Thread: "work", From: "worker", To: []string{"user"},
-		Subject: "Subject new", Body: "body new", Kind: "question",
-		Created: time.Unix(100, 0).UTC().Format(time.RFC3339Nano)}
-	newBlob, err := json.Marshal(newEntry)
-	if err != nil {
-		t.Fatal(err)
+	// Journal row 1: a new message so the held index is one generation old.
+	newMsg := func(id string, gen uint64) (Message, journalRecord) {
+		entry := mk(id)
+		blob, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := evidenceDigest(blob)
+		if _, err := store.saveEvidence(ctx, [][]byte{blob}, nil); err != nil {
+			t.Fatal(err)
+		}
+		m := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, hash)
+		m.Derived = derivedFromEntry(entry)
+		m.Body = ""
+		mRaw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := json.Marshal(gen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := journalRecord{Generation: gen, Ops: []journalOp{
+			{Path: []string{"generation"}, Value: g},
+			{Path: []string{"messages", m.Key}, Value: mRaw},
+			{Path: []string{"message_observations", m.Key}, Value: json.RawMessage(`{"first_seen":"1970-01-01T00:00:10Z"}`)},
+		}}
+		return m, rec
 	}
-	newHash := evidenceDigest(newBlob)
-	if _, err := store.saveEvidence(ctx, [][]byte{newBlob}, nil); err != nil {
-		t.Fatal(err)
+	writeJournal := func(recs ...journalRecord) {
+		var buf []byte
+		for _, rec := range recs {
+			line, err := json.Marshal(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buf = append(buf, append(line, '\n')...)
+		}
+		if err := os.WriteFile(filepath.Join(store.Dir, journalName), buf, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	newMsg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", newEntry, newHash)
-	newMsg.Body = ""
-	newRaw, err := json.Marshal(newMsg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gen, err := json.Marshal(base.Generation + 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := journalRecord{Generation: base.Generation + 1, Ops: []journalOp{
-		{Path: []string{"generation"}, Value: gen},
-		{Path: []string{"messages", newMsg.Key}, Value: newRaw},
-		{Path: []string{"message_observations", newMsg.Key}, Value: json.RawMessage(`{"first_seen":"1970-01-01T00:00:10Z"}`)},
-	}}
-	line, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store.Dir, journalName), append(line, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	j1, rec1 := newMsg("mnew", base.Generation+1)
+	writeJournal(rec1)
 
 	// Remove every unchanged row's evidence: a correct replay reuses the held
-	// rows and never opens them. Only the new row's evidence remains.
+	// rows and never opens them. Only the new journal row's evidence remains.
 	for _, key := range oldKeys {
 		m := base.Messages[key]
 		if err := os.Remove(filepath.Join(store.Dir, "evidence", m.EvidenceHash+".json")); err != nil {
@@ -120,29 +138,30 @@ func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay with held index opened an unchanged row's evidence: %v", err)
 	}
-	if reused.Generation != record.Generation {
-		t.Fatalf("reused generation %d, want %d", reused.Generation, record.Generation)
-	}
-	// The new row must have been verified from its evidence. HistoryMeta
-	// exposes only the listing subset (no Subject), so compare those fields.
-	meta, ok := reused.HistoryMeta(newMsg.Key)
-	if !ok || meta.EvidenceHash != newHash || meta.Thread != "work" || meta.ID != "mnew" {
-		t.Fatalf("new row metadata = %+v, present %v", meta, ok)
-	}
-	// Every unchanged row must still be present with identical metadata.
-	for _, key := range oldKeys {
-		want := base.Messages[key]
-		got, ok := reused.HistoryMeta(key)
-		if !ok || got.EvidenceHash != want.EvidenceHash || got.Thread != want.Thread || got.ID != want.ID {
-			t.Fatalf("unchanged row %s = %+v, present %v; want %+v", key, got, ok, want)
-		}
+	if reused.Generation != rec1.Generation {
+		t.Fatalf("reused generation %d, want %d", reused.Generation, rec1.Generation)
 	}
 
-	// A from-scratch cold read with all evidence present must equal the reuse.
-	for _, key := range oldKeys {
-		m := base.Messages[key]
-		entry := thread.Entry{ID: m.ID, Thread: m.Thread, From: m.From, To: m.To,
-			Subject: m.Subject, Body: "body " + m.ID, Kind: m.Kind, Created: m.Created}
+	// Extend: remove the journal row's evidence too, add one more journal row,
+	// and read with the last state. The first journal row must now also be
+	// reused; only the newest row's evidence is read. (RED before journal-row
+	// hashes were recorded independent of baseSpan.)
+	if err := os.Remove(filepath.Join(store.Dir, "evidence", j1.EvidenceHash+".json")); err != nil {
+		t.Fatal(err)
+	}
+	j2, rec2 := newMsg("mnew2", rec1.Generation+1)
+	writeJournal(rec1, rec2)
+	reused2, err := store.ReadWatchState(ctx, reused)
+	if err != nil {
+		t.Fatalf("second replay opened an unchanged base or journal row's evidence: %v", err)
+	}
+	if reused2.Generation != rec2.Generation {
+		t.Fatalf("second reused generation %d, want %d", reused2.Generation, rec2.Generation)
+	}
+
+	// Restore all evidence and take a from-scratch cold read at the same
+	// generation for the full-field comparison.
+	restore := func(entry thread.Entry) {
 		blob, err := json.Marshal(entry)
 		if err != nil {
 			t.Fatal(err)
@@ -151,30 +170,45 @@ func TestReplayWatchStateReusesVerifiedRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	restore(mk("mplain"))
+	rf := mk("mrefs")
+	rf.Refs = []string{"gh-1", "gh-2"}
+	restore(rf)
+	rv := mk("mreview")
+	rv.Kind = "review_request"
+	rv.Context = map[string]any{"task_ref": "abc123"}
+	restore(rv)
+	restore(mk("mnew"))
 	cold, err := store.ReadWatchState(ctx, Snapshot{})
 	if err != nil {
 		t.Fatalf("cold read after restore: %v", err)
 	}
-	if cold.Generation != reused.Generation || cold.watch.messageCount != reused.watch.messageCount {
-		t.Fatalf("cold gen %d count %d; reused gen %d count %d", cold.Generation, cold.watch.messageCount, reused.Generation, reused.watch.messageCount)
+
+	// Compare the index content, not HistoryLoad (which re-reads evidence and
+	// so cannot see a wrong reused index): HistoryMeta of every key plus the
+	// refs and review-task links, reused against cold.
+	if cold.Generation != reused2.Generation || cold.watch.messageCount != reused2.watch.messageCount {
+		t.Fatalf("cold gen %d count %d; reused gen %d count %d", cold.Generation, cold.watch.messageCount, reused2.Generation, reused2.watch.messageCount)
 	}
-	// Full-field fidelity: every row the reuse produced must equal the cold
-	// read's row, including fields the bodyless index does not list. HistoryLoad
-	// re-reads evidence, so both snapshots must yield identical full messages.
-	for _, key := range append(append([]string{}, oldKeys...), newMsg.Key) {
-		gotReuse, err := reused.HistoryLoad(ctx, key)
-		if err != nil {
-			t.Fatalf("reuse HistoryLoad %s: %v", key, err)
+	allKeys := append(append([]string{}, oldKeys...), j1.Key, j2.Key)
+	sort.Strings(allKeys)
+	for _, key := range allKeys {
+		gotMeta, ok1 := reused2.HistoryMeta(key)
+		wantMeta, ok2 := cold.HistoryMeta(key)
+		if ok1 != ok2 || !reflect.DeepEqual(gotMeta, wantMeta) {
+			t.Fatalf("HistoryMeta %s: reused %+v (%v), cold %+v (%v)", key, gotMeta, ok1, wantMeta, ok2)
 		}
-		gotCold, err := cold.HistoryLoad(ctx, key)
-		if err != nil {
-			t.Fatalf("cold HistoryLoad %s: %v", key, err)
-		}
-		gotReuse.Body, gotCold.Body = "", ""
-		gotReuse.bodyReleased, gotCold.bodyReleased = false, false
-		if !reflect.DeepEqual(gotReuse, gotCold) {
-			t.Fatalf("row %s differs reuse vs cold:\nreuse=%+v\ncold =%+v", key, gotReuse, gotCold)
-		}
+	}
+	// refs and review-task links must match.
+	rLink := reused2.watch.cold.rows[refs.Key]
+	cLink := cold.watch.cold.rows[refs.Key]
+	if !reflect.DeepEqual(rLink.refs, cLink.refs) || len(rLink.refs) != 2 {
+		t.Fatalf("refs link: reused %v, cold %v", rLink.refs, cLink.refs)
+	}
+	rRev := reused2.watch.cold.rows[rev.Key]
+	cRev := cold.watch.cold.rows[rev.Key]
+	if rRev.reviewTask != cRev.reviewTask || rRev.reviewTask != "bead:abc123" {
+		t.Fatalf("review-task link: reused %q, cold %q", rRev.reviewTask, cRev.reviewTask)
 	}
 }
 
@@ -188,6 +222,12 @@ func TestReplayWatchStateRejectsTamperedRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if base.Messages == nil {
+		base.Messages = map[string]Message{}
+	}
+	if base.Observations == nil {
+		base.Observations = map[string]MessageObservation{}
+	}
 	entry := thread.Entry{ID: "m", Thread: "work", From: "worker", To: []string{"user"},
 		Subject: "Real", Body: "body", Kind: "question", Created: time.Unix(100, 0).UTC().Format(time.RFC3339Nano)}
 	blob, err := json.Marshal(entry)
@@ -196,14 +236,9 @@ func TestReplayWatchStateRejectsTamperedRow(t *testing.T) {
 	}
 	hash := evidenceDigest(blob)
 	msg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, hash)
+	msg.Derived = derivedFromEntry(entry)
 	if _, err := store.saveEvidence(ctx, [][]byte{blob}, nil); err != nil {
 		t.Fatal(err)
-	}
-	if base.Messages == nil {
-		base.Messages = map[string]Message{}
-	}
-	if base.Observations == nil {
-		base.Observations = map[string]MessageObservation{}
 	}
 	msg.Body = ""
 	base.Messages[msg.Key] = msg
@@ -240,5 +275,61 @@ func TestReplayWatchStateRejectsTamperedRow(t *testing.T) {
 	}
 	if _, err := store.ReadWatchState(ctx, held); err == nil {
 		t.Fatal("tampered row was reused without evidence verification")
+	}
+}
+
+// A held state that belongs to a different store directory must not be reused,
+// even for a byte-identical row: the reuse guard checks directory, base root,
+// and persisted tree identity before trusting the held index.
+func TestReplayWatchStateIgnoresForeignHeldIndex(t *testing.T) {
+	ctx := t.Context()
+	store, _ := acquisitionTestStore(t)
+	base, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Messages == nil {
+		base.Messages = map[string]Message{}
+	}
+	if base.Observations == nil {
+		base.Observations = map[string]MessageObservation{}
+	}
+	entry := thread.Entry{ID: "m", Thread: "work", From: "worker", To: []string{"user"},
+		Subject: "Real", Body: "body", Kind: "question", Created: time.Unix(100, 0).UTC().Format(time.RFC3339Nano)}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := evidenceDigest(blob)
+	msg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, hash)
+	msg.Derived = derivedFromEntry(entry)
+	if _, err := store.saveEvidence(ctx, [][]byte{blob}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg.Body = ""
+	base.Messages[msg.Key] = msg
+	base.Observations[msg.Key] = MessageObservation{FirstSeen: time.Unix(10, 0).UTC()}
+	raw, err := snapshotBytes(&base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, journalName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Point the held state at a different directory: the guard must drop the
+	// held index, so removing the row's evidence forces a real read that fails.
+	held.publication.directory = filepath.Join(store.Dir, "other")
+	if err := os.Remove(filepath.Join(store.Dir, "evidence", hash+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadWatchState(ctx, held); err == nil {
+		t.Fatal("foreign held index was reused; expected the evidence read to run and fail")
 	}
 }

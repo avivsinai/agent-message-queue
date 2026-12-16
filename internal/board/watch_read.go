@@ -225,6 +225,14 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 	}
 	state.watch = newWatchIndex()
 	state.bodyless = true
+	// Reuse the held index only when it belongs to this exact store: same
+	// directory, same base root, same persisted tree identity. This is the
+	// same comparison matchesPublication uses; a held state from another
+	// directory or generation lineage is never reused.
+	var heldWatch *watchIndex
+	if held.publication.directory == s.Dir && held.BaseRoot == s.BaseRoot && fsq.SamePersistedTreeIdentity(held.BaseRootID, s.BaseRootID) {
+		heldWatch = held.watch
+	}
 	var checkedDirectory bool
 	evidence := make([]byte, 0, 64<<10)
 	var canonical bytes.Buffer
@@ -253,11 +261,11 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 		// immutable and hash-named, and the held row passed verifyEntry for
 		// these same bytes, so the verified result is identical. Only the eager
 		// evidence read is skipped; on any mismatch, missing, or legacy row the
-		// full evidence read runs. The held index is bound to this store's
-		// directory and base root, so cross-store reuse cannot occur.
-		if held.watch.matchRowHash(key, sha256.Sum256(raw)) {
+		// full evidence read runs.
+		rowSum := sha256.Sum256(raw)
+		if heldWatch.matchRowHash(key, rowSum) {
 			state.watch.putMessage(m)
-			state.watch.setRowHash(key, sha256.Sum256(raw))
+			state.watch.setRowHash(key, rowSum)
 			if offset >= 0 {
 				state.watch.setBaseSpan(key, offset, int64(len(raw)))
 			}
@@ -275,18 +283,21 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 			return err
 		}
 		state.watch.putMessage(verified)
-		if offset >= 0 {
-			// Compaction can copy only the exact bodyless row a full writer
-			// would emit. Verification can hydrate missing legacy metadata.
-			m = verified
-			m.Body = ""
-			canonical.Reset()
-			if err := encoder.Encode(&m); err != nil {
-				return err
-			}
-			if bytes.Equal(raw, bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'})) {
+		// Compaction can copy only the exact bodyless row a full writer would
+		// emit. Verification can hydrate missing legacy metadata. Record the
+		// verified canonical-byte hash for every row (base and journal), so a
+		// later replay can reuse it without re-reading evidence; only the
+		// baseSpan is specific to a base row's offset in this file.
+		m = verified
+		m.Body = ""
+		canonical.Reset()
+		if err := encoder.Encode(&m); err != nil {
+			return err
+		}
+		if bytes.Equal(raw, bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'})) {
+			state.watch.setRowHash(key, rowSum)
+			if offset >= 0 {
 				state.watch.setBaseSpan(key, offset, int64(len(raw)))
-				state.watch.setRowHash(key, sha256.Sum256(raw))
 			}
 		}
 		return nil

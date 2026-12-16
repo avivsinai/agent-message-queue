@@ -370,8 +370,8 @@ func (x *watchIndex) baseLocation(key string) watchSpan {
 
 // setRowHash records the SHA-256 of the exact canonical row bytes a verified
 // read consumed. It is set only after verifyEntry passed and only for rows
-// whose stored bytes already equal the verified canonical encoding (baseSpan
-// set), so a later replay can reuse the row without re-reading evidence.
+// whose stored bytes already equal the verified canonical encoding, so a
+// later replay can reuse the row without re-reading evidence.
 func (x *watchIndex) setRowHash(key string, sum [sha256.Size]byte) {
 	if n, ok := x.lookupKey(key); ok {
 		r := x.row(n)
@@ -380,8 +380,8 @@ func (x *watchIndex) setRowHash(key string, sum [sha256.Size]byte) {
 }
 
 // matchRowHash reports whether the held row for key carries a verified
-// canonical-byte hash equal to sum, and the row was canonical-clean (baseSpan
-// set). A false result means the caller must run the full evidence read.
+// canonical-byte hash equal to sum. A false result means the caller must run
+// the full evidence read. A nil index matches nothing.
 func (x *watchIndex) matchRowHash(key string, sum [sha256.Size]byte) bool {
 	if x == nil {
 		return false
@@ -391,7 +391,7 @@ func (x *watchIndex) matchRowHash(key string, sum [sha256.Size]byte) bool {
 		return false
 	}
 	r := x.row(n)
-	if !r.hasRowHash || r.baseSpan.length == 0 {
+	if !r.hasRowHash {
 		return false
 	}
 	return r.rowHash == sum
