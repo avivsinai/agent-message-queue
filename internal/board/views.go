@@ -150,7 +150,7 @@ var boardViews = viewRegistry{
 		page: func(_ *pageData, m Model) any { return buildInstructionPage(m) },
 		text: writeInstructions,
 		fields: func(m Model) map[string]any {
-			return map[string]any{"instructions": m.Instructions, "instructions_read": m.InstructionsRead}
+			return map[string]any{"instructions": m.Instructions, "instructions_read": m.InstructionsRead, "instructions_truncated": m.InstructionsTruncated}
 		},
 	},
 	{

@@ -34,6 +34,7 @@ type ownerInstructionState struct {
 	Generation   uint64             `json:"generation"`
 	Revision     string             `json:"revision"`
 	Read         bool               `json:"read"`
+	Truncated    int                `json:"truncated,omitempty"`
 	Instructions []OwnerInstruction `json:"instructions"`
 	Roots        []string           `json:"roots,omitempty"`
 }
@@ -112,7 +113,7 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 			continue
 		}
 		doc := ownerInstructionState{Schema: ownerInstructionStateSchema, Generation: state.Generation,
-			Read: named.Result.InstructionsRead, Instructions: named.Result.Instructions}
+			Read: named.Result.InstructionsRead, Truncated: named.Result.InstructionsTruncated, Instructions: named.Result.Instructions}
 		if doc.Read {
 			doc.Roots = make([]string, len(doc.Instructions))
 			for i := range doc.Instructions {
@@ -173,6 +174,7 @@ func clearOwnerInstructions(state *Snapshot) {
 		if state.Input.Results[i].Name == "amq" {
 			state.Input.Results[i].Result.Instructions = nil
 			state.Input.Results[i].Result.InstructionsRead = false
+			state.Input.Results[i].Result.InstructionsTruncated = 0
 		}
 	}
 }
@@ -203,6 +205,7 @@ func (s Store) attachOwnerInstructions(state *Snapshot) {
 			continue
 		}
 		state.Input.Results[i].Result.InstructionsRead = doc.Read
+		state.Input.Results[i].Result.InstructionsTruncated = doc.Truncated
 		if !doc.Read {
 			return
 		}

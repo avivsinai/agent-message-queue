@@ -87,6 +87,9 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
 		if env.HasInstructionLifecycle {
 			c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
+			if instructionDeviationsFlagUnsupported(c.InstructionErr) {
+				c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListOpenRootArgv(instructionBaseRoot(c.Env)))
+			}
 		} else {
 			c.InstructionList = []byte("[]")
 		}
@@ -351,7 +354,8 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
 	}
 	if c.InstructionErr == nil && c.InstructionList != nil {
-		res.Instructions, err = readInstructionList(c.InstructionList)
+		rows, truncated, readErr := readInstructionList(c.InstructionList)
+		res.Instructions, res.InstructionsTruncated, err = rows, truncated, readErr
 		if err == nil {
 			res.InstructionsRead = true
 		}
@@ -359,30 +363,46 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	return res
 }
 
-func instructionListArgv(envData []byte) []string {
+func instructionBaseRoot(envData []byte) string {
 	var env struct {
 		BaseRoot string `json:"base_root"`
 	}
 	if json.Unmarshal(envData, &env) == nil {
-		return instructionListRootArgv(env.BaseRoot)
+		return env.BaseRoot
 	}
-	return instructionListRootArgv("")
+	return ""
 }
 
-func instructionListRootArgv(baseRoot string) []string {
+func instructionListArgv(envData []byte) []string {
+	return instructionListRootArgv(instructionBaseRoot(envData))
+}
+
+func instructionListOpenRootArgv(baseRoot string) []string {
 	argv := []string{"amq", "instruction", "list"}
 	if baseRoot != "" {
 		argv = append(argv, "--root", baseRoot, "--ignore-session-pin")
 	}
-	return append(argv, "--me", reservedHuman, "--state", "open", "--include-deviations", "--json")
+	return append(argv, "--me", reservedHuman, "--state", "open", "--json")
 }
 
-func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
+func instructionListRootArgv(baseRoot string) []string {
+	argv := instructionListOpenRootArgv(baseRoot)
+	return slices.Insert(argv, len(argv)-1, "--include-deviations")
+}
+
+func instructionDeviationsFlagUnsupported(err error) bool {
+	return exitcode.GetExitCode(err) == exitcode.ExitUsage && strings.Contains(err.Error(), "flag provided but not defined: -include-deviations")
+}
+
+const ownerInstructionDeviationLimit = 128
+
+func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
 	var projections []instruction.Projection
 	if err := json.Unmarshal(data, &projections); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	rows := make([]board.OwnerInstruction, 0, len(projections))
+	history, truncated := 0, 0
 	for _, projection := range projections {
 		retainedState := projection.Lifecycle.State == instruction.StateOpen || projection.Lifecycle.State == instruction.StateDeviated
 		if projection.ErrorCode == "" && (!retainedState || projection.Lifecycle.PromotionID == "") {
@@ -390,6 +410,13 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 		}
 		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
 			continue
+		}
+		if projection.Lifecycle.State != instruction.StateOpen {
+			if history >= ownerInstructionDeviationLimit {
+				truncated++
+				continue
+			}
+			history++
 		}
 		row := board.OwnerInstruction{
 			Root: projection.Record.Namespace, ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
@@ -410,7 +437,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 		}
 		rows = append(rows, row)
 	}
-	return rows, nil
+	return rows, truncated, nil
 }
 
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
@@ -1141,16 +1168,20 @@ func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot strin
 			continue
 		}
 		out, err := env.Run.Run(ctx, env.Dir, instructionListRootArgv(baseRoot))
+		if instructionDeviationsFlagUnsupported(err) {
+			out, err = env.Run.Run(ctx, env.Dir, instructionListOpenRootArgv(baseRoot))
+		}
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 			results[i].Result.InstructionsRead = false
 			return
 		}
-		rows, err := readInstructionList(out)
+		rows, truncated, err := readInstructionList(out)
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 		}
 		results[i].Result.Instructions, results[i].Result.InstructionsRead = rows, err == nil
+		results[i].Result.InstructionsTruncated = truncated
 		return
 	}
 }

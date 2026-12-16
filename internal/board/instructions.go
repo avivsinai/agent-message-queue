@@ -186,12 +186,13 @@ func OwnerInstructionShowCommand(root, session, id string) string {
 }
 
 type instructionViewPage struct {
-	Read bool
-	Rows []instructionPageRow
+	Read      bool
+	Truncated int
+	Rows      []instructionPageRow
 }
 
 func buildInstructionPage(m Model) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, Rows: []instructionPageRow{}}
+	page := instructionViewPage{Read: m.InstructionsRead, Truncated: m.InstructionsTruncated, Rows: []instructionPageRow{}}
 	if !m.InstructionsRead {
 		return page
 	}
@@ -243,6 +244,9 @@ func writeInstructions(b *strings.Builder, m Model) {
 		return
 	}
 	fmt.Fprintf(b, "Owner instructions (%d open or deviated)\n", len(m.Instructions))
+	if m.InstructionsTruncated > 0 {
+		fmt.Fprintf(b, "Earlier deviation history truncated: %d omitted.\n", m.InstructionsTruncated)
+	}
 	for _, instruction := range m.Instructions {
 		fmt.Fprintf(b, "\n%s [%s/%s]", clean(instruction.ID), clean(instruction.Type), clean(instruction.State))
 		if ownerInstructionIsOverdue(instruction, m.GeneratedAt) {

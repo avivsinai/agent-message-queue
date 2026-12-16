@@ -429,15 +429,16 @@ type NativeScope struct {
 }
 
 type Result struct {
-	NativeScopes       map[string]NativeScope `json:"native_scopes,omitempty"`
-	UnboundClaudeLists []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
-	Namespace          string                 `json:"namespace,omitempty"`
-	Items              []Item
-	Instructions       []OwnerInstruction `json:"-"`
-	InstructionsRead   bool               `json:"-"`
-	Roster             []RosterEntry
-	AMQ                *AMQContext
-	Status             SourceStatus
+	NativeScopes          map[string]NativeScope `json:"native_scopes,omitempty"`
+	UnboundClaudeLists    []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
+	Namespace             string                 `json:"namespace,omitempty"`
+	Items                 []Item
+	Instructions          []OwnerInstruction `json:"-"`
+	InstructionsRead      bool               `json:"-"`
+	InstructionsTruncated int                `json:"-"`
+	Roster                []RosterEntry
+	AMQ                   *AMQContext
+	Status                SourceStatus
 	// ReadFailed is true when the read of this source failed in this pass
 	// (for several homes, at least one home read failed); its cards may be
 	// from an earlier pass or absent. A healthy partial or unavailable
