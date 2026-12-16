@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("supersession = %#v, %v", superseded, err)
 	}
 	final, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Record.Words != input.Words {
+	if err != nil || !reflect.DeepEqual(final.Lifecycle, superseded.Lifecycle) || final.Record.Words != input.Words {
 		t.Fatalf("final show = %#v, %v", final, err)
 	}
 }
