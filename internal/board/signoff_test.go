@@ -448,9 +448,18 @@ func TestIPv4OnlyBoardExplainsSignedAnswerUnavailable(t *testing.T) {
 	f := newSignoffFixture(t)
 	f.live.model.Inbox.Items = append(f.live.model.Inbox.Items, OwnerItem{ID: "peer", Door: DoorOneWay, NoAnswer: "the requester's project is not a configured peer"})
 	cached := f.live.model.Inbox.Items
+	older := &OlderObligations{Owner: []OwnerItem{{ID: "older-page", Door: DoorOneWay, question: &QuestionPlan{}}, {ID: "older-peer", Door: DoorOneWay, NoAnswer: "older answer unavailable"}}}
+	f.live.model.Inbox.Older = older
 	SetSignoffUnavailable(&f.live.model, SignoffIPv4OnlyReason)
 	if cached[0].NoAnswer != "" || f.live.model.Inbox.Items[1].NoAnswer != cached[1].NoAnswer {
 		t.Errorf("IPv4-only reason rewrote the cached model or a card without a page answer: %q, %q", cached[0].NoAnswer, f.live.model.Inbox.Items[1].NoAnswer)
+	}
+	gotOlder := f.live.model.Inbox.Older
+	if gotOlder == older || !gotOlder.Owner[0].signoffUnavailable || gotOlder.Owner[0].NoAnswer != SignoffIPv4OnlyReason || gotOlder.Owner[1].NoAnswer != "older answer unavailable" {
+		t.Errorf("older cards were not copied and scoped: %#v", gotOlder)
+	}
+	if older.Owner[0].NoAnswer != "" || older.Owner[0].signoffUnavailable || older.Owner[1].NoAnswer != "older answer unavailable" {
+		t.Errorf("caller's older cards were rewritten: %#v", older.Owner)
 	}
 	item := f.live.model.Inbox.Items[0]
 	item.Read = &Action{Command: "amq read --id opener"}
