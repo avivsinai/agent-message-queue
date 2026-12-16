@@ -51,7 +51,7 @@ func verifiedCaptureProjection(id, created, words string) instruction.Projection
 		Lifecycle: instruction.Lifecycle{State: instruction.StateUnpromoted}}
 }
 
-func TestUnrecordedInstructionTimesRequireVerifiedOldCaptures(t *testing.T) {
+func TestUnrecordedInstructionTimesRequireVerifiedCaptures(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
 	valid := verifiedCaptureProjection("capture-old", created, "old words")
@@ -67,7 +67,7 @@ func TestUnrecordedInstructionTimesRequireVerifiedOldCaptures(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := readUnrecordedInstructionTimes(data, now)
-	if err != nil || len(rows) != 1 || rows[0].Created != created {
+	if err != nil || len(rows) != 2 || rows[0].Created != created || rows[1].Created != recent.Record.Created {
 		t.Fatalf("unrecorded times = %#v, %v", rows, err)
 	}
 }
@@ -206,18 +206,26 @@ func TestAMQUnrecordedReadFailureIsExplicit(t *testing.T) {
 
 func TestRefreshUnrecordedOwnerMessagesReadState(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		data []byte
-		err  error
-		read bool
+		name   string
+		data   []byte
+		err    error
+		read   bool
+		status board.SourceStatus
 	}{
 		{name: "read", data: []byte(`[]`), read: true},
 		{name: "command failed", err: errors.New("read failed")},
 		{name: "invalid JSON", data: []byte(`{`)},
+		{name: "degraded source", data: []byte(`[]`), status: board.StatusDegraded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}}
+			status := tc.status
+			if status == "" {
+				status = board.StatusOK
+			}
+			results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: status, UnrecordedRead: true}}}
+			called := false
 			runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+				called = true
 				want := "amq instruction list --root /base --ignore-session-pin --me user --json"
 				if strings.Join(argv, " ") != want {
 					t.Fatalf("argv = %v", argv)
@@ -225,8 +233,8 @@ func TestRefreshUnrecordedOwnerMessagesReadState(t *testing.T) {
 				return tc.data, tc.err
 			})
 			RefreshUnrecordedOwnerMessages(t.Context(), board.Env{Now: time.Now, Run: runner}, "/base", results)
-			if results[0].Result.UnrecordedRead != tc.read || len(results[0].Result.Unrecorded) != 0 {
-				t.Fatalf("result = %#v", results[0].Result)
+			if results[0].Result.UnrecordedRead != tc.read || len(results[0].Result.Unrecorded) != 0 || called != (status == board.StatusOK) {
+				t.Fatalf("result = %#v, called = %v", results[0].Result, called)
 			}
 		})
 	}

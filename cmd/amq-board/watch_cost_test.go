@@ -262,6 +262,153 @@ func TestWatchPassShowsUnrecordedOwnerSummary(t *testing.T) {
 	}
 }
 
+func watchUnrecordedCommandCounter(t *testing.T, run *syncRun) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "unrecorded-reads")
+	runner := run.env.Run.(execRunner)
+	runner.amqEnv = append(runner.amqEnv, historyUnrecordedCountEnv+"="+path)
+	run.env.Run = runner
+	return path
+}
+
+func unrecordedCommandCount(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(strings.Fields(string(data)))
+}
+
+func TestWatchUnrecordedMemoSkipsIdleReads(t *testing.T) {
+	clearOwnerActionTestEnvironment()
+	run := watchInstructionRunWithCapture(t, "3", true)
+	countPath := watchUnrecordedCommandCounter(t, run)
+	captureKey := ""
+	for key, message := range run.held.Messages {
+		if message.ID == "capture-1" {
+			message.Context = nil
+			run.held.Messages[key] = message
+			captureKey = key
+		}
+	}
+	if captureKey == "" {
+		t.Fatal("capture fixture is missing")
+	}
+	opens := 0
+	ctx := board.WithUnrecordedEvidenceOpenHook(t.Context(), func(key string) {
+		if key == captureKey {
+			opens++
+		}
+	})
+	if _, err := run.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := unrecordedCommandCount(t, countPath); got != 1 || opens != 1 {
+		t.Fatalf("first pass commands = %d evidence opens = %d", got, opens)
+	}
+	if _, err := run.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := unrecordedCommandCount(t, countPath); got != 1 || opens != 1 {
+		t.Fatalf("idle pass commands = %d evidence opens = %d", got, opens)
+	}
+
+	// A different base-root capture on pass 3 must invalidate the memo once.
+	runner := run.env.Run.(execRunner)
+	for i, value := range runner.amqEnv {
+		if strings.HasPrefix(value, historyInstructionEnv+"=") {
+			runner.amqEnv[i] = historyInstructionEnv + "=7"
+		}
+	}
+	run.env.Run = runner
+	if _, err := run.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := unrecordedCommandCount(t, countPath); got != 2 {
+		t.Fatalf("new-capture pass commands = %d", got)
+	}
+	opensAfterNewCapture := opens
+	for pass := 4; pass <= 5; pass++ {
+		if _, err := run.pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := unrecordedCommandCount(t, countPath); got != 2 || opens != opensAfterNewCapture {
+			t.Fatalf("idle pass %d commands = %d evidence opens = %d", pass, got, opens)
+		}
+	}
+	state, err := run.store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), time.Now(), "test")
+	var text strings.Builder
+	if err := board.WriteViewText(&text, model, "instructions"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "1 owner message not recorded") {
+		t.Fatalf("memoized owner summary = %q", text.String())
+	}
+}
+
+func TestWatchUnrecordedMemoRefreshTriggers(t *testing.T) {
+	t.Run("slow interval ignores a closed history gate", func(t *testing.T) {
+		clearOwnerActionTestEnvironment()
+		run := watchInstructionRunWithCapture(t, "3", false)
+		countPath := watchUnrecordedCommandCounter(t, run)
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := unrecordedCommandCount(t, countPath); got != 0 {
+			t.Fatalf("empty initial history ran %d reads", got)
+		}
+		run.unrecordedMemo.checkedAt = time.Now().Add(-unrecordedRefreshInterval - time.Second)
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := unrecordedCommandCount(t, countPath); got != 1 {
+			t.Fatalf("slow interval ran %d reads", got)
+		}
+		if !run.unrecordedMemo.read || len(run.unrecordedMemo.captures) != 1 {
+			t.Fatalf("slow interval did not repair the pruned-history zero: %#v", run.unrecordedMemo)
+		}
+	})
+	t.Run("failed read retries", func(t *testing.T) {
+		clearOwnerActionTestEnvironment()
+		run := watchInstructionRunWithCapture(t, "5", true)
+		countPath := watchUnrecordedCommandCounter(t, run)
+		for pass := 1; pass <= 2; pass++ {
+			if _, err := run.pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := unrecordedCommandCount(t, countPath); got != 2 {
+			t.Fatalf("failed-read retry ran %d reads", got)
+		}
+	})
+	t.Run("another writer publication refreshes", func(t *testing.T) {
+		clearOwnerActionTestEnvironment()
+		run := watchInstructionRunWithCapture(t, "3", true)
+		countPath := watchUnrecordedCommandCounter(t, run)
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		held := run.held
+		if _, err := run.store.CommitStateFrom(t.Context(), board.Acquisition{ProjectID: held.ProjectID, Input: held.Input}, held); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := unrecordedCommandCount(t, countPath); got != 2 {
+			t.Fatalf("outside publication ran %d reads", got)
+		}
+	})
+}
+
 func TestWatchPassReportsUnrecordedReadFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

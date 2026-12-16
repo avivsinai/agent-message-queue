@@ -382,20 +382,25 @@ kernel change time always read. Empty and legacy-only roots write no derived
 files. The board runs the open-only command when its held publication contains
 lifecycle evidence. Every pass, idle watch passes included, runs it, so a
 recovered or replaced source shows on the next pass. A separate all-records
-read runs only when the existing base-root history holds a capture at least 15
-minutes old that no lifecycle action references. Session-root captures neither
-trigger nor contribute to this read. That read keeps only creation times from
-captures whose immutable words and origin pass `Verify().OwnerVerified`.
+read runs when a base-root capture or lifecycle row is new or changed, after
+another writer's publication, after a failed read, and on an hourly interval.
+The sync run memoizes its result, so idle passes neither rerun the command nor
+reopen capture evidence. It keeps creation times for all unpromoted captures
+whose immutable words and origin pass `Verify().OwnerVerified`, including
+recent captures, so ageing past 15 minutes needs no new read. Session-root
+captures neither trigger nor contribute to this read. The hourly read runs even
+when history holds no capture, repairing pruning that temporarily hides them.
 The owner Instructions view reports their count and oldest age as information,
 with the base-root limit stated in text, HTML and JSON. It creates no Floor
-problem, check failure or notification. A failed all-records read says `not
-read`; its JSON count is null, never zero. This state is independent of the
-open-instruction read, which keeps its own not-read state and never retains
-stale open rows. Promoted and resolved records do not count as unrecorded.
-No mailbox message is modified. Only candidate records get the fail-closed
-lifecycle projection. Capture retention can leave historical gate evidence
-after the mailbox records are gone, causing an empty read. History size pruning
-can also omit old captures and undercount.
+problem, check failure or notification. A failed source, history, all-records
+or capture-evidence read says `not read`; its JSON count is null, never zero.
+This state is independent of the open-instruction read, which keeps its own
+not-read state and never retains stale open rows. Promoted and resolved records
+do not count as unrecorded. No mailbox message is modified. Only candidate
+records get the fail-closed lifecycle projection. Capture retention can leave
+historical gate evidence after mailbox deletion, so a later read returns zero.
+History size pruning can temporarily undercount, including zero, until the
+hourly read repairs it.
 
 Instruction rows are owner-only. The words are the owner's. A captured row
 labels its source seat as `typed_in`; a legacy record omits that seat. The
