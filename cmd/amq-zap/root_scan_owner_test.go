@@ -1,0 +1,104 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+// Regression: after an owner send, agents/user/ holds
+// .instruction-capture.lock, .instruction-cleanup.lock and
+// .instruction-capture-generation. The scanner must not refuse them.
+// Bead: agent-message-queue-rywg
+func TestOwnerEvidenceFilesPassScanner(t *testing.T) {
+	base, _ := slot(t, func(b string) {
+		mustOK(t, fsq.EnsureAgentDirs(b, "user"))
+		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
+
+		// Simulate what WithOwnerEvidenceLock creates.
+		put(t, b+"/agents/user/.instruction-capture.lock", nil)
+		put(t, b+"/agents/user/.instruction-cleanup.lock", nil)
+		put(t, b+"/agents/user/.instruction-capture-generation", []byte("3 3\n"))
+
+		// A normal message so the queue is not empty.
+		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
+		mustOK(t, err)
+		put(t, b+"/agents/alice/outbox/sent/x.md", msg)
+	})
+	file := t.TempDir() + "/snapshot.tar"
+	_, err := offline("export", base, file, "")
+	mustOK(t, err)
+}
+
+// capture.json is host-local: the scanner skips it (decode check only).
+func TestCaptureJSONPassesScanner(t *testing.T) {
+	base, _ := slot(t, func(b string) {
+		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
+		mustOK(t, os.MkdirAll(b+"/agents/alice/extensions/instructions", 0700))
+		put(t, b+"/agents/alice/extensions/instructions/capture.json", []byte(`{"schema":1,"enabled":false,"seat":"alice","root_namespace":"/x","harness":"tmux","native_session":"s","target_id":"t","instance":"i","max_records":100,"max_age_seconds":86400}`))
+
+		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
+		mustOK(t, err)
+		put(t, b+"/agents/alice/outbox/sent/x.md", msg)
+	})
+	file := t.TempDir() + "/snapshot.tar"
+	_, err := offline("export", base, file, "")
+	mustOK(t, err)
+}
+
+// instruction-headers.json is a derived cache: the scanner skips it.
+func TestInstructionHeaderCachePassesScanner(t *testing.T) {
+	base, _ := slot(t, func(b string) {
+		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
+		mustOK(t, os.MkdirAll(filepath.Join(b, "extensions", "instructions"), 0700))
+		put(t, filepath.Join(b, "extensions", "instructions", "instruction-headers.json"), []byte(`{"version":1,"entries":{}}`))
+
+		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
+		mustOK(t, err)
+		put(t, b+"/agents/alice/outbox/sent/x.md", msg)
+	})
+	file := t.TempDir() + "/snapshot.tar"
+	_, err := offline("export", base, file, "")
+	mustOK(t, err)
+}
+
+// Staged captures refuse as unsettled.
+func TestStagedCaptureRefusesScanner(t *testing.T) {
+	base, _ := slot(t, func(b string) {
+		mustOK(t, fsq.EnsureAgentDirs(b, "user"))
+		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
+		put(t, b+"/agents/user/outbox/sent/.amq-capture-abcdef0123456789-deadbeef.md", []byte("staged"))
+
+		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
+		mustOK(t, err)
+		put(t, b+"/agents/alice/outbox/sent/x.md", msg)
+	})
+	file := t.TempDir() + "/snapshot.tar"
+	_, err := offline("export", base, file, "")
+	if err == nil {
+		t.Fatal("expected UNSETTLED_STATE for staged capture")
+	}
+}
+
+// Malformed generation file refuses.
+func TestMalformedGenerationRefuses(t *testing.T) {
+	base, _ := slot(t, func(b string) {
+		mustOK(t, fsq.EnsureAgentDirs(b, "user"))
+		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
+		put(t, b+"/agents/user/.instruction-capture-generation", []byte("not-a-number\n"))
+
+		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
+		mustOK(t, err)
+		put(t, b+"/agents/alice/outbox/sent/x.md", msg)
+	})
+	file := t.TempDir() + "/snapshot.tar"
+	_, err := offline("export", base, file, "")
+	if err == nil {
+		t.Fatal("expected refusal for malformed generation")
+	}
+}
