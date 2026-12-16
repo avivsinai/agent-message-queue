@@ -860,3 +860,23 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	})
 	return selected, nil
 }
+
+// DecodeCaptureConfig validates that data is a well-formed capture.json.
+// It checks structure only, not the host-specific binding (root namespace,
+// terminal, process). Used by the zap scanner to skip capture.json on move.
+func DecodeCaptureConfig(data []byte) (CaptureConfig, error) {
+	var cfg CaptureConfig
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("parse capture settings: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return cfg, fmt.Errorf("capture settings contain a second JSON value")
+		}
+		return cfg, fmt.Errorf("parse trailing capture settings: %w", err)
+	}
+	return cfg, nil
+}

@@ -11,12 +11,14 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	remote "github.com/avivsinai/agent-message-queue/internal/remote/manifest"
@@ -201,7 +203,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 
 func queueDir(name string, mail map[string]bool) error {
 	switch name {
-	case "agents", "threads", "meta", "meta/zap", "meta/launch", "meta/removing", "bridge", "bridge/exchange", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
+	case "agents", "threads", "meta", "meta/zap", "meta/launch", "meta/removing", "bridge", "bridge/exchange", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote", "extensions/instructions":
 		return nil
 	}
 	p := strings.Split(name, "/")
@@ -225,7 +227,7 @@ func queueDir(name string, mail map[string]bool) error {
 	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
 	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
 		mail[p[1]] = true
-	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge", "extensions/instructions":
 	default:
 		return unsupported(name)
 	}
@@ -262,6 +264,9 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			return true, unsupported(rel)
 		}
 		return true, nil
+	case "extensions/instructions/instruction-headers.json":
+		// Derived cache; rebuilt from outbox/sent on first read.
+		return true, nil
 	}
 	p := strings.Split(name, "/")
 	if len(p) == 4 && strings.HasPrefix(name, "extensions/dispatch/pull/") && strings.HasSuffix(p[3], ".lock") && fsq.ValidateHandle(strings.TrimSuffix(p[3], ".lock")) == nil {
@@ -283,6 +288,29 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	leaf := strings.Join(p[2:], "/")
 	switch leaf {
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
+		return true, nil
+	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock:
+		if p[1] != "user" {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	case fsq.OwnerEvidenceGenerationFile:
+		if p[1] != "user" {
+			return true, unsupported(rel)
+		}
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) < 1 || len(fields) > 2 {
+			return true, unsupported(rel)
+		}
+		for _, f := range fields {
+			if _, err := strconv.ParseUint(f, 10, 64); err != nil {
+				return true, unsupported(rel)
+			}
+		}
 		return true, nil
 	case "receipts/" + fsq.NotificationJournal, "receipts/" + fsq.NotificationJournal + ".1":
 		data, err := readRecord(b, rel)
@@ -322,6 +350,28 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	}
 	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
 		return true, nil
+	}
+	// agents/<seat>/extensions/instructions/capture.json: host-local binding.
+	// Skip it — prompt capture settings stay on this host; run the setup on
+	// the destination again. Decode to catch corruption.
+	if leaf == "extensions/instructions/capture.json" {
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		if !json.Valid(data) {
+			return true, unsupported(rel)
+		}
+		if _, err := instruction.DecodeCaptureConfig(data); err != nil {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	}
+	// agents/user/outbox/sent/.amq-capture-*.md: staged capture, not yet
+	// ingested. The next owner send or handoff under the owner-evidence lock
+	// ingests it (internal/instruction/staged_capture.go:120-157).
+	if len(p) == 4 && p[1] == "user" && p[2] == "outbox/sent" && strings.HasPrefix(p[3], ".amq-capture-") && strings.HasSuffix(p[3], ".md") {
+		return true, unsettled(rel + " (staged capture; the next owner send or handoff ingests it)")
 	}
 	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, string(fsq.MailboxInboxTmp)+"/") || strings.HasPrefix(leaf, string(fsq.MailboxDLQTmp)+"/") || strings.HasPrefix(leaf, "extensions/") {
 		return true, unsettled(rel)
