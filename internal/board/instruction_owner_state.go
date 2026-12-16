@@ -128,6 +128,13 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 		} else {
 			doc.Instructions = nil
 		}
+		// The reader budgets instruction rows only. Capture times must never push
+		// them out: keep the rows and report the capture summary as not read.
+		if len(doc.Unrecorded) > 0 {
+			if data, err := json.Marshal(doc); err == nil && len(data)+32 > ownerInstructionStateLimit {
+				doc.Unrecorded, doc.UnrecordedRead = nil, false
+			}
+		}
 		current, _ := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, ownerInstructionStateFile), ownerInstructionStateLimit)
 		var previous ownerInstructionState
 		if revision, err := readOwnerInstructionRevision(s.Dir); err == nil && revision != "" && json.Unmarshal(current, &previous) == nil && previous.Revision == revision {
