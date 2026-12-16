@@ -3,11 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -30,9 +33,17 @@ exit 6
 	if exitcode.GetExitCode(err) != exitcode.ExitActionRequired || len(raw) == 0 {
 		t.Fatalf("run = %d bytes, %v", len(raw), err)
 	}
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	report, err := ownerLaunchClosePreview(t.Context(), runner, dir, "source")
 	if err != nil || report.Outcome != "action_required" || report.Reason != "seat_live_or_unverified" {
 		t.Fatalf("preview = %+v, %v", report, err)
+	}
+	if strings.Contains(logs.String(), "amq failed:") {
+		t.Fatalf("action-required launch state logged as acquisition failure: %s", logs.String())
 	}
 }
 
