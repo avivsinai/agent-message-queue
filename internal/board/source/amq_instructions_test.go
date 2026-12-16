@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -42,6 +43,33 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	}
 	if deviated.ID != "deviated-1" || deviated.State != "deviated" || deviated.AcceptedID != "accept-1" || deviated.Reason != "Verified subset" {
 		t.Fatalf("deviated = %#v", deviated)
+	}
+}
+
+func TestReadInstructionListProjectsSourceSeatAndPromoter(t *testing.T) {
+	rows, err := readInstructionList([]byte(`[
+		{"record":{"message_id":"open-1","type":"instruction","words":"Review","created":"2026-01-02T11:00:00Z","capture":{"source":{"seat":"lead"}}},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","promoted_by":"user","assignee":"worker-a"}},
+		{"record":{"message_id":"legacy-1","type":"instruction","words":"Legacy","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-2","promotion_id":"promote-2","promoted_at":"2026-01-02T12:00:00Z","promoted_by":"user","assignee":"worker-b"}}
+	]`))
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows=%#v err=%v", rows, err)
+	}
+	for i, want := range []string{"lead", ""} {
+		data, err := json.Marshal(rows[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		seat, present := got["source_seat"]
+		if want == "" && present || want != "" && (!present || seat != want) || got["promoted_by"] != "user" {
+			t.Fatalf("projected source seat/promoter = %#v, want source seat %q", got, want)
+		}
+		if _, present := got["author"]; present {
+			t.Fatalf("source seat was mislabeled as author: %#v", got)
+		}
 	}
 }
 

@@ -136,14 +136,18 @@ structured identity controls how source records are grouped.
 
 - Owner instructions lists open and deviated, explicitly promoted records, not
   unclassified captures or plain legacy owner mail. Each row shows exact words,
-  lifecycle, assignee and age. Deviated rows retain their reason and acceptance;
-  only an unaccepted current deviation offers Accept this deviation and its copy
-  once the writer is enabled in a later release; this release reads acceptance
-  history and refuses both writers before lifecycle or journal writes
-  command. The live action binds the exact expected ID and owner-action journal.
-  The overdue clock starts at promotion and resets only to newer assignee
-  progress on a request referencing the order; the row says when no such progress
-  is indexed. Open records at least 24 hours past that clock carry an Overdue
+  capture source seat, promoter, lifecycle, assignee and age. A live owner can
+  resolve a current open row Done or send its exact words to the assignee again
+  with the instruction ref. The message format appends a final newline when the
+  captured words lack one. Drop exposes the same reader-first withdrawn
+  resolution as the CLI; its writer stays off until deployed readers support
+  it, and refuses before any write. Deviated rows retain their reason and
+  acceptance. This release reads acceptance history and refuses both writers
+  before lifecycle or journal writes; accepting turns on in a later release.
+  The live action binds the exact expected ID and owner-action journal. The
+  overdue clock starts at promotion and resets only to newer assignee progress
+  on a request referencing the order; the row says when no such progress is
+  indexed. Open records at least 24 hours past that clock carry an Overdue
   flag. Conflicted history shows its error code without alerting. A failed
   optional read says Owner instructions not read and does not degrade AMQ.
 

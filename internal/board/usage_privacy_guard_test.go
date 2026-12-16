@@ -632,7 +632,10 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	model.Passkey = &passkeyStatus
 	const ownerNoticeID = "PageOwnerNotice.ID"
 	marked[ownerNoticeID] = true
-	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true})
+	const ownerOptionEffect = "OwnerItem.Options[0].Effect"
+	marked[ownerOptionEffect] = true
+	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true,
+		Options: []OwnerOption{{Label: "Remember", Effect: ownerOptionEffect + nativeMarkerSuffix}}})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}

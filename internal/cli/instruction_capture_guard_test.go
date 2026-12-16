@@ -45,6 +45,9 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "permissions decide", name: "permission decision as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
 			return runPermissionsDecide([]string{"pattern", "block"})
 		}},
+		{path: "permissions forget", name: "permission forget as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runPermissionsForget([]string{"pattern"})
+		}},
 		{path: "permissions reset", name: "permission reset as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
 			return runPermissionsReset(nil)
 		}},

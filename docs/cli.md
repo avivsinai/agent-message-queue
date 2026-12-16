@@ -345,6 +345,9 @@ Receipt example:
 Owner writes require an unpinned owner terminal outside an agent session.
 The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
+When owner_questions.require_guidance is true in meta/config.json, send and reply
+require owner questions to carry options, pros and cons, a recommendation and why (default off).
+
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
   amq send --to codex@infra-lib:collab --body "inline syntax"
@@ -1839,9 +1842,10 @@ Options:
 ```text
 $ amq instruction resolve --help
 Usage:
-  amq instruction resolve <instruction-id> --state done|deviated --expected <current-id> [--reason <text>] --json [options]
+  amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]
 
-Record an immutable done or deviated resolution linked to the expected current state.
+Record an immutable done, deviated or withdrawn resolution linked to the expected current state.
+The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.
 Only the promotion's assignee or an unpinned owner terminal can resolve.
 A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.
 Resolution does not grant approval or execution permission.
@@ -1864,7 +1868,7 @@ Options:
   -session string
         Owner session under the resolved base root
   -state string
-        Resolution: done or deviated
+        Resolution: done, deviated or owner-only withdrawn
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

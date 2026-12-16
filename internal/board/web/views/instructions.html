@@ -1,10 +1,12 @@
-<section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
+<section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
   <div class="view-heading"><h1 id="heading-{{.ID}}">{{.Title}}</h1></div>
   {{if not .Data.Read}}<div class="empty"><h2>Owner instructions not read.</h2><p>The rest of the board is still available.</p></div>{{else}}
   <div class="work-list">{{range .Data.Rows}}
     <article class="strip" id="instruction-{{.ID}}"><div class="item-main">
       <div class="owner-head"><h2 class="title">{{.Title}}</h2>{{if .Overdue}}<span class="flag flag-you">Overdue</span>{{end}}</div>
       <p class="item-meta">{{.Type}} · {{.State}}{{if .Assignee}} · {{.Assignee}}{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></p>
+      {{if .SourceSeat}}<p class="item-meta">Typed in: {{.SourceSeat}}</p>{{end}}
+      {{if .PromotedBy}}<p class="item-meta">Promoted by: {{.PromotedBy}}</p>{{end}}
       {{if .Clock}}<p class="item-meta">{{.Clock}}</p>{{end}}
       {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
       {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
@@ -15,6 +17,11 @@
         <button type="button" class="copy" data-command="{{.AcceptCopy}}">Copy accept command</button>
         <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
       </form>{{end}}
+      {{if and $.WriteToken .CanAct}}<div class="owner-actions">
+        <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+        <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" title="Drop turns on in a later release">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+        {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>{{end}}
+      </div>{{end}}
     </div></article>
   {{else}}<div class="empty"><h2>No open or deviated promoted owner instructions.</h2></div>{{end}}</div>
   {{end}}

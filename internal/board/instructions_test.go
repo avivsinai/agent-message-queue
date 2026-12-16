@@ -81,9 +81,10 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			{ID: "deviated-1", Root: root, Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), CurrentID: "resolve-deviated-1", Reason: "Verified subset", Words: "Use the verified subset."},
 			{ID: "accepted-1", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), CurrentID: "accept-deviated-1", AcceptedID: "accept-deviated-1", Reason: "Verified subset", Words: "Accepted subset."},
 			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
+			{ID: "owner-open", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-owner", CurrentID: "promote-owner", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Assignee: thread.HumanHandle, Words: "Owner assigned row."},
 		},
 	}}}})
-	if len(m.Instructions) != 6 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 7 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -123,7 +124,7 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	if strings.Count(html.String(), `data-dispatch-form="instruction.accept"`) != 1 ||
 		!strings.Contains(html.String(), "Deviation accepted: accept-deviated-1") || !strings.Contains(text.String(), "deviation accepted: accept-deviated-1") ||
 		!strings.Contains(html.String(), "amq instruction accept deviated-1 --expected resolve-deviated-1 --me user --json") ||
-		!strings.Contains(text.String(), "amq env --me user --shell sh") || !strings.Contains(text.String(), "Owner instructions (6 open or deviated)") {
+		!strings.Contains(text.String(), "amq env --me user --shell sh") || !strings.Contains(text.String(), "Owner instructions (7 open or deviated)") {
 		t.Fatalf("deviation acceptance controls or accepted state are missing: text=%s", text.String())
 	}
 	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
@@ -139,6 +140,72 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
+	}
+	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
+		if strings.Contains(html.String(), `data-dispatch-form="`+action+`"`) {
+			t.Fatalf("read-only HTML contains %s writer", action)
+		}
+	}
+	ownerPage := buildPage(m, "")
+	ownerPage.WriteToken = "owner-token"
+	var ownerHTML strings.Builder
+	if err := writePage(&ownerHTML, m, ownerPage, viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
+		if !strings.Contains(ownerHTML.String(), `data-dispatch-form="`+action+`" data-item="open-1" data-expect="promote-open-1"`) {
+			t.Errorf("owner HTML lacks %s for the current open row", action)
+		}
+	}
+	if !strings.Contains(ownerHTML.String(), `data-write-token="owner-token"`) {
+		t.Fatal("instructions-only owner page lacks its write-token binding")
+	}
+	if strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.done" data-item="done-1"`) ||
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="standing-1"`) ||
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="owner-open"`) {
+		t.Fatal("terminal, unassigned, or self-assigned row contains an invalid instruction action")
+	}
+}
+
+func TestOwnerInstructionViewShowsSourceSeatAndPromoter(t *testing.T) {
+	var rows []OwnerInstruction
+	if err := json.Unmarshal([]byte(`[{"id":"open-1","type":"instruction","state":"open","created":"2026-01-02T11:00:00Z","promotion_id":"promote-1","current_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","source_seat":"lead","promoted_by":"user","assignee":"worker-a","words":"Review the release evidence."}]`), &rows); err != nil {
+		t.Fatal(err)
+	}
+	m := Build(Input{Now: time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
+		Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Instructions: rows}}}})
+	var view *ViewSpec
+	for i := range boardViews {
+		if boardViews[i].ID == "instructions" {
+			view = &boardViews[i]
+			break
+		}
+	}
+	fields, err := json.Marshal(view.fields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	view.text(&text, m)
+	var html strings.Builder
+	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
+		for _, want := range []string{"lead", "user"} {
+			if !strings.Contains(output, want) {
+				t.Errorf("%s omits %q", name, want)
+			}
+		}
+	}
+	if !strings.Contains(text.String(), "typed_in=lead") || !strings.Contains(text.String(), "promoted_by=user") {
+		t.Fatalf("text source seat/promoter = %s", text.String())
+	}
+	if strings.Contains(text.String(), "author=") || strings.Contains(string(fields), "author") {
+		t.Fatalf("source seat was mislabeled as author: %s %s", text.String(), fields)
+	}
+	if !strings.Contains(html.String(), "Typed in: lead") || !strings.Contains(html.String(), "Promoted by: user") {
+		t.Fatalf("HTML source seat/promoter = %s", html.String())
 	}
 }
 

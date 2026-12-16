@@ -21,19 +21,23 @@ import (
 )
 
 const (
-	ActionSendHandle        = "send.handle"
-	ActionChangeModel       = "model.change.request"
-	ActionRemoveCoder       = "team.coder.remove.request"
-	ActionCloseSession      = "close.session"
-	ActionResumeSession     = "resume.session"
-	ActionDispatchAssign    = "dispatch.assign"
-	ActionDispatchReopen    = "dispatch.reopen"
-	ActionDispatchMove      = "dispatch.move"
-	ActionDispatchFinish    = "dispatch.finish"
-	ActionGateDeny          = "gate.deny"
-	ActionStartAway         = "away.start"
-	ActionReturnAway        = "away.return"
+	ActionSendHandle     = "send.handle"
+	ActionChangeModel    = "model.change.request"
+	ActionRemoveCoder    = "team.coder.remove.request"
+	ActionCloseSession   = "close.session"
+	ActionResumeSession  = "resume.session"
+	ActionDispatchAssign = "dispatch.assign"
+	ActionDispatchReopen = "dispatch.reopen"
+	ActionDispatchMove   = "dispatch.move"
+	ActionDispatchFinish = "dispatch.finish"
+	ActionGateDeny       = "gate.deny"
+	ActionStartAway      = "away.start"
+	ActionReturnAway     = "away.return"
+
 	ActionInstructionAccept = "instruction.accept"
+	ActionInstructionDone   = "instruction.done"
+	ActionInstructionDrop   = "instruction.drop"
+	ActionInstructionAgain  = "instruction.again"
 )
 
 func validGateRequestID(id string) bool {
@@ -491,6 +495,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Payload == "" && validDispatchShape(q)
 	case ActionInstructionAccept:
 		return q, ValidateInstructionAccept(q)
+	case ActionInstructionDone, ActionInstructionDrop, ActionInstructionAgain:
+		return q, q.Payload == "" && ValidateInstructionAction(q)
 	case ActionGateDeny:
 		// The state, actor/session and exact tool call come from the authorized
 		// store. The client selects only denial; agent text and claimed identity

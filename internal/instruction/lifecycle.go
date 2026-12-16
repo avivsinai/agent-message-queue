@@ -44,11 +44,15 @@ const (
 
 	maxDeviationReasonBytes = 64 << 10
 
-	AcceptWritesDisabledMessage = "instruction acceptance turns on in a later release; nothing was written"
+	AcceptWritesDisabledMessage           = "instruction acceptance turns on in a later release; nothing was written"
+	WithdrawnResolveWritesDisabledMessage = "instruction drop turns on in a later release; nothing was written"
 )
 
 // SHORTCUT: accept writer gate; enable after deployed readers decode accept and owner-action channel/deviation_id.
 const AcceptWritesEnabled = false
+
+// SHORTCUT: withdrawn-resolution writer gate; enable after deployed readers decode resolve state=withdrawn.
+const WithdrawnResolveWritesEnabled = false
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")
@@ -273,6 +277,9 @@ func projectionErrorCode(err error) string {
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 	if action.Operation == ActionAccept && !AcceptWritesEnabled {
 		return Record{}, Lifecycle{}, errors.New(AcceptWritesDisabledMessage)
+	}
+	if action.Operation == ActionResolve && action.State == StateWithdrawn && !WithdrawnResolveWritesEnabled {
+		return Record{}, Lifecycle{}, errors.New(WithdrawnResolveWritesDisabledMessage)
 	}
 	if err := validateActionIdentity(action); err != nil {
 		return Record{}, Lifecycle{}, err
@@ -803,6 +810,9 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 				lifecycle.Assignee = action.Actor
 			}
 		case ActionResolve:
+			if action.State == StateWithdrawn && action.Channel != ChannelOwnerTerminal {
+				return Lifecycle{}, fmt.Errorf("%w: only the owner can withdraw an instruction", ErrUnauthorized)
+			}
 			if lifecycle.State != StateOpen || action.ExpectedID != lifecycle.CurrentID || lifecycle.ResolutionID != "" {
 				return Lifecycle{}, fmt.Errorf("%w: stale or divergent resolution", ErrConflict)
 			}
@@ -949,12 +959,12 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 			return Action{}, fmt.Errorf("%w: assignee", ErrInvalidAction)
 		}
 	case ActionResolve:
-		if action.State != StateDone && action.State != StateDeviated || action.Kind != "" || action.Assignee != "" ||
+		if action.State != StateDone && action.State != StateDeviated && action.State != StateWithdrawn || action.Kind != "" || action.Assignee != "" ||
 			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" {
 			return Action{}, fmt.Errorf("%w: resolution fields", ErrInvalidAction)
 		}
 		if action.State == StateDeviated && strings.TrimSpace(action.Reason) == "" ||
-			action.State == StateDone && action.Reason != "" || len(action.Reason) > maxDeviationReasonBytes {
+			(action.State == StateDone || action.State == StateWithdrawn) && action.Reason != "" || len(action.Reason) > maxDeviationReasonBytes {
 			return Action{}, fmt.Errorf("%w: deviation reason is required and done has no reason", ErrInvalidAction)
 		}
 	case ActionAccept:

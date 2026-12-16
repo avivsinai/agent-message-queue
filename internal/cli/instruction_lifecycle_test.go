@@ -96,6 +96,19 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("promotion link = %#v", promoted)
 	}
 
+	setOptionalEnv(t, envMe, "", false)
+	_, stderr, dropErr := captureEnvOutput(t, func() error {
+		return runInstruction([]string{"resolve", "--root", root, "--state", "withdrawn", "--expected", promoted.Lifecycle.CurrentID,
+			input.EventID, "--me", "user", "--json"})
+	})
+	if dropErr == nil || !strings.Contains(dropErr.Error()+stderr, instruction.WithdrawnResolveWritesDisabledMessage) {
+		t.Fatalf("gated drop error = %v, stderr = %q", dropErr, stderr)
+	}
+	unchanged, err := call("show", input.EventID, "--root", root, "--json")
+	if err != nil || unchanged.Lifecycle.State != instruction.StateOpen || unchanged.Lifecycle.CurrentID != promoted.Lifecycle.CurrentID {
+		t.Fatalf("gated drop wrote lifecycle = %#v, %v", unchanged.Lifecycle, err)
+	}
+
 	t.Setenv("AM_ME", "other")
 	if _, err := call("resolve", input.EventID, "--root", root, "--state", "done", "--expected", promoted.Lifecycle.CurrentID, "--json"); err == nil {
 		t.Fatal("another agent resolved the instruction")
@@ -117,9 +130,9 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		!strings.Contains(err.Error(), instruction.AcceptWritesDisabledMessage) {
 		t.Fatalf("gated acceptance error = %v", err)
 	}
-	unchanged, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || unchanged.Lifecycle.CurrentID != deviated.Lifecycle.CurrentID || unchanged.Lifecycle.AcceptedID != "" {
-		t.Fatalf("gated acceptance wrote lifecycle = %#v, %v", unchanged.Lifecycle, err)
+	unchangedAccept, err := call("show", input.EventID, "--root", root, "--json")
+	if err != nil || unchangedAccept.Lifecycle.CurrentID != deviated.Lifecycle.CurrentID || unchangedAccept.Lifecycle.AcceptedID != "" {
+		t.Fatalf("gated acceptance wrote lifecycle = %#v, %v", unchangedAccept.Lifecycle, err)
 	}
 	successor := writeInstructionCLICapture(t, root, "captured-successor", "replacement instruction\n", input.ObservedAt.Add(time.Second))
 	t.Setenv("AM_ME", "lead")

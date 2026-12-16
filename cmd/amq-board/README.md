@@ -124,7 +124,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, lifecycle, assignee and overdue clock. Non-owner static HTML and JSON omit these rows. Deviations retain their reason and acceptance. This release reads acceptance history; accepting turns on in a later release after deployed readers understand the new records. The live board and CLI writers refuse before writing lifecycle or journal data. When enabled, stale, agent, repeat and non-deviated requests are refused. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. Non-owner static HTML and JSON omit these rows. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop reads withdrawn resolutions but its writer turns on in a later release; until then it refuses before lifecycle or journal writes. Deviations retain their reason and acceptance. This release reads acceptance history; accepting turns on in a later release after deployed readers understand the new records. The live board and CLI acceptance writers refuse before writing lifecycle or journal data. When enabled, stale, agent, repeat and non-deviated requests are refused. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -400,6 +400,29 @@ A request with no answer command says why (for example, the requester's
 project is missing from the configured peers). A past reply-by time is
 marked overdue. A bead shows its `bd show` command.
 
+With live answer controls, the focused Inbox card supports these keys:
+
+| Key | Action |
+| --- | --- |
+| `j`, `k`, or arrow keys | Move between cards. |
+| `1`–`9` | Arm an option. A digit never sends by itself. |
+| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
+| `e` | Open an answer in your own words. |
+| `z` or `Esc` | Cancel a held answer before it sends. |
+| `?` | Show the key summary. Keys never act inside a text field. |
+
+Answers wait for `answer_hold` (default 15 s) before the page posts them.
+The hold names the answer, including a denial. Until it expires, nothing is
+sent, and Undo needs no retract message. Snapshot replacement waits so the
+hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
+option requires reselection and never falls back to the recommendation.
+Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+Hiding the page flushes a hold with a typed `allow` effect once with
+`keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
+cancel instead. New holds use the latest
+`answer_hold` after a live update.
+Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
 ("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
@@ -451,7 +474,8 @@ stays marked as answered. Restart and offline reads use the same snapshot.
 Retention drops an ended period only when it overlaps neither an open
 non-ruling owner question's creation-to-paused-deadline interval nor a
 decision still inside its paused window. Dismissed open questions still count.
-Questions without `reply_by` do not retain periods. An incremental Watch
+Questions without `reply_by` retain periods only when
+`owner_question_reminder` gives them a reminder time. An incremental Watch
 commit holds only changed messages, so it drops no period; the next full
 board write applies the rule.
 
@@ -1127,8 +1151,8 @@ The board never edits the template.
 `amq-board check` reads the published snapshot, not sources. After
 `amq-board sync`:
 
-- `seat_model_error`: the last event in the ready Pi seat's session file is an
-  assistant model error. The floor and check show the first line (up to 120
+- `seat_model_error`: the last message in the ready Pi seat's session file is an
+  assistant model error. Rows that are not messages do not clear it. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
   turn clears the stop, and an open prompt takes precedence. A connection,
   timeout, or upstream 408/5xx failure receives automatic ordinary-wake retries
@@ -1229,7 +1253,15 @@ but their notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
-  ruling.
+  ruling. Set `owner_question_reminder` (for example `48h`) to give owner
+  questions without an explicit deadline a reminder time. Unset leaves
+  reminder times off, and `0s` disables a user-file setting in a project
+  file. The notice goes to the `--notify` recipients; `user` must be in that
+  list to remind the owner. The question still has no default answer, and
+  explicit clocks, rulings, and permission-learning questions are unchanged.
+  A reminder at or above `obligation_max_age` (default 14 d) never fires
+  because the request expires first. The first enablement sends one notice
+  for each open question already past the limit.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.
@@ -1287,6 +1319,20 @@ The configured `dialog_wait` still controls notices to the listed recipients.
   that fact. A failed disk read leaves the shared-activity incident without a
   disk claim. The disk value is not published. No seat or wake is restarted by
   this check.
+
+  Two or more counted seats of one session whose last turn ended on a model
+  connection failure also form one `fleet_stalled` incident, whatever the exact
+  error text and time of each failure. The incident names the cause and lists
+  the seats. It replaces their `seat_model_error`, `seat_stalled`,
+  `seat_silent_on_work` and `in_progress_not_worked` problems; the floor still
+  shows the state of each seat. Only the observer's session gets this notice.
+  - A session sends one notice for each outage. A seat that joins changes the
+    list on the board and sends no new notice.
+  - A seat leaves the list when the model answers it. A seat also leaves when
+    its failure is more than 45 minutes old and another seat of the session
+    completed a turn after that failure; its own problems are then reported.
+  - The next outage sends a new notice after no seat is left in the list and a
+    seat completed a turn after the last notice.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
@@ -1826,8 +1872,10 @@ Native acquisition does not use model inference.
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
-`3m`), `shipped_window` (default `7d`), `obligation_max_age`
-(default 14 d), `decided_window` (default 24 h), and user-only
+`3m`), `shipped_window` (default `7d`), `owner_question_reminder` (default
+unset), `answer_hold` (default `15s`,
+`0s` sends at once), `obligation_max_age` (default 14 d),
+`decided_window` (default 24 h), and user-only
 `usage`. Sync and serve reload configuration; a refused edit keeps
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
