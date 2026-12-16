@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -514,6 +515,35 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 		return Decision{}, true, err
 	}
 	return d, true, nil
+}
+
+// ValidateOwnerQuestionGuidance applies an opted-in queue's write policy.
+// ParseDecision stays unchanged so released messages remain readable.
+func ValidateOwnerQuestionGuidance(context map[string]any) error {
+	decision, ok, err := ParseDecision(context)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%s: an owner question needs options, pros and cons, a recommendation and why", decisionContextPath)
+	}
+	if strings.TrimSpace(decision.Recommended) == "" {
+		return fmt.Errorf("%s.recommended: name the recommended option", decisionContextPath)
+	}
+	if strings.TrimSpace(decision.Why) == "" {
+		return fmt.Errorf("%s.why: explain the recommendation", decisionContextPath)
+	}
+	for i, option := range decision.Options {
+		for _, list := range []struct {
+			name   string
+			points []string
+		}{{"pros", option.Pros}, {"cons", option.Cons}} {
+			if !slices.ContainsFunc(list.points, func(point string) bool { return strings.TrimSpace(point) != "" }) {
+				return fmt.Errorf("%s.options[%d].%s: add at least one non-empty entry", decisionContextPath, i, list.name)
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateDecisionForWrite applies the rules that cannot be imposed on old
