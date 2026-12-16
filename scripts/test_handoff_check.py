@@ -47,14 +47,19 @@ def test_changed_packages_and_pushed_head() -> None:
         git("commit", "--allow-empty", "-m", "candidate")
         git("push", "-u", "origin", "candidate")
 
-        write(bin_dir / "go", "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$GO_CALLS\"\n")
+        write(bin_dir / "go", "#!/bin/sh\n"
+              "printf '%s\\n' \"$*\" >>\"$GO_CALLS\"\n"
+              "printf 'CLAUDE_CONFIG_DIR=%s\\nCODEX_HOME=%s\\n' \"${CLAUDE_CONFIG_DIR-}\" \"${CODEX_HOME-}\" >>\"$GO_ENV_CALLS\"\n")
         write(bin_dir / "make", "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$MAKE_CALLS\"\n")
         (bin_dir / "go").chmod(0o755)
         (bin_dir / "make").chmod(0o755)
         calls = root / "go-calls"
         make_calls = root / "make-calls"
+        go_env_calls = root / "go-env-calls"
         env = os.environ.copy()
-        env.update(HOME=str(home), PATH=f"{bin_dir}:{env['PATH']}", GO_CALLS=str(calls), MAKE_CALLS=str(make_calls))
+        env.update(HOME=str(home), PATH=f"{bin_dir}:{env['PATH']}", GO_CALLS=str(calls), MAKE_CALLS=str(make_calls),
+                   GO_ENV_CALLS=str(go_env_calls), CLAUDE_CONFIG_DIR=str(root / "developer-claude"),
+                   CODEX_HOME=str(root / "developer-codex"))
 
         # PR #2287 expanded an empty array under Bash 3.2 nounset. PR #2271
         # mixed progress messages into the JSON publish result.
@@ -103,6 +108,7 @@ publish --json >"$dir/result.json" 2>"$error_file"
             "env GOCACHE", "env GOMODCACHE", "env GOPATH", "env GOENV",
         ], call_lines
         assert call_lines[7:] == ["test ./newpkg"], call_lines
+        assert go_env_calls.read_text().endswith("CLAUDE_CONFIG_DIR=\nCODEX_HOME=\n"), go_env_calls.read_text()
         assert make_calls.read_text() == "check\n"
         assert "untracked or ignored Go inputs were present" in result.stderr
         assert "PASS" not in result.stdout
