@@ -269,7 +269,7 @@ and selected trees. For example, set `note` to the path of that file.
 
 ```sh
 amq send --root "$root" --me builder --to builder --allow-self \
-  --kind status --labels zap-handoff --body "@$note"
+  --kind status --notify passive --labels zap-handoff --body "@$note"
 ```
 
 Repeat for every mailbox in each root. Use the child root for a session.
@@ -278,7 +278,7 @@ the following command in an unpinned terminal.
 
 ```sh
 amq send --root "$root" --me user --to user --allow-self \
-  --kind status --labels zap-handoff --body "Review the builder handoff on arrival."
+  --kind status --notify passive --labels zap-handoff --body "Review the builder handoff on arrival."
 ```
 
 [Handoff selection](plan_handoff.go) needs a self-addressed status in

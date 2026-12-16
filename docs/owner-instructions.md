@@ -405,7 +405,7 @@ For the board's overdue clock, dispatch the order with a direct reference:
 
 ```sh
 amq send --me lead --to coder --kind todo --refs <event-id> --body "Implement the order"
-amq send --me coder --to lead --kind status --refs <todo-id> --body "Progress"
+amq send --me coder --to lead --kind status --refs <todo-id> --notify passive --body "Progress"
 ```
 
 Only newer scoped status progress from the assignee on a request referencing
