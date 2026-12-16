@@ -27,7 +27,7 @@ const (
 	storeLockName = ".lock"
 )
 
-var storeProcessPaths = sameUserProcessPaths
+var storeProcessPaths = SameUserProcessPaths
 
 // PrepareAMQHomeState makes sure ~/.amq and ~/.amq/state exist, creating a
 // missing level with mode 0700, and returns ~/.amq/state. Each level is
@@ -387,11 +387,11 @@ func pruneStore(root, keep string) error {
 	return nil
 }
 
-// sameUserProcessPaths returns the image path of every process of this user
+// SameUserProcessPaths returns the image path of every process of this user
 // whose command name is one of names. Any other failure, including a process
 // whose image has no name left (ENOENT), fails the whole listing, so a prune
 // keeps every entry until that process ends.
-func sameUserProcessPaths(names map[string]bool) (map[string]bool, error) {
+func SameUserProcessPaths(names map[string]bool) (map[string]bool, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.uid", os.Geteuid())
 	if err != nil {
 		return nil, fmt.Errorf("list processes: %w", err)
