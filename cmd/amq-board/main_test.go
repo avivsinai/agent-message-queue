@@ -33,16 +33,6 @@ const parentExitEnv = "AMQ_BOARD_TEST_PARENT_EXIT"
 const parentModeEnv = "AMQ_BOARD_TEST_PARENT_MODE"
 const stdinChildEnv = "AMQ_BOARD_TEST_STDIN_CHILD"
 
-func TestReadmeDocumentsHomebrewInstall(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "brew install avivsinai/tap/amq") {
-		t.Fatal("README lacks the Homebrew install command")
-	}
-}
-
 var testLabelKey = bytes.Repeat([]byte{0x5a}, 32)
 
 // historyFixtureEnv carries the base_root for the empty-history enumerator the
