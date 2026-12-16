@@ -8,6 +8,43 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.276.0](https://github.com/avivsinai/agent-message-queue/compare/v0.275.0...v0.276.0) (2026-12-16)
+
+
+### Features
+
+* **board:** answer Inbox questions from the keyboard, with an undo hold ([#2550](https://github.com/avivsinai/agent-message-queue/issues/2550)) ([6cc7833](https://github.com/avivsinai/agent-message-queue/commit/6cc7833de890edc9d7e28782dcb14f8159dfbee2))
+* **board:** Done and Ask again on owner instructions, Drop read-only until readers upgrade ([#2584](https://github.com/avivsinai/agent-message-queue/issues/2584)) ([8293b99](https://github.com/avivsinai/agent-message-queue/commit/8293b99ed31b1a53dd07d0fec0fe0f4f74ee9b89))
+* **board:** optional reminder for owner questions without a deadline ([#2588](https://github.com/avivsinai/agent-message-queue/issues/2588)) ([b2de302](https://github.com/avivsinai/agent-message-queue/commit/b2de3027e286072e1e5a072b419cae8e164a8529))
+* **board:** show where owner instructions were typed and who promoted them ([#2594](https://github.com/avivsinai/agent-message-queue/issues/2594)) ([52629f6](https://github.com/avivsinai/agent-message-queue/commit/52629f627aea4c23fa9d8b55484e0cc22180ab8a))
+* **cli:** opt-in guidance check for owner questions ([#2593](https://github.com/avivsinai/agent-message-queue/issues/2593)) ([7f3b6b4](https://github.com/avivsinai/agent-message-queue/commit/7f3b6b4034c08dbf0085aacf2d3ba5be2f1d6cd7))
+* **gate:** opt-in guard that denies subagent calls without a model ([#2583](https://github.com/avivsinai/agent-message-queue/issues/2583)) ([28e014a](https://github.com/avivsinai/agent-message-queue/commit/28e014a92b2284f23f9a48364956d9f8005ec1b4))
+* **gate:** require approval for recursive deletes (opt-in) ([#2595](https://github.com/avivsinai/agent-message-queue/issues/2595)) ([bf2122a](https://github.com/avivsinai/agent-message-queue/commit/bf2122aefc8bb8b5efce9405df96ad1abb59f8a2))
+* **instruction:** read and list dated promises on owner instructions (writers off) ([#2590](https://github.com/avivsinai/agent-message-queue/issues/2590)) ([0ac494b](https://github.com/avivsinai/agent-message-queue/commit/0ac494b51ff31d7dad7ed35e4d68450a9dc81c44))
+* **instruction:** read owner acceptance of deviated work ([#2607](https://github.com/avivsinai/agent-message-queue/issues/2607)) ([29bdf5f](https://github.com/avivsinai/agent-message-queue/commit/29bdf5f2b40fbe26525ce5b75d6cacc9c262a638))
+* **permissions:** prepare owner-approved auto-mode rules (not enabled yet) ([#2551](https://github.com/avivsinai/agent-message-queue/issues/2551)) ([3ad333a](https://github.com/avivsinai/agent-message-queue/commit/3ad333af81fba8bbfccf6a558aad3a13c99e2956))
+* **send:** ask for wake or passive on a status ([#2603](https://github.com/avivsinai/agent-message-queue/issues/2603)) ([47ed48f](https://github.com/avivsinai/agent-message-queue/commit/47ed48f0313bcd155489fe9e004aea7d04e38f7b))
+
+
+### Bug Fixes
+
+* **board:** clarify launch-close action-required logs ([#2610](https://github.com/avivsinai/agent-message-queue/issues/2610)) ([79c21ab](https://github.com/avivsinai/agent-message-queue/commit/79c21abf0500a86b552bf1382c0697a658f2b8ef))
+* **board:** keep the public label key after a fresh watch read ([#2614](https://github.com/avivsinai/agent-message-queue/issues/2614)) ([e6f7318](https://github.com/avivsinai/agent-message-queue/commit/e6f731897a0be8084602c81ea99f586408dfde70))
+* **board:** send one notice for a shared model outage ([#2598](https://github.com/avivsinai/agent-message-queue/issues/2598)) ([e6113f8](https://github.com/avivsinai/agent-message-queue/commit/e6113f8cf0330ceccb8d4b0d4e266a2979b59332))
+* **bridge:** deliver host-addressed mail to the local seat ([#2600](https://github.com/avivsinai/agent-message-queue/issues/2600)) ([91121c6](https://github.com/avivsinai/agent-message-queue/commit/91121c6d49c243c7f7ea7eea8b1f5625aca6f03b))
+* **permlearn:** keep task_ref within the format limit and send board answers to the phone ([#2589](https://github.com/avivsinai/agent-message-queue/issues/2589)) ([a57612e](https://github.com/avivsinai/agent-message-queue/commit/a57612eb25780be96e9515a6f3b73634705837d5))
+* **remote:** capture owner prompts for configured seats instead of the endpoint mailbox ([#2585](https://github.com/avivsinai/agent-message-queue/issues/2585)) ([5091c0e](https://github.com/avivsinai/agent-message-queue/commit/5091c0eb79d8108f20950d0346edf76ce65cf1c3))
+* **remote:** keep stalled prompt capture from delaying seats ([#2609](https://github.com/avivsinai/agent-message-queue/issues/2609)) ([8e3317f](https://github.com/avivsinai/agent-message-queue/commit/8e3317f8ae6f6a4ef905ca0f2e435de1f41b2adf))
+* **team:** warn when team list reads another root ([#2586](https://github.com/avivsinai/agent-message-queue/issues/2586)) ([f1c7256](https://github.com/avivsinai/agent-message-queue/commit/f1c725622898d853695dda69a2ff9dbc79b415ca))
+* **wake:** do not type into a draft after a queued message is delivered ([#2611](https://github.com/avivsinai/agent-message-queue/issues/2611)) ([541bd38](https://github.com/avivsinai/agent-message-queue/commit/541bd380c5d7cdc09787584e02f481ae20f65ce3))
+* **zap:** let owner-evidence files pass the move scanner ([#2606](https://github.com/avivsinai/agent-message-queue/issues/2606)) ([9e5a803](https://github.com/avivsinai/agent-message-queue/commit/9e5a80324d5c3895903ba37cc446d69c4da83370))
+
+
+### Performance Improvements
+
+* **board:** reuse verified rows in watch replay ([#2613](https://github.com/avivsinai/agent-message-queue/issues/2613)) ([7acc31b](https://github.com/avivsinai/agent-message-queue/commit/7acc31b3125c9c74e6bcd08c33c7d2a2019c423b))
+* **remote:** scope the ask scan to the user and bound handles ([#2602](https://github.com/avivsinai/agent-message-queue/issues/2602)) ([ff917fc](https://github.com/avivsinai/agent-message-queue/commit/ff917fcd08882b2ed314cbb079750c61cd5d4091))
+
 ## [0.275.0](https://github.com/avivsinai/agent-message-queue/compare/v0.274.0...v0.275.0) (2026-12-15)
 
 
