@@ -196,14 +196,25 @@ func askVersions(dirs []string, now time.Time) (map[string]fsq.FileVersion, bool
 	return versions, true
 }
 
-func collectAskHeaders(root string, now time.Time, cache thread.HeaderCache) (thread.ScanResult, error) {
+// collectAskHeaders scans only the mailboxes that can change a served
+// obligation: the user's and each bound handle's. scanAsks keeps obligations
+// with Owner=user and Requester=a bound handle; such an obligation changes only
+// via a message from the user or that handle, or an owner withdrawal addressed
+// to the user, and every one of those has a copy in the user's or the handle's
+// mailbox. Parents outside this scope are still read by ReadByID.
+func collectAskHeaders(root string, handles []string, now time.Time, cache thread.HeaderCache) (thread.ScanResult, error) {
 	cutoff := now.Add(-thread.DefaultObligationMaxAge)
-	roots := []thread.ScanRoot{{Root: root, CountReads: true}}
+	agents := append([]string{thread.HumanHandle}, handles...)
+	roots := []thread.ScanRoot{{Root: root, Agents: agents, CountReads: true}}
 	return thread.CollectAllCached(roots, cutoff, cache, func(string, error) error { return nil })
 }
 
 func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time, cache thread.HeaderCache) bool {
-	scan, err := collectAskHeaders(root, now, cache)
+	handles := make([]string, 0, len(targets))
+	for _, t := range targets {
+		handles = append(handles, t.binding.Handle)
+	}
+	scan, err := collectAskHeaders(root, handles, now, cache)
 	if err != nil {
 		return false
 	}
