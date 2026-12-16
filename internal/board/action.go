@@ -187,7 +187,11 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 			}
 			argv = append(argv, "--labels", strings.Join(labels, ","))
 		}
-		if notify := thread.CompletionNotify(labels); notify != "" {
+		notify := thread.CompletionNotify(labels)
+		if kind == format.KindStatus && notify == "" {
+			notify = format.NotifyPassive
+		}
+		if notify != "" {
 			argv = append(argv, "--notify", notify)
 		}
 		argv = append(argv, "--body", body)
@@ -238,7 +242,11 @@ func questionPlan(o *ObligationFacts, peers map[string]bool, root string) (Quest
 }
 
 func (p QuestionPlan) reply(kind string) []string {
-	return []string{"amq", "reply", "--me", reservedHuman, "--id", p.Obligation.OpenerID, "--kind", kind, "--body", "-"}
+	argv := []string{"amq", "reply", "--me", reservedHuman, "--id", p.Obligation.OpenerID, "--kind", kind}
+	if kind == format.KindStatus {
+		argv = append(argv, "--notify", format.NotifyPassive)
+	}
+	return append(argv, "--body", "-")
 }
 
 func (p QuestionPlan) AnswerArgv() []string   { return p.argv(format.KindAnswer) }

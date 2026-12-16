@@ -301,8 +301,8 @@ func notifyModelRetry(ctx context.Context, plan NotifyPlan, recipient string) er
 		return errors.New("model retry runner does not support stdin")
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
-		"--kind", "status", "--labels", "floor,model-retry", "--subject", "Floor: model connection retry", "--body", "-"}
-	// Keep the send's wake default. A passive message would not ring the seat.
+		"--kind", "status", "--labels", "floor,model-retry", "--notify", "wake", "--subject", "Floor: model connection retry", "--body", "-"}
+	// The seat must continue its work now; a passive message would not ring it.
 	_, err := in.WithInput(strings.NewReader("The last turn ended on a model connection error. Continue your current work and drain your inbox.")).Run(ctx, plan.Env.Dir, argv)
 	if err != nil {
 		return fmt.Errorf("model retry to %s: %w", recipient, err)
