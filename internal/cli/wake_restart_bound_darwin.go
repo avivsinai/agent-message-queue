@@ -59,6 +59,8 @@ func bindWakeRestartCandidateAtPlatform(candidate wakeImageEvidenceV1, plannedSt
 		return nil, fmt.Errorf("wake restart candidate changed before Darwin staging")
 	}
 
+	// Prune before publication, when the planned stage does not yet exist.
+	pruneDarwinWakeRestartStages()
 	var stageDir string
 	if plannedStagePath == "" {
 		stageDir, err = os.MkdirTemp(
