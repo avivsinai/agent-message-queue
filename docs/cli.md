@@ -57,6 +57,7 @@ options not repeated here.
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
+- [amq instruction accept](#amq-instruction-accept)
 - [amq instruction supersede](#amq-instruction-supersede)
 - [amq instruction promise](#amq-instruction-promise)
 - [amq thread open](#amq-thread-open)
@@ -488,6 +489,7 @@ Subcommands:
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
+  accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
   promise    List promises and record doer due-time changes
 
@@ -1673,15 +1675,18 @@ Options:
 ```text
 $ amq instruction list --help
 Usage:
-  amq instruction list [--state open] --json [options]
+  amq instruction list [--state open] [--include-deviations] --json [options]
 
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
+--include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
+  -include-deviations
+        With --state open, retain deviated records for the owner board
   -json
         Emit JSON output
   -me string
@@ -1866,6 +1871,37 @@ Options:
         Owner session under the resolved base root
   -state string
         Resolution: done, deviated or owner-only withdrawn
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction accept
+
+```text
+$ amq instruction accept --help
+Usage:
+  amq instruction accept <instruction-id> --expected <deviation-id> --json [options]
+
+Accept the exact current deviation through the unpinned owner terminal.
+Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.
+Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.
+This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.
+
+Options:
+  -expected string
+        Current deviation ID returned by instruction show
+  -id string
+        Deviated instruction or promoted capture ID
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

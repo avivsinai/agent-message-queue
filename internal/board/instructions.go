@@ -80,6 +80,7 @@ type OwnerInstruction struct {
 	PromotedBy  string                `json:"promoted_by,omitempty"`
 	PromotionID string                `json:"promotion_id,omitempty"`
 	CurrentID   string                `json:"current_id,omitempty"`
+	AcceptedID  string                `json:"accepted_id,omitempty"`
 	PromotedAt  string                `json:"promoted_at,omitempty"`
 	ProgressAt  string                `json:"progress_at,omitempty"`
 	Assignee    string                `json:"assignee,omitempty"`
@@ -169,17 +170,32 @@ type instructionPageRow struct {
 	Age         string
 	Clock       string
 	PromiseRows []instructionPromiseRow
+	CanAccept   bool
+	AcceptCopy  string
 	CanAct      bool
 	CanAgain    bool
 }
 
+func ownerInstructionAcceptCommand(row OwnerInstruction) string {
+	return projectCommand(row.Root, "", reservedHuman, []string{"amq", "instruction", "accept", row.ID,
+		"--expected", row.CurrentID, "--me", reservedHuman, "--json"})
+}
+
+// OwnerInstructionShowCommand inspects one owner record without dumping the
+// shared capture thread. The route binds the command to its source project.
+func OwnerInstructionShowCommand(root, session, id string) string {
+	return projectCommand(root, session, reservedHuman, []string{"amq", "instruction", "show", id, "--me", reservedHuman, "--json"})
+}
+
 type instructionViewPage struct {
-	Read bool
-	Rows []instructionPageRow
+	Read          bool
+	Truncated     int
+	HistoryUnread bool
+	Rows          []instructionPageRow
 }
 
 func buildInstructionPage(m Model) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, Rows: []instructionPageRow{}}
+	page := instructionViewPage{Read: m.InstructionsRead, Truncated: m.InstructionsTruncated, HistoryUnread: m.InstructionHistoryUnread, Rows: []instructionPageRow{}}
 	if !m.InstructionsRead {
 		return page
 	}
@@ -189,6 +205,8 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Type = clean(display.Type)
 		display.State = clean(display.State)
 		display.Created = clean(display.Created)
+		display.CurrentID = clean(display.CurrentID)
+		display.AcceptedID = clean(display.AcceptedID)
 		display.SourceSeat = clean(display.SourceSeat)
 		display.PromotedBy = clean(display.PromotedBy)
 		display.Assignee = clean(display.Assignee)
@@ -197,8 +215,12 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
-			PromiseRows: instructionPromiseRows(instruction.Promises, m.GeneratedAt),
+			PromiseRows: instructionPromiseRows(instruction, m.GeneratedAt),
 			CanAct:      instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
+		row.CanAccept = instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
+		if row.CanAccept {
+			row.AcceptCopy = ownerInstructionAcceptCommand(instruction)
+		}
 		row.CanAgain = row.CanAct && instruction.Assignee != "" && instruction.Assignee != thread.HumanHandle
 		if row.Title == "" {
 			row.Title = display.ID
@@ -225,7 +247,13 @@ func writeInstructions(b *strings.Builder, m Model) {
 		b.WriteString("Owner instructions not read.\n")
 		return
 	}
-	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(m.Instructions))
+	fmt.Fprintf(b, "Owner instructions (%d open or deviated)\n", len(m.Instructions))
+	if m.InstructionHistoryUnread {
+		fmt.Fprintln(b, "Deviation history not read: it is too large to read.")
+	}
+	if m.InstructionsTruncated > 0 {
+		fmt.Fprintf(b, "Earlier deviation history truncated: %d omitted.\n", m.InstructionsTruncated)
+	}
 	for _, instruction := range m.Instructions {
 		fmt.Fprintf(b, "\n%s [%s/%s]", clean(instruction.ID), clean(instruction.Type), clean(instruction.State))
 		if ownerInstructionIsOverdue(instruction, m.GeneratedAt) {
@@ -257,7 +285,13 @@ func writeInstructions(b *strings.Builder, m Model) {
 		if instruction.Reason != "" {
 			fmt.Fprintf(b, "  reason: %s\n", clean(firstLine(instruction.Reason)))
 		}
-		for _, promise := range instructionPromiseRows(instruction.Promises, m.GeneratedAt) {
+		if instruction.AcceptedID != "" {
+			fmt.Fprintf(b, "  deviation accepted: %s\n", clean(instruction.AcceptedID))
+		}
+		if instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
+			fmt.Fprintf(b, "  %s\n", ownerInstructionAcceptCommand(instruction))
+		}
+		for _, promise := range instructionPromiseRows(instruction, m.GeneratedAt) {
 			label := "PROMISE"
 			if promise.Overdue {
 				label = "PROMISE OVERDUE"
