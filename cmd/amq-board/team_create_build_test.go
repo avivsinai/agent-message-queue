@@ -25,6 +25,8 @@ func TestTeamBoardBuildHonorsParentDeadline(t *testing.T) {
 	boardTestMu.Lock()
 	boardTestOnce = sync.Once{}
 	boardTestExe, boardTestErr = "", nil
+	oldTestDir := amqTestDir
+	amqTestDir = t.TempDir()
 	boardTestMu.Unlock()
 	start := time.Now()
 	_, err := collectTeamCreatePublicFaces(ctx, t, teamRealCLIFixture{}, nil, "", "", nil, nil)
@@ -41,5 +43,6 @@ func TestTeamBoardBuildHonorsParentDeadline(t *testing.T) {
 	boardTestMu.Lock()
 	boardTestOnce = sync.Once{}
 	boardTestExe, boardTestErr = "", nil
+	amqTestDir = oldTestDir
 	boardTestMu.Unlock()
 }

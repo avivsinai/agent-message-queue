@@ -129,11 +129,8 @@ func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error
 	boardTestMu.Lock()
 	defer boardTestMu.Unlock()
 	boardTestOnce.Do(func() {
-		dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "amq-board-test-bin")
-		if err != nil {
-			boardTestErr = fmt.Errorf("board test binary dir: %w", err)
-			return
-		}
+		buildAMQTestBinary()
+		dir := amqTestDir
 		name := "amq-board"
 		if runtime.GOOS == "windows" {
 			name = "amq-board.exe"
