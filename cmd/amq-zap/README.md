@@ -413,7 +413,7 @@ focus, or harness conversations.
 
 ### Launch through a host-owned gateway profile
 
-This optional recipe starts one declared Claude seat through an external
+This optional recipe starts one declared Claude or Codex seat through an external
 provider gateway after the project has moved. It uses the existing
 [role](../../internal/launch/role.go), [wrapper](../../internal/launch/wrapper.go)
 and [managed launcher](../../internal/cli/launch.go). AMQ owns the seat,
@@ -421,14 +421,50 @@ exact provider argv, terminal and wake. The host-owned gateway and wrapper own
 provider connectivity. There is no scheduler, launch on message arrival,
 credential store, or new AMQ launch flag.
 
-The two files in [`examples/host-launch-profile`](examples/host-launch-profile/)
-are a starting point, not a gateway implementation. This example configures
-Claude through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, using the Claude
-[environment-variable settings](https://code.claude.com/docs/en/env-vars).
-The gateway and its Claude version must support those settings. The same
-role/wrapper boundary works for adapters that permit a declared wrapper;
-`acp` reserves its own wrapper and does not. The wrapper must translate the
-profile into the provider's own non-secret configuration.
+The files in [`examples/host-launch-profile`](examples/host-launch-profile/)
+are a starting point, not a gateway implementation. The default wrapper
+configures Claude through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, using
+the Claude [environment-variable
+settings](https://code.claude.com/docs/en/env-vars). The gateway and its
+Claude version must support those settings.
+
+For Codex, install `gateway-codex.json` instead. Its command and adapter are
+`codex`, so AMQ supplies Codex argv while preserving the same external
+wrapper boundary. Configure the model and endpoint in the **user-scope**
+`~/.codex/config.toml`. Project config cannot choose the provider or its
+endpoint:
+
+```toml
+model = "team-default"
+openai_base_url = "https://gateway.example.invalid/v1"
+```
+
+This is the current [built-in provider
+override](https://developers.openai.com/codex/config-file/config-advanced#config-and-state-locations).
+For a separate provider entry, use `model_provider` and
+`model_providers.<id>.base_url` instead. Codex does not read
+`OPENAI_BASE_URL` as its provider endpoint. Current Codex requires a
+Responses-compatible gateway and rejects the former `wire_api = "chat"`
+setting. Do not put a token in this file or in provider argv; the external
+adapter owns authentication. For OpenCode or agy, keep the same role and
+wrapper boundary but consult the installed provider's own settings: AMQ
+does not translate Claude or Codex settings for another provider. The
+`acp` adapter reserves its own wrapper and does not permit this wrapper.
+
+Before any provider execution, the example requires
+`AUTH_ADAPTER_SOCK` to name an existing Unix socket. Its default is the
+example-only `/opt/amq-host-profiles/run/auth-adapter.sock`; replace that
+path on the host. A missing path or a non-socket file exits with one error
+before the health probe and before the provider starts. This proves the
+socket file exists, not that its service can authenticate.
+
+The wrapper also has commented `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and
+`GIT_CONFIG_VALUE_n` pairs for a host-supplied Git proxy. These are
+zero-indexed runtime configuration pairs, not credentials. Uncomment and
+replace every example value only if the host adapter implements that Git
+proxy contract. Git's [environment
+settings](https://git-scm.com/docs/git-config#ENVIRONMENT) define the
+format.
 
 On B, keep the role in the **user** scope and the wrapper outside the
 project. These example paths are literal, not variables that a seat can
@@ -441,17 +477,25 @@ install -m 600 examples/host-launch-profile/gateway-worker.json \
 install -d -m 755 /opt/amq-host-profiles/bin
 install -m 755 examples/host-launch-profile/provider-gateway \
   /opt/amq-host-profiles/bin/provider-gateway
+# Optional Codex role; use "role": "gateway-codex" below to select it.
+install -m 600 examples/host-launch-profile/gateway-codex.json \
+  "$HOME/.amq/roles/gateway-codex.json"
 ```
 
-Replace the fixed example values `gateway.example.invalid` and
-`team-default` in the installed wrapper with values supplied by the host
-operator. The `team-gateway` name is non-secret configuration. The gateway
-supplies authentication; no API key or token belongs in the project, role,
-wrapper, provider argv or seat environment. Use a clean worker account with
-no stored provider login, credential helper or inherited provider
-credentials. The operator must verify separately that the provider accepts
-the gateway without a local key. A successful health response does not
-prove provider authentication.
+The role installs above install **both** roles. The declaration below
+selects `gateway-worker` (Claude). For Codex, use
+`"role": "gateway-codex"` and its matching role path throughout.
+
+Replace the fixed example values `gateway.example.invalid`,
+`team-default`, the auth-socket path and any uncommented Git proxy values
+with values supplied by the host operator. The `team-gateway` name is
+non-secret configuration. The gateway supplies authentication; no API key
+or token belongs in the project, role, wrapper, provider argv or seat
+environment. Use a clean worker account with no stored provider login,
+credential helper or inherited provider credentials. The operator must
+verify separately that the provider accepts the gateway without a local
+key. A successful health response or socket file does not prove provider
+authentication.
 
 Check the real gateway endpoint from the host **before** running `amq
 launch`. Adapter capability probes can run before the wrapper; the wrapper's
@@ -497,16 +541,25 @@ role, and `wrapper` is exactly
 provider argv shown there is information, not a shell command to execute.
 Stop on any mismatch.
 
-Only after that inspection, explicitly launch from the project:
+Only after that inspection, have the **operator run the first launch from
+a terminal** in the project:
 
 ```sh
 amq launch --session collab --launcher tmux
 ```
 
-The dry run does not grant trust or start a seat. If the actual launch
-presents a trust question, inspect the same fields again and reject any
-mismatch; an existing matching grant can let it proceed without another
-question.
+The dry run does not grant trust or start a seat. Inspect the trust
+question's fields again and reject any mismatch. A new declaration has no
+matching grant, so a headless first launch with stdin closed refuses with
+`untrusted_config_digest`; it does not start the conversation or wake.
+After the operator accepts, a matching grant permits the same command
+from a headless supervisor with stdin closed. It starts tmux, resumes the
+saved conversation and attaches wake. A changed declaration requires
+another terminal trust decision.
+
+When using an explicit test tmux socket, name it with `tmux -S
+/path/to/test.sock`. `$TMUX` takes precedence over `TMUX_TMPDIR`; an
+unqualified `tmux` command can act on the caller's server.
 
 The launch prepares the seat and starts its wake. The wrapper checks the
 gateway beside the provider execution boundary; if the dependency or
