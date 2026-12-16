@@ -474,7 +474,9 @@ Claude Code or Cursor lacks its submit hook), or `proper (claude)` /
 
 With the guard on, for every managed owner-bound seat on macOS using built-in
 raw or paste typing, the rule is: type when the editor is known empty, or when no input
-was read for `input_stale_for` (default `30s`). The wake's own writes are the
+was read for the release time — `input_stale_for` (default `30s`), at least
+five minutes when the published doorbell channel is the harness hook, because
+the hook delivers the mail at the turn end or while idle. The wake's own writes are the
 only proof of an empty editor: when nothing was read since the last one, it
 types immediately, without waiting for the first input quiet timer. A submit
 stamp does not prove the editor is empty, because a harness also runs its
@@ -490,11 +492,12 @@ more message. If input is read before that Enter, the wake drops the key; the
 stale interval never releases it. An unread cohort retries with the full
 doorbell once input is stale. After later input, the wake types nothing, emits its usual
 out-of-band notice and retries on the existing schedule. When input remains
-unknown past the stale interval, it sends the full doorbell; a draft left
+unknown past the release time, it sends the full doorbell; a draft left
 untouched that long can be typed into and submitted. Set `amq wake config
 --input-stale-for 0` to keep holding while input is unknown. With the guard
 armed, after a real Enter nothing reads as clean until the wake's next own
-write, so a doorbell can wait up to `input_stale_for`. With `0` the terminal
+write, so a doorbell can wait up to the release time (`input_stale_for`, at
+least 5m with the hook doorbell). With `0` the terminal
 doorbell is typed only after an own write of the wake: a submit proves
 nothing, so it never releases the hold. Until then the mail reaches the agent
 through the submit hook's unread count at the next prompt or the Stop-hook
