@@ -198,18 +198,9 @@ func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, erro
 	if len(data) > maxCaptureConfigBytes {
 		return CaptureConfig{}, fmt.Errorf("capture settings exceed %d bytes", maxCaptureConfigBytes)
 	}
-	cfg := defaultCaptureConfig(root, seat)
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return CaptureConfig{}, fmt.Errorf("parse capture settings: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return CaptureConfig{}, fmt.Errorf("capture settings contain a second JSON value")
-		}
-		return CaptureConfig{}, fmt.Errorf("parse trailing capture settings: %w", err)
+	cfg, err := decodeCaptureConfig(data, defaultCaptureConfig(root, seat))
+	if err != nil {
+		return CaptureConfig{}, err
 	}
 	return cfg, cfg.validate(root, seat)
 }
@@ -865,7 +856,14 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 // It checks structure only, not the host-specific binding (root namespace,
 // terminal, process). Used by the zap scanner to skip capture.json on move.
 func DecodeCaptureConfig(data []byte) (CaptureConfig, error) {
+	return decodeCaptureConfig(data)
+}
+
+func decodeCaptureConfig(data []byte, base ...CaptureConfig) (CaptureConfig, error) {
 	var cfg CaptureConfig
+	if len(base) == 1 {
+		cfg = base[0]
+	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {

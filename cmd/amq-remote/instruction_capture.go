@@ -163,7 +163,12 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 		}
 		admission, gateErr := zapgate.Admit(deliveryRoot.Base())
 		if gateErr != nil {
-			_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded, project is moving\n", req.EventID)
+			var refusal *zapgate.Refusal
+			if errors.As(gateErr, &refusal) {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded, project is moving\n", req.EventID)
+			} else {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded: %v\n", req.EventID, gateErr)
+			}
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		defer admission.Release()

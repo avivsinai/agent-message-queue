@@ -370,7 +370,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	// agents/user/outbox/sent/.amq-capture-*.md: staged capture, not yet
 	// ingested. The next owner send or handoff under the owner-evidence lock
 	// ingests it (internal/instruction/staged_capture.go:120-157).
-	if len(p) == 4 && p[1] == "user" && p[2] == "outbox/sent" && strings.HasPrefix(p[3], ".amq-capture-") && strings.HasSuffix(p[3], ".md") {
+	if p[1] == "user" && strings.HasPrefix(leaf, "outbox/sent/.amq-capture-") && strings.HasSuffix(leaf, ".md") {
 		return true, unsettled(rel + " (staged capture; run amq send --me user before the move to ingest it)")
 	}
 	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, string(fsq.MailboxInboxTmp)+"/") || strings.HasPrefix(leaf, string(fsq.MailboxDLQTmp)+"/") || strings.HasPrefix(leaf, "extensions/") {
