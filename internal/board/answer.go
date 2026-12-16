@@ -34,6 +34,10 @@ const (
 	ActionDialogAnswer   = "dialog.answer"
 	ActionStartAway      = "away.start"
 	ActionReturnAway     = "away.return"
+
+	ActionInstructionDone  = "instruction.done"
+	ActionInstructionDrop  = "instruction.drop"
+	ActionInstructionAgain = "instruction.again"
 )
 
 func validGateRequestID(id string) bool {
@@ -517,6 +521,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			}
 		}
 		return q, true
+	case ActionInstructionDone, ActionInstructionDrop, ActionInstructionAgain:
+		return q, q.Payload == "" && ValidateInstructionAction(q)
 	case ActionGateDeny:
 		// The state, actor/session and exact tool call come from the authorized
 		// store. The client selects only denial; agent text and claimed identity
