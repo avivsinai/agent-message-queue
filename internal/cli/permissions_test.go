@@ -79,7 +79,7 @@ func permissionPhoneBinding(t *testing.T, root, actor string) {
 
 func permissionTestEvent(t *testing.T) permlearn.Event {
 	t.Helper()
-	event, err := permlearn.ParseAtRoot([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"/work/project","tool_input":{"command":"go test ./..."}}`), permissionTestTime(), "/work/project")
+	event, err := permlearn.ParseAtRoot([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"/work/project","tool_input":{"command":"go test"}}`), permissionTestTime(), "/work/project")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +146,24 @@ func TestPermissionsOwnerBlockAndRecordOnlyStatus(t *testing.T) {
 	}
 }
 
+func TestPermissionsForgetWaitsForConsentRollout(t *testing.T) {
+	if permlearn.AutoAllowConsentEnabled() {
+		t.Fatal("test requires the mixed-reader gate")
+	}
+	if err := runPermissions([]string{"forget", "pattern"}); err == nil || !strings.Contains(err.Error(), "unknown permissions subcommand") {
+		t.Fatalf("gated forget error = %v", err)
+	}
+	permissions := findCommand("permissions")
+	if permissions == nil {
+		t.Fatal("permissions command is missing")
+	}
+	for _, child := range permissions.Children {
+		if child.Name == "forget" {
+			t.Fatal("forget is registered before deployed readers accept it")
+		}
+	}
+}
+
 func TestPermissionsAgentCannotDecideOrReset(t *testing.T) {
 	home := permissionTestHome(t)
 	store := permissionOpenStore(t, home)
@@ -155,6 +173,9 @@ func TestPermissionsAgentCannotDecideOrReset(t *testing.T) {
 	key := string(permlearn.Key(event))
 	if err := runPermissions([]string{"decide", key, "block"}); err == nil {
 		t.Fatal("agent decision succeeded")
+	}
+	if err := runPermissionsForget([]string{key}); err == nil {
+		t.Fatal("agent forget succeeded")
 	}
 	if err := runPermissions([]string{"reset"}); err == nil {
 		t.Fatal("agent reset succeeded")
@@ -297,7 +318,7 @@ func TestPermissionsTerminalBlockClosesDeliveredUnmarkedQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := permlearn.Publish(root, "native", event, permissionTestTime()); err != nil {
+	if err := permlearn.Publish(root, "native", event, permissionTestTime(), claude.SettingsPath(home)); err != nil {
 		t.Fatal(err)
 	}
 	store := permissionOpenStore(t, home)
@@ -697,7 +718,7 @@ func TestPermissionsQueueStatusReadOnlyStoreKeepsFallback(t *testing.T) {
 }
 
 func TestPermissionsQueueOwnerTerminalCanBlock(t *testing.T) {
-	permissionTestHome(t)
+	home := permissionTestHome(t)
 	rootPath := t.TempDir()
 	if err := fsq.EnsureAgentDirs(rootPath, "agent"); err != nil {
 		t.Fatal(err)
@@ -714,7 +735,7 @@ func TestPermissionsQueueOwnerTerminalCanBlock(t *testing.T) {
 	if _, err := permlearn.RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
-	if err := permlearn.Publish(root, "agent", event, permissionTestTime()); err != nil {
+	if err := permlearn.Publish(root, "agent", event, permissionTestTime(), claude.SettingsPath(home)); err != nil {
 		t.Fatal(err)
 	}
 	_ = root.Close()
