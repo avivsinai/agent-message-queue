@@ -353,9 +353,10 @@ private roots and raw request digests; permission cards show only fixed text and
 Deny. Mirrored posts show a fixed Board outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
-unreadable binding leaves healthy siblings visible and adds an incomplete-
-reading notice instead of claiming the Inbox is empty. Dialog changes advance
-the opaque overlay revision that refreshes an already-open tab.
+unreadable dialog directory adds an incomplete-reading notice instead of
+claiming the Inbox is empty. A binding that cannot be read is skipped; healthy
+siblings remain visible. Dialog changes advance the opaque overlay revision
+that refreshes an already-open tab.
 
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives
