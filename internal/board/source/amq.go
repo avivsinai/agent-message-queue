@@ -454,7 +454,7 @@ func readUnrecordedInstructionTimes(data []byte, now time.Time) ([]board.OwnerCa
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, projection.Record.Created)
-		if err != nil || now.Sub(created) < board.OwnerUnrecordedAfter {
+		if err != nil || created.After(now) {
 			continue
 		}
 		rows = append(rows, board.OwnerCapture{Created: created.UTC().Format(time.RFC3339Nano)})
@@ -1186,8 +1186,13 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 // existing history proves that a promotion-free capture is at least 15 minutes old.
 func RefreshUnrecordedOwnerMessages(ctx context.Context, env board.Env, baseRoot string, results []board.NamedResult) {
 	for i := range results {
-		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
+		if results[i].Name != "amq" {
 			continue
+		}
+		results[i].Result.Unrecorded = nil
+		results[i].Result.UnrecordedRead = false
+		if results[i].Result.Status != board.StatusOK {
+			return
 		}
 		out, err := env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgvForRoot(baseRoot))
 		if err != nil {

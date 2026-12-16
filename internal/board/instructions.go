@@ -72,9 +72,9 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 	return false
 }
 
-// HasUnrecordedCaptureMessages gates the expensive all-records read to old
-// captures that no lifecycle action references.
-func HasUnrecordedCaptureMessages(messages []Message, baseRoot string, now time.Time) bool {
+// HasUnrecordedCaptureMessages reports base-root captures that no lifecycle
+// action references. Recent captures are included so one read can memo their times.
+func HasUnrecordedCaptureMessages(messages []Message, baseRoot string) bool {
 	linked := map[string]bool{}
 	for _, message := range messages {
 		if hasInstructionLifecycle(message) {
@@ -88,30 +88,57 @@ func HasUnrecordedCaptureMessages(messages []Message, baseRoot string, now time.
 			message.From != thread.HumanHandle || hasInstructionLifecycle(message) || linked[message.ID] {
 			continue
 		}
-		created, err := time.Parse(time.RFC3339Nano, message.Created)
-		if err == nil && now.Sub(created) >= OwnerUnrecordedAfter {
-			return true
-		}
+		return true
 	}
 	return false
 }
 
-func (s Snapshot) HasUnrecordedCapture(ctx context.Context, now time.Time) bool {
+type unrecordedEvidenceOpenHookKey struct{}
+
+// WithUnrecordedEvidenceOpenHook observes capture-envelope reads in tests.
+// Production contexts do not carry this hook.
+func WithUnrecordedEvidenceOpenHook(ctx context.Context, hook func(key string)) context.Context {
+	return context.WithValue(ctx, unrecordedEvidenceOpenHookKey{}, hook)
+}
+
+// HasUnrecordedCapture also reports whether every required capture envelope
+// was readable. An unreadable body must not become a successful zero.
+func (s Snapshot) HasUnrecordedCapture(ctx context.Context) (hasCapture, evidenceRead bool) {
 	var messages []Message
+	evidenceRead = true
 	s.HistoryRange(func(message Message) bool {
 		if message.Root != s.BaseRoot || message.Thread != instruction.CaptureThread {
 			return true
 		}
 		if message.Context == nil {
-			full, err := loadHistoryEnvelope(ctx, s, message.Key)
-			if err == nil {
-				message = full
+			if hook, _ := ctx.Value(unrecordedEvidenceOpenHookKey{}).(func(string)); hook != nil {
+				hook(message.Key)
 			}
+			full, err := loadHistoryEnvelope(ctx, s, message.Key)
+			if err != nil {
+				evidenceRead = false
+				return false
+			}
+			message = full
 		}
 		messages = append(messages, message)
 		return true
 	})
-	return HasUnrecordedCaptureMessages(messages, s.BaseRoot, now)
+	if !evidenceRead {
+		return false, false
+	}
+	return HasUnrecordedCaptureMessages(messages, s.BaseRoot), true
+}
+
+// HasInstructionCaptureMessages reports new or changed base-root capture and
+// lifecycle rows. Any such row invalidates the memoized unrecorded result.
+func HasInstructionCaptureMessages(messages []Message, baseRoot string) bool {
+	for _, message := range messages {
+		if message.Root == baseRoot && message.Thread == instruction.CaptureThread && message.Kind == format.KindEvent {
+			return true
+		}
+	}
+	return false
 }
 
 // OwnerCapture retains only a verified capture's creation time.

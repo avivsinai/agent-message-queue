@@ -29,18 +29,25 @@ func TestUnrecordedCaptureReadGate(t *testing.T) {
 	base := t.TempDir()
 	capture := Message{ID: "capture-1", Root: base, Thread: "owner-instructions", Kind: "event", From: "user", Created: created.Format(time.RFC3339Nano), Context: map[string]any{}}
 	messages := []Message{capture}
-	if HasUnrecordedCaptureMessages(messages, base, created.Add(14*time.Minute)) || !HasUnrecordedCaptureMessages(messages, base, created.Add(15*time.Minute)) ||
-		!(Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(t.Context(), created.Add(15*time.Minute)) {
-		t.Fatal("the old-capture gate does not follow the 15-minute boundary")
+	hasCapture, evidenceRead := (Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(t.Context())
+	if !HasUnrecordedCaptureMessages(messages, base) || !hasCapture || !evidenceRead {
+		t.Fatal("a recent unlinked capture must enter the memo read")
 	}
 	promotion := Message{Thread: "owner-instructions", Kind: "event", Refs: []string{"capture-1"}, Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}}
-	if HasUnrecordedCaptureMessages([]Message{capture, promotion}, base, created.Add(15*time.Minute)) {
+	if HasUnrecordedCaptureMessages([]Message{capture, promotion}, base) {
 		t.Fatal("a promoted capture still triggers the all-records read")
 	}
 	child := capture
 	child.Root = filepath.Join(base, "s1")
-	if HasUnrecordedCaptureMessages([]Message{child}, base, created.Add(15*time.Minute)) {
+	if HasUnrecordedCaptureMessages([]Message{child}, base) {
 		t.Fatal("a session-root capture triggers the base-root-only read")
+	}
+	capture.Context = nil
+	opens := 0
+	ctx := WithUnrecordedEvidenceOpenHook(t.Context(), func(string) { opens++ })
+	hasCapture, evidenceRead = (Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(ctx)
+	if hasCapture || evidenceRead || opens != 1 {
+		t.Fatalf("unreadable capture evidence = has %v read %v opens %d", hasCapture, evidenceRead, opens)
 	}
 }
 

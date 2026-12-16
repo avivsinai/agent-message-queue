@@ -1,30 +1,48 @@
 package main
 
 import (
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-func TestUnrecordedOwnerMessagesDoNotCreateCheckProblem(t *testing.T) {
-	now := time.Date(2026, time.January, 3, 12, 15, 0, 0, time.UTC)
-	created := now.Add(-15 * time.Minute).Format(time.RFC3339Nano)
-	model := board.Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true, UnrecordedRead: true,
-		Unrecorded: []board.OwnerCapture{{Created: created}, {Created: created}}}
-	problems, err := board.Check(model, board.DefaultConfig(), now)
-	if err != nil {
-		t.Fatal(err)
+func TestUnrecordedReadStateMatrix(t *testing.T) {
+	states := []struct {
+		name       string
+		status     board.SourceStatus
+		readFailed bool
+		ok         bool
+	}{
+		{name: "ok", status: board.StatusOK, ok: true},
+		{name: "degraded", status: board.StatusDegraded},
+		{name: "failed", status: board.StatusOK, readFailed: true},
 	}
-	for _, problem := range problems {
-		if problem.Kind == board.ProblemInstructionOverdue {
-			t.Fatalf("unrecorded information became a Floor problem: %#v", problem)
+	for _, source := range states {
+		for _, history := range states {
+			for _, gate := range []string{"closed", "opening", "open"} {
+				t.Run(source.name+"_"+history.name+"_"+gate, func(t *testing.T) {
+					results := []board.NamedResult{
+						{Name: "amq", Result: board.Result{Status: source.status, ReadFailed: source.readFailed,
+							UnrecordedRead: true, Unrecorded: []board.OwnerCapture{{Created: "2026-01-02T03:04:05Z"}}}},
+						{Name: "amq-history", Result: board.Result{Status: history.status, ReadFailed: history.readFailed}},
+					}
+					validateUnrecordedResult(results, true)
+					got := results[0].Result
+					if want := source.ok && history.ok; got.UnrecordedRead != want || !want && len(got.Unrecorded) != 0 {
+						t.Fatalf("read = %v captures = %d, want read %v with no stale count", got.UnrecordedRead, len(got.Unrecorded), want)
+					}
+				})
+			}
 		}
 	}
-	code := -1
-	stdout, stderr := captureTestOutput(t, func() { code = writeCheck(false, now, model, problems, nil) })
-	if code != 0 || strings.Contains(stdout, "not recorded") || stderr != "" {
-		t.Fatalf("check code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
-	}
+	t.Run("unreadable_capture_body", func(t *testing.T) {
+		results := []board.NamedResult{
+			{Name: "amq", Result: board.Result{Status: board.StatusOK, UnrecordedRead: true, Unrecorded: []board.OwnerCapture{{Created: "2026-01-02T03:04:05Z"}}}},
+			{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
+		}
+		validateUnrecordedResult(results, false)
+		if results[0].Result.UnrecordedRead || len(results[0].Result.Unrecorded) != 0 {
+			t.Fatalf("unreadable evidence retained a count: %#v", results[0].Result)
+		}
+	})
 }
