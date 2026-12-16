@@ -382,6 +382,39 @@ func TestWatchUnrecordedMemoDoesNotReopenEvidence(t *testing.T) {
 	}
 }
 
+func TestWatchUnrecordedRetryDoesNotReopenEvidence(t *testing.T) {
+	clearOwnerActionTestEnvironment()
+	run := watchInstructionRunWithCapture(t, "5", true)
+	countPath := watchUnrecordedCommandCounter(t, run)
+	var capture board.Message
+	for key, message := range run.held.Messages {
+		if message.ID == "capture-1" {
+			capture = message
+			message.Context = nil
+			run.held.Messages[key] = message
+		}
+	}
+	if capture.EvidenceHash == "" {
+		t.Fatal("capture fixture is missing")
+	}
+	if _, err := run.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.store.Dir, "evidence", capture.EvidenceHash+".json"), []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		if _, err := run.pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A failed read keeps the memo in retry. Retry passes must reuse the
+	// capture-evidence walk, so the corrupted envelope stays unopened.
+	if got := unrecordedCommandCount(t, countPath); got != 3 || !run.unrecordedEvidenceRead || !run.unrecordedHas {
+		t.Fatalf("retry passes reopened evidence: reads=%d evidenceRead=%v has=%v", got, run.unrecordedEvidenceRead, run.unrecordedHas)
+	}
+}
+
 func TestWatchUnrecordedMemoRefreshTriggers(t *testing.T) {
 	t.Run("slow interval ignores a closed history gate", func(t *testing.T) {
 		clearOwnerActionTestEnvironment()
