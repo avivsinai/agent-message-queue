@@ -35,6 +35,7 @@ type watchRowKey struct {
 type watchRow struct {
 	keySuffix                                    string
 	hash                                         [sha256.Size]byte
+	rowHash                                      [sha256.Size]byte
 	createdNS                                    int64
 	firstSeenNS                                  int64
 	baseSpan                                     watchSpan
@@ -42,6 +43,7 @@ type watchRow struct {
 	thread, from, kind, root, session, namespace uint32
 	copies                                       uint32
 	hasHash, hashRaw                             bool
+	hasRowHash                                   bool
 	createdCanonical                             bool
 	hasObservation, firstSeenZero, firstSeenRaw  bool
 	bootstrap                                    bool
@@ -364,6 +366,35 @@ func (x *watchIndex) baseLocation(key string) watchSpan {
 		return x.row(n).baseSpan
 	}
 	return watchSpan{}
+}
+
+// setRowHash records the SHA-256 of the exact canonical row bytes a verified
+// read consumed. It is set only after verifyEntry passed and only for rows
+// whose stored bytes already equal the verified canonical encoding (baseSpan
+// set), so a later replay can reuse the row without re-reading evidence.
+func (x *watchIndex) setRowHash(key string, sum [sha256.Size]byte) {
+	if n, ok := x.lookupKey(key); ok {
+		r := x.row(n)
+		r.rowHash, r.hasRowHash = sum, true
+	}
+}
+
+// matchRowHash reports whether the held row for key carries a verified
+// canonical-byte hash equal to sum, and the row was canonical-clean (baseSpan
+// set). A false result means the caller must run the full evidence read.
+func (x *watchIndex) matchRowHash(key string, sum [sha256.Size]byte) bool {
+	if x == nil {
+		return false
+	}
+	n, ok := x.lookupKey(key)
+	if !ok {
+		return false
+	}
+	r := x.row(n)
+	if !r.hasRowHash || r.baseSpan.length == 0 {
+		return false
+	}
+	return r.rowHash == sum
 }
 
 func (x *watchIndex) putObservation(key string, o MessageObservation) {

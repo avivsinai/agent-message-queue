@@ -98,7 +98,7 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 	if reused {
 		return held, nil
 	}
-	state, err := s.replayWatchState(ctx, base, journal, doc)
+	state, err := s.replayWatchState(ctx, base, journal, doc, held)
 	if !errors.Is(err, errFallbackToRaw) {
 		return state, err
 	}
@@ -183,7 +183,7 @@ func isWatchHistory(field string) bool {
 	return field == "messages" || field == "message_observations"
 }
 
-func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc document) (Snapshot, error) {
+func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc document, held Snapshot) (Snapshot, error) {
 	replay := watchReplay{hot: jnode{obj: make(map[string]*jnode)}, history: make(map[string]*watchHistoryMap)}
 	baseHash := sha256.New()
 	baseReader := io.NewSectionReader(base, 0, doc.baseBytes)
@@ -247,6 +247,22 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 		if !validWatchMessageKey(key, m) {
 			return errors.New("board message identity invalid; recovery required")
 		}
+
+		// Reuse an already-verified held row when the exact bytes the replay
+		// reads match the held row's verified canonical hash. Evidence is
+		// immutable and hash-named, and the held row passed verifyEntry for
+		// these same bytes, so the verified result is identical. Only the eager
+		// evidence read is skipped; on any mismatch, missing, or legacy row the
+		// full evidence read runs. The held index is bound to this store's
+		// directory and base root, so cross-store reuse cannot occur.
+		if held.watch.matchRowHash(key, sha256.Sum256(raw)) {
+			state.watch.putMessage(m)
+			state.watch.setRowHash(key, sha256.Sum256(raw))
+			if offset >= 0 {
+				state.watch.setBaseSpan(key, offset, int64(len(raw)))
+			}
+			return nil
+		}
 		if !checkedDirectory {
 			info, err := os.Lstat(filepath.Join(s.Dir, "evidence"))
 			if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -270,6 +286,7 @@ func (s Store) replayWatchState(ctx context.Context, base, journal *os.File, doc
 			}
 			if bytes.Equal(raw, bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'})) {
 				state.watch.setBaseSpan(key, offset, int64(len(raw)))
+				state.watch.setRowHash(key, sha256.Sum256(raw))
 			}
 		}
 		return nil
