@@ -47,6 +47,34 @@ conflicting, unknown, or unreadable settings are not silently treated as off.
 The setting is re-read for each native input. `--disable` stops new evidence at
 the next input without changing the saved binding or retention settings.
 
+For each native prompt, the endpoint reads `agents/` and selects exactly one
+enabled configuration with the exact live binding. More than 512 entries
+refuses capture for every seat. Adding or changing a seat's configuration
+takes effect without an endpoint restart. `amq instruction configure --enable`
+refuses a terminal already enabled for another seat and names that seat.
+Directly duplicated files make the binding ambiguous: the probe refuses it and
+reports the conflicting seats. A stale enabled configuration that an older
+endpoint ignored can cause this collision after upgrade; capture stops until
+one seat is disabled. A malformed configuration affects only its own seat and
+is reported once per change.
+
+For Pi, an enabled configuration that an older endpoint ignored becomes active
+after upgrade because the bridge generation survives an endpoint restart. For
+Claude Code, every endpoint start creates a new attachment instance. Find its
+`owner-*` filename under `~/.claude/sessions/amq-bound/<native-session>/`, then
+rerun configure from the owner terminal with that instance, as after any
+restart on main:
+
+```sh
+amq instruction configure --root /path/to/queue --me user --seat SEAT \
+  --harness claude --native-session SESSION --target-id TARGET \
+  --instance INSTANCE --enable --json
+```
+
+Run the endpoint under its own `remote` handle. Do not set `--me` to a real
+seat such as `lead`: the endpoint imports that handle's command mailbox and
+would consume ordinary mail sent to the seat.
+
 Claude Code prompts use only the live endpoint's in-process
 `UserPromptSubmit` handler. The channel binding proves the seat and root, not
 a separate human process. Configuration is owner-only and rejects an agent
@@ -59,8 +87,9 @@ harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
 digest only after consent on that channel. The endpoint binds consent to the
 target, instance, native session, and a generation. Attachment replacement
-and endpoint shutdown close older channels. Rebind closes those channels
-before waiting for the content lock. The endpoint checks live consent before
+closes older channels for that target. Rebind and endpoint shutdown close all
+channels before waiting for the content lock. The endpoint checks live consent
+before
 and after reading content, with a two-second bound, so a native session
 switch or capture-off between those checks stops before the prompt handler.
 It checks the binding again before writing. The content frame does not run

@@ -123,6 +123,60 @@ func captureConfigPath(seat string) string {
 	return filepath.Join("agents", seat, "extensions", "instructions", "capture.json")
 }
 
+// CaptureConfigIssue is local to one seat and does not invalidate other seats.
+type CaptureConfigIssue struct {
+	Seat string
+	Err  error
+}
+
+// CaptureConfigs reads current seat configurations in one pinned root snapshot.
+// After the directory read, more than 512 entries fails closed for every seat.
+func CaptureConfigs(root *fsq.DeliveryRoot) ([]CaptureConfig, []CaptureConfigIssue, error) {
+	const maxCaptureSeats = 512
+	entries, err := root.ReadDir("agents")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	if len(entries) > maxCaptureSeats {
+		return nil, nil, fmt.Errorf("capture seat scan exceeds %d entries", maxCaptureSeats)
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	configs := make([]CaptureConfig, 0, len(entries))
+	var issues []CaptureConfigIssue
+	for _, entry := range entries {
+		seat := entry.Name()
+		if !entry.IsDir() || fsq.ValidateHandle(seat) != nil {
+			continue
+		}
+		cfg, err := ReadCaptureConfig(root, seat)
+		if err != nil {
+			issues = append(issues, CaptureConfigIssue{Seat: seat, Err: err})
+			continue
+		}
+		configs = append(configs, cfg)
+	}
+	return configs, issues, nil
+}
+
+// EnabledCaptureConflict returns the other seat that owns the exact enabled
+// terminal binding. Malformed peer files remain local to those seats.
+func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (string, error) {
+	configs, _, err := CaptureConfigs(root)
+	if err != nil {
+		return "", err
+	}
+	for _, cfg := range configs {
+		if cfg.Seat != candidate.Seat && cfg.Enabled && cfg.Harness == candidate.Harness &&
+			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID && cfg.Instance == candidate.Instance {
+			return cfg.Seat, nil
+		}
+	}
+	return "", nil
+}
+
 // ReadCaptureConfig reloads settings on every call. An absent file is disabled,
 // not enabled with a default seat. A malformed file is never treated as disabled.
 func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, error) {
@@ -205,6 +259,15 @@ func WriteCaptureConfig(root *fsq.DeliveryRoot, cfg CaptureConfig) error {
 	return WithOwnerEvidenceLock(root, func() error {
 		if err := cfg.validate(root, cfg.Seat); err != nil {
 			return err
+		}
+		if cfg.Enabled {
+			conflict, err := EnabledCaptureConflict(root, cfg)
+			if err != nil {
+				return err
+			}
+			if conflict != "" {
+				return fmt.Errorf("terminal is already enabled for owner capture by seat %q", conflict)
+			}
 		}
 		data, err := json.MarshalIndent(cfg, "", "  ")
 		if err != nil {
