@@ -436,6 +436,13 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		sourceEnv.HasUnrecordedCapture = true
 		source.RefreshUnrecordedOwnerMessages(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
 	}
+	if !sourceEnv.HasUnrecordedCapture && !historyReadOK(acquisition.Input.Results) {
+		for i := range acquisition.Input.Results {
+			if acquisition.Input.Results[i].Name == "amq" {
+				acquisition.Input.Results[i].Result.UnrecordedRead = false
+			}
+		}
+	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
@@ -463,6 +470,17 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
 	}
 	return state, nil
+}
+
+// historyReadOK reports whether this pass read the history that the
+// unrecorded gate relies on; without it a zero is not known.
+func historyReadOK(results []board.NamedResult) bool {
+	for _, result := range results {
+		if result.Name == "amq-history" {
+			return result.Result.Status == board.StatusOK && !result.Result.ReadFailed
+		}
+	}
+	return false
 }
 
 // watchLoop drives sync passes until the context ends, a failed pass in

@@ -24,10 +24,20 @@ or bypasses managed policy.
 
 Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
-owner. While readers are mixed, a soft class publishes the released four
-answers: `Allow (remember only)`, `Tool (remember only)`,
-`Teach (remember only)`, and the recommended `Keep blocked`. Hard and unknown
-classes publish no question. These answers remain record-only.
+owner. The thread keeps the `permlearn/` prefix and 64-hex digest.
+`context.task_ref` is the thread's first 64 ASCII bytes: `permlearn/` plus the
+first 54 hex characters. The message format accepts its length, and the phone
+answer reconciler still matches the prefix. While readers are mixed, a soft class
+publishes the released four answers: `Allow (remember only)`,
+`Tool (remember only)`, `Teach (remember only)`, and the recommended
+`Keep blocked`. Hard and unknown classes publish no question. These answers
+remain record-only.
+
+The board does not answer permission-learning questions. An ordinary board reply
+would suppress the phone question without recording a choice. The card offers no
+options or free text and directs the owner to the phone, or to
+`amq permissions decide <key> block` from the project to keep the pattern blocked.
+The board POST handler refuses the same answers.
 
 The new three-answer shape adds `Remember and write user rule` with the exact
 rule and final settings path in its signed option text. That shape and its

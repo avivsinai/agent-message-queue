@@ -17,6 +17,22 @@ const (
 	OwnerUnrecordedAfter         = 15 * time.Minute
 )
 
+func IsInstructionAction(action string) bool {
+	return action == ActionInstructionDone || action == ActionInstructionDrop || action == ActionInstructionAgain
+}
+
+func ValidateInstructionAction(q AnswerRequest) bool {
+	if !IsInstructionAction(q.Action) || !validOwnerActionID(q.ActionID) {
+		return false
+	}
+	itemNamespace, _, itemErr := instruction.ParseID(q.Item)
+	expectNamespace, _, expectErr := instruction.ParseID(q.Expect)
+	return itemErr == nil && expectErr == nil && itemNamespace == "" && expectNamespace == "" &&
+		q.Option == "" && q.Text == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" &&
+		q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" &&
+		q.AudienceRole == "" && q.AudienceSession == "" && len(q.Context) == 0 && len(q.Labels) == 0 && q.Payload == ""
+}
+
 // HasInstructionLifecycle reports whether the held publication contains an
 // action that can make an owner instruction visible. Captures alone cannot.
 func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
@@ -106,11 +122,11 @@ type OwnerCapture struct {
 // OwnerUnrecordedSummary is the owner-only view of verified base-root captures.
 // A failed read has a null count, never a zero that looks complete.
 type OwnerUnrecordedSummary struct {
-	Read      bool    `json:"read"`
-	Status    string  `json:"status"`
-	Count     *int    `json:"count"`
-	OldestAge *string `json:"oldest_age"`
-	Scope     string  `json:"scope"`
+	Read             bool     `json:"read"`
+	Status           string   `json:"status"`
+	Count            *int     `json:"count"`
+	OldestAgeSeconds *float64 `json:"oldest_age_seconds"`
+	Scope            string   `json:"scope"`
 }
 
 func ownerUnrecordedSummary(m Model) OwnerUnrecordedSummary {
@@ -137,8 +153,8 @@ func ownerUnrecordedSummary(m Model) OwnerUnrecordedSummary {
 	}
 	summary.Count = &count
 	if count > 0 {
-		oldestAge := oldest.Round(time.Second).String()
-		summary.OldestAge = &oldestAge
+		oldestAgeSeconds := oldest.Round(time.Second).Seconds()
+		summary.OldestAgeSeconds = &oldestAgeSeconds
 	}
 	return summary
 }
@@ -155,8 +171,9 @@ func ownerUnrecordedText(summary OwnerUnrecordedSummary) string {
 		noun = "message"
 	}
 	text := fmt.Sprintf("%d owner %s not recorded", *summary.Count, noun)
-	if summary.OldestAge != nil {
-		text += "; oldest " + *summary.OldestAge
+	if summary.OldestAgeSeconds != nil {
+		oldest := time.Duration(*summary.OldestAgeSeconds * float64(time.Second))
+		text += "; oldest " + oldest.String()
 	}
 	return text + "; base root only."
 }
@@ -261,6 +278,8 @@ type instructionPageRow struct {
 	Age         string
 	Clock       string
 	PromiseRows []instructionPromiseRow
+	CanAct      bool
+	CanAgain    bool
 }
 
 type instructionViewPage struct {
@@ -288,7 +307,9 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
-			PromiseRows: instructionPromiseRows(instruction.Promises, m.GeneratedAt)}
+			PromiseRows: instructionPromiseRows(instruction.Promises, m.GeneratedAt),
+			CanAct:      instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
+		row.CanAgain = row.CanAct && instruction.Assignee != "" && instruction.Assignee != thread.HumanHandle
 		if row.Title == "" {
 			row.Title = display.ID
 		}

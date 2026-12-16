@@ -87,13 +87,14 @@ func runInstructionResolve(args []string) error {
 	fs := flag.NewFlagSet("instruction resolve", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Instruction or promoted capture ID")
-	stateFlag := fs.String("state", "", "Resolution: done or deviated")
+	stateFlag := fs.String("state", "", "Resolution: done, deviated or owner-only withdrawn")
 	expectedFlag := fs.String("expected", "", "Current ID returned by instruction show")
 	reasonFlag := fs.String("reason", "", "Required deviation reason: literal text, @file, or stdin")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
-	usage := usageWithFlags(fs, "amq instruction resolve <instruction-id> --state done|deviated --expected <current-id> [--reason <text>] --json [options]",
-		"Record an immutable done or deviated resolution linked to the expected current state.",
+	usage := usageWithFlags(fs, "amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]",
+		"Record an immutable done, deviated or withdrawn resolution linked to the expected current state.",
+		"The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.",
 		"Only the promotion's assignee or an unpinned owner terminal can resolve.",
 		"A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.",
 		"Resolution does not grant approval or execution permission.")
@@ -107,8 +108,8 @@ func runInstructionResolve(args []string) error {
 	if *idFlag == "" || *expectedFlag == "" {
 		return UsageError("instruction resolve requires an instruction ID and --expected")
 	}
-	if *stateFlag != instruction.StateDone && *stateFlag != instruction.StateDeviated {
-		return UsageError("--state must be done or deviated")
+	if *stateFlag != instruction.StateDone && *stateFlag != instruction.StateDeviated && *stateFlag != instruction.StateWithdrawn {
+		return UsageError("--state must be done, deviated or withdrawn")
 	}
 	reason := ""
 	if *stateFlag == instruction.StateDeviated {
@@ -157,6 +158,9 @@ func runInstructionSupersede(args []string) error {
 func runInstructionAction(common *commonFlags, session string, ignorePin bool, operation, idValue, expected, digest, state, kind, assignee, successor, reason string) error {
 	if err := actorInstructionFlags(common); err != nil {
 		return err
+	}
+	if operation == instruction.ActionResolve && state == instruction.StateWithdrawn && common.Me != thread.HumanHandle {
+		return UsageError("instruction drop must run as the reserved %q mailbox", thread.HumanHandle)
 	}
 	if operation == instruction.ActionSupersede && common.Me != thread.HumanHandle {
 		return UsageError("instruction supersede must run as the reserved %q mailbox", thread.HumanHandle)

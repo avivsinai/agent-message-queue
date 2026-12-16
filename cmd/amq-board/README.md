@@ -124,7 +124,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and this summary. Optional reads do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop reads withdrawn resolutions but its writer turns on in a later release; until then it refuses before lifecycle or journal writes. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -1151,8 +1151,8 @@ The board never edits the template.
 `amq-board check` reads the published snapshot, not sources. After
 `amq-board sync`:
 
-- `seat_model_error`: the last event in the ready Pi seat's session file is an
-  assistant model error. The floor and check show the first line (up to 120
+- `seat_model_error`: the last message in the ready Pi seat's session file is an
+  assistant model error. Rows that are not messages do not clear it. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
   turn clears the stop, and an open prompt takes precedence. A connection,
   timeout, or upstream 408/5xx failure receives automatic ordinary-wake retries
@@ -1273,7 +1273,7 @@ but their notification history is retained until the incident resolves.
   refs contain the instruction ID or promotion ID. Other seats, session roots,
   queues and todos without those refs do not reset it. Standing orders, plain legacy owner mail,
   unpromoted, resolved, conflicted, future, and invalid-time records do not
-  raise this 24-hour problem. Plain owner mail keeps the existing `reply_overdue` and
+  raise this problem. Plain owner mail keeps the existing `reply_overdue` and
   `news_overdue` rules.
 - `promise_overdue`: an open promise on a promoted instruction has reached its
   due time. `PROMISE OVERDUE` shows only the instruction ID, promise number and
@@ -1324,6 +1324,20 @@ The configured `dialog_wait` still controls notices to the listed recipients.
   that fact. A failed disk read leaves the shared-activity incident without a
   disk claim. The disk value is not published. No seat or wake is restarted by
   this check.
+
+  Two or more counted seats of one session whose last turn ended on a model
+  connection failure also form one `fleet_stalled` incident, whatever the exact
+  error text and time of each failure. The incident names the cause and lists
+  the seats. It replaces their `seat_model_error`, `seat_stalled`,
+  `seat_silent_on_work` and `in_progress_not_worked` problems; the floor still
+  shows the state of each seat. Only the observer's session gets this notice.
+  - A session sends one notice for each outage. A seat that joins changes the
+    list on the board and sends no new notice.
+  - A seat leaves the list when the model answers it. A seat also leaves when
+    its failure is more than 45 minutes old and another seat of the session
+    completed a turn after that failure; its own problems are then reported.
+  - The next outage sends a new notice after no seat is left in the list and a
+    seat completed a turn after the last notice.
 
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their

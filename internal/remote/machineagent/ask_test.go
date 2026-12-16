@@ -624,13 +624,13 @@ func TestAskHeaderCacheSkipsUnchangedAndReadsReplacement(t *testing.T) {
 	}
 	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	var cache askHeaders
-	first, err := collectAskHeaders(root, now, cache)
+	first, err := collectAskHeaders(root, []string{"claude"}, now, cache)
 	if err != nil || first.HeaderReads != 1 {
 		t.Fatalf("first scan reads = %d, err = %v; want one header", first.HeaderReads, err)
 	}
 	cache.remember(first, root)
 	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
-	second, err := collectAskHeaders(root, now, cache)
+	second, err := collectAskHeaders(root, []string{"claude"}, now, cache)
 	if err != nil || second.HeaderReads != 0 {
 		t.Fatalf("unchanged scan reads = %d, err = %v; want zero headers", second.HeaderReads, err)
 	}
@@ -651,12 +651,83 @@ func TestAskHeaderCacheSkipsUnchangedAndReadsReplacement(t *testing.T) {
 	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	third, err := collectAskHeaders(root, now, cache)
+	third, err := collectAskHeaders(root, []string{"claude"}, now, cache)
 	if err != nil || third.HeaderReads != 1 {
 		t.Fatalf("replacement scan reads = %d, err = %v; want one header", third.HeaderReads, err)
 	}
 	if len(third.Entries) != 1 || third.Entries[0].Subject != replaced.Subject {
 		t.Fatalf("replacement scan = %+v, want subject %q", third.Entries, replaced.Subject)
+	}
+}
+
+// writeAskMsg plants one message in agent's inbox/new and returns its id.
+func writeAskMsg(t *testing.T, root, agent, id string, h format.Header) {
+	t.Helper()
+	if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := (format.Message{Header: h, Body: "x"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fsq.AgentInboxNew(root, agent), id+".md")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * fsq.FileVersionSettle)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The ask scan reads only the mailboxes that can change a served obligation:
+// the user's and the bound handles'. A third agent's mailbox must be left
+// unread, and a bound handle's ask to the user is still found.
+func TestCollectAskHeadersScansOnlyBoundHandles(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().Add(-time.Minute)
+	mkID := func() string {
+		id, err := format.NewMessageID(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Second)
+		return id
+	}
+	// A bound handle's ask to the user, in the handle's mailbox.
+	askID := mkID()
+	writeAskMsg(t, root, "claude", askID, format.Header{Schema: format.CurrentSchema, ID: askID,
+		From: "claude", To: []string{"user"}, Thread: "p2p/claude__user", Kind: format.KindQuestion,
+		Subject: "ask", Created: now.UTC().Format(time.RFC3339Nano)})
+	// A message in the user's mailbox.
+	userID := mkID()
+	writeAskMsg(t, root, thread.HumanHandle, userID, format.Header{Schema: format.CurrentSchema, ID: userID,
+		From: thread.HumanHandle, To: []string{"claude"}, Thread: "p2p/claude__user", Kind: format.KindAnswer,
+		Subject: "answer", Created: now.UTC().Format(time.RFC3339Nano)})
+	// A third agent's message, which the scan must not read.
+	otherID := mkID()
+	writeAskMsg(t, root, "other", otherID, format.Header{Schema: format.CurrentSchema, ID: otherID,
+		From: "other", To: []string{"user"}, Thread: "p2p/other__user", Kind: format.KindQuestion,
+		Subject: "unrelated", Created: now.UTC().Format(time.RFC3339Nano)})
+
+	scan, err := collectAskHeaders(root, []string{"claude"}, now, askHeaders{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byFrom := map[string]bool{}
+	for _, e := range scan.Entries {
+		byFrom[e.From] = true
+		if e.From == "other" {
+			t.Fatalf("scan read third agent's message: %+v", e)
+		}
+	}
+	if !byFrom["claude"] {
+		t.Fatalf("bound handle's ask missing from scan: %+v", scan.Entries)
+	}
+	// Only the user's and the bound handle's files may be opened: two reads,
+	// not three.
+	if scan.HeaderReads != 2 {
+		t.Fatalf("HeaderReads = %d, want 2 (user + bound handle, not the third agent)", scan.HeaderReads)
 	}
 }
 
