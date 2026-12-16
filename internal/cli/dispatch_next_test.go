@@ -155,7 +155,7 @@ func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
 	}
 	topics := map[string]string{"work": "build", "review": "review"}
 	for _, name := range []string{"work", "review"} {
-		ownerClose := "amq reply --me seat --id " + ids[name] + " --kind status --labels closed --body '<reason>'"
+		ownerClose := "amq reply --me seat --id " + ids[name] + " --kind status --labels closed --notify passive --body '<reason>'"
 		requesterSettle := "amq thread settle --me lead --thread " + topics[name] + " --owed-by seat --older-than 0"
 		ownerLineAt := strings.Index(err.Error(), ids[name]+"\": owner closes with ")
 		if ownerLineAt < 0 {
