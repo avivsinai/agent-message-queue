@@ -50,7 +50,7 @@ func recordedPayload(t *testing.T, cwd string) []byte {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
-		"tool_input": map[string]any{"command": "go test ./..."},
+		"tool_input": map[string]any{"command": "go test"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +283,20 @@ func TestRecordEventCapacityKeepsClosePending(t *testing.T) {
 	}
 	if _, ok := state.Records["key-0001"]; ok {
 		t.Fatal("oldest ordinary record was retained")
+	}
+}
+
+func TestEvictionKeepsLiveSettingsRule(t *testing.T) {
+	now := time.Now()
+	records := map[string]recordedPattern{
+		"owned":    {Key: "owned", Status: Decided, LastSeen: now.Add(-time.Hour), Decision: &Decision{AutoAllowRule: "rule"}},
+		"ordinary": {Key: "ordinary", Status: Decided, LastSeen: now},
+	}
+	if dropped := dropOldestRecord(records, ""); dropped != "ordinary" {
+		t.Fatalf("evicted %q instead of ordinary record", dropped)
+	}
+	if dropped := dropOldestRecord(records, ""); dropped != "" || records["owned"].Decision == nil {
+		t.Fatalf("live settings rule was evicted: %q", dropped)
 	}
 }
 

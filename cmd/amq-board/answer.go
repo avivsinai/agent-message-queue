@@ -521,6 +521,9 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	if !ok {
 		return ownerMessage{}, state.PublicMessageKeyError(q.Item)
 	}
+	if refusal := board.PermissionLearningAnswerRefusal(message); refusal != "" {
+		return ownerMessage{}, errors.New(refusal)
+	}
 	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)
 	}

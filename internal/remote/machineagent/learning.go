@@ -82,6 +82,10 @@ func learningNoticeLocked(dir, id string) (askPost, bool, error) {
 // reconcileLearningAskLocked consumes only the decision question's delivered
 // claim or closed state. The caller holds asks.mu. Relay sends happen after it returns.
 func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
+	return s.reconcileLearningAskLockedWithConsent(dir, id, now, permlearn.AutoAllowConsentEnabled())
+}
+
+func (s *Agent) reconcileLearningAskLockedWithConsent(dir, id string, now time.Time, enabled bool) bool {
 	record, found, err := readAskPost(dir, id)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: read claim: %v\n", id, err)
@@ -107,6 +111,21 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		} else {
 			err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
 				record.Answer.Label, record.QuestionDigest, record.Answer.At)
+			if err == nil && record.Answer.Label == permlearn.WriteDecisionLabel() {
+				if enabled {
+					err = applyLearningAutoAllowEnabled(root, id, true)
+				} else {
+					err = applyLearningAutoAllow(root, id)
+				}
+				record.LearningApplyFailed = err != nil
+				if err != nil && !errors.Is(err, permlearn.ErrRecordLockBusy) {
+					record.LearningRecorded = true
+					record.LearningFailed = true
+					record.LearningAfter = time.Time{}
+					_ = root.Close()
+					return s.writeLearningStateLocked(dir, id, record)
+				}
+			}
 		}
 		_ = root.Close()
 	}
@@ -115,6 +134,7 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 			record.LearningClosed = true
 		} else {
 			record.LearningRecorded = true
+			record.LearningApplyFailed = false
 		}
 		record.LearningAfter = time.Time{}
 		return s.writeLearningStateLocked(dir, id, record)
@@ -131,6 +151,11 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		return s.writeLearningStateLocked(dir, id, record)
 	}
 	if closing {
+		record.LearningAfter = now.Add(learningRecordBackoff)
+		s.writeLearningStateLocked(dir, id, record)
+		return false
+	}
+	if !closing && record.Answer != nil && record.Answer.Label == permlearn.WriteDecisionLabel() && errors.Is(err, permlearn.ErrRecordLockBusy) {
 		record.LearningAfter = now.Add(learningRecordBackoff)
 		s.writeLearningStateLocked(dir, id, record)
 		return false
@@ -159,6 +184,9 @@ func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 		return true
 	}
 	content := "Not recorded. Answer in the terminal."
+	if record.LearningApplyFailed {
+		content = "Choice remembered. Auto-mode rule was not verified."
+	}
 	if record.LearningConflict {
 		content = "Not recorded: already decided in the terminal."
 	}

@@ -104,6 +104,31 @@ geometry leaves the valid split tree in place and logs the reason without
 failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
 columns layout and report `layout_fallback`.
 
+## Owner question guidance
+
+A queue can require complete guidance on questions sent to the owner. Set
+`owner_questions.require_guidance` in `<root>/meta/config.json`:
+
+```json
+{
+  "owner_questions": {
+    "require_guidance": true
+  }
+}
+```
+
+The setting is off when absent or false. When enabled, `send` and `reply`
+refuse an owner-directed `--kind question` unless `context.decision` has 2 to
+6 options, at least one non-empty pro and con for every option, a
+`recommended` option, and a non-empty `why`. The refusal is a usage error
+that names the missing field, and no message is written. A session with a base
+config uses the base queue's setting. Questions to other recipients and other
+message kinds are unchanged. Priority keeps its normal default and the
+existing `--priority` flag.
+
+This is a write-side policy only. It does not change decision parsing, so
+existing messages without the extra guidance remain readable.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:
@@ -167,6 +192,23 @@ one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. B
 this setting with the rest of the board configuration, and an open page uses
 the refreshed value for new holds after a live update.
 
+## Owner question reminders
+
+`owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a
+queue into a reminder time for questions to the owner that have no
+explicit `reply_by`. For example, `{"owner_question_reminder":"48h"}`
+creates a `reply_overdue` problem after 48 hours and uses the existing
+notification path. The notice goes to the `--notify` recipients; `user` must
+be in that list to remind the owner. Unset keeps the previous behavior: no
+reminder time. `0s` disables a user-file setting in a project file. The
+question still has no default answer. Explicit reply clocks, rulings,
+permission-learning questions, and non-owner questions are unchanged. A
+malformed or negative duration is ignored with a warning.
+
+A reminder at or above `obligation_max_age` (default 14 d) never fires
+because the request expires first. The first enablement sends one notice for
+each open question already past the limit.
+
 ## Hot reload
 
 A long-running AMQ process must re-read its configuration while it runs.
@@ -190,8 +232,10 @@ least one record is scheduled. `amq-chatwatch run` reads subscriptions and confi
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
-For owner-terminal capture, `amq-remote serve` reads the enabled
-seat's `extensions/instructions/capture.json` on each native prompt report.
+For owner-terminal capture, `amq-remote serve` reads the seat directory and
+`extensions/instructions/capture.json` on each native prompt report. More than
+512 entries refuses capture for every seat. Exactly one enabled configuration
+must match the live binding.
 Pi observed TUI input and Claude Code use only the live endpoint's exact
 native binding and prompt handler. Changing `enabled`, the exact native binding,
 or retention limits takes effect on the

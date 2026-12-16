@@ -94,7 +94,7 @@ func publishedPermissionQuestion(t *testing.T) format.Message {
 	if _, err := permlearn.RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
-	if err := permlearn.Publish(root, "native", event, requestNow); err != nil {
+	if err := permlearn.Publish(root, "native", event, requestNow, filepath.Join(home, "settings.json")); err != nil {
 		t.Fatal(err)
 	}
 	files, err := filepath.Glob(filepath.Join(root.Base(), "agents", "user", "inbox", "new", "*.md"))
