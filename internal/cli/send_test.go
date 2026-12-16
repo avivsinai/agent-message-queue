@@ -91,17 +91,17 @@ func TestSendStatusWarningFailureDoesNotHideDelivery(t *testing.T) {
 		}
 	}
 	configureSendTestRoot(t, root, "alice", "bob")
+	closed, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
 	stdout, stderr, err := captureEnvOutput(t, func() error {
-		closed, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := closed.Close(); err != nil {
-			t.Fatal(err)
-		}
 		oldStderr := os.Stderr
 		os.Stderr = closed
-		t.Cleanup(func() { os.Stderr = oldStderr })
+		defer func() { os.Stderr = oldStderr }()
 		return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--body", "progress", "--json"})
 	})
 	if err != nil {
