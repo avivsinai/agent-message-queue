@@ -85,6 +85,8 @@ func TestPromiseNoticeOncePerDueRevision(t *testing.T) {
 	now := time.Now().UTC()
 	due := now.Add(-time.Hour)
 	row := promiseInstructionForTest(due.Format(time.RFC3339))
+	// A fixed promotion time would raise instruction_overdue after 24 hours.
+	row.PromotedAt = now.Format(time.RFC3339)
 	plan.Projected = func(_ Snapshot, projectedAt time.Time) Model {
 		row.Promises[0].Due = due.Format(time.RFC3339)
 		return Model{Schema: Schema, Generation: 1, PublishedAt: projectedAt, GeneratedAt: projectedAt,
