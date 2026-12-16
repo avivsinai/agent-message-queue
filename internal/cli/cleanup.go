@@ -3,12 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -41,7 +42,7 @@ func runCleanup(args []string) error {
 	mailboxFlag := fs.String(
 		"mailbox",
 		"",
-		"Remove one agent mailbox under --root when it holds no unread mail, dead letters, extension data, or live wake",
+		"Remove one agent mailbox under --root when it holds no unread mail, dead letters, referenced pictures, extension data, or live wake",
 	)
 	historyOlderFlag := fs.String(
 		"history-older-than",
@@ -85,9 +86,11 @@ func runCleanup(args []string) error {
 		"armed follow-up timer is never removed.",
 		"--mailbox uses --root as given and removes <root>/agents/<handle>, with its",
 		"read history (inbox/cur), outbox, and receipts. It refuses (exit 6) while",
-		"inbox/tmp, inbox/new, any dlq leaf, or extensions/ holds an entry, or while a",
-		"live or uncertain wake holds the handle. One lock (meta/removing.lock)",
-		"serializes removals under a root; a second run exits 6 (busy). A dry run,",
+		"inbox/tmp, inbox/new, any dlq leaf, or extensions/ holds an entry, while",
+		"remote-files holds a picture named by unread mail, an open obligation, or",
+		"a retryable dead letter, or while a live or uncertain wake holds the handle.",
+		"One lock (meta/removing.lock) serializes removals under a root; a picture",
+		"send holds the shared side. A second cleanup exits 6 (busy). A dry run,",
 		"and a run that finds nothing to remove, write nothing. The mailbox moves to",
 		"meta/removing/<handle>-<nonce>, is checked, checked again after 250 ms, and",
 		"is put back if anything arrived. A delivery that stalls longer than that",
@@ -200,13 +203,18 @@ func runCleanup(args []string) error {
 	root := resolveRoot(common.Root)
 	now := time.Now()
 
-	var tmpCandidates []string
+	var tmpCandidates, incomingTmpCandidates []string
 	if *olderFlag != "" {
 		var err error
 		tmpCandidates, err = fsq.FindTmpFilesOlderThan(root, now.Add(-tmpDuration))
 		if err != nil {
 			return err
 		}
+		incomingTmpCandidates, err = findIncomingPictureFiles(root, now.Add(-tmpDuration))
+		if err != nil {
+			return err
+		}
+		tmpCandidates = append(tmpCandidates, incomingTmpCandidates...)
 	}
 	var wakeQuarantineCandidates []wakeQuarantineCleanupCandidate
 	if *wakeQuarantineOlderFlag != "" {
@@ -221,6 +229,7 @@ func runCleanup(args []string) error {
 	}
 	var historyCandidates []fsq.HistoryFile
 	var historyBytes int64
+	var refreshHistory func() error
 	if historySelected {
 		var cutoff time.Time
 		if historyDuration > 0 {
@@ -271,25 +280,33 @@ func runCleanup(args []string) error {
 				open[fsq.HistoryID(filepath.Base(occurrence.Path))] = true
 			}
 		}
-		images, err := referencedRemoteFiles(root, open)
-		if err != nil {
-			return err
-		}
-		if historyCandidates, err = fsq.FindHistoryFiles(root, cutoff, historyMax, open, images); err != nil {
-			return err
-		}
-		historyCandidates = slices.DeleteFunc(historyCandidates, func(candidate fsq.HistoryFile) bool {
-			return keptHistoryFiles[filepath.Base(candidate.Path)]
-		})
-		if historyCandidates, err = keepClosersOfKeptOpeners(root, historyCandidates, closers, historyIDs(scan)); err != nil {
-			return err
-		}
-		if !cutoff.IsZero() {
-			bad, err := findQuarantinedFollowUps(root, cutoff)
+		refreshHistory = func() error {
+			images, err := referencedRemoteFiles(root, open)
 			if err != nil {
 				return err
 			}
-			historyCandidates = append(historyCandidates, bad...)
+			candidates, err := fsq.FindHistoryFiles(root, cutoff, historyMax, open, images)
+			if err != nil {
+				return err
+			}
+			candidates = slices.DeleteFunc(candidates, func(candidate fsq.HistoryFile) bool {
+				return keptHistoryFiles[filepath.Base(candidate.Path)]
+			})
+			historyCandidates, err = keepClosersOfKeptOpeners(root, candidates, closers, historyIDs(scan))
+			if err != nil {
+				return err
+			}
+			if !cutoff.IsZero() {
+				bad, err := findQuarantinedFollowUps(root, cutoff)
+				if err != nil {
+					return err
+				}
+				historyCandidates = append(historyCandidates, bad...)
+			}
+			return nil
+		}
+		if err := refreshHistory(); err != nil {
+			return err
 		}
 	}
 	var captureCandidates []string
@@ -381,13 +398,99 @@ func runCleanup(args []string) error {
 		return err
 	}
 	defer admission.Release()
-
+	confirmedHistory := map[string]bool{}
+	for _, candidate := range historyCandidates {
+		confirmedHistory[candidate.Path] = true
+	}
 	removed := 0
-	for _, path := range tmpCandidates {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if historySelected {
+		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
+		if err != nil {
 			return err
 		}
-		removed++
+		delivery, err := fsq.OpenDeliveryRoot(absPath(root), identity)
+		if err != nil {
+			return err
+		}
+		err = delivery.WithMailboxRemovalLock(func() error {
+			if err := refreshHistory(); err != nil {
+				return err
+			}
+			historyCandidates = slices.DeleteFunc(historyCandidates, func(candidate fsq.HistoryFile) bool {
+				return !confirmedHistory[candidate.Path]
+			})
+			historyBytes = 0
+			for _, path := range captureCandidates {
+				if info, err := os.Stat(path); err == nil {
+					historyBytes += info.Size()
+				} else if !os.IsNotExist(err) {
+					return err
+				}
+			}
+			for _, candidate := range historyCandidates {
+				historyBytes += candidate.Size
+			}
+			for _, candidate := range historyCandidates {
+				if err := os.Remove(candidate.Path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				removed++
+			}
+			return nil
+		})
+		_ = delivery.Close()
+		if errors.Is(err, fsq.ErrLockBusy) {
+			return ActionRequiredError("a picture send or another cleanup holds the mailbox lock on %s; try again", root)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	incomingTmp := make(map[string]bool, len(incomingTmpCandidates))
+	for _, path := range incomingTmpCandidates {
+		incomingTmp[path] = true
+	}
+	removeTmp := func() error {
+		for _, path := range tmpCandidates {
+			if incomingTmp[path] {
+				info, err := os.Stat(path)
+				if os.IsNotExist(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if !info.ModTime().Before(now.Add(-tmpDuration)) {
+					continue
+				}
+			}
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			removed++
+		}
+		return nil
+	}
+	if len(incomingTmpCandidates) > 0 {
+		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
+		if err != nil {
+			return err
+		}
+		delivery, err := fsq.OpenDeliveryRoot(absPath(root), identity)
+		if err != nil {
+			return err
+		}
+		err = delivery.WithMailboxRemovalLock(removeTmp)
+		_ = delivery.Close()
+		if errors.Is(err, fsq.ErrLockBusy) {
+			return ActionRequiredError("a picture send or another cleanup holds the mailbox lock on %s; try again", root)
+		}
+		if err != nil {
+			return err
+		}
+	} else if err := removeTmp(); err != nil {
+		return err
 	}
 	for _, candidate := range wakeQuarantineCandidates {
 		done, err := removeWakeQuarantineCandidate(root, candidate)
@@ -397,12 +500,6 @@ func runCleanup(args []string) error {
 		if done {
 			removed++
 		}
-	}
-	for _, candidate := range historyCandidates {
-		if err := os.Remove(candidate.Path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		removed++
 	}
 	if historySelected && len(captureCandidates) > 0 {
 		pruned, err := pruneInstructionHistory(absPath(root), now, capturePlan)
@@ -582,6 +679,31 @@ func writeLaunchJournalCleanupReport(action string, report launchJournalCleanupR
 	return nil
 }
 
+func findIncomingPictureFiles(root string, cutoff time.Time) ([]string, error) {
+	dir := fsq.AgentRemoteFiles(root, thread.HumanHandle)
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), ".incoming-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			matches = append(matches, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return matches, nil
+}
+
 func historyNote(bytes int64) string {
 	if bytes == 0 {
 		return ""
@@ -608,10 +730,6 @@ func parseByteSize(s string) (int64, error) {
 	}
 	return n << shift, nil
 }
-
-// imageReference is the prompt line that hands a fetched remote file to an
-// agent.
-var imageReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
 
 // historyMessageDirs are the mailbox directories that hold message files:
 // unread mail first, then read mail and sent copies.
@@ -680,13 +798,60 @@ func referencedRemoteFiles(root string, open map[string]bool) (map[string]bool, 
 				if err != nil {
 					continue // kept as unparsable; it names nothing readable
 				}
-				for _, m := range imageReference.FindAllStringSubmatch(msg.Body, -1) {
-					names[filepath.Base(m[1])] = true
+				for _, ref := range picture.DisplayReferences(msg.Body) {
+					names[ref.Name] = true
 				}
 			}
 		}
 	}
+	if err := referencedDLQFiles(root, names); err != nil {
+		return nil, err
+	}
 	return names, nil
+}
+
+func referencedDLQFiles(root string, names map[string]bool) error {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return err
+	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = delivery.Close() }()
+	agents, err := fsq.ListAgents(root)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, agent := range agents {
+		for _, box := range []string{"new", "cur"} {
+			dir := filepath.Join(fsq.AgentBase(root, agent), "dlq", box)
+			entries, err := os.ReadDir(dir)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
+					continue
+				}
+				envelope, body, err := fsq.ReadDLQEnvelope(delivery, filepath.Join("agents", agent, "dlq", box, entry.Name()))
+				if err != nil {
+					return fmt.Errorf("cannot read dead letter %s while retaining pictures: %w; inspect it with 'amq dlq list --me %s' or purge it with 'amq dlq purge --me %s' before cleanup", filepath.Join(dir, entry.Name()), err, agent, agent)
+				}
+				if envelope.RetryState == fsq.RetryStateDelivered || envelope.RetryDelivered {
+					continue
+				}
+				for _, ref := range picture.DisplayReferences(string(body)) {
+					names[ref.Name] = true
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // keepClosersOfKeptOpeners removes from candidates every message, with its

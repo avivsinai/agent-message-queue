@@ -356,6 +356,29 @@ Correcting the trailer restores the normal joined card.
 
 ## Inbox
 
+After `dialog_wait`, supported Claude and Codex single-question dialogs show
+their ordinary options and free-text answer control. Claude and Codex
+permission requests offer Deny only when that option has one-shot scope. One
+shared producer-shape classifier controls both the card and the writer. MCP
+forms, multi-question forms, cancellation, persistent denial, Pi gate prompts,
+and every unknown shape stay terminal-only. Text cut by its producer, whether
+a question or a command, is terminal-only. A board answer uses the existing
+write-token, Host and Origin checks, then revalidates the open phase, exact
+action digest, which covers the request and binding, and exact option number
+before one exclusive answer create.
+Permission Deny takes two clicks. Permission Allow and every one-way answer
+are refused without a file until signed owner approval is available. "Answer
+in terminal" writes nothing. A corrupt request, answer or resolution is
+terminal-only and does not hide other dialogs. Board models omit tool input,
+private roots and raw request digests; permission cards show only fixed text and
+Deny. Mirrored posts show a fixed Board outcome without answer text.
+
+Dialog cards use the same verified native membership as tool approvals. An
+unreadable dialog directory adds an incomplete-reading notice instead of
+claiming the Inbox is empty. A binding that cannot be read is skipped; healthy
+siblings remain visible. Dialog changes advance the opaque overlay revision
+that refreshes an already-open tab.
+
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives
 queue roster or exact native-binding membership, the tool-call ID and

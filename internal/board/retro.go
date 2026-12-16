@@ -104,6 +104,7 @@ func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
 // still uses now as its own end. Closing times after a cohort's end remain
 // attached to that opening-time cohort.
 func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView {
+	s = s.publicPictureView()
 	escapeUntil := now
 	if !until.IsZero() {
 		escapeUntil = until

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
@@ -33,6 +34,43 @@ func TestDiscoverListsLiveSessionWithManifestConfig(t *testing.T) {
 	}
 	if got, want := string(cands[0].Config), `{"pid":`+strconv.Itoa(pid)+`}`; got != want {
 		t.Fatalf("config = %s, want %s", got, want)
+	}
+}
+
+func TestCandidateForProcessUsesExactLiveRegistry(t *testing.T) {
+	pid := os.Getpid()
+	started := time.Now().Add(-time.Hour)
+	home := tempHome(t, pid, &sessionRegistry{Pid: pid, SessionID: "s-live", Kind: "interactive",
+		MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: time.Now().UnixMilli()})
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	candidate, session, err := CandidateForProcess(pid, started)
+	if err != nil || session.ID != "s-live" || candidate.Target != "claude:"+strconv.Itoa(pid) {
+		t.Fatalf("candidate = %#v, session = %#v, err = %v", candidate, session, err)
+	}
+}
+
+// Owner-setup review: each row must reach its named attachment guard.
+func TestCandidateForProcessRefusesStaleAndUnattachableEntries(t *testing.T) {
+	pid := os.Getpid()
+	started := time.Now()
+	for _, tc := range []struct {
+		name string
+		reg  sessionRegistry
+		want string
+	}{
+		{name: "stale_pid", want: "predates its process", reg: sessionRegistry{Pid: pid, SessionID: "s-old", Kind: "interactive", MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: started.Add(-time.Hour).UnixMilli()}},
+		{name: "not_interactive", want: "not interactive", reg: sessionRegistry{Pid: pid, SessionID: "s", Kind: "background", MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: started.Add(time.Second).UnixMilli()}},
+		{name: "no_socket", want: "no messaging socket", reg: sessionRegistry{Pid: pid, SessionID: "s", Kind: "interactive", UpdatedAt: started.Add(time.Second).UnixMilli()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := tempHome(t, pid, &tc.reg)
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			if _, _, err := CandidateForProcess(pid, started); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

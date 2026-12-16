@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,10 @@ type Live struct {
 	// GateApprovals attaches verified, fleet-filtered owner work to every
 	// fresh read face. The same callback is used before an owner decision.
 	GateApprovals func(context.Context, *Model, time.Time) error
+	// Dialogs attaches fleet-filtered ordinary agent dialogs to every fresh
+	// read face. Dialog resolves writes through the same fresh projection.
+	Dialogs func(context.Context, *Model, time.Time) error
+	Dialog  SubmitDialogAnswer
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -92,7 +97,7 @@ type Live struct {
 	Ctx context.Context
 
 	mu sync.Mutex
-	// Gate writes and gate-card drawing share this lock. A successful write
+	// Gate/dialog writes and card drawing share this lock. A successful write
 	// increments the private cache revision before returning to the browser.
 	gateMu       sync.RWMutex
 	gateRevision uint64
@@ -364,9 +369,16 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	// Stale reflects it on the live view's own clock. A page asks only for
 	// this bounded model and pane; the full JSON is encoded by its own route.
 	MarkStale(&m)
+	// Live overlays own their item array; cached base models are reused.
+	m.Inbox.Items = slices.Clone(m.Inbox.Items)
 	if l.GateApprovals != nil {
 		if err := l.GateApprovals(ctx, &m, l.Now()); err != nil {
 			l.Logf("tool approval read failed: %v", err)
+		}
+	}
+	if l.Dialogs != nil {
+		if err := l.Dialogs(ctx, &m, l.Now()); err != nil {
+			l.Logf("dialog read failed: %v", err)
 		}
 	}
 	paneData, err := PaneJSON(m)
@@ -514,7 +526,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			l.handleSignoffAnswer(w, r, host)
 			return
 		}
-		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil) {
+		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {
 			l.handleAnswer(w, r, r.Host)
 			return
 		}

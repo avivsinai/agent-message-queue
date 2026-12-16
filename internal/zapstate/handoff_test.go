@@ -2,10 +2,18 @@ package zapstate
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
+
+func TestRemoteFilesRefusalNamesHostAndCleanup(t *testing.T) {
+	_, err := Classify(Root{Key: "base"}, "agents/alice/remote-files/picture.png", []byte("picture"))
+	if err == nil || !strings.Contains(err.Error(), "pictures stay on their host") || !strings.Contains(err.Error(), "amq cleanup --history-older-than") {
+		t.Fatalf("remote-files refusal = %v", err)
+	}
+}
 
 func TestArchiveDigestBindsHandoffAndWaiver(t *testing.T) {
 	root := Root{Key: "base", Namespace: "ns", Mailboxes: []string{"alice"}}

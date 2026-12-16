@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // gateApprovalHandle owns one already-open approval-state capability. Nothing in it
@@ -55,21 +56,25 @@ func openGateApproval(route board.ToolApprovalRoute) (gateApprovalHandle, error)
 // zero-scope request. An AMQ home or a claimed queue handle is not membership.
 type nativeGateBinding struct {
 	name, harness, session string
+	queueSession           string
+	rootID                 string
+	target                 string
+	incarnation            string
 }
 
 func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoot) ([]nativeGateBinding, error) {
-	allowedRoots := make(map[string]bool, len(queueRoots)+1)
-	paths := make([]string, 0, len(queueRoots)+1)
-	paths = append(paths, baseRoot)
-	for _, source := range queueRoots {
-		paths = append(paths, source.Path)
+	allowedRoots := make(map[string]string, len(queueRoots)+1)
+	identity, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		return nil, err
 	}
-	for _, path := range paths {
-		identity, err := fsq.StableTreeIdentity(path)
+	allowedRoots[identity] = ""
+	for _, source := range queueRoots {
+		identity, err := fsq.StableTreeIdentity(source.Path)
 		if err != nil {
 			return nil, err
 		}
-		allowedRoots[identity] = true
+		allowedRoots[identity] = source.Scope.QueueSession
 	}
 	available, err := binding.List()
 	if err != nil {
@@ -77,15 +82,20 @@ func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoo
 	}
 	out := make([]nativeGateBinding, 0, len(available))
 	for _, bound := range available {
+		proof, fresh, err := dialog.ReadBoardBinding(bound.Name)
+		if err != nil {
+			continue
+		}
+		bound = fresh
 		if bound.Carrier != "" && bound.Carrier != binding.CarrierNative || bound.Removed != "" {
 			continue
 		}
-		rootID, err := fsq.StableTreeIdentity(bound.Root)
-		if err != nil || !allowedRoots[rootID] {
+		queueSession, member := allowedRoots[proof.RootID]
+		if !member {
 			continue
 		}
 		if bound.Name != "" && bound.Harness != "" && bound.NativeSession != "" {
-			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession})
+			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession, queueSession: queueSession, rootID: proof.RootID, target: proof.Target, incarnation: proof.Incarnation})
 		}
 	}
 	return out, nil

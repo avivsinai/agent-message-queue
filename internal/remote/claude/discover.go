@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 )
@@ -115,6 +116,40 @@ func (d discoverer) Discover(_ context.Context, _ registry.DiscoverRequest) ([]r
 
 func init() {
 	registry.RegisterDiscoverer("claude", discoverer{})
+}
+
+// CandidateForProcess returns the attachable interactive session of an exact
+// live process. The registry entry must not predate that process, so a reused
+// PID cannot adopt a dead session's identity.
+func CandidateForProcess(pid int, started time.Time) (registry.Candidate, Session, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return registry.Candidate{}, Session{}, err
+	}
+	configDir, err := sessionConfigDir(home)
+	if err != nil {
+		return registry.Candidate{}, Session{}, err
+	}
+	reg, err := sessionRegistryForProcess(configDir, pid, started)
+	if err != nil {
+		return registry.Candidate{}, Session{}, err
+	}
+	if reg.Kind != "" && reg.Kind != "interactive" {
+		return registry.Candidate{}, Session{}, fmt.Errorf("claude session for pid %d is not interactive", pid)
+	}
+	if reg.MessagingSocketPath == "" {
+		return registry.Candidate{}, Session{}, fmt.Errorf("claude session for pid %d has no messaging socket", pid)
+	}
+	if alive, err := pidAlive(pid); err != nil || !alive {
+		return registry.Candidate{}, Session{}, fmt.Errorf("claude process %d is not running", pid)
+	}
+	recorded := ""
+	if configDir != defaultConfigDir(home) {
+		recorded = configDir
+	}
+	cfg, _ := json.Marshal(config{Pid: pid, ConfigDir: recorded})
+	target := "claude:" + strconv.Itoa(pid)
+	return registry.Candidate{Kind: "claude", Target: target, Display: reg.Name, Config: cfg}, sessionOf(configDir, reg), nil
 }
 
 // HookCandidate is the candidate of the Claude process pid for the approval

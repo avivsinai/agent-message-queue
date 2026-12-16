@@ -4,6 +4,8 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
 var ownerAuditReviewTemplate = template.Must(template.New("owner-audit-review").Parse(`<!doctype html>
@@ -30,7 +32,7 @@ func writeOwnerAuditReviewPage(w io.Writer, message Message) error {
 	}
 	return ownerAuditReviewTemplate.Execute(w, ownerAuditReviewPage{
 		Subject: subject, From: clean(message.From), Kind: kindWord(message.Kind, false),
-		Created: created, CreatedAt: clean(message.Created), Body: message.Body, CSS: template.CSS(pageCSS),
+		Created: created, CreatedAt: clean(message.Created), Body: picture.RedactBody(message.Body), CSS: template.CSS(pageCSS),
 	})
 }
 

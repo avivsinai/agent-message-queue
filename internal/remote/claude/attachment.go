@@ -294,11 +294,10 @@ func defaultConfigDir(home string) string {
 	return filepath.Join(home, ".claude")
 }
 
-// sessionConfigDir is the Claude config dir of the session this process
-// runs in: CLAUDE_CONFIG_DIR when set, else home/.claude. Only code that
-// runs inside the session calls it, and SessionTranscript, which uses what
-// it names only when that file exists. A relative value is refused, never
-// resolved against a guessed directory.
+// sessionConfigDir is CLAUDE_CONFIG_DIR when set, else home/.claude.
+// Discovery, owner setup, and in-session code use it to select the registry.
+// SessionTranscript uses the same directory only when that file exists. A
+// relative value is refused, never resolved against a guessed directory.
 func sessionConfigDir(home string) (string, error) {
 	dir := harness.ClaudeConfigDir(home)
 	if !filepath.IsAbs(dir) {
@@ -498,6 +497,9 @@ func normalizeStatus(s string) string {
 // live.
 func (a *Attachment) NativeSessionID() string {
 	_, sessionID := a.observe()
+	if sessionID != "" {
+		a.trackBoundSession(sessionID)
+	}
 	return sessionID
 }
 
@@ -545,6 +547,7 @@ func (a *Attachment) trackBoundSession(sessionID string) {
 	a.boundSession = sessionID
 	token, _ := bindStopSession(a.home, sessionID, a.locator())
 	a.boundToken = token
+	pruneStalePromptEndpoints(a.home, sessionID, a.stateDir, a.target, token)
 	if prev != "" {
 		unbindStopSession(a.home, prev, prevToken)
 	}
@@ -631,23 +634,34 @@ const maxReleased = 4096
 func (a *Attachment) Subscribe(cb func(core.NativeEvent)) func() {
 	a.mu.Lock()
 	a.eventSink = cb
+	if !a.closed && a.boundSession != "" {
+		pruneStalePromptEndpoints(a.home, a.boundSession, a.stateDir, a.target, a.boundToken)
+	}
 	a.mu.Unlock()
-	return func() {
-		a.mu.Lock()
-		a.eventSink = nil
-		a.closed = true
-		sid, token := a.boundSession, a.boundToken
-		a.boundSession = ""
-		a.boundToken = ""
-		stop := a.confirmCancel
-		a.confirmCancel = nil
-		a.mu.Unlock()
-		if sid != "" {
-			unbindStopSession(a.home, sid, token)
-		}
-		if stop != nil {
-			stop()
-		}
+	return a.unsubscribe
+}
+
+// CleanupUnsubscribed removes only this attachment's resources after a
+// startup loses the endpoint owner lock. It never prunes another attachment.
+func (a *Attachment) CleanupUnsubscribed() {
+	a.unsubscribe()
+}
+
+func (a *Attachment) unsubscribe() {
+	a.mu.Lock()
+	a.eventSink = nil
+	a.closed = true
+	sid, token := a.boundSession, a.boundToken
+	a.boundSession = ""
+	a.boundToken = ""
+	stop := a.confirmCancel
+	a.confirmCancel = nil
+	a.mu.Unlock()
+	if sid != "" {
+		unbindStopSession(a.home, sid, token)
+	}
+	if stop != nil {
+		stop()
 	}
 }
 
@@ -709,7 +723,7 @@ func SessionForPID(pid int) (Session, error) {
 		return Session{}, err
 	}
 	if reg == nil {
-		return Session{}, fmt.Errorf("no Claude session registry entry for pid %d", pid)
+		return Session{}, fmt.Errorf("no Claude session registry entry for pid %d under CLAUDE_CONFIG_DIR", pid)
 	}
 	return sessionOf(dir, reg), nil
 }
@@ -720,25 +734,33 @@ func SessionForPID(pid int) (Session, error) {
 // is a reused pid's leftover, never this process's, and is refused; so is a
 // missing entry.
 func SessionOfProcess(configDir string, pid int, started time.Time) (Session, error) {
-	reg, err := readSessionRegistry(configDir, pid)
+	reg, err := sessionRegistryForProcess(configDir, pid, started)
 	if err != nil {
 		return Session{}, err
 	}
+	return sessionOf(configDir, reg), nil
+}
+
+func sessionRegistryForProcess(configDir string, pid int, started time.Time) (*sessionRegistry, error) {
+	reg, err := readSessionRegistry(configDir, pid)
+	if err != nil {
+		return nil, err
+	}
 	if reg == nil {
-		return Session{}, fmt.Errorf("no Claude session registry entry for pid %d", pid)
+		return nil, fmt.Errorf("no Claude session registry entry for pid %d under CLAUDE_CONFIG_DIR", pid)
 	}
 	written := time.UnixMilli(reg.UpdatedAt)
 	if reg.UpdatedAt <= 0 {
 		fi, err := os.Lstat(filepath.Join(registryDir(configDir), strconv.Itoa(pid)+".json"))
 		if err != nil {
-			return Session{}, err
+			return nil, err
 		}
 		written = fi.ModTime()
 	}
 	if written.Before(started) {
-		return Session{}, fmt.Errorf("the Claude session registry entry for pid %d predates its process", pid)
+		return nil, fmt.Errorf("the Claude session registry entry for pid %d predates its process", pid)
 	}
-	return sessionOf(configDir, reg), nil
+	return reg, nil
 }
 
 // sessionOf is the session reg names under the Claude config dir dir.

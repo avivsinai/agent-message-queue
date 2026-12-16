@@ -41,6 +41,12 @@ func TestSymlinkedBindingDirectoryIsRefused(t *testing.T) {
 	if _, err := Read(); err == nil {
 		t.Fatal("read through a symlinked binding directory")
 	}
+	if err := os.WriteFile(filepath.Join(real, "binding.json"), []byte(`{"root":"/r","target":"claude:1","native_session":"s"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadNamedIncarnation(LegacyName); err == nil {
+		t.Fatal("incarnation read through a symlinked binding directory")
+	}
 }
 
 // canonicalTempDir is t.TempDir with symlinks resolved: the override refuses

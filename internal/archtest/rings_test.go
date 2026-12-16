@@ -15,7 +15,7 @@ import (
 var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
-		internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/presence
+		internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/picture internal/presence
 		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread
 		internal/zapfence internal/zapgate internal/zapstate internal/zaptx`,
 	"runtime": `

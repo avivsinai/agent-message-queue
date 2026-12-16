@@ -139,6 +139,9 @@ func runServe(args []string) int {
 	live.Submit = ownerAnswer(ctx, store, pinned)
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
 	live.GateApprovals = gateApprovals
+	live.Dialog = ownerDialog(ctx, store, pinned, dialogCards)
+	live.Dialogs = dialogCards
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)

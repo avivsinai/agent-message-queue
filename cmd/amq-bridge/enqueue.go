@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -86,6 +87,12 @@ func putPinned(cfg bridge.EnqueueConfig, dest xferv3.Dest, message []byte) error
 	parsed, err := format.ParseMessage(message)
 	if err != nil {
 		return fmt.Errorf("parse message: %w", err)
+	}
+	if err := picture.ValidateContext(parsed.Header.Context); err != nil {
+		return usageError("%v", err)
+	}
+	if err := picture.Authorize(dest.Alias(), parsed.Body, picture.ContextCount(parsed.Header.Context)); err != nil {
+		return usageError("%v", err)
 	}
 	source, err := xferv3.ParseHost(cfg.SourceHost)
 	if err != nil {
