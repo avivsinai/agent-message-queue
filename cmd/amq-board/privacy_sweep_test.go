@@ -73,13 +73,12 @@ var (
 func buildPrivacyBoard() string {
 	buildAMQTestBinary()
 	privacyBoardOnce.Do(func() {
-		privacyBoardExe = amqTestDir + string(filepath.Separator) + "amq-board"
-		build := exec.Command("go", "build", "-o", privacyBoardExe, ".")
-		build.Dir = amqBoardTestPackageDir()
-		if out, err := build.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq-board for privacy test in %s: %v: %s\n", build.Dir, err, out)
+		boardExe, _, err := buildTeamBoardCLI(context.Background(), &testing.T{})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "build amq-board for privacy test: %v\n", err)
 			os.Exit(1)
 		}
+		privacyBoardExe = boardExe
 	})
 	return privacyBoardExe
 }

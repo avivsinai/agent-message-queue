@@ -2597,6 +2597,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	if len(m.Instructions) > 0 {
 		progressIndex := newNoticeRequestIndex(s)
 		for i := range m.Instructions {
+			if m.Instructions[i].State != "open" {
+				continue
+			}
 			progressAt := instructionProgressAt(progressIndex, m.Instructions[i])
 			if !progressAt.IsZero() {
 				m.Instructions[i].ProgressAt = progressAt.UTC().Format(time.RFC3339Nano)

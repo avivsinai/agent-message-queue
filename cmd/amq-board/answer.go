@@ -107,6 +107,8 @@ func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
 		return ownerModelChangeSpec(), true
 	case board.ActionRemoveCoder:
 		return ownerCoderRemovalSpec(), true
+	case board.ActionInstructionAccept:
+		return ownerInstructionAcceptSpec(), true
 	}
 	if board.IsDispatchAction(action) {
 		return ownerDispatchSpec(), true
@@ -190,6 +192,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	if board.IsDispatchAction(q.Action) {
 		return submitOwnerDispatch(ctx, store, env, state, q, versionMatches)
+	}
+	if q.Action == board.ActionInstructionAccept {
+		return submitOwnerInstructionAccept(ctx, store, env, state, q, versionMatches)
 	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {

@@ -2074,7 +2074,7 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 			}
 		case inputUnknown:
 			return deliverWakeTransientAttention(cfg, notice.output, nil)
-		case inputCleanSubmit, inputCleanOwn, inputStale:
+		case inputCleanOwn, inputStale:
 			// With the guard on, every Enter follows the wake's own text in
 			// the same delivery: a reminder is the full doorbell, never a bare
 			// Enter. Keys read inside the settle interval of the last write

@@ -11,11 +11,20 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
+// Owner-evidence lock file names. These live under agents/user/ and are
+// shared between the bus layer (retry), the runtime layer (evidence lock),
+// and the zap scanner.
+const (
+	OwnerEvidenceCaptureLock    = ".instruction-capture.lock"
+	OwnerEvidenceCleanupLock    = ".instruction-cleanup.lock"
+	OwnerEvidenceGenerationFile = ".instruction-capture-generation"
+)
+
 // withOwnerEvidenceRetryLock keeps the FSQ retry primitive safe for direct
 // callers. Retries are rare, so any ref conservatively joins the evidence plan
 // domain; the bus layer cannot resolve instruction evidence without a cycle.
 func withOwnerEvidenceRetryLock(root *DeliveryRoot, write func() error) error {
-	file, err := root.OpenLockFile("agents/user", ".instruction-capture.lock", 0o600)
+	file, err := root.OpenLockFile("agents/user", OwnerEvidenceCaptureLock, 0o600)
 	if err != nil {
 		return err
 	}
@@ -42,7 +51,7 @@ func withOwnerEvidenceRetryLock(root *DeliveryRoot, write func() error) error {
 }
 
 func advanceOwnerEvidenceRetryGeneration(root *DeliveryRoot) error {
-	const path = "agents/user/.instruction-capture-generation"
+	const path = "agents/user/" + OwnerEvidenceGenerationFile
 	var writes, plan uint64
 	data, err := root.ReadRegularNoFollow(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -69,5 +78,5 @@ func advanceOwnerEvidenceRetryGeneration(root *DeliveryRoot) error {
 		return errors.New("owner-evidence generation is exhausted")
 	}
 	next := []byte(fmt.Sprintf("%d %d\n", writes+1, plan+1))
-	return root.WriteHeartbeatFile("agents/user", ".instruction-capture-generation", next, 0o600)
+	return root.WriteHeartbeatFile("agents/user", OwnerEvidenceGenerationFile, next, 0o600)
 }
