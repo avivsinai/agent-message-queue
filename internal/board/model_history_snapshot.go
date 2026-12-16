@@ -15,6 +15,7 @@ const modelHistoryIssueLimit = 3
 // still filter delivered_at to select tasks and modelTaskSettled for metrics.
 // The caller supplies the clock. No native usage source is read again.
 func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
+	s = s.publicPictureView()
 	history, err := s.modelHistoryEvents(since, until)
 	if err != nil {
 		return history, err

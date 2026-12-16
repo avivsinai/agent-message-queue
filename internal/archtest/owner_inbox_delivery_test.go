@@ -16,7 +16,7 @@ import (
 func TestOwnerInboxWritesUseEvidenceLock(t *testing.T) {
 	graph := loadImportGraph(t)
 	allowed := map[string]bool{
-		"internal/cli/outgoing.go:sendOutgoing":                         true,
+		"internal/cli/outgoing.go:sendOutgoingLocked":                   true,
 		"internal/instruction/lifecycle.go:Apply":                       true,
 		"internal/instruction/inbox_delivery.go:DeliverToInbox":         true,
 		"internal/instruction/inbox_delivery.go:DeliverToInboxes":       true,

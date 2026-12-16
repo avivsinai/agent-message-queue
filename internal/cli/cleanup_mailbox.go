@@ -64,6 +64,7 @@ const (
 	mailboxRefusalExtensions = "extensions_present"
 	mailboxRefusalWake       = "wake_live"
 	mailboxRefusalUnsafe     = "unsafe_path"
+	mailboxRefusalReferenced = "referenced_files"
 	mailboxRefusalPreserved  = "preserved"
 	mailboxRefusalBusy       = "busy"
 )
@@ -71,11 +72,12 @@ const (
 // mailboxState is what decides whether one mailbox tree may go. FollowUps is
 // reported and never refuses.
 type mailboxState struct {
-	Inbox      mailboxInboxCounts
-	DLQ        mailboxDLQCounts
-	Extensions []string
-	FollowUps  int
-	Wake       wakeLockInspection
+	Inbox           mailboxInboxCounts
+	DLQ             mailboxDLQCounts
+	Extensions      []string
+	FollowUps       int
+	ReferencedFiles int
+	Wake            wakeLockInspection
 }
 
 // refusal names what keeps the mailbox. Only a missing or proven-stale wake
@@ -86,6 +88,8 @@ func (s mailboxState) refusal() string {
 		return mailboxRefusalMail
 	case s.DLQ.Tmp+s.DLQ.New+s.DLQ.Cur > 0:
 		return mailboxRefusalDLQ
+	case s.ReferencedFiles > 0:
+		return mailboxRefusalReferenced
 	case len(s.Extensions) > 0:
 		return mailboxRefusalExtensions
 	case s.Wake.Exists && s.Wake.Status != wakeLockStale:
@@ -114,6 +118,8 @@ func (s mailboxState) refusalMessage(handle, root string) string {
 			"mailbox %s holds dead letters (dlq tmp=%d new=%d cur=%d); inspect them with 'amq dlq list --me %s --root %s', then retry or run 'amq dlq purge --me %s --root %s' before removal",
 			handle, s.DLQ.Tmp, s.DLQ.New, s.DLQ.Cur, handle, root, handle, root,
 		)
+	case mailboxRefusalReferenced:
+		return fmt.Sprintf("mailbox %s holds %d picture(s) named by unread, open, or dead-letter mail under %s; drain or purge that mail, or answer the open question, before removal", handle, s.ReferencedFiles, root)
 	case mailboxRefusalExtensions:
 		return fmt.Sprintf(
 			"mailbox %s holds extension data (%s); the owning layer removes its extension data first",
@@ -237,7 +243,7 @@ func cleanupMailbox(rootPath, handle string, jsonOutput, dryRun, yes bool) error
 	defer admission.Release()
 	err = root.WithMailboxRemovalLock(func() error { return c.run(survey) })
 	if errors.Is(err, fsq.ErrLockBusy) {
-		return c.refuse(mailboxRefusalBusy, "another cleanup --mailbox is running on %s; try again", c.report.Root)
+		return c.refuse(mailboxRefusalBusy, "a picture send or another cleanup holds the mailbox lock on %s; try again", c.report.Root)
 	}
 	return err
 }
@@ -618,6 +624,25 @@ func inspectMailboxDir(root, parent *fsq.DeliveryRoot, handle, name string, orig
 	}
 	if state.Extensions, err = listMailboxEntries(mailbox, "extensions"); err != nil {
 		return state, err
+	}
+	remoteFiles, err := listMailboxEntries(mailbox, "remote-files")
+	if err != nil {
+		return state, err
+	}
+	if len(remoteFiles) > 0 {
+		_, open, _, err := openObligationIDs(root.Base())
+		if err != nil {
+			return state, err
+		}
+		references, err := referencedRemoteFiles(root.Base(), open)
+		if err != nil {
+			return state, err
+		}
+		for _, name := range remoteFiles {
+			if references[name] {
+				state.ReferencedFiles++
+			}
+		}
 	}
 	followUps, err := listMailboxEntries(mailbox, string(fsq.MailboxFollowUps))
 	if err != nil {

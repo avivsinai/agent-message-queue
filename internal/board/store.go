@@ -2337,6 +2337,7 @@ func (s Snapshot) ProjectCheckWith(cfg Config, now time.Time, fresh Freshness, o
 }
 
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
+	s = s.publicPictureView()
 	checkOnly := mode == checkProjection
 	s = s.projectionSnapshot()
 	input := s.Input

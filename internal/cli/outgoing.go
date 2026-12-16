@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -41,6 +42,7 @@ type outgoingMessage struct {
 	labels     []string
 	context    map[string]any
 	body       string
+	pictures   []picture.Picture
 
 	// sourceSession is the sender's session, empty at a base root. It decides
 	// whether reply_to names handle@session or the bare handle.
@@ -110,10 +112,11 @@ type outgoingMessage struct {
 // outgoingOutcome is what sendOutgoing did after delivery: the message id,
 // the outbox copy's error, each requested clock, and the --wait-for result.
 type outgoingOutcome struct {
-	ID        string
-	OutboxErr error
-	FollowUp  *followUpResult
-	News      *followUpResult
+	ID            string
+	OutboxErr     error
+	OutboxWritten bool
+	FollowUp      *followUpResult
+	News          *followUpResult
 	// ClockErr names each requested clock that is not armed; the message is
 	// delivered either way.
 	ClockErr error
@@ -282,8 +285,24 @@ func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 // delivery verifies the source base first. Its error means not delivered,
 // or delivered with indeterminate durability; a silent message returns
 // after the outbox copy, with no clocks.
-func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
-	var o outgoingOutcome
+func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
+	if err := authorizeOutgoingBody(m, m.body); err != nil {
+		return o, err
+	}
+	if len(m.pictures)+picture.ContextCount(m.context)+len(picture.References(m.body)) > 0 {
+		err := m.sourceFS.WithPicturePublicationLock(func() error {
+			o, resultErr = sendOutgoingLocked(m)
+			return resultErr
+		})
+		return o, err
+	}
+	return sendOutgoingLocked(m)
+}
+
+func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) {
+	if err := authorizeOutgoingBody(m, m.body); err != nil {
+		return o, err
+	}
 	if m.admission == nil {
 		return o, errors.New("sendOutgoing: admission handle is required")
 	}
@@ -305,6 +324,37 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	if m.outID != nil {
 		*m.outID = id
 	}
+	body := m.body
+	context := m.context
+	var storedPictures []picture.Ref
+	keepPictures := false
+	defer func() {
+		var committed *fsq.CommittedDurabilityError
+		if len(storedPictures) > 0 && !keepPictures && !errors.As(resultErr, &committed) {
+			if err := picture.Rollback(m.sourceFS, storedPictures); err != nil {
+				resultErr = joinOutcomeErr(resultErr, err)
+			}
+		}
+	}()
+	if len(m.pictures) > 0 {
+		if err := picture.ValidatePhoneBody(id, m.subject, m.context, m.body, m.pictures); err != nil {
+			return o, UsageError("%v; released phone readers limit question text to 3500 bytes", err)
+		}
+		refs, err := picture.Store(m.sourceFS, m.me, id, m.pictures)
+		if err != nil {
+			return o, UsageError("%v", err)
+		}
+		storedPictures = refs
+		context = maps.Clone(context)
+		if context == nil {
+			context = map[string]any{}
+		}
+		context[picture.ContextKey] = refs
+		body = picture.AppendBody(body, refs)
+		// A crash before publication leaves a dot-prefixed staging file for
+		// tmp cleanup. A crash after inbox commit leaves the question naming
+		// a missing picture.
+	}
 	msg := format.Message{
 		Header: format.Header{
 			Schema:       format.CurrentSchema,
@@ -319,12 +369,12 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 			Priority:     priority,
 			Kind:         m.kind,
 			Labels:       m.labels,
-			Context:      m.context,
+			Context:      context,
 			ReplyTo:      replyRouteFor(m.me, m.sourceSession, m.targetProject, m.targetSession),
 			ReplyProject: routedProject,
 			FromProject:  routedProject,
 		},
-		Body: m.body,
+		Body: body,
 	}
 	if m.followUp > 0 && !m.silent {
 		msg.Header.ReplyBy = now.Add(m.followUp).UTC().Format(time.RFC3339)
@@ -385,6 +435,7 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 				}
 				return o, reportDeliveryError(id, err)
 			}
+			keepPictures = true
 		}
 	} else if m.targetHost != "" {
 		if err := m.sourceFS.VerifyBase(); err != nil {
@@ -400,7 +451,23 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 			}
 		}
 		if _, err := fsq.DeliverToInboxes(m.deliveryFS, m.recipients, filename, data); err != nil {
+			var committed *fsq.CommittedDurabilityError
+			if errors.As(err, &committed) && len(storedPictures) > 0 {
+				keepPictures = true
+				if publishErr := picture.Publish(m.sourceFS, storedPictures); publishErr != nil {
+					err = joinOutcomeErr(err, fmt.Errorf("%v; message durability is indeterminate", publishErr))
+				}
+			}
 			return o, reportDeliveryError(id, err)
+		}
+		keepPictures = true
+	}
+	if len(storedPictures) > 0 {
+		keepPictures = true
+		if err := picture.Publish(m.sourceFS, storedPictures); err != nil {
+			resultErr = reportDeliveryError(id, &fsq.CommittedDurabilityError{
+				FinalPath: filename, Recipient: m.recipients[0], Err: err,
+			})
 		}
 	}
 
@@ -413,9 +480,11 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	outboxDir := fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent)
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
+	} else {
+		o.OutboxWritten = true
 	}
 	if m.silent {
-		return o, nil
+		return o, resultErr
 	}
 
 	var followUpErr error
@@ -428,11 +497,11 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 
-	return o, nil
+	return o, resultErr
 }
 
-// printIndeterminateDelivery reports inbox state before a delivery error
-// ends the call. No outbox, wait, follow-up or news step ran in this path.
+// printIndeterminateDelivery reports inbox state after a delivery error.
+// Early errors have no later steps; publish errors include the outbox result.
 func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error) error {
 	var partial *fsq.PartialDeliveryError
 	var committed *fsq.CommittedDurabilityError
@@ -446,7 +515,11 @@ func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error)
 		return nil
 	}
 	out := outgoingJSONResult(m, o.ID)
-	out["outbox"] = map[string]any{"written": false}
+	outbox := map[string]any{"written": o.OutboxWritten}
+	if o.OutboxErr != nil {
+		outbox = outboxResult(o.OutboxErr)
+	}
+	out["outbox"] = outbox
 	delivery := map[string]any{
 		"delivered": []string{},
 		"pending":   []string{},

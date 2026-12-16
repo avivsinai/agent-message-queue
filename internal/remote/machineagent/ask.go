@@ -24,6 +24,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
@@ -546,6 +547,7 @@ func askQuestionDigest(text string) string {
 }
 
 func askText(label string, h format.Header, body string, decision *format.Decision) string {
+	body = picture.RedactBody(body)
 	if label == "" {
 		label = "A session"
 	}

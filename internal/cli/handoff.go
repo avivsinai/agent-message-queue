@@ -372,6 +372,18 @@ func runHandoff(args []string) error {
 
 	ran := false
 	deliver := func(m1, m2 outgoingMessage) error {
+		m1.body = h.body
+		if m2.deliveryFS != nil {
+			m2.body = fmt.Sprintf("%s\n\n%s", h.noticeLine(), h.body)
+		}
+		if err := authorizeOutgoingBody(m1, m1.body); err != nil {
+			return err
+		}
+		if m2.deliveryFS != nil {
+			if err := authorizeOutgoingBody(m2, m2.body); err != nil {
+				return err
+			}
+		}
 		roots := []string{sourceFS.Base(), m1.deliveryFS.Base()}
 		if m2.deliveryFS != nil {
 			roots = append(roots, m2.deliveryFS.Base())

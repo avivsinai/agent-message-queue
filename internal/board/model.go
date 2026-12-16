@@ -8,6 +8,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -497,6 +498,8 @@ func Build(in Input) Model {
 			roster = r.Roster
 		}
 		for _, instruction := range r.Instructions {
+			instruction.Words = picture.RedactBody(instruction.Words)
+			instruction.Reason = picture.RedactBody(instruction.Reason)
 			instruction.Overdue = ownerInstructionIsOverdue(instruction, in.Now)
 			m.Instructions = append(m.Instructions, instruction)
 		}

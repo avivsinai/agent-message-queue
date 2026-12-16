@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 // MailboxRemovalDir is the root-relative directory where a mailbox removal
@@ -54,6 +56,28 @@ func ParseMailboxRemovalName(name string) (string, bool) {
 
 // ErrLockBusy reports that another holder has an exclusive file lock.
 var ErrLockBusy = errors.New("lock is held by another process")
+
+// WithPicturePublicationLock runs fn under the shared publication side of
+// the mailbox lock. Concurrent picture sends proceed together; cleanup takes
+// the exclusive side and refuses while any publication is active.
+func (r *DeliveryRoot) WithPicturePublicationLock(fn func() error) error {
+	if fn == nil {
+		return fmt.Errorf("picture publication lock callback is nil")
+	}
+	lockFile, err := r.OpenLockFile("meta", mailboxRemovalLockFile, 0o600)
+	if err != nil {
+		return fmt.Errorf("open picture publication lock: %w", err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := lock.LockShared(lockFile); err != nil {
+		return fmt.Errorf("acquire picture publication lock: %w", err)
+	}
+	defer func() { _ = lock.Unlock(lockFile) }()
+	if err := r.VerifyBase(); err != nil {
+		return err
+	}
+	return fn()
+}
 
 // WithMailboxRemovalLock runs fn while holding the root's exclusive mailbox
 // removal lock, without waiting: it returns ErrLockBusy when another run
