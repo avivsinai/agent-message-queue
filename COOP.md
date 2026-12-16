@@ -703,10 +703,11 @@ Platform limits live in the [capability matrix](INSTALL.md#platform-capability-m
 The message body and header schema are documented in
 [skills/amq-cli/references/message-format.md](skills/amq-cli/references/message-format.md).
 When `--priority` is omitted, `--kind status` defaults to `low`; other kinds
-default to `normal`. Choose `--notify wake` when the receiver must act now,
-and `--notify passive` for progress and other records. An omitted status
-intent retains wake delivery for compatibility but prints a choice warning on
-stderr, including for a status inferred by `reply`; a later release refuses it.
+default to `normal`. For a status, ask: "Will the receiver do something now
+because of this?" Choose `--notify wake` for yes and `--notify passive` for
+no, or do not send. An omitted intent retains wake delivery for compatibility
+but prints this question and the choice warning on stderr, including for a
+status inferred by `reply`; a later release refuses it.
 The `amq-spec` skill owns the collaborative specification workflow:
 Research -> Discuss -> Draft -> Review -> Present -> Execute. Use ordinary AMQ
 messages and preserve the `spec/<topic>` thread.

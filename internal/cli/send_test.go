@@ -16,14 +16,15 @@ import (
 // to choose; an explicit choice and other kinds stay silent.
 func TestSendStatusAsksForNotifyWithoutChangingJSON(t *testing.T) {
 	for _, tc := range []struct {
-		name, notify string
-		silent       bool
-		wantWarning  bool
+		name, kind, notify string
+		silent             bool
+		wantWarning        bool
 	}{
 		{name: "omitted", wantWarning: true},
 		{name: "silent omitted", silent: true, wantWarning: true},
 		{name: "wake", notify: format.NotifyWake},
 		{name: "passive", notify: format.NotifyPassive},
+		{name: "other kind", kind: format.KindTodo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -33,7 +34,11 @@ func TestSendStatusAsksForNotifyWithoutChangingJSON(t *testing.T) {
 				}
 			}
 			configureSendTestRoot(t, root, "alice", "bob")
-			args := []string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--body", "progress", "--json"}
+			kind := tc.kind
+			if kind == "" {
+				kind = format.KindStatus
+			}
+			args := []string{"--root", root, "--me", "alice", "--to", "bob", "--kind", kind, "--body", "progress", "--json"}
 			if tc.notify != "" {
 				args = append(args, "--notify", tc.notify)
 			}
