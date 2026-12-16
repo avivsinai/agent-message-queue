@@ -20,11 +20,18 @@ func OwnerQuestionGuidanceRequired(root *fsq.DeliveryRoot) (bool, error) {
 	}
 	var config struct {
 		OwnerQuestions *struct {
-			RequireGuidance bool `json:"require_guidance"`
+			RequireGuidance json.RawMessage `json:"require_guidance"`
 		} `json:"owner_questions"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		return false, errors.New("owner_questions.require_guidance in meta/config.json must be true or false")
 	}
-	return config.OwnerQuestions != nil && config.OwnerQuestions.RequireGuidance, nil
+	if config.OwnerQuestions == nil || config.OwnerQuestions.RequireGuidance == nil {
+		return false, nil
+	}
+	var required *bool
+	if err := json.Unmarshal(config.OwnerQuestions.RequireGuidance, &required); err != nil || required == nil {
+		return false, errors.New("owner_questions.require_guidance in meta/config.json must be true or false")
+	}
+	return *required, nil
 }
