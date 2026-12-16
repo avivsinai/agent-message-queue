@@ -160,6 +160,9 @@ structured identity controls how source records are grouped.
   cap. If history is too large to read, open rows still show and the page says
   the history was not read. An older CLI without --include-deviations gets an
   open-only retry only for the exact unsupported-flag usage error.
+  A line above the rows gives the count and oldest age of verified, unpromoted
+  base-root captures at least 15 minutes old, or says not read. Session roots
+  are not counted. It is information only.
 
 ## Evidence on Hand
 

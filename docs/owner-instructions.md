@@ -483,18 +483,42 @@ That mode reuses a header only when its settled device, inode and ctime
 identity is unchanged. A recent file is always read, so same-size,
 same-mtime replacement cannot hide a new promotion. Platforms without a
 kernel change time always read. Empty and legacy-only roots write no derived
-files. The board runs this command only when its held publication contains
+files. The board runs the open-only command when its held publication contains
 lifecycle evidence. Every pass, idle watch passes included, runs it, so a
-recovered or replaced source shows on the next pass. An unreadable source uses
-the existing not-read state and never retains stale open rows. No mailbox message
-is modified. Only candidate records get the fail-closed lifecycle projection.
+recovered or replaced source shows on the next pass. A separate all-records
+read runs when a base-root capture or lifecycle row is new or changed, after
+another writer's publication, after a failed read, and on an hourly interval.
+The sync run memoizes its result, so idle passes neither rerun the command nor
+reopen capture evidence. It keeps creation times for all unpromoted captures
+whose immutable words and origin pass `Verify().OwnerVerified`, including
+recent captures, so ageing past 15 minutes needs no new read. Session-root
+captures neither trigger nor contribute to this read. The hourly read runs even
+when history holds no capture, repairing pruning that temporarily hides them.
+The owner Instructions view reports their count and oldest age as information,
+with the base-root limit stated in text, HTML and JSON. It creates no Floor
+problem, check failure or notification. A failed source, history, all-records
+or capture-evidence read says `not read`; its JSON count is null, never zero.
+This state is independent of the open-instruction read, which keeps its own
+not-read state and never retains stale open rows. Promoted and resolved records
+do not count as unrecorded. No mailbox message is modified. Only candidate
+records get the fail-closed lifecycle projection. Capture retention can leave
+historical gate evidence after mailbox deletion, so a later read returns zero.
+History size pruning can temporarily undercount, including zero, until the
+hourly read repairs it. A capture deleted from the mailbox can stay in the
+count for up to an hour because its history row remains until that read.
+If capture times would push the owner sidecar past its size limit, the
+instruction rows stay and the summary says `not read`.
 
 Instruction rows are owner-only. The words are the owner's. A captured row
 labels its source seat as `typed_in`; a legacy record omits that seat. The
 promoter comes from the existing lifecycle record. Rows stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
-no instruction rows in static HTML or JSON. An independent mode-0600 revision
+no instruction rows in static HTML or JSON. The sidecar's separate `unrecorded`
+and `unrecorded_read` fields contain only capture times and their read state;
+public owner JSON receives only the computed count, oldest age and base-root
+scope. Both fields follow the same owner-proof attachment and clearing rules.
+An independent mode-0600 revision
 marks every quiet owner-state update. Live-view caching reloads when that
 revision changes, even at one snapshot generation and freshness stamp. An
 unchanged owner result keeps its revision. A pending revision precedes the

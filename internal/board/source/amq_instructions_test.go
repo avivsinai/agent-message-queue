@@ -33,7 +33,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if !result.InstructionsRead || len(result.Instructions) != 3 {
+	if !result.InstructionsRead || !result.UnrecordedRead || len(result.Instructions) != 3 || len(result.Unrecorded) != 0 {
 		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
 	open, deviated, conflict := result.Instructions[0], result.Instructions[1], result.Instructions[2]
@@ -267,6 +267,62 @@ func TestReadInstructionListHistoryBudgetCountsPromiseText(t *testing.T) {
 	}
 }
 
+func verifiedCaptureProjection(id, created, words string) instruction.Projection {
+	return instruction.Projection{Record: instruction.Record{MessageID: id, Created: created, Words: words,
+		Capture: &instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created,
+			BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal, Harness: "claude",
+				NativeSession: "native", Seat: "lead", TargetID: "target", Instance: "instance", EventID: id, Method: "UserPromptSubmit"}}},
+		Lifecycle: instruction.Lifecycle{State: instruction.StateUnpromoted}}
+}
+
+func TestUnrecordedInstructionTimesRequireVerifiedCaptures(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	valid := verifiedCaptureProjection("capture-old", created, "old words")
+	invalid := verifiedCaptureProjection("capture-bad", created, "changed words")
+	invalid.Record.Capture.BodySHA256 = strings.Repeat("0", 64)
+	recent := verifiedCaptureProjection("capture-new", now.Add(-14*time.Minute).UTC().Format(time.RFC3339Nano), "new words")
+	promoted := verifiedCaptureProjection("capture-promoted", created, "promoted words")
+	promoted.Lifecycle.State, promoted.Lifecycle.PromotionID = instruction.StateOpen, "promote-1"
+	resolved := verifiedCaptureProjection("capture-resolved", created, "resolved words")
+	resolved.Lifecycle.State = instruction.StateDone
+	conflict := verifiedCaptureProjection("capture-conflict", created, "conflicted words")
+	conflict.ErrorCode = "conflict"
+	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved, conflict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readUnrecordedInstructionTimes(data, now)
+	if err != nil || len(rows) != 2 || rows[0].Created != created || rows[1].Created != recent.Record.Created {
+		t.Fatalf("unrecorded times = %#v, %v", rows, err)
+	}
+}
+
+func TestUnrecordedInstructionTimesRefuseUnreadableRecord(t *testing.T) {
+	if _, err := readUnrecordedInstructionTimes([]byte(`[{"error_code":"lookup_failed"}]`), time.Now()); err == nil {
+		t.Fatal("an unreadable record was dropped while the read stayed successful")
+	}
+}
+
+func TestAMQReadsUnrecordedTimesSeparately(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	data, err := json.Marshal([]instruction.Projection{verifiedCaptureProjection("capture-old", created, "old words")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := captureRunner{
+		"amq env --json": []byte(`{}`), "amq session list --json": []byte(`{"sessions":[]}`), "amq who --json": []byte(`[]`),
+		"amq thread open --all-sessions --json":                                   []byte(`{"schema":"amq/thread-open/v1"}`),
+		"amq instruction list --me user --state open --include-deviations --json": []byte(`[]`),
+		"amq instruction list --me user --json":                                   data,
+	}
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner, HasInstructionLifecycle: true, HasUnrecordedCapture: true})
+	if !result.InstructionsRead || !result.UnrecordedRead || len(result.Instructions) != 0 || len(result.Unrecorded) != 1 || result.Unrecorded[0].Created != created {
+		t.Fatalf("separate owner reads = %#v", result)
+	}
+}
+
 func TestReadInstructionListProjectsSourceSeatAndPromoter(t *testing.T) {
 	rows, _, err := readInstructionList([]byte(`[
 		{"record":{"message_id":"open-1","type":"instruction","words":"Review","created":"2026-01-02T11:00:00Z","capture":{"source":{"seat":"lead"}}},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","promoted_by":"user","assignee":"worker-a"}},
@@ -350,6 +406,67 @@ func TestAMQInstructionListFailureIsOptional(t *testing.T) {
 			}
 			if result.InstructionsRead || result.Coverage.Partial() || result.Coverage.Detail != "" {
 				t.Fatalf("optional read changed AMQ coverage: %#v, read = %v", result.Coverage, result.InstructionsRead)
+			}
+		})
+	}
+}
+
+func TestAMQUnrecordedReadFailureIsExplicit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		err  error
+	}{
+		{name: "command failed", err: errors.New("malformed owner message")},
+		{name: "invalid JSON", data: []byte(`{`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := BuildAMQ(AMQCapture{
+				Env: []byte(`{}`), SessionList: []byte(`{"sessions":[]}`), Who: []byte(`[]`),
+				ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`), InstructionList: []byte(`[]`),
+				UnrecordedList: tc.data, UnrecordedErr: tc.err,
+			})
+			if result.Status != board.StatusOK || result.ReadFailed || !result.InstructionsRead {
+				t.Fatalf("optional unrecorded read degraded AMQ: %#v", result)
+			}
+			if result.UnrecordedRead || len(result.Unrecorded) != 0 || result.Coverage.Partial() || result.Coverage.Detail != "" {
+				t.Fatalf("failed unrecorded read looks complete: %#v", result)
+			}
+		})
+	}
+}
+
+func TestRefreshUnrecordedOwnerMessagesReadState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		data   []byte
+		err    error
+		read   bool
+		status board.SourceStatus
+	}{
+		{name: "read", data: []byte(`[]`), read: true},
+		{name: "command failed", err: errors.New("read failed")},
+		{name: "invalid JSON", data: []byte(`{`)},
+		{name: "degraded source", data: []byte(`[]`), status: board.StatusDegraded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
+			if status == "" {
+				status = board.StatusOK
+			}
+			results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: status, UnrecordedRead: true}}}
+			called := false
+			runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+				called = true
+				want := "amq instruction list --root /base --ignore-session-pin --me user --json"
+				if strings.Join(argv, " ") != want {
+					t.Fatalf("argv = %v", argv)
+				}
+				return tc.data, tc.err
+			})
+			RefreshUnrecordedOwnerMessages(t.Context(), board.Env{Now: time.Now, Run: runner}, "/base", results)
+			if results[0].Result.UnrecordedRead != tc.read || len(results[0].Result.Unrecorded) != 0 || called != (status == board.StatusOK) {
+				t.Fatalf("result = %#v, called = %v", results[0].Result, called)
 			}
 		})
 	}

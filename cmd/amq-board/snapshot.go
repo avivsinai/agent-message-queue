@@ -253,6 +253,17 @@ func watchRecipients(notify, observer string) ([]string, error) {
 	return handles, nil
 }
 
+const unrecordedRefreshInterval = time.Hour
+
+type unrecordedMemo struct {
+	valid      bool
+	read       bool
+	retry      bool
+	generation uint64
+	checkedAt  time.Time
+	captures   []board.OwnerCapture
+}
+
 // syncRun holds what one sync process keeps between passes.
 type syncRun struct {
 	dir      string
@@ -273,8 +284,11 @@ type syncRun struct {
 	health   *board.NamedResult
 	// lifecycleGen is the generation whose lifecycle answer lifecycleHas
 	// holds. Quiet watch passes reuse it without loading envelopes again.
-	lifecycleGen uint64
-	lifecycleHas bool
+	lifecycleGen           uint64
+	lifecycleHas           bool
+	unrecordedHas          bool
+	unrecordedEvidenceRead bool
+	unrecordedMemo         unrecordedMemo
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -402,10 +416,20 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	projectID := state.ProjectID
 	sourceEnv := store.LabelEnv(newEnv(dir, runner))
-	if r.lifecycleGen == 0 || r.lifecycleGen != state.Generation {
-		r.lifecycleHas, r.lifecycleGen = state.HasInstructionLifecycle(ctx), state.Generation
+	now := r.loader.Now()
+	memo := r.unrecordedMemo
+	outsideWrite := memo.valid && state.Generation != memo.generation
+	slowRead := memo.valid && now.Sub(memo.checkedAt) >= unrecordedRefreshInterval
+	needRead := !memo.valid || memo.retry || outsideWrite || slowRead
+	if r.lifecycleGen == 0 || r.lifecycleGen != state.Generation || !r.unrecordedEvidenceRead || slowRead {
+		r.lifecycleHas = state.HasInstructionLifecycle(ctx)
+		r.unrecordedHas, r.unrecordedEvidenceRead = state.HasUnrecordedCapture(ctx)
+		r.lifecycleGen = state.Generation
 	}
 	sourceEnv.HasInstructionLifecycle = r.lifecycleHas
+	// A retry reads after the history read, where a degraded source or
+	// history skips the command whose result would be discarded.
+	sourceEnv.HasUnrecordedCapture = r.unrecordedHas && (!memo.valid || outsideWrite || slowRead)
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
@@ -427,6 +451,41 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if !sourceEnv.HasInstructionLifecycle && board.HasInstructionLifecycleMessages(acquisition.Messages) {
 		sourceEnv.HasInstructionLifecycle = true
 		source.RefreshOwnerInstructions(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
+	}
+	newCapture := board.HasInstructionCaptureMessages(acquisition.Messages, store.BaseRoot)
+	unrecordedHas := r.unrecordedHas || board.HasUnrecordedCaptureMessages(acquisition.Messages, store.BaseRoot)
+	needRead = needRead || newCapture
+	// A source-stage read ran before this history read, so a capture or
+	// lifecycle row in this watch delta may postdate it: read again.
+	historyArrived := r.watch && newCapture
+	readAttempted := sourceEnv.HasUnrecordedCapture && !historyArrived
+	if needRead && !readAttempted && historyReadOK(acquisition.Input.Results) &&
+		(unrecordedHas || newCapture || outsideWrite || slowRead || memo.retry) {
+		sourceEnv.HasUnrecordedCapture = true
+		source.RefreshUnrecordedOwnerMessages(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
+		readAttempted = true
+	}
+	switch {
+	case readAttempted:
+		// The source or refresh result already carries this pass's read state.
+	case memo.valid && !needRead:
+		setUnrecordedResult(acquisition.Input.Results, memo.read, memo.captures)
+	default:
+		// No old evidence means no command is needed. The final validator
+		// still turns unavailable source, history or evidence into not-read.
+		setUnrecordedResult(acquisition.Input.Results, true, nil)
+	}
+	validateUnrecordedResult(acquisition.Input.Results, r.unrecordedEvidenceRead)
+	nextUnrecordedMemo := unrecordedMemo{valid: true, retry: true, checkedAt: memo.checkedAt}
+	for _, result := range acquisition.Input.Results {
+		if result.Name == "amq" {
+			nextUnrecordedMemo.read = result.Result.UnrecordedRead
+			nextUnrecordedMemo.retry = !result.Result.UnrecordedRead
+			nextUnrecordedMemo.captures = append([]board.OwnerCapture(nil), result.Result.Unrecorded...)
+		}
+	}
+	if readAttempted || !memo.valid || slowRead {
+		nextUnrecordedMemo.checkedAt = now
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
@@ -454,7 +513,49 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
 	}
+	nextUnrecordedMemo.generation = state.Generation
+	r.unrecordedMemo = nextUnrecordedMemo
+	r.unrecordedHas = unrecordedHas
 	return state, nil
+}
+
+// historyReadOK reports whether this pass read the history that the
+// unrecorded gate relies on; without it a zero is not known.
+func historyReadOK(results []board.NamedResult) bool {
+	for _, result := range results {
+		if result.Name == "amq-history" {
+			return result.Result.Status == board.StatusOK && !result.Result.ReadFailed
+		}
+	}
+	return false
+}
+
+func unrecordedReadOK(results []board.NamedResult, evidenceRead bool) bool {
+	amqOK, historyOK := false, false
+	for _, result := range results {
+		switch result.Name {
+		case "amq":
+			amqOK = result.Result.Status == board.StatusOK && !result.Result.ReadFailed
+		case "amq-history":
+			historyOK = result.Result.Status == board.StatusOK && !result.Result.ReadFailed
+		}
+	}
+	return evidenceRead && amqOK && historyOK
+}
+
+func validateUnrecordedResult(results []board.NamedResult, evidenceRead bool) {
+	if !unrecordedReadOK(results, evidenceRead) {
+		setUnrecordedResult(results, false, nil)
+	}
+}
+
+func setUnrecordedResult(results []board.NamedResult, read bool, captures []board.OwnerCapture) {
+	for i := range results {
+		if results[i].Name == "amq" {
+			results[i].Result.UnrecordedRead = read
+			results[i].Result.Unrecorded = append([]board.OwnerCapture(nil), captures...)
+		}
+	}
 }
 
 // watchLoop drives sync passes until the context ends, a failed pass in

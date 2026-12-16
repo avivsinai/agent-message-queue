@@ -31,8 +31,9 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	const words = "Owner-only release wording must stay private."
+	const captureTime = "2001-02-03T04:05:06Z"
 	state.Input.Results = []NamedResult{
-		{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Instructions: []OwnerInstruction{{
+		{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, UnrecordedRead: true, Unrecorded: []OwnerCapture{{Created: captureTime}}, Instructions: []OwnerInstruction{{
 			ID: "owner-order", Type: "instruction", State: "open", Created: time.Now().UTC().Format(time.RFC3339Nano), Words: words,
 		}}}},
 		{Name: "amq-history", Result: Result{Status: StatusOK}},
@@ -44,7 +45,7 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), words) || strings.Contains(string(raw), "owner-order") {
+	if strings.Contains(string(raw), words) || strings.Contains(string(raw), "owner-order") || strings.Contains(string(raw), captureTime) {
 		t.Fatal("shared snapshot contains owner instruction evidence")
 	}
 	ownerSnapshot, err := store.ReadView(t.Context())
@@ -52,7 +53,8 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerModel := ownerSnapshot.Project(DefaultConfig(), time.Now().UTC(), "test")
-	if !ownerModel.InstructionsRead || len(ownerModel.Instructions) != 1 || ownerModel.Instructions[0].Words != words {
+	if !ownerModel.InstructionsRead || !ownerModel.UnrecordedRead || len(ownerModel.Instructions) != 1 || ownerModel.Instructions[0].Words != words ||
+		len(ownerModel.Unrecorded) != 1 || ownerModel.Unrecorded[0].Created != captureTime {
 		t.Fatalf("owner cannot read the owner publication: %#v", ownerModel.Instructions)
 	}
 
@@ -63,6 +65,9 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	model := nonOwner.Project(DefaultConfig(), now, "test")
+	if len(model.Unrecorded) != 0 || model.UnrecordedRead {
+		t.Fatal("non-owner model contains capture state")
+	}
 	encoded, err := json.Marshal(model)
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +101,8 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		if ownerSnapshot.Input.Results[i].Name == "amq" {
 			ownerSnapshot.Input.Results[i].Result.InstructionsRead = false
 			ownerSnapshot.Input.Results[i].Result.Instructions = nil
+			ownerSnapshot.Input.Results[i].Result.Unrecorded = nil
+			ownerSnapshot.Input.Results[i].Result.UnrecordedRead = false
 		}
 	}
 	if err := store.publish(&ownerSnapshot, document{}); err != nil {
@@ -106,7 +113,7 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedModel := afterFailure.Project(DefaultConfig(), time.Now().UTC(), "test")
-	if failedModel.InstructionsRead || len(failedModel.Instructions) != 0 {
+	if failedModel.InstructionsRead || failedModel.UnrecordedRead || len(failedModel.Instructions) != 0 || len(failedModel.Unrecorded) != 0 {
 		t.Fatalf("failed source retained stale instructions: %#v", failedModel.Instructions)
 	}
 }
@@ -289,5 +296,73 @@ func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
 	pass(true, failed)
 	if read, n := rows(); !read || n != 1 {
 		t.Fatalf("owner read after a failed read = %v %d", read, n)
+	}
+}
+
+// Capture times are not in the reader's history budget, so a full budget plus
+// many legal captures must still keep the instruction rows and overdue alert.
+func TestOwnerInstructionUnrecordedCannotDropInstructions(t *testing.T) {
+	clearInstructionOwnerEnvironment(t)
+	now := time.Now().UTC()
+	open := OwnerInstruction{ID: "open-current", Type: "instruction", State: "open", Created: now.Add(-48 * time.Hour).Format(time.RFC3339Nano),
+		PromotionID: "promote-open", CurrentID: "promote-open", PromotedAt: now.Add(-48 * time.Hour).Format(time.RFC3339Nano), Assignee: "coder", Words: "Current open work"}
+	deviated := func(reason string) OwnerInstruction {
+		return OwnerInstruction{ID: "deviated-history", Type: "instruction", State: "deviated", Created: now.Add(-72 * time.Hour).Format(time.RFC3339Nano),
+			PromotionID: "promote-history", CurrentID: "deviate-history", Reason: reason}
+	}
+	rowBytes := func(row OwnerInstruction) int { data, _ := json.Marshal(row); return len(data) + len(`""`) + 2 }
+	// Fill the reader's budget (limit - 64 KiB - current rows) with 127 legal rows.
+	budget := OwnerInstructionStateLimit - (64 << 10) - rowBytes(open)
+	base := rowBytes(deviated("<")) - 6
+	reason := strings.Repeat("<", (budget/127-base)/6)
+	for _, tc := range []struct {
+		name     string
+		captures int
+		wantRead bool
+	}{{"captures fit", 10, true}, {"captures overflow", 2000, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []OwnerInstruction{open}
+			for i := 0; i < 127; i++ {
+				rows = append(rows, deviated(reason))
+			}
+			captures := make([]OwnerCapture, tc.captures)
+			for i := range captures {
+				captures[i] = OwnerCapture{Created: now.Add(-time.Hour + time.Duration(i)*time.Millisecond).Format(time.RFC3339Nano)}
+			}
+			store, _ := acquisitionTestStore(t)
+			state, err := store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Instructions: rows,
+				Unrecorded: captures, UnrecordedRead: true}}, {Name: "amq-history", Result: Result{Status: StatusOK}}}
+			if err := store.publish(&state, document{}); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := store.ReadView(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := snap.Project(DefaultConfig(), now, "test")
+			if !model.InstructionsRead || len(model.Instructions) != 128 || model.Instructions[0].ID != open.ID {
+				t.Fatalf("instructions read=%v rows=%d", model.InstructionsRead, len(model.Instructions))
+			}
+			problems, err := Check(model, DefaultConfig(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			overdue := false
+			for _, problem := range problems {
+				if problem.Kind == ProblemInstructionOverdue && problem.Request == open.ID {
+					overdue = true
+				}
+			}
+			if !overdue {
+				t.Fatal("open instruction lost its overdue alert")
+			}
+			if model.UnrecordedRead != tc.wantRead || (tc.wantRead && len(model.Unrecorded) != tc.captures) || (!tc.wantRead && len(model.Unrecorded) != 0) {
+				t.Fatalf("unrecorded read=%v captures=%d, want read=%v", model.UnrecordedRead, len(model.Unrecorded), tc.wantRead)
+			}
+		})
 	}
 }

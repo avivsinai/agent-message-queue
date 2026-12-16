@@ -1,5 +1,6 @@
 <section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
   <div class="view-heading"><h1 id="heading-{{.ID}}">{{.Title}}</h1></div>
+  <p class="item-meta">{{.Data.UnrecordedText}}</p>
   {{if .Data.HistoryUnread}}<p class="item-meta">Deviation history not read: it is too large to read.</p>{{end}}
   {{if .Data.Truncated}}<p class="item-meta">Earlier deviation history truncated: {{.Data.Truncated}} omitted.</p>{{end}}
   {{if not .Data.Read}}<div class="empty"><h2>Owner instructions not read.</h2><p>The rest of the board is still available.</p></div>{{else}}

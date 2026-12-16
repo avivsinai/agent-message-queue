@@ -39,6 +39,7 @@ var testLabelKey = bytes.Repeat([]byte{0x5a}, 32)
 // watch fixture runs via the shared test binary (see TestMain).
 const historyFixtureEnv = "AMQ_BOARD_TEST_HISTORY_FIXTURE"
 const historyInstructionEnv = "AMQ_BOARD_TEST_HISTORY_INSTRUCTION"
+const historyUnrecordedCountEnv = "AMQ_BOARD_TEST_UNRECORDED_COUNT"
 
 // The CLI owns .amqrc resolution for both a quiet check and a notify pass;
 // Check stays pure and its default claim remedy remains backward-compatible.
@@ -199,6 +200,28 @@ func clearOwnerActionTestEnvironment() {
 
 func serveInstructionHistoryFixture(root string) {
 	if len(os.Args) > 2 && os.Args[1] == "instruction" && os.Args[2] == "list" {
+		mode := os.Getenv(historyInstructionEnv)
+		if !strings.Contains(strings.Join(os.Args, " "), "--state open") {
+			if path := os.Getenv(historyUnrecordedCountEnv); path != "" {
+				if file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+					_, _ = fmt.Fprintln(file, "read")
+					_ = file.Close()
+				}
+			}
+		}
+		if mode == "5" && !strings.Contains(strings.Join(os.Args, " "), "--state open") {
+			fmt.Fprintln(os.Stderr, "unrecorded read failed")
+			os.Exit(1)
+		}
+		if (mode == "3" || mode == "4" || mode == "7" || mode == "9") && !strings.Contains(strings.Join(os.Args, " "), "--state open") {
+			id := "capture-1"
+			if mode == "7" {
+				id = "capture-2"
+			}
+			sum := sha256.Sum256([]byte("watch order"))
+			fmt.Printf(`[{"record":{"message_id":%q,"type":"terminal_capture","words":"watch order","created":"2026-01-02T03:04:05Z","capture":{"schema":1,"type":"terminal_prompt","captured_at":"2026-01-02T03:04:05Z","body_sha256":%q,"source":{"channel":"terminal","harness":"claude","native_session":"native","seat":"lead","target_id":"target","instance":"instance","event_id":%q,"method":"UserPromptSubmit"}}},"lifecycle":{"state":"unpromoted"}}]`, id, hex.EncodeToString(sum[:]), id)
+			return
+		}
 		fmt.Print(`[{"record":{"message_id":"capture-1","type":"instruction","words":"watch order","created":"2026-01-02T03:04:05Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T03:04:05Z","assignee":"coder"}}]`)
 		return
 	}
@@ -211,6 +234,10 @@ func serveInstructionHistoryFixture(root string) {
 	case "session":
 		fmt.Print("{\"sessions\":[]}\n")
 	case "who":
+		if os.Getenv(historyInstructionEnv) == "9" {
+			fmt.Fprintln(os.Stderr, "who failed")
+			os.Exit(1)
+		}
 		fmt.Print("[]\n")
 	case "thread":
 		if len(os.Args) < 3 {
@@ -220,14 +247,35 @@ func serveInstructionHistoryFixture(root string) {
 		case "open":
 			fmt.Print("{\"schema\":\"amq/thread-open/v1\"}\n")
 		case "list":
-			if os.Getenv(historyInstructionEnv) == "2" {
+			mode := os.Getenv(historyInstructionEnv)
+			if mode == "6" {
+				fmt.Fprintln(os.Stderr, "history failed")
+				os.Exit(1)
+			}
+			if mode == "2" || mode == "3" || mode == "5" || mode == "9" {
 				fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 				return
 			}
-			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[{\"thread_id\":\"owner-instructions\",\"roots\":[{\"root\":%q,\"session\":\"\",\"agents\":[\"lead\",\"user\"],\"message_ids\":[\"promote-1\"]}]}],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root, root)
+			id := "promote-1"
+			if mode == "4" || mode == "7" {
+				id = "capture-1"
+				if mode == "7" {
+					id = "capture-2"
+				}
+			}
+			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[{\"thread_id\":\"owner-instructions\",\"roots\":[{\"root\":%q,\"session\":\"\",\"agents\":[\"lead\",\"user\"],\"message_ids\":[%q]}]}],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root, root, id)
 		case "--id":
-			if os.Getenv(historyInstructionEnv) == "2" {
+			mode := os.Getenv(historyInstructionEnv)
+			if mode == "2" || mode == "3" || mode == "5" || mode == "9" {
 				fmt.Print("[]\n")
+				return
+			}
+			if mode == "4" || mode == "7" {
+				id := "capture-1"
+				if mode == "7" {
+					id = "capture-2"
+				}
+				fmt.Printf(`[{"id":%q,"thread":"owner-instructions","from":"user","to":["user"],"kind":"event","created":"2026-01-02T03:04:05Z","context":{"owner_input":{"schema":1}}}]`, id)
 				return
 			}
 			fmt.Print(`[{"id":"promote-1","thread":"owner-instructions","from":"lead","to":["user"],"kind":"event","created":"2026-01-02T03:04:05Z","refs":["capture-1"],"context":{"instruction_lifecycle":{"schema":1,"operation":"promote","actor":"lead","channel":"agent_session","instruction_id":"capture-1","kind":"instruction","assignee":"coder"}}}]`)

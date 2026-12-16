@@ -24,6 +24,31 @@ func TestInstructionLifecycleEvidenceSurvivesPrune(t *testing.T) {
 	}
 }
 
+func TestUnrecordedCaptureReadGate(t *testing.T) {
+	created := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	base := t.TempDir()
+	capture := Message{ID: "capture-1", Root: base, Thread: "owner-instructions", Kind: "event", From: "user", Created: created.Format(time.RFC3339Nano), Context: map[string]any{}}
+	messages := []Message{capture}
+	hasCapture, evidenceRead := (Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(t.Context())
+	if !HasUnrecordedCaptureMessages(messages, base) || !hasCapture || !evidenceRead {
+		t.Fatal("a recent unlinked capture must enter the memo read")
+	}
+	promotion := Message{Thread: "owner-instructions", Kind: "event", Refs: []string{"capture-1"}, Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}}
+	if HasUnrecordedCaptureMessages([]Message{capture, promotion}, base) {
+		t.Fatal("a promoted capture still triggers the all-records read")
+	}
+	child := capture
+	child.Root = filepath.Join(base, "s1")
+	if HasUnrecordedCaptureMessages([]Message{child}, base) {
+		t.Fatal("a session-root capture triggers the base-root-only read")
+	}
+	capture.Context = nil
+	hasCapture, evidenceRead = (Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(t.Context())
+	if hasCapture || evidenceRead {
+		t.Fatalf("unreadable capture evidence = has %v read %v", hasCapture, evidenceRead)
+	}
+}
+
 func TestWatchStateKeepsInstructionLifecycle(t *testing.T) {
 	ctx := t.Context()
 	store, _ := acquisitionTestStore(t)
@@ -238,8 +263,9 @@ func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(fields), `"instructions_read":false`) {
-		t.Fatalf("fields = %s, want instructions_read false", fields)
+	if !strings.Contains(string(fields), `"instructions_read":false`) ||
+		!strings.Contains(string(fields), `"unrecorded_owner_messages":{"read":false,"status":"not read","count":null,"oldest_age_seconds":null,"scope":"base_root"}`) {
+		t.Fatalf("fields = %s, want explicit not-read states", fields)
 	}
 	var text strings.Builder
 	view.text(&text, m)
@@ -248,15 +274,17 @@ func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
-		if !strings.Contains(output, "Owner instructions not read") {
-			t.Errorf("%s does not report the optional read failure", name)
+		if !strings.Contains(output, "Owner instructions not read") ||
+			!strings.Contains(output, "Owner messages not recorded: not read; base root only.") {
+			t.Errorf("%s does not report both optional read failures", name)
 		}
 	}
 	m.InstructionsRead = true
+	m.UnrecordedRead = true
 	text.Reset()
 	view.text(&text, m)
-	if strings.Contains(text.String(), "not read") {
-		t.Fatalf("successful empty read says not read: %q", text.String())
+	if strings.Contains(text.String(), "not read") || !strings.Contains(text.String(), "0 owner messages not recorded; base root only.") {
+		t.Fatalf("successful empty reads = %q", text.String())
 	}
 }
 
@@ -304,6 +332,52 @@ func TestCheckFlagsOnlyPromotedInstructionsOverdue(t *testing.T) {
 	encoded, err := json.Marshal(problem)
 	if err != nil || strings.Contains(string(encoded), "Review the release evidence.") {
 		t.Fatalf("problem JSON exposes owner words: %s, %v", encoded, err)
+	}
+}
+
+func TestOwnerInstructionViewSummarizesUnrecordedCaptures(t *testing.T) {
+	created := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	m := Model{Generation: 1, PublishedAt: created, GeneratedAt: created.Add(16 * time.Minute), InstructionsRead: true, UnrecordedRead: true, Unrecorded: []OwnerCapture{
+		{Created: created.Format(time.RFC3339Nano)},
+		{Created: created.Add(time.Minute).Format(time.RFC3339Nano)},
+		{Created: created.Add(2 * time.Minute).Format(time.RFC3339Nano)},
+	}}
+	if got := instructionOverdueForTest(t, m, m.GeneratedAt); len(got) != 0 {
+		t.Fatalf("unrecorded captures became a check problem: %#v", got)
+	}
+	view, err := boardViews.lookup("instructions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := json.Marshal(view.fields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	view.text(&text, m)
+	var html strings.Builder
+	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	const want = "2 owner messages not recorded; oldest 16m0s; base root only."
+	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
+		if !strings.Contains(output, want) {
+			t.Errorf("%s omits %q: %s", name, want, output)
+		}
+	}
+	for _, want := range []string{`"status":"read"`, `"count":2`, `"oldest_age_seconds":960`, `"scope":"base_root"`} {
+		if !strings.Contains(string(fields), want) {
+			t.Errorf("JSON omits %s: %s", want, fields)
+		}
+	}
+	if strings.Contains(string(fields), created.Format(time.RFC3339Nano)) {
+		t.Fatalf("owner summary leaked a capture timestamp: %s", fields)
+	}
+	m.Unrecorded = m.Unrecorded[1:2]
+	text.Reset()
+	view.text(&text, m)
+	if !strings.Contains(text.String(), "1 owner message not recorded; oldest 15m0s; base root only.") {
+		t.Fatalf("singular summary = %q", text.String())
 	}
 }
 

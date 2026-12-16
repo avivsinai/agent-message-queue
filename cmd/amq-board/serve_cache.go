@@ -290,6 +290,8 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if ownerStateDegraded {
 		model.InstructionsRead = false
 		model.Instructions = nil
+		model.UnrecordedRead = false
+		model.Unrecorded = nil
 	}
 	if err != nil {
 		// Public facts can survive a degraded read. Owner-only rows cannot:

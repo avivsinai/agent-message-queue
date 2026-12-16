@@ -169,6 +169,8 @@ type Model struct {
 	InstructionsRead         bool               `json:"instructions_read"`
 	InstructionsTruncated    int                `json:"instructions_truncated,omitempty"`
 	InstructionHistoryUnread bool               `json:"instruction_history_unread,omitempty"`
+	Unrecorded               []OwnerCapture     `json:"-"`
+	UnrecordedRead           bool               `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way
@@ -492,6 +494,7 @@ func Build(in Input) Model {
 			m.InstructionsRead = r.InstructionsRead
 			m.InstructionsTruncated = r.InstructionsTruncated
 			m.InstructionHistoryUnread = r.InstructionHistoryUnread
+			m.UnrecordedRead = r.UnrecordedRead
 			if r.AMQ != nil {
 				amqCtx = r.AMQ
 			}
@@ -503,6 +506,7 @@ func Build(in Input) Model {
 			instruction.Overdue = ownerInstructionIsOverdue(instruction, in.Now)
 			m.Instructions = append(m.Instructions, instruction)
 		}
+		m.Unrecorded = append(m.Unrecorded, r.Unrecorded...)
 		for _, it := range r.Items {
 			it.Source = nr.Name
 			if nr.Name == "beads" {

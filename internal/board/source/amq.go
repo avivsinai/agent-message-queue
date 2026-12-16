@@ -68,6 +68,8 @@ type AMQCapture struct {
 	InstructionList          []byte
 	InstructionErr           error
 	InstructionHistoryUnread bool
+	UnrecordedList           []byte
+	UnrecordedErr            error
 	ObservedAt               time.Time
 }
 
@@ -94,6 +96,12 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			}
 		} else {
 			c.InstructionList = []byte("[]")
+		}
+		if env.HasUnrecordedCapture {
+			c.UnrecordedList, c.UnrecordedErr = env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgv(c.Env))
+		} else {
+			// No base-root candidate means a known zero without a slow read.
+			c.UnrecordedList = []byte("[]")
 		}
 	}
 	c.ObservedAt = env.Now()
@@ -363,6 +371,17 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			res.InstructionsRead = true
 		}
 	}
+	if c.UnrecordedErr != nil {
+		log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", c.UnrecordedErr))
+	}
+	if c.UnrecordedErr == nil && c.UnrecordedList != nil {
+		rows, err := readUnrecordedInstructionTimes(c.UnrecordedList, c.ObservedAt)
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", err))
+		} else {
+			res.Unrecorded, res.UnrecordedRead = rows, true
+		}
+	}
 	return res
 }
 
@@ -411,6 +430,24 @@ func ownerInstructionRowBytes(row board.OwnerInstruction) int {
 	data, _ := json.Marshal(row)
 	root, _ := json.Marshal(row.Root)
 	return len(data) + len(root) + 2
+}
+
+func unrecordedInstructionListArgv(envData []byte) []string {
+	var env struct {
+		BaseRoot string `json:"base_root"`
+	}
+	if json.Unmarshal(envData, &env) == nil {
+		return unrecordedInstructionListArgvForRoot(env.BaseRoot)
+	}
+	return unrecordedInstructionListArgvForRoot("")
+}
+
+func unrecordedInstructionListArgvForRoot(baseRoot string) []string {
+	argv := []string{"amq", "instruction", "list"}
+	if baseRoot != "" {
+		argv = append(argv, "--root", baseRoot, "--ignore-session-pin")
+	}
+	return append(argv, "--me", reservedHuman, "--json")
 }
 
 func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
@@ -480,6 +517,32 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
 		}
 	}
 	return kept, len(drop), nil
+}
+
+func readUnrecordedInstructionTimes(data []byte, now time.Time) ([]board.OwnerCapture, error) {
+	var projections []instruction.Projection
+	if err := json.Unmarshal(data, &projections); err != nil {
+		return nil, err
+	}
+	rows := make([]board.OwnerCapture, 0, len(projections))
+	for _, projection := range projections {
+		if projection.ErrorCode != "" {
+			if projection.Record.Created == "" {
+				return nil, fmt.Errorf("owner capture record could not be read")
+			}
+			continue
+		}
+		if projection.Lifecycle.State != instruction.StateUnpromoted ||
+			projection.Lifecycle.PromotionID != "" || !projection.Record.Verify().OwnerVerified {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, projection.Record.Created)
+		if err != nil || created.After(now) {
+			continue
+		}
+		rows = append(rows, board.OwnerCapture{Created: created.UTC().Format(time.RFC3339Nano)})
+	}
+	return rows, nil
 }
 
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
@@ -1200,6 +1263,35 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 		return errors.New("the decision's current state could not be verified")
 	}
 	return nil
+}
+
+// RefreshUnrecordedOwnerMessages reads verified capture times after the
+// sync pass invalidates its memo.
+func RefreshUnrecordedOwnerMessages(ctx context.Context, env board.Env, baseRoot string, results []board.NamedResult) {
+	for i := range results {
+		if results[i].Name != "amq" {
+			continue
+		}
+		results[i].Result.Unrecorded = nil
+		results[i].Result.UnrecordedRead = false
+		if results[i].Result.Status != board.StatusOK {
+			return
+		}
+		out, err := env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgvForRoot(baseRoot))
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", err))
+			results[i].Result.Unrecorded = nil
+			results[i].Result.UnrecordedRead = false
+			return
+		}
+		rows, err := readUnrecordedInstructionTimes(out, env.Now())
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", err))
+		}
+		results[i].Result.Unrecorded = rows
+		results[i].Result.UnrecordedRead = err == nil
+		return
+	}
 }
 
 // RefreshOwnerInstructions reads orders brought by the current history pass

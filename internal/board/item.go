@@ -438,6 +438,8 @@ type Result struct {
 	InstructionsRead         bool               `json:"-"`
 	InstructionsTruncated    int                `json:"-"`
 	InstructionHistoryUnread bool               `json:"-"`
+	Unrecorded               []OwnerCapture     `json:"-"`
+	UnrecordedRead           bool               `json:"-"`
 	Roster                   []RosterEntry
 	AMQ                      *AMQContext
 	Status                   SourceStatus
@@ -489,6 +491,7 @@ type Runner interface {
 type Env struct {
 	Dir                     string
 	HasInstructionLifecycle bool
+	HasUnrecordedCapture    bool
 	Now                     func() time.Time
 	Run                     Runner
 	LookPath                func(string) (string, error)

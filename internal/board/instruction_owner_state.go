@@ -32,14 +32,16 @@ const (
 // between the sidecar and snapshot writes from attaching stale instructions.
 // Revision matching also covers quiet updates within one generation.
 type ownerInstructionState struct {
-	Schema        int                `json:"schema"`
-	Generation    uint64             `json:"generation"`
-	Revision      string             `json:"revision"`
-	Read          bool               `json:"read"`
-	Truncated     int                `json:"truncated,omitempty"`
-	HistoryUnread bool               `json:"history_unread,omitempty"`
-	Instructions  []OwnerInstruction `json:"instructions"`
-	Roots         []string           `json:"roots,omitempty"`
+	Schema         int                `json:"schema"`
+	Generation     uint64             `json:"generation"`
+	Revision       string             `json:"revision"`
+	Read           bool               `json:"read"`
+	Truncated      int                `json:"truncated,omitempty"`
+	HistoryUnread  bool               `json:"history_unread,omitempty"`
+	Instructions   []OwnerInstruction `json:"instructions"`
+	Unrecorded     []OwnerCapture     `json:"unrecorded,omitempty"`
+	UnrecordedRead bool               `json:"unrecorded_read"`
+	Roots          []string           `json:"roots,omitempty"`
 }
 
 func readOwnerInstructionRevision(dir string) (string, error) {
@@ -116,7 +118,8 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 			continue
 		}
 		doc := ownerInstructionState{Schema: ownerInstructionStateSchema, Generation: state.Generation,
-			Read: named.Result.InstructionsRead, Truncated: named.Result.InstructionsTruncated, HistoryUnread: named.Result.InstructionHistoryUnread, Instructions: named.Result.Instructions}
+			Read: named.Result.InstructionsRead, Truncated: named.Result.InstructionsTruncated, HistoryUnread: named.Result.InstructionHistoryUnread, Instructions: named.Result.Instructions,
+			Unrecorded: named.Result.Unrecorded, UnrecordedRead: named.Result.UnrecordedRead}
 		if doc.Read {
 			doc.Roots = make([]string, len(doc.Instructions))
 			for i := range doc.Instructions {
@@ -124,6 +127,13 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 			}
 		} else {
 			doc.Instructions = nil
+		}
+		// The reader budgets instruction rows only. Capture times must never push
+		// them out: keep the rows and report the capture summary as not read.
+		if len(doc.Unrecorded) > 0 {
+			if data, err := json.Marshal(doc); err == nil && len(data)+32 > ownerInstructionStateLimit {
+				doc.Unrecorded, doc.UnrecordedRead = nil, false
+			}
 		}
 		current, _ := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, ownerInstructionStateFile), ownerInstructionStateLimit)
 		var previous ownerInstructionState
@@ -176,6 +186,8 @@ func clearOwnerInstructions(state *Snapshot) {
 	for i := range state.Input.Results {
 		if state.Input.Results[i].Name == "amq" {
 			state.Input.Results[i].Result.Instructions = nil
+			state.Input.Results[i].Result.Unrecorded = nil
+			state.Input.Results[i].Result.UnrecordedRead = false
 			state.Input.Results[i].Result.InstructionsRead = false
 			state.Input.Results[i].Result.InstructionsTruncated = 0
 			state.Input.Results[i].Result.InstructionHistoryUnread = false
@@ -208,6 +220,8 @@ func (s Store) attachOwnerInstructions(state *Snapshot) {
 		if state.Input.Results[i].Name != "amq" {
 			continue
 		}
+		state.Input.Results[i].Result.Unrecorded = doc.Unrecorded
+		state.Input.Results[i].Result.UnrecordedRead = doc.UnrecordedRead
 		state.Input.Results[i].Result.InstructionsRead = doc.Read
 		state.Input.Results[i].Result.InstructionsTruncated = doc.Truncated
 		state.Input.Results[i].Result.InstructionHistoryUnread = doc.HistoryUnread
