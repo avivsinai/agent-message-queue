@@ -170,9 +170,9 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 
 // hookStaleReleaseTime is the minimum wait before a hook-doorbell seat
 // releases a held doorbell as stale. The harness hook delivers the mail at
-// the turn end or while idle, so the wake can wait; the limit keeps a seat
-// with a broken hook reachable (agent-message-queue-1l1c live check 2:
-// a 30 s release joined the doorbell with a half-typed draft).
+// the turn end or while idle, so the wake can wait; a shorter release joins
+// the doorbell with a half-typed draft. The limit keeps a seat with a
+// broken hook reachable.
 const hookStaleReleaseTime = 5 * time.Minute
 
 // staleReleaseFor reports the release time for a held doorbell: 0 stays 0
