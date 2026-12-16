@@ -67,17 +67,22 @@ func TestCaptureContentStallDoesNotDelayAnotherTarget(t *testing.T) {
 	})
 	first := captureTestRequest("target-a", "one", "native-a")
 	second := captureTestRequest("target-b", "two", "native-b")
-	connections, peers := captureTestConnections(t, server, first, second)
 	firstWaiting := make(chan struct{})
 	firstDone := make(chan struct{})
-	firstConn := &captureStalledConn{Conn: connections[first.TargetID], waiting: firstWaiting}
+	firstConn, firstPeer := net.Pipe()
+	stalledConn := &captureStalledConn{Conn: firstConn, waiting: firstWaiting}
+	if !server.confirmCaptureConnection(stalledConn, first) {
+		t.Fatal("first target was refused")
+	}
+	t.Cleanup(func() { _ = stalledConn.Close(); _ = firstPeer.Close() })
+	connections, peers := captureTestConnections(t, server, second)
 	first.CaptureProbe = false
 	go func() {
 		defer close(firstDone)
-		server.handleCaptureContent(firstConn, first)
+		server.handleCaptureContent(stalledConn, first)
 	}()
 	defer func() {
-		_ = peers[first.TargetID].Close()
+		_ = firstPeer.Close()
 		select {
 		case <-firstDone:
 		case <-time.After(time.Second):

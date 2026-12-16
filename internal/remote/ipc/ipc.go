@@ -298,6 +298,7 @@ type Server struct {
 
 	captureMu         sync.Mutex
 	captureConnMu     sync.Mutex
+	captureSaveMu     sync.RWMutex
 	captureContentMu  sync.Map
 	captureBinding    func(PromptRequest) bool
 	captureGeneration uint64
@@ -312,7 +313,12 @@ func (s *Server) SetPromptHandler(h PromptHandler) { s.prompt = h }
 
 // SetCaptureBinding installs the live consent check for capture connections.
 // Call it before Serve. A nil check relies on the prompt handler's consent.
-func (s *Server) SetCaptureBinding(check func(PromptRequest) bool) { s.captureBinding = check }
+func (s *Server) SetCaptureBinding(check func(PromptRequest) bool) {
+	s.captureMu.Lock()
+	s.captureBinding = check
+	s.captureRevocation++
+	s.captureMu.Unlock()
+}
 
 // SetActivityHandler installs the activity stream handler. Call it before
 // Serve.
@@ -495,6 +501,10 @@ func (s *Server) dropCaptureConnectionsForTarget(target string) {
 func (s *Server) RevokeCaptureBindings() {
 	// Rebind and shutdown close channels before waiting for a content read.
 	s.dropCaptureConnections()
+	// A consent check and its save hold the read side. Revocation does not
+	// return while such a save can still commit under the old binding.
+	s.captureSaveMu.Lock()
+	defer s.captureSaveMu.Unlock()
 	s.captureMu.Lock()
 	s.captureGeneration++
 	s.captureRevocation++
@@ -685,6 +695,8 @@ func (s *Server) handleCaptureContent(conn net.Conn, probe PromptRequest) {
 	if err != nil {
 		return
 	}
+	s.captureSaveMu.RLock()
+	defer s.captureSaveMu.RUnlock()
 	if !s.captureConsented(conn, probe) {
 		writeRecord(conn, Response{Reply: mustJSON(PromptReply{CaptureStatus: "refused"})})
 		return
