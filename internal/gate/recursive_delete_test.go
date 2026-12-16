@@ -43,6 +43,8 @@ func TestRecursiveDeleteApprovalPolicy(t *testing.T) {
 		{name: "find exec rm", command: `find . -exec rm {} \;`, action: "recursive_delete", optIn: true},
 		{name: "git rm recursive", command: "git rm -r build", action: "recursive_delete", optIn: true},
 		{name: "interpreter rmtree", command: `python3 -c 'import shutil; shutil.rmtree("build")'`, action: "recursive_delete", optIn: true},
+		{name: "node fs.rm", command: `node -e 'require("fs").rm("build",{recursive:true})'`, action: "recursive_delete", optIn: true},
+		{name: "rimraf command", command: "npx rimraf build", action: "recursive_delete", optIn: true},
 		{name: "default off", command: "rm -rf build", allow: true},
 	}
 	for _, tc := range tests {

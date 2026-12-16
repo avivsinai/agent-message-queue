@@ -85,7 +85,7 @@ func classify(policy Policy, facts Facts) (match, error) {
 		pullRequest: pullRequest, pullRequestMerges: pullRequestMerges}, nil
 }
 
-var recursiveDeleteScriptPattern = regexp.MustCompile(`(?i)rmtree|rm_rf|rm_r\b|rimraf|rmSync|remove_entry`)
+var recursiveDeleteScriptPattern = regexp.MustCompile(`(?i)rmtree|rm_rf|rm_r\b|rimraf|rmSync|remove_entry|remove_tree|remove_dir|\brm\s*\(|deno\.remove`)
 
 func recursiveDeleteCommand(words []string) bool {
 	if len(words) == 0 {
@@ -111,6 +111,10 @@ func recursiveDeleteCommand(words []string) bool {
 				}
 			}
 		}
+	case "rimraf":
+		return true
+	case "npx", "bunx":
+		return slices.ContainsFunc(words[1:], func(word string) bool { return word == "rimraf" || strings.HasPrefix(word, "rimraf@") })
 	case "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
 		return recursiveDeleteScriptPattern.MatchString(strings.Join(words[1:], " "))
 	}
