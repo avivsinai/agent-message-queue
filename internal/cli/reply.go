@@ -33,7 +33,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	subjectFlag := fs.String("subject", "", "Override subject (default: Re: <original>)")
 
 	// Co-op mode flags
-	notifyFlag := fs.String("notify", "", "Notification intent: wake or passive (default wake)")
+	notifyFlag := fs.String("notify", "", "Notification intent: wake or passive (default wake; a non-urgent done reply becomes passive without a warning; other status replies warn when omitted)")
 	priorityFlag := fs.String("priority", "", "Message priority: urgent, normal, low")
 	kindFlag := fs.String("kind", "", fmt.Sprintf("Message kind: %s (default: same as original; review_response for review_request, answer for question, status for todo)", format.ValidKindsList()))
 	verdictFlag := fs.String("verdict", "", "Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred")
@@ -50,6 +50,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	usage := usageWithFlags(fs, "amq reply --me <agent> --id <msg_id> [options]",
 		"Reply to a message with automatic thread/refs handling.",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
+		"An effective status without --notify keeps wake delivery and prints a stderr warning, including a status inferred from the original message.",
+		"Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive without a warning.",
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",

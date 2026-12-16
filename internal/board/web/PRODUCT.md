@@ -138,18 +138,28 @@ structured identity controls how source records are grouped.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
 
-- Owner instructions lists open, explicitly promoted records, not unclassified
-  captures or plain legacy owner mail. Each row shows exact words, capture
-  source seat, promoter, lifecycle, assignee and age. A live owner can resolve
-  a current open row Done or send its exact words to the assignee again with
-  the instruction ref. The message format appends a final newline when the
+- Owner instructions lists open and deviated, explicitly promoted records, not
+  unclassified captures or plain legacy owner mail. Each row shows exact words,
+  capture source seat, promoter, lifecycle, assignee and age. A live owner can
+  resolve a current open row Done or send its exact words to the assignee again
+  with the instruction ref. The message format appends a final newline when the
   captured words lack one. Drop exposes the same reader-first withdrawn
   resolution as the CLI; its writer stays off until deployed readers support
-  it, and refuses before any write. The overdue clock starts at promotion and resets
-  only to newer assignee progress on a request referencing the order; the row says when no
-  such progress is indexed. Open records at least 24 hours past that clock carry
-  an Overdue flag. Conflicted history shows its error code without alerting. A
-  failed optional read says Owner instructions not read and does not degrade AMQ.
+  it, and refuses before any write. Deviated rows retain their reason and
+  acceptance. This release reads acceptance history and refuses both writers
+  before lifecycle or journal writes; accepting turns on in a later release.
+  The live action binds the exact expected ID and owner-action journal. The
+  overdue clock starts at promotion and resets only to newer assignee progress
+  on a request referencing the order; the row says when no such progress is
+  indexed. Open records at least 24 hours past that clock carry an Overdue
+  flag. Conflicted history shows its error code without alerting. A failed
+  optional read says Owner instructions not read and does not degrade AMQ.
+  At most 128 deviated rows are retained within the sidecar room left by
+  current open and error rows, including promise text, with the omitted count
+  shown; current open rows and their overdue alerts are independent of that
+  cap. If history is too large to read, open rows still show and the page says
+  the history was not read. An older CLI without --include-deviations gets an
+  open-only retry only for the exact unsupported-flag usage error.
 
 ## Evidence on Hand
 
