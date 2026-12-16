@@ -364,7 +364,9 @@ drain them explicitly at the handoffs below.
 
 Use `--notify wake` when the recipient needs to act. Use `--notify passive`
 for informational mail they can read on their next turn and `amq presence set`
-for availability. Upgrade live wake and hook binaries before sending passive
+for availability. A `--kind status` send or reply must carry an explicit
+`--notify`; omitted, it is refused (exit 2). Upgrade live wake and hook
+binaries before sending passive
 mail. A handoff wakes the reviewer and sends the requester a passive update.
 An agent reads its mail with `amq drain --for-turn` once in a turn that
 already runs, also one a native message or a finished background task

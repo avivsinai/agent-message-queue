@@ -73,7 +73,7 @@ func TestSendNewsWithinShowsInThreadOpen(t *testing.T) {
 		return obligation{}
 	}
 	// A status with a closing label can have its own news clock.
-	status := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", "carol", "--kind", "status", "--labels", "done", "--news-within", "5m", "--body", "review complete", "--json")
+	status := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", "carol", "--kind", "status", "--notify", "passive", "--labels", "done", "--news-within", "5m", "--body", "review complete", "--json")
 	if status["news"] == nil {
 		t.Fatal("status has no news timer")
 	}
@@ -95,7 +95,7 @@ func TestSendNewsWithinShowsInThreadOpen(t *testing.T) {
 	}
 
 	if _, err := captureStdout(t, func() error {
-		return runReply([]string{"--root", root, "--me", "bob", "--id", sent.ID, "--news-within", "5m", "--body", "on it"})
+		return runReply([]string{"--root", root, "--me", "bob", "--id", sent.ID, "--news-within", "5m", "--notify", "passive", "--body", "on it"})
 	}); err != nil {
 		t.Fatal(err)
 	}

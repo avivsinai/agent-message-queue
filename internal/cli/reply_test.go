@@ -250,7 +250,8 @@ func TestReply_Basic(t *testing.T) {
 	}
 }
 
-// A bare reply to a todo is a status update; it must not open a new todo.
+// A bare reply to a todo is an implicit status update; without --notify it is
+// now refused before any delivery rather than warned about.
 func TestReply_TodoDefaultsToStatus(t *testing.T) {
 	root := t.TempDir()
 	for _, agent := range []string{"alice", "bob"} {
@@ -272,29 +273,18 @@ func TestReply_TodoDefaultsToStatus(t *testing.T) {
 	if _, err := deliverToInboxesForTest(t, root, []string{"alice"}, originalID+".md", data); err != nil {
 		t.Fatalf("DeliverToInboxes: %v", err)
 	}
-	stdout, stderr, err := captureEnvOutput(t, func() error {
+	_, _, err := captureEnvOutput(t, func() error {
 		return runReply([]string{"--me", "alice", "--root", root, "--id", originalID, "--body", "started", "--json"})
 	})
-	if err != nil {
-		t.Fatalf("runReply: %v", err)
+	if err == nil {
+		t.Fatal("implicit status reply without --notify delivered; want refusal")
 	}
-	if got := strings.Count(stderr, statusNotifyWarning+"\n"); got != 1 {
-		t.Fatalf("stderr = %q, want one implicit-status notification choice", stderr)
-	}
-	var result map[string]any
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatalf("JSON stdout = %q: %v", stdout, err)
+	if !strings.Contains(err.Error(), statusNotifyRefusal) {
+		t.Fatalf("error = %v, want refusal %q", err, statusNotifyRefusal)
 	}
 	entries, _ := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
-	if len(entries) != 1 {
-		t.Fatalf("bob inbox has %d messages, want 1", len(entries))
-	}
-	got, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "bob"), entries[0].Name()))
-	if err != nil {
-		t.Fatalf("read reply: %v", err)
-	}
-	if got.Header.Kind != format.KindStatus {
-		t.Fatalf("reply kind = %q, want %q", got.Header.Kind, format.KindStatus)
+	if len(entries) != 0 {
+		t.Fatalf("bob inbox has %d messages, want none (refused before delivery)", len(entries))
 	}
 }
 
@@ -308,8 +298,8 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 		wantWake           bool
 		wantGenericWarning bool
 	}{
-		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
-		{name: "non-closing label on any kind", args: []string{"--kind", "status", "--labels", "superseded", "--body", "later handled elsewhere"}, wantLine: true, wantGenericWarning: true},
+		{name: "progress reply", args: []string{"--kind", "status", "--notify", "wake", "--body", "working on it"}, wantLine: true},
+		{name: "non-closing label on any kind", args: []string{"--kind", "status", "--labels", "superseded", "--notify", "wake", "--body", "later handled elsewhere"}, wantLine: true, wantGenericWarning: true},
 		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--notify", "passive", "--body", "done"}, wantLine: false},
 		// Peer's 9x8o recut finding: an urgent completion must remain wake,
 		// not become the illegal urgent-plus-passive envelope.
@@ -362,7 +352,7 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// An omitted notify means wake; urgent is normal urgent wake, not
+			// An explicit wake stays wake; urgent is normal urgent wake, not
 			// an explicit passive header. Ordinary completed work is passive.
 			passive := reply.Header.Notify == format.NotifyPassive
 			if passive != (!tc.wantLine && !tc.wantWake) {

@@ -318,7 +318,7 @@ func TestThreadSettleOwnerProofRejectsAgentSession(t *testing.T) {
 		{name: "chat settlement", setup: func(t *testing.T) (string, []string) {
 			root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
 			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--thread", "choose", "--kind", "question", "--body", "Which path?", "--json")
-			chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+			chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--thread", "terminal-chat", "--kind", "status", "--notify", "passive", "--body", "Use the existing path.", "--json")
 			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "choose", "--superseded-by", chat["id"].(string), "--reason", "answered in the terminal"}
 		}},
 		{name: "withdraw", setup: func(t *testing.T) (string, []string) {
