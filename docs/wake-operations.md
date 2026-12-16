@@ -474,9 +474,12 @@ Claude Code or Cursor lacks its submit hook), or `proper (claude)` /
 
 With the guard on, for every managed owner-bound seat on macOS using built-in
 raw or paste typing, the rule is: type when the editor is known empty, or when no input
-was read for `input_stale_for` (default `30s`). A seat without a submit hook
-uses the wake's own writes as proof: when nothing was read since the last
-one, it types immediately, without waiting for the first input quiet timer.
+was read for `input_stale_for` (default `30s`). The wake's own writes are the
+only proof of an empty editor: when nothing was read since the last one, it
+types immediately, without waiting for the first input quiet timer. A submit
+stamp does not prove the editor is empty, because a harness also runs its
+submit hook for items it delivers from a queue, so a draft typed before such
+a delivery is older than the stamp.
 An Enter with no text is sent only when nothing was read since the wake's
 own write, and it always follows the wake's own text in the same delivery:
 the wake sends one Enter after the doorbell text, no second one, and no bare
@@ -489,13 +492,22 @@ doorbell once input is stale. After later input, the wake types nothing, emits i
 out-of-band notice and retries on the existing schedule. When input remains
 unknown past the stale interval, it sends the full doorbell; a draft left
 untouched that long can be typed into and submitted. Set `amq wake config
---input-stale-for 0` to keep holding while input is unknown. Before the
+--input-stale-for 0` to keep holding while input is unknown. With the guard
+armed, after a real Enter nothing reads as clean until the wake's next own
+write, so a doorbell can wait up to `input_stale_for`. With `0` the terminal
+doorbell is typed only after an own write of the wake: a submit proves
+nothing, so it never releases the hold. Until then the mail reaches the agent
+through the submit hook's unread count at the next prompt or the Stop-hook
+waiter. Those two fallbacks exist only on Claude Code (and Codex); Cursor has
+neither, so on Cursor `0` can hold a doorbell without limit. Before the
 wake's first own write of a launch, `input_quiet_for` and the existing input
 deferral decide, as before. With the co-op hooks installed on Claude Code,
 a held doorbell reaches the model at the user's next submit, through the hook.
 
-A managed Claude Code or Cursor CLI seat with the installed submit hook adds the fact
-that the editor was emptied by a submit. `amq wake install-dialog-hook`
+A managed Claude Code or Cursor CLI seat with the installed submit hook records
+the submit time, which arms the guard and keeps its terminal sampled. The
+stamp is not evidence that the editor was emptied: a queued or system item
+runs the same hook. `amq wake install-dialog-hook`
 installs the Claude Code hook, and updates an earlier installation's submit entry.
 Cursor CLI needs `amq wake install-dialog-hook --harness cursor`, which installs
 the submit receiver in the user's `hooks.json` while keeping the same neutral
@@ -505,7 +517,7 @@ starts, so an existing session takes the new hook at its next start.
 seat, `proper (cursor)` for an armed raw or paste Cursor seat, and
 `input guard: plain` for a seat without the hook. `amq wake check
 --json` records this as `input_guard` (`wake.input_guard` in schema v2).
-For a doorbell pass that consults the input guard, the notification result records `input_guard` and, when enabled, `input_decision` (`plain`, `clean_submit`, `clean_own`, `unknown`, or `stale`).
+For a doorbell pass that consults the input guard, the notification result records `input_guard` and, when enabled, `input_decision` (`plain`, `clean_own`, `unknown`, or `stale`). Records written by an earlier version may still carry `clean_submit`; that value is accepted on read.
 A `written` result with `input_decision: unknown` means the wake did not type the doorbell text on that pass, so measure an observed hold from the first such result to the later write for the same pending messages and use that pass’s decision to identify the release reason.
 
 Each submit hook records the time and host identity in

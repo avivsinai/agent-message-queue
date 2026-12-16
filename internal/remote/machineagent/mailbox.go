@@ -446,7 +446,7 @@ func publishOnce(b binding.Binding, threadID, id, eventID string, signed map[str
 		Context: signed,
 		Body: strings.TrimRight(text, "\n") + "\n\n" +
 			"This came from the owner in this session's Buzz channel. Answer with `amq reply --id " + id + "`; your reply is shown there. " +
-			"A reply with `--kind status` shows as progress; any other reply is the final answer.",
+			"A reply with `--kind status --notify passive` shows as progress; any other reply is the final answer.",
 	})
 }
 

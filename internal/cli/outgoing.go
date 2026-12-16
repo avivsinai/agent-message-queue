@@ -251,6 +251,7 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 }
 
 func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
+	warnImplicitStatusNotify(m)
 	if err != nil {
 		if m.json && !m.silent {
 			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
@@ -568,6 +569,18 @@ func outgoingJSONResult(m outgoingMessage, id string) map[string]any {
 		out["target_session"] = m.targetSession
 	}
 	return out
+}
+
+const statusNotifyWarning = "status needs --notify. Will the receiver do something now because of this? yes: --notify wake; no: --notify passive, or do not send. A later release refuses this."
+
+// warnImplicitStatusNotify keeps the legacy wake delivery while the sender
+// chooses an explicit delivery intent for a status update.
+func warnImplicitStatusNotify(m outgoingMessage) {
+	if m.kind != format.KindStatus || m.notify != "" {
+		return
+	}
+	// A warning write failure must not hide a committed delivery.
+	_ = writeStderr("%s\n", statusNotifyWarning)
 }
 
 // printOutgoing reports a message sendOutgoing delivered, as JSON or text,

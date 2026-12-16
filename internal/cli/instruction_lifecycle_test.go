@@ -45,11 +45,14 @@ func writeInstructionCLICapture(t *testing.T, root, id, words string, observed t
 }
 
 type instructionCLIResult struct {
-	ActionID     string                   `json:"action_id"`
-	Record       instruction.Record       `json:"record"`
-	Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
-	Verification instruction.Verification `json:"verification"`
-	Permission   string                   `json:"permission_to_execute"`
+	ActionID      string                   `json:"action_id"`
+	Operation     string                   `json:"operation"`
+	InstructionID string                   `json:"instruction_id"`
+	Channel       string                   `json:"channel"`
+	Record        instruction.Record       `json:"record"`
+	Lifecycle     instruction.Lifecycle    `json:"lifecycle"`
+	Verification  instruction.Verification `json:"verification"`
+	Permission    string                   `json:"permission_to_execute"`
 }
 
 func TestInstructionLifecycleCLI(t *testing.T) {
@@ -65,13 +68,15 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	call := func(args ...string) (instructionCLIResult, error) {
 		t.Helper()
 		var result instructionCLIResult
-		stdout, stderr := captureOutput(t, func() error { return runInstruction(args) })
+		stdout, stderr, err := captureEnvOutput(t, func() error { return runInstruction(args) })
 		if stderr != "" {
 			t.Fatalf("command %v stderr = %q", args, stderr)
 		}
-		err := json.Unmarshal([]byte(stdout), &result)
-		if err != nil && stdout != "" {
-			t.Fatalf("command %v output = %q: %v", args, stdout, err)
+		if stdout == "" {
+			return result, err
+		}
+		if decodeErr := json.Unmarshal([]byte(stdout), &result); decodeErr != nil {
+			t.Fatalf("command %v output = %q: %v", args, stdout, decodeErr)
 		}
 		return result, err
 	}
@@ -116,6 +121,20 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("deviation = %#v, %v", deviated, err)
 	}
 
+	if _, err := call("accept", input.EventID, "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil ||
+		!strings.Contains(err.Error(), "instruction_id="+input.EventID) || !strings.Contains(err.Error(), "deviation_id="+deviated.Lifecycle.CurrentID) ||
+		!strings.Contains(err.Error(), "channel="+instruction.ChannelAgentSession) || !strings.Contains(err.Error(), "refusal=agent_channel") {
+		t.Fatalf("agent acceptance error = %v", err)
+	}
+	setOptionalEnv(t, envMe, "", false)
+	if _, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil ||
+		!strings.Contains(err.Error(), instruction.AcceptWritesDisabledMessage) {
+		t.Fatalf("gated acceptance error = %v", err)
+	}
+	unchangedAccept, err := call("show", input.EventID, "--root", root, "--json")
+	if err != nil || unchangedAccept.Lifecycle.CurrentID != deviated.Lifecycle.CurrentID || unchangedAccept.Lifecycle.AcceptedID != "" {
+		t.Fatalf("gated acceptance wrote lifecycle = %#v, %v", unchangedAccept.Lifecycle, err)
+	}
 	successor := writeInstructionCLICapture(t, root, "captured-successor", "replacement instruction\n", input.ObservedAt.Add(time.Second))
 	t.Setenv("AM_ME", "lead")
 	successorPromotion, err := call("promote", successor.EventID, "--root", root, "--json")
@@ -131,7 +150,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("supersession = %#v, %v", superseded, err)
 	}
 	final, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || !reflect.DeepEqual(final.Lifecycle, superseded.Lifecycle) || final.Record.Words != input.Words {
+	if err != nil || !reflect.DeepEqual(final.Lifecycle, superseded.Lifecycle) || final.Lifecycle.AcceptedID != "" || final.Record.Words != input.Words {
 		t.Fatalf("final show = %#v, %v", final, err)
 	}
 }

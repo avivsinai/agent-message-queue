@@ -624,9 +624,14 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		}
 	}
 	if stdout.over {
-		err := fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
+		err := &board.OutputLimitError{Program: argv[0], Max: maxOut}
 		logPrivateCommandError(argv, err)
 		return nil, err
+	}
+	// A valid launch-close action-required report is the launch state, not an
+	// acquisition error. Its caller preserves the report and handles the exit.
+	if parsedLaunchCloseActionRequired(argv, stdout.buf, cmd.ProcessState, err) {
+		return stdout.buf, exitcode.WithExitCode(exitcode.ExitActionRequired, err)
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -658,6 +663,14 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		return stdout.buf, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	return stdout.buf, nil
+}
+
+func parsedLaunchCloseActionRequired(argv []string, stdout []byte, state *os.ProcessState, err error) bool {
+	if len(argv) < 5 || argv[0] != "amq" || argv[1] != "launch" || argv[2] != "close" || argv[len(argv)-1] != "--json" || err == nil || state == nil || state.ExitCode() != exitcode.ExitActionRequired {
+		return false
+	}
+	var report ownerLaunchCloseReport
+	return json.Unmarshal(stdout, &report) == nil && report.Schema == "amq/launch-close/v1" && report.Outcome == "action_required" && report.ExitCode == exitcode.ExitActionRequired
 }
 
 // logPrivateCommandError writes to the sync or serve process's private log.

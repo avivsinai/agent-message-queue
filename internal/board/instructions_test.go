@@ -69,20 +69,23 @@ func TestWatchStateKeepsInstructionLifecycle(t *testing.T) {
 }
 
 func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
+	root := t.TempDir()
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	const hostile = "REASON\r\x1b[2J\x1b[31mFORGED \u202eevil<script>"
 	m := Build(Input{Now: now, Config: DefaultConfig(), Results: []NamedResult{{Name: "amq", Result: Result{
-		Status: StatusOK, InstructionsRead: true,
+		Status: StatusOK, InstructionsRead: true, InstructionHistoryUnread: true, InstructionsTruncated: 2,
 		Instructions: []OwnerInstruction{
 			{ID: "open-1", Type: "instruction", State: "open", Created: now.Add(-25 * time.Hour).Format(time.RFC3339), PromotionID: "promote-open-1", CurrentID: "promote-open-1", PromotedAt: now.Add(-25 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: "Review the release evidence."},
 			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
 			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
+			{ID: "deviated-1", Root: root, Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), CurrentID: "resolve-deviated-1", Reason: "Verified subset", Words: "Use the verified subset."},
+			{ID: "accepted-1", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), CurrentID: "accept-deviated-1", AcceptedID: "accept-deviated-1", Reason: "Verified subset", Words: "Accepted subset."},
 			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
 			{ID: "picture-1", Type: "instruction", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Words: "Open [image: /private/queue/agents/user/remote-files/legacy.png]"},
 			{ID: "owner-open", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-owner", CurrentID: "promote-owner", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Assignee: thread.HumanHandle, Words: "Owner assigned row."},
 		},
 	}}}})
-	if len(m.Instructions) != 6 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 8 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -119,8 +122,20 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	if !strings.Contains(text.String(), "overdue") || !strings.Contains(html.String(), "Overdue") {
 		t.Fatal("overdue is not shown in text and HTML")
 	}
+	historyFields := view.JSONFields(m)
+	if historyFields["instructions_truncated"] != 2 || historyFields["instruction_history_unread"] != true ||
+		!strings.Contains(text.String(), "2 omitted") || !strings.Contains(text.String(), "Deviation history not read") ||
+		!strings.Contains(html.String(), "2 omitted") || !strings.Contains(html.String(), "Deviation history not read") {
+		t.Fatalf("history signals fields=%#v text=%q html=%q", historyFields, text.String(), html.String())
+	}
 	if !strings.Contains(html.String(), "Evidence is attached.") {
 		t.Fatal("resolution reason is not shown in HTML")
+	}
+	if strings.Count(html.String(), `data-dispatch-form="instruction.accept"`) != 1 ||
+		!strings.Contains(html.String(), "Deviation accepted: accept-deviated-1") || !strings.Contains(text.String(), "deviation accepted: accept-deviated-1") ||
+		!strings.Contains(html.String(), "amq instruction accept deviated-1 --expected resolve-deviated-1 --me user --json") ||
+		!strings.Contains(text.String(), "amq env --me user --shell sh") || !strings.Contains(text.String(), "Owner instructions (8 open or deviated)") {
+		t.Fatalf("deviation acceptance controls or accepted state are missing: text=%s", text.String())
 	}
 	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
 		if strings.ContainsAny(output, "\r\x1b") || strings.Contains(output, "\u202e") {
@@ -136,8 +151,13 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
 	}
-	if strings.Contains(html.String(), `data-dispatch-form="instruction.`) {
-		t.Fatal("read-only HTML contains instruction writers")
+	if strings.Contains(html.String(), `<button type="submit"`) && strings.Contains(html.String(), "Accept this deviation") {
+		t.Fatal("read-only HTML contains an Accept submit button")
+	}
+	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
+		if strings.Contains(html.String(), `data-dispatch-form="`+action+`"`) {
+			t.Fatalf("read-only HTML contains %s writer", action)
+		}
 	}
 	ownerPage := buildPage(m, "")
 	ownerPage.WriteToken = "owner-token"

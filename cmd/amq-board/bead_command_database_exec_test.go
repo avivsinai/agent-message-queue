@@ -19,11 +19,9 @@ import (
 func TestBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
 	buildAMQTestBinary()
 	bin := t.TempDir()
-	boardExe := filepath.Join(bin, "amq-board")
-	build := exec.Command("go", "build", "-o", boardExe, ".")
-	build.Dir = amqBoardTestPackageDir()
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build amq-board: %v\n%s", err, out)
+	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
+	if err != nil {
+		t.Fatalf("build amq-board: %v", err)
 	}
 	wrapper := "#!/bin/sh\nexec '" + strings.ReplaceAll(amqTestExe, "'", "'\\''") + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "amq"), []byte(wrapper), 0o700); err != nil {

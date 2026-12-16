@@ -57,6 +57,7 @@ options not repeated here.
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
+- [amq instruction accept](#amq-instruction-accept)
 - [amq instruction supersede](#amq-instruction-supersede)
 - [amq instruction promise](#amq-instruction-promise)
 - [amq thread open](#amq-thread-open)
@@ -331,6 +332,7 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+A status without --notify keeps wake delivery and prints a stderr warning; choose wake for action now, passive for a record.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
 Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
@@ -379,7 +381,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake)
+        Notification intent: wake or passive (default wake; status warns when omitted)
   -picture value
         Attach a local PNG or JPEG to an owner question (repeatable)
   -priority string
@@ -491,6 +493,7 @@ Subcommands:
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
+  accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
   promise    List promises and record doer due-time changes
 
@@ -813,6 +816,8 @@ Usage:
 
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+An effective status without --notify keeps wake delivery and prints a stderr warning, including a status inferred from the original message.
+Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive without a warning.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
@@ -851,7 +856,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake)
+        Notification intent: wake or passive (default wake; a non-urgent done reply becomes passive without a warning; other status replies warn when omitted)
   -picture value
         Attach a local PNG or JPEG to an owner question (repeatable)
   -priority string
@@ -1681,15 +1686,18 @@ Options:
 ```text
 $ amq instruction list --help
 Usage:
-  amq instruction list [--state open] --json [options]
+  amq instruction list [--state open] [--include-deviations] --json [options]
 
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
+--include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
+  -include-deviations
+        With --state open, retain deviated records for the owner board
   -json
         Emit JSON output
   -me string
@@ -1874,6 +1882,37 @@ Options:
         Owner session under the resolved base root
   -state string
         Resolution: done, deviated or owner-only withdrawn
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction accept
+
+```text
+$ amq instruction accept --help
+Usage:
+  amq instruction accept <instruction-id> --expected <deviation-id> --json [options]
+
+Accept the exact current deviation through the unpinned owner terminal.
+Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.
+Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.
+This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.
+
+Options:
+  -expected string
+        Current deviation ID returned by instruction show
+  -id string
+        Deviated instruction or promoted capture ID
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
