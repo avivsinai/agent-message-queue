@@ -332,7 +332,7 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
-A status without --notify keeps wake delivery and prints a stderr warning; choose wake for action now, passive for a record.
+A status without --notify is refused before delivery (exit 2); choose wake for action now, passive for a record.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
 Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
@@ -381,7 +381,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake; status warns when omitted)
+        Notification intent: wake or passive (a status requires an explicit choice; omitted is refused)
   -picture value
         Attach a local PNG or JPEG to an owner question (repeatable)
   -priority string
@@ -816,8 +816,8 @@ Usage:
 
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
-An effective status without --notify keeps wake delivery and prints a stderr warning, including a status inferred from the original message.
-Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive without a warning.
+An effective status without --notify is refused before delivery (exit 2), including a status inferred from the original message.
+Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive; other status replies are refused without an explicit choice.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
@@ -856,7 +856,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake; a non-urgent done reply becomes passive without a warning; other status replies warn when omitted)
+        Notification intent: wake or passive (a non-urgent done reply becomes passive; other status replies require an explicit choice and are refused when omitted)
   -picture value
         Attach a local PNG or JPEG to an owner question (repeatable)
   -priority string

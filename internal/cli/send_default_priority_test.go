@@ -33,7 +33,7 @@ func TestSendStatusKindDefaultsToLowPriority(t *testing.T) {
 		}
 	}
 	if _, _, err := captureEnvOutput(t, func() error {
-		return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--body", "phase 1 done, ETA 10m"})
+		return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--notify", "passive", "--body", "phase 1 done, ETA 10m"})
 	}); err != nil {
 		t.Fatalf("send: %v", err)
 	}

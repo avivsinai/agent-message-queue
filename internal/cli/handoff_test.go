@@ -49,8 +49,12 @@ func writeHandoffFixtureQueue(t *testing.T, root string, agents []string) error 
 
 func handoffSend(t *testing.T, root, from, to, kind, subject string) string {
 	t.Helper()
+	args := []string{"--root", root, "--me", from, "--to", to, "--kind", kind, "--subject", subject, "--body", subject, "--json"}
+	if kind == "status" {
+		args = append(args, "--notify", "passive")
+	}
 	out, err := captureStdout(t, func() error {
-		return runSend([]string{"--root", root, "--me", from, "--to", to, "--kind", kind, "--subject", subject, "--body", subject, "--json"})
+		return runSend(args)
 	})
 	if err != nil {
 		t.Fatalf("send: %v", err)

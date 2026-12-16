@@ -21,7 +21,7 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 	question := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
 		"--thread", "choose", "--kind", "question", "--subject", "Which path?", "--body", "Use the existing path?", "--json")
 	chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha",
-		"--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+		"--thread", "terminal-chat", "--kind", "status", "--notify", "passive", "--body", "Use the existing path.", "--json")
 	// #2448 review: an unrelated corrupt message must not break the tolerant recheck.
 	if err := fsq.EnsureAgentDirs(root, "zeta"); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestThreadSettleRejectsForgedFirstCopy(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	root := initializedSendMailboxRoot(t, "alpha", "beta", reservedHumanHandle)
 	chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta",
-		"--thread", "terminal-chat", "--kind", "status", "--body", "Not for alpha.", "--json")
+		"--thread", "terminal-chat", "--kind", "status", "--notify", "passive", "--body", "Not for alpha.", "--json")
 	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
 		"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
 	id := chat["id"].(string)
@@ -121,7 +121,7 @@ func TestThreadSettleOwnerWithdrawalRechecksInsideLock(t *testing.T) {
 			var chat map[string]any
 			if chatSettlement {
 				chat = runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha",
-					"--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+					"--thread", "terminal-chat", "--kind", "status", "--notify", "passive", "--body", "Use the existing path.", "--json")
 			}
 			previous := beforeThreadSettleReplyLock
 			beforeThreadSettleReplyLock = func() {

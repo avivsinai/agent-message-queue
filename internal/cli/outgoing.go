@@ -237,6 +237,9 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 
 func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	var out outgoingOutcome
+	if err := requireStatusNotify(m); err != nil {
+		return out, err
+	}
 	send := func() error {
 		var err error
 		out, err = sendOutgoing(m)
@@ -251,7 +254,6 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 }
 
 func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
-	warnImplicitStatusNotify(m)
 	if err != nil {
 		if m.json && !m.silent {
 			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
@@ -571,16 +573,16 @@ func outgoingJSONResult(m outgoingMessage, id string) map[string]any {
 	return out
 }
 
-const statusNotifyWarning = "status needs --notify. Will the receiver do something now because of this? yes: --notify wake; no: --notify passive, or do not send. A later release refuses this."
+const statusNotifyRefusal = "status needs --notify. Will the receiver do something now because of this? yes: --notify wake; no: --notify passive, or do not send."
 
-// warnImplicitStatusNotify keeps the legacy wake delivery while the sender
-// chooses an explicit delivery intent for a status update.
-func warnImplicitStatusNotify(m outgoingMessage) {
+// requireStatusNotify refuses to deliver a status whose sender has not chosen
+// an explicit delivery intent. It runs before any delivery: a status without
+// --notify is a usage error (exit 2), not a warning.
+func requireStatusNotify(m outgoingMessage) error {
 	if m.kind != format.KindStatus || m.notify != "" {
-		return
+		return nil
 	}
-	// A warning write failure must not hide a committed delivery.
-	_ = writeStderr("%s\n", statusNotifyWarning)
+	return UsageError("%s", statusNotifyRefusal)
 }
 
 // printOutgoing reports a message sendOutgoing delivered, as JSON or text,

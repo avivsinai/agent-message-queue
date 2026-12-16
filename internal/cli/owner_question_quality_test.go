@@ -50,6 +50,7 @@ func TestSendOwnerQuestionGuidancePolicy(t *testing.T) {
 		recipient    string
 		policy       *bool
 		kind         string
+		notify       string
 		context      string
 		wantField    string
 		wantPriority string
@@ -59,7 +60,7 @@ func TestSendOwnerQuestionGuidancePolicy(t *testing.T) {
 		{name: "non owner question remains compatible", recipient: "other", policy: new(true), context: withoutGuidance},
 		{name: "owner question needs guidance", recipient: "user", policy: new(true), context: withoutGuidance, wantField: "context.decision.recommended"},
 		{name: "complete owner question is delivered", recipient: "user", policy: new(true), context: ownerQuestionGuidance, wantPriority: format.PriorityNormal},
-		{name: "other owner kinds remain compatible", recipient: "user", kind: "status", policy: new(true), context: withoutGuidance},
+		{name: "other owner kinds remain compatible", recipient: "user", kind: "status", notify: "passive", policy: new(true), context: withoutGuidance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ownerQuestionQualityRoot(t)
@@ -70,7 +71,11 @@ func TestSendOwnerQuestionGuidancePolicy(t *testing.T) {
 			if kind == "" {
 				kind = "question"
 			}
-			err := runSend([]string{"--root", root, "--me", "lead", "--to", tc.recipient, "--kind", kind, "--subject", "Choose a scope", "--body", "Pick one.", "--context", tc.context})
+			args := []string{"--root", root, "--me", "lead", "--to", tc.recipient, "--kind", kind, "--subject", "Choose a scope", "--body", "Pick one.", "--context", tc.context}
+			if tc.notify != "" {
+				args = append(args, "--notify", tc.notify)
+			}
+			err := runSend(args)
 			if tc.wantField == "" {
 				if err != nil {
 					t.Fatalf("send failed: %v", err)

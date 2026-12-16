@@ -106,6 +106,7 @@ func TestSendDeliversTypedTaskEvent(t *testing.T) {
 	configureSendTestRoot(t, root, "alice", "bob")
 	result := runSendJSONForTest(t,
 		"--root", root, "--me", "alice", "--to", "bob", "--kind", "status",
+		"--notify", "passive",
 		"--labels", "task:demo-1,fix-of:demo-0",
 		"--context", `{"event":"delivered","task":"demo-1","sha":"`+taskEventSHA+`","size":"M"}`,
 		"--subject", "demo result", "--body", "Implemented and checked.", "--json")
@@ -133,6 +134,7 @@ func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
 	opener := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", "bob", "--kind", "todo", "--body", "Review the change.", "--json")["id"].(string)
 
 	err := runReply([]string{"--root", root, "--me", "bob", "--id", opener,
+		"--notify", "passive",
 		"--labels", "task:demo-1", "--context", `{"event":"delivered","task":"demo-1","sha":"short","size":"S"}`,
 		"--body", "Invalid result.", "--json"})
 	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "context.sha") {
@@ -141,6 +143,7 @@ func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
 
 	stdout, stderr, err := captureEnvOutput(t, func() error {
 		return runReply([]string{"--root", root, "--me", "bob", "--id", opener,
+			"--notify", "passive",
 			"--labels", "task:demo-1",
 			"--context", `{"event":"audited","task":"demo-1","findings":[],"agrees_with_lead":null,"future":"kept"}`,
 			"--body", "The diff is unavailable.", "--json"})

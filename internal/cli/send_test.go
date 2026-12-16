@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,16 +11,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
-// An omitted status intent keeps the legacy wake header but asks the sender
-// to choose; an explicit choice and other kinds stay silent.
-func TestSendStatusAsksForNotifyWithoutChangingJSON(t *testing.T) {
+// A status without an explicit intent is refused before any delivery (exit 2);
+// an explicit choice and other kinds deliver.
+func TestSendStatusRequiresNotify(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, notify string
-		silent             bool
-		wantWarning        bool
+		wantRefused        bool
 	}{
-		{name: "omitted", wantWarning: true},
-		{name: "silent omitted", silent: true, wantWarning: true},
+		{name: "omitted", wantRefused: true},
 		{name: "wake", notify: format.NotifyWake},
 		{name: "passive", notify: format.NotifyPassive},
 		{name: "other kind", kind: format.KindTodo},
@@ -43,73 +40,38 @@ func TestSendStatusAsksForNotifyWithoutChangingJSON(t *testing.T) {
 				args = append(args, "--notify", tc.notify)
 			}
 			stdout, stderr, runErr := captureEnvOutput(t, func() error {
-				if tc.silent {
-					return reportOutgoing(outgoingMessage{kind: format.KindStatus, silent: true}, outgoingOutcome{}, nil)
-				}
 				return runSend(args)
 			})
-			if runErr != nil {
-				t.Fatal(runErr)
-			}
-			want := ""
-			if tc.wantWarning {
-				want = statusNotifyWarning + "\n"
-			}
-			if stderr != want {
-				t.Fatalf("stderr = %q, want %q", stderr, want)
-			}
-			var result map[string]any
-			if tc.silent {
-				if stdout != "" {
-					t.Fatalf("silent stdout = %q, want empty", stdout)
+			entries, _ := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
+			if tc.wantRefused {
+				if runErr == nil {
+					t.Fatalf("status without --notify delivered; stdout=%q", stdout)
+				}
+				if !strings.Contains(runErr.Error(), statusNotifyRefusal) {
+					t.Fatalf("error = %v, want refusal %q", runErr, statusNotifyRefusal)
+				}
+				if len(entries) != 0 {
+					t.Fatalf("inbox entries = %d, want none (refused before delivery)", len(entries))
 				}
 				return
 			}
-			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-				t.Fatalf("JSON stdout = %q: %v", stdout, err)
+			if runErr != nil {
+				t.Fatal(runErr)
 			}
-			entries, err := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
-			if err != nil || len(entries) != 1 {
-				t.Fatalf("inbox entries = %d, err = %v", len(entries), err)
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want empty", stderr)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("inbox entries = %d, want 1", len(entries))
 			}
 			message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "bob"), entries[0].Name()))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if message.Header.Notify != tc.notify {
-				t.Fatalf("notify = %q, want legacy header %q", message.Header.Notify, tc.notify)
+				t.Fatalf("notify = %q, want %q", message.Header.Notify, tc.notify)
 			}
 		})
-	}
-}
-
-func TestSendStatusWarningFailureDoesNotHideDelivery(t *testing.T) {
-	root := t.TempDir()
-	for _, agent := range []string{"alice", "bob"} {
-		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
-			t.Fatal(err)
-		}
-	}
-	configureSendTestRoot(t, root, "alice", "bob")
-	closed, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := closed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr, err := captureEnvOutput(t, func() error {
-		oldStderr := os.Stderr
-		os.Stderr = closed
-		defer func() { os.Stderr = oldStderr }()
-		return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--body", "progress", "--json"})
-	})
-	if err != nil {
-		t.Fatalf("send failed after the warning write failed: %v; stderr=%q", err, stderr)
-	}
-	var result map[string]any
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result["id"] == "" {
-		t.Fatalf("JSON result = %q, id = %v, err = %v", stdout, result["id"], err)
 	}
 }
 
