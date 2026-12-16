@@ -135,6 +135,8 @@ func boardServeLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
+var errBoardWatcherRunning = errors.New("another board watcher runs on this board")
+
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
@@ -200,6 +202,16 @@ func runSync(args []string) int {
 			_, _ = fmt.Fprintln(log, err)
 			return exitGeneral
 		}
+	}
+	if *watch {
+		release, lockErr := startBoardWatchLock(store.Dir, log)
+		if lockErr != nil {
+			if !errors.Is(lockErr, errBoardWatcherRunning) {
+				_, _ = fmt.Fprintln(log, lockErr)
+			}
+			return exitGeneral
+		}
+		defer release()
 	}
 	var initial board.Snapshot
 	if *watch {

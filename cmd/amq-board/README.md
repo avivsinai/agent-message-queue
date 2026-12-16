@@ -2198,7 +2198,9 @@ explicit restart command.
 has one STALE banner; an old loaded page stays old between polls. No
 poll reads a source or retries a failed provider.
 
-`sync --watch` reacts to queue directories and explicit refresh requests. Its
+`sync --watch` holds `<board dir>/watch.lock` for its lifetime and refuses to
+start when another watcher already holds it, naming the other pid when
+available. It reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
 debounce, and spaces event-driven passes at least 60 seconds apart. A change
 in a validated human inbox's `new` or `cur` directory keeps the five-second
