@@ -299,8 +299,10 @@ The queue gate cannot stop a Git edit. Leave the source gate open for
 
 Prompt capture settings stay on the source host. Run
 `amq instruction configure` on the destination to set them up again.
-A staged capture must be ingested before the move: run
-`amq send --me user --to user ...` to ingest it.
+A staged capture must be saved before the move. While its prompt
+capture is still enabled, send any owner message:
+`amq send --me user --to SEAT --body TEXT`. A capture that you disable
+first cannot be saved this way.
 
 ### Register the slots
 
