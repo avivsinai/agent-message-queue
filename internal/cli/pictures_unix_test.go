@@ -228,46 +228,71 @@ func TestPicturePublicationSharesRemovalLock(t *testing.T) {
 }
 
 func TestPicturePublishFailureReturnsCommittedAndFinishesSteps(t *testing.T) {
-	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
-	path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
-	done := make(chan error, 1)
-	go func() {
-		done <- runSend([]string{"--root", root, "--me", "alice", "--to", reservedHumanHandle,
-			"--kind", "question", "--body", "Pick", "--picture", path, "--follow-up", "1h"})
-	}()
-	remote := fsq.AgentRemoteFiles(root, reservedHumanHandle)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		entries, _ := os.ReadDir(remote)
-		staged := ""
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), ".incoming-") {
-				staged = entry.Name()
-				break
+	for _, jsonOutput := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
+			root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+			path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
+			args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle,
+				"--kind", "question", "--body", "Pick", "--picture", path, "--follow-up", "1h"}
+			if jsonOutput {
+				args = append(args, "--json")
 			}
-		}
-		if staged != "" {
-			final := strings.TrimPrefix(staged, ".incoming-")
-			if err := os.WriteFile(filepath.Join(remote, final), []byte("collision"), 0o600); err != nil {
-				t.Fatal(err)
+			stdout, _, err := captureEnvOutput(t, func() error {
+				done := make(chan error, 1)
+				go func() { done <- runSend(args) }()
+				remote := fsq.AgentRemoteFiles(root, reservedHumanHandle)
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					entries, _ := os.ReadDir(remote)
+					staged := ""
+					for _, entry := range entries {
+						if strings.HasPrefix(entry.Name(), ".incoming-") {
+							staged = entry.Name()
+							break
+						}
+					}
+					if staged != "" {
+						final := strings.TrimPrefix(staged, ".incoming-")
+						if err := os.WriteFile(filepath.Join(remote, final), []byte("collision"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("did not observe staged picture")
+					}
+					time.Sleep(100 * time.Microsecond)
+				}
+				return <-done
+			})
+			var committed *fsq.CommittedDurabilityError
+			if !errors.As(err, &committed) || !strings.Contains(err.Error(), "committed delivery") {
+				t.Fatalf("publish failure = %v, want committed delivery error", err)
 			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("did not observe staged picture")
-		}
-		time.Sleep(100 * time.Microsecond)
-	}
-	err := <-done
-	var committed *fsq.CommittedDurabilityError
-	if !errors.As(err, &committed) || !strings.Contains(err.Error(), "committed delivery") {
-		t.Fatalf("publish failure = %v, want committed delivery error", err)
-	}
-	for _, dir := range []string{fsq.AgentOutboxSent(root, "alice"), fsq.AgentFollowUps(root, "alice"), fsq.AgentInboxNew(root, reservedHumanHandle)} {
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil || len(entries) != 1 {
-			t.Fatalf("remaining delivery steps did not finish in %s: %v, %v", dir, entries, readErr)
-		}
+			for _, dir := range []string{fsq.AgentOutboxSent(root, "alice"), fsq.AgentFollowUps(root, "alice"), fsq.AgentInboxNew(root, reservedHumanHandle)} {
+				entries, readErr := os.ReadDir(dir)
+				if readErr != nil || len(entries) != 1 {
+					t.Fatalf("remaining delivery steps did not finish in %s: %v, %v", dir, entries, readErr)
+				}
+			}
+			if jsonOutput {
+				var report struct {
+					Outbox struct {
+						Written bool `json:"written"`
+					} `json:"outbox"`
+					Delivery struct {
+						Delivered     []string `json:"delivered"`
+						Indeterminate string   `json:"indeterminate"`
+					} `json:"delivery"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+					t.Fatalf("JSON output = %q: %v", stdout, err)
+				}
+				if !report.Outbox.Written || len(report.Delivery.Delivered) != 1 || report.Delivery.Delivered[0] != reservedHumanHandle || report.Delivery.Indeterminate != reservedHumanHandle {
+					t.Fatalf("committed JSON result = %s", stdout)
+				}
+			}
+		})
 	}
 }
 
