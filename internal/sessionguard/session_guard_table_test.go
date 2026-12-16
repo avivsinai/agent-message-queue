@@ -229,7 +229,7 @@ type sessionGuardSiteMapping struct {
 	evaluatorOnly bool
 }
 
-// R1 has 19 decision-site mappings plus one evaluator-only diagnostic.
+// R1 has 20 decision-site mappings plus one evaluator-only diagnostic.
 // Revalidation callbacks and both send branches are textual consumers of
 // existing rows; doctor.go:runDoctor/diagnostic intentionally maps to no decision row.
 var sessionGuardSiteMappings = []sessionGuardSiteMapping{
@@ -241,6 +241,7 @@ var sessionGuardSiteMappings = []sessionGuardSiteMapping{
 	{site: "internal/cli/monitor.go:runMonitor/revalidation", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "revalidation"},
 	{site: "internal/cli/list.go:runList/cwd warning", kind: KindList, rows: []string{RowR10ListMismatchWarn}, phase: "cwd warning"},
 	{site: "internal/cli/list.go:runList/warning", kind: KindList, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR06ListOwnBase, RowR10ListMismatchWarn, RowR11ListInvalidWarn}, phase: "warning"},
+	{site: "internal/cli/team.go:runTeamList/warning", kind: KindList, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR06ListOwnBase, RowR10ListMismatchWarn, RowR11ListInvalidWarn}, phase: "warning"},
 	{site: "internal/cli/dlq.go:runDLQList", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
 	{site: "internal/cli/dlq.go:runDLQRead", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
 	{site: "internal/cli/dlq.go:runDLQRetry", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
@@ -255,9 +256,9 @@ var sessionGuardSiteMappings = []sessionGuardSiteMapping{
 	{site: "internal/cli/doctor.go:inspectDoctorMailboxes", kind: KindDoctorRepair, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR04IgnorePin, RowR07DoctorOwnBase, RowR12DoctorMismatchErr, RowR13DoctorInvalidErr}, phase: "mailbox repair"},
 }
 
-func TestSessionGuardSiteMappingCoversNineteenDecisionSitesPlusDiagnostic(t *testing.T) {
-	if got, want := len(sessionGuardSiteMappings), 20; got != want {
-		t.Fatalf("site mapping count = %d, want %d (19 decision sites plus diagnostic)", got, want)
+func TestSessionGuardSiteMappingCoversEveryDecisionSitePlusDiagnostic(t *testing.T) {
+	if got, want := len(sessionGuardSiteMappings), 21; got != want {
+		t.Fatalf("site mapping count = %d, want %d (20 decision sites plus diagnostic)", got, want)
 	}
 	rowSet := make(map[string]struct{}, len(canonicalRows))
 	for _, row := range canonicalRows {
@@ -282,8 +283,8 @@ func TestSessionGuardSiteMappingCoversNineteenDecisionSitesPlusDiagnostic(t *tes
 			}
 		}
 	}
-	if decisionSites != 19 {
-		t.Errorf("decision-site mapping count = %d, want 19", decisionSites)
+	if decisionSites != 20 {
+		t.Errorf("decision-site mapping count = %d, want 20", decisionSites)
 	}
 	if evaluatorOnlySites != 1 {
 		t.Errorf("evaluator-only site count = %d, want 1", evaluatorOnlySites)

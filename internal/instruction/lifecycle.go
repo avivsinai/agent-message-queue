@@ -71,6 +71,10 @@ type Action struct {
 	Kind              string `json:"kind,omitempty"`
 	State             string `json:"state,omitempty"`
 	SuccessorID       string `json:"successor_id,omitempty"`
+	Promise           int    `json:"promise,omitempty"`
+	Due               string `json:"due,omitempty"`
+	Trigger           string `json:"trigger,omitempty"`
+	EscalationID      string `json:"escalation_id,omitempty"`
 
 	MessageID string    `json:"-"`
 	Created   time.Time `json:"-"`
@@ -80,17 +84,18 @@ type Action struct {
 // Lifecycle is a projection, not a second record. CurrentID is the promotion,
 // origin, or latest terminal action that the next mutation must name.
 type Lifecycle struct {
-	State        string `json:"state"`
-	Type         string `json:"type"`
-	CurrentID    string `json:"current_id,omitempty"`
-	PromotionID  string `json:"promotion_id,omitempty"`
-	PromotedAt   string `json:"promoted_at,omitempty"`
-	PromotedBy   string `json:"promoted_by,omitempty"`
-	Assignee     string `json:"assignee,omitempty"`
-	Actor        string `json:"actor,omitempty"`
-	ResolutionID string `json:"resolution_id,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	SuccessorID  string `json:"successor_id,omitempty"`
+	State        string    `json:"state"`
+	Type         string    `json:"type"`
+	CurrentID    string    `json:"current_id,omitempty"`
+	PromotionID  string    `json:"promotion_id,omitempty"`
+	PromotedAt   string    `json:"promoted_at,omitempty"`
+	PromotedBy   string    `json:"promoted_by,omitempty"`
+	Assignee     string    `json:"assignee,omitempty"`
+	Actor        string    `json:"actor,omitempty"`
+	ResolutionID string    `json:"resolution_id,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+	SuccessorID  string    `json:"successor_id,omitempty"`
+	Promises     []Promise `json:"promises,omitempty"`
 }
 
 // Projection is one original record and its derived lifecycle.
@@ -258,6 +263,9 @@ func projectionErrorCode(err error) string {
 // only new filenames, validates the new message, and commits its references.
 // Replaying identical bytes is a no-op; reusing an ID for another action fails.
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
+	if promiseOperation(action.Operation) && !promiseWritesReleased {
+		return Record{}, Lifecycle{}, ErrPromiseWritesUnavailable
+	}
 	if action.Operation == ActionResolve && action.State == StateWithdrawn && !WithdrawnResolveWritesEnabled {
 		return Record{}, Lifecycle{}, errors.New(WithdrawnResolveWritesDisabledMessage)
 	}
@@ -380,11 +388,14 @@ func actionMessage(action Action) (format.Message, error) {
 
 func actionRefs(action Action) []string {
 	values := []string{action.InstructionID}
-	if action.Operation == ActionResolve || action.Operation == ActionSupersede {
+	if action.Operation == ActionResolve || action.Operation == ActionSupersede || promiseOperation(action.Operation) {
 		values = append(values, action.ExpectedID)
 	}
 	if action.Operation == ActionSupersede {
 		values = append(values, action.SuccessorID)
+	}
+	if action.Operation == ActionPromiseRedate && action.EscalationID != "" {
+		values = append(values, action.EscalationID)
 	}
 	refs := make([]string, 0, len(values))
 	for _, value := range values {
@@ -822,6 +833,10 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.ResolutionID = action.MessageID
 			lifecycle.Actor = action.Actor
 			lifecycle.SuccessorID = action.SuccessorID
+		case ActionPromiseAdd, ActionPromiseRedate, ActionPromiseClose:
+			if err := applyPromiseAction(&lifecycle, action); err != nil {
+				return Lifecycle{}, err
+			}
 		default:
 			return Lifecycle{}, fmt.Errorf("%w: unknown operation %q", ErrConflict, action.Operation)
 		}
@@ -873,7 +888,8 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 	}
 	allowed := map[string]bool{"schema": true, "operation": true, "actor": true, "channel": true,
 		"instruction_id": true, "expected_id": true, "instruction_sha256": true,
-		"assignee": true, "kind": true, "state": true, "successor_id": true}
+		"assignee": true, "kind": true, "state": true, "successor_id": true,
+		"promise": true, "due": true, "trigger": true, "escalation_id": true}
 	for key, value := range object {
 		if !allowed[key] || value == nil {
 			return Action{}, fmt.Errorf("%w: unknown or null context field %q", ErrInvalidAction, key)
@@ -908,7 +924,7 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 	switch action.Operation {
 	case ActionPromote:
 		if action.Kind != TypeInstruction && action.Kind != TypeDecision && action.Kind != TypeStandingOrder ||
-			action.ExpectedID != "" || action.InstructionSHA256 != "" || action.State != "" || action.SuccessorID != "" || action.Reason != "" {
+			action.ExpectedID != "" || action.InstructionSHA256 != "" || action.State != "" || action.SuccessorID != "" || action.Reason != "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: promotion fields", ErrInvalidAction)
 		}
 		if action.Assignee != "" && fsq.ValidateHandle(action.Assignee) != nil {
@@ -916,7 +932,7 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		}
 	case ActionResolve:
 		if action.State != StateDone && action.State != StateDeviated && action.State != StateWithdrawn || action.Kind != "" || action.Assignee != "" ||
-			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" {
+			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: resolution fields", ErrInvalidAction)
 		}
 		if action.State == StateDeviated && strings.TrimSpace(action.Reason) == "" ||
@@ -925,11 +941,16 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		}
 	case ActionSupersede:
 		if action.ExpectedID == "" || action.SuccessorID == "" || action.InstructionSHA256 == "" ||
-			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" {
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: supersession fields", ErrInvalidAction)
 		}
 		if len(action.InstructionSHA256) != 64 {
 			return Action{}, fmt.Errorf("%w: instruction body digest", ErrInvalidAction)
+		}
+	case ActionPromiseAdd, ActionPromiseRedate, ActionPromiseClose:
+		action, err = validatePromiseAction(action)
+		if err != nil {
+			return Action{}, err
 		}
 	default:
 		return Action{}, fmt.Errorf("%w: unknown operation %q", ErrInvalidAction, action.Operation)
