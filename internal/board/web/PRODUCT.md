@@ -141,6 +141,9 @@ structured identity controls how source records are grouped.
   such progress is indexed. Open records at least 24 hours past that clock carry
   an Overdue flag. Conflicted history shows its error code without alerting. A
   failed optional read says Owner instructions not read and does not degrade AMQ.
+  A line above the rows gives the count and oldest age of verified, unpromoted
+  base-root captures at least 15 minutes old, or says not read. Session roots
+  are not counted. It is information only.
 
 ## Evidence on Hand
 

@@ -231,6 +231,10 @@ func serveInstructionHistoryFixture(root string) {
 			fmt.Print("{\"schema\":\"amq/thread-open/v1\"}\n")
 		case "list":
 			mode := os.Getenv(historyInstructionEnv)
+			if mode == "6" {
+				fmt.Fprintln(os.Stderr, "history failed")
+				os.Exit(1)
+			}
 			if mode == "2" || mode == "3" || mode == "5" {
 				fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 				return

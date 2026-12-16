@@ -212,7 +212,7 @@ func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(fields), `"instructions_read":false`) ||
-		!strings.Contains(string(fields), `"unrecorded_owner_messages":{"read":false,"status":"not read","count":null,"oldest_age":null,"scope":"base_root"}`) {
+		!strings.Contains(string(fields), `"unrecorded_owner_messages":{"read":false,"status":"not read","count":null,"oldest_age_seconds":null,"scope":"base_root"}`) {
 		t.Fatalf("fields = %s, want explicit not-read states", fields)
 	}
 	var text strings.Builder
@@ -313,7 +313,7 @@ func TestOwnerInstructionViewSummarizesUnrecordedCaptures(t *testing.T) {
 			t.Errorf("%s omits %q: %s", name, want, output)
 		}
 	}
-	for _, want := range []string{`"status":"read"`, `"count":2`, `"oldest_age":"16m0s"`, `"scope":"base_root"`} {
+	for _, want := range []string{`"status":"read"`, `"count":2`, `"oldest_age_seconds":960`, `"scope":"base_root"`} {
 		if !strings.Contains(string(fields), want) {
 			t.Errorf("JSON omits %s: %s", want, fields)
 		}

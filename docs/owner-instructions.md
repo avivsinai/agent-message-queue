@@ -345,7 +345,9 @@ read`; its JSON count is null, never zero. This state is independent of the
 open-instruction read, which keeps its own not-read state and never retains
 stale open rows. Promoted and resolved records do not count as unrecorded.
 No mailbox message is modified. Only candidate records get the fail-closed
-lifecycle projection.
+lifecycle projection. Capture retention can leave historical gate evidence
+after the mailbox records are gone, causing an empty read. History size pruning
+can also omit old captures and undercount.
 
 Instruction rows are owner-only. The words are the owner's. A captured row
 labels its source seat as `typed_in`; a legacy record omits that seat. The
