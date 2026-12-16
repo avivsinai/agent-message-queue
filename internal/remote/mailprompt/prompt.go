@@ -24,15 +24,13 @@ const LocalCarrier = thread.RemoteCarrierHandle
 // inbox the handle answers (From), and the exact thread, subject, labels and
 // body. Publish adds nothing to it.
 type Prompt struct {
-	To      string `json:"to"`
-	From    string `json:"from"`
-	Thread  string `json:"thread"`
-	Subject string `json:"subject"`
-	Kind    string `json:"kind,omitempty"`
-	// Notify is the delivery intent. Empty preserves the prompt's wake default.
-	Notify string   `json:"notify,omitempty"`
-	Refs   []string `json:"refs,omitempty"`
-	Labels []string `json:"labels,omitempty"`
+	To      string   `json:"to"`
+	From    string   `json:"from"`
+	Thread  string   `json:"thread"`
+	Subject string   `json:"subject"`
+	Kind    string   `json:"kind,omitempty"`
+	Refs    []string `json:"refs,omitempty"`
+	Labels  []string `json:"labels,omitempty"`
 	// Context is the header's context object, written unchanged.
 	Context map[string]any `json:"context,omitempty"`
 	Body    string         `json:"body"`
@@ -65,9 +63,6 @@ func Publish(root *fsq.DeliveryRoot, id string, created time.Time, p Prompt) err
 	} else if held {
 		return nil
 	}
-	if p.Notify == "" {
-		p.Notify = format.NotifyWake
-	}
 	message := format.Message{
 		Header: format.Header{
 			Schema:   format.CurrentSchema,
@@ -77,7 +72,7 @@ func Publish(root *fsq.DeliveryRoot, id string, created time.Time, p Prompt) err
 			Thread:   p.Thread,
 			Subject:  p.Subject,
 			Created:  created.UTC().Format(time.RFC3339Nano),
-			Notify:   p.Notify,
+			Notify:   format.NotifyWake,
 			Priority: format.PriorityNormal,
 			Kind:     p.Kind,
 			Refs:     p.Refs,

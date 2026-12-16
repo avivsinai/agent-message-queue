@@ -360,6 +360,15 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		if len(actions) == 0 || reason != "" {
 			t.Fatalf("answer actions = %+v, reason %q", actions, reason)
 		}
+		acknowledge := ""
+		for _, action := range actions {
+			if strings.Contains(action.Label, "acknowledge") {
+				acknowledge = action.Command
+			}
+		}
+		if !strings.Contains(acknowledge, "--kind status --notify passive") {
+			t.Fatalf("acknowledgement command = %q, want explicit passive intent", acknowledge)
+		}
 		out, err := p.runPrinted(t, actions[0].Command, "s2", "Completed in s1")
 		if err != nil {
 			t.Fatalf("named-session answer action: %v\n%s", err, out)

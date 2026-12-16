@@ -51,5 +51,5 @@ amq reply --id <request-id> --kind status --labels done,task:<id> --context '{"e
 
 - Update the README, COOP.md, CLAUDE.md, docs or skills that describe a changed user-visible behavior in the same PR.
 - Report deviations with `amq reply --id <request-id> --kind status --labels deviation --notify wake --subject "<reason>" --body "<progress>"`. Use `--notify passive` when the lead only needs the record.
-- Close the initiator's request (`--kind status --labels done`) on its thread once the requested work (including review when named) is complete, with the result and verification evidence. Send no "started" or ETA messages unless asked.
+- Close the initiator's request (`--kind status --labels done --notify wake` when the result releases the next actor, otherwise `--notify passive`) on its thread once the requested work (including review when named) is complete, with the result and verification evidence. Send no "started" or ETA messages unless asked.
 - After a merge report, run `amq thread settle --stale-resolved` to close your own review requests whose exact reviewed head has merged.

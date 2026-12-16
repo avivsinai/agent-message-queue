@@ -808,6 +808,7 @@ Usage:
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 An effective status without --notify keeps wake delivery and prints a stderr warning, including a status inferred from the original message.
+Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive without a warning.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
@@ -845,7 +846,7 @@ Options:
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
-        Notification intent: wake or passive (default wake; status warns when omitted)
+        Notification intent: wake or passive (default wake; a non-urgent done reply becomes passive without a warning; other status replies warn when omitted)
   -priority string
         Message priority: urgent, normal, low
   -reminder-notify string

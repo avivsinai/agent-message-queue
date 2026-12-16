@@ -83,6 +83,36 @@ func TestSendStatusAsksForNotifyWithoutChangingJSON(t *testing.T) {
 	}
 }
 
+func TestSendStatusWarningFailureDoesNotHideDelivery(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"alice", "bob"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configureSendTestRoot(t, root, "alice", "bob")
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		closed, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := closed.Close(); err != nil {
+			t.Fatal(err)
+		}
+		oldStderr := os.Stderr
+		os.Stderr = closed
+		t.Cleanup(func() { os.Stderr = oldStderr })
+		return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "status", "--body", "progress", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("send failed after the warning write failed: %v; stderr=%q", err, stderr)
+	}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result["id"] == "" {
+		t.Fatalf("JSON result = %q, id = %v, err = %v", stdout, result["id"], err)
+	}
+}
+
 func TestSendRootOnlyJSONUsesRootBasenameAsSession(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "custom-root", "clitest")
 	for _, agent := range []string{"lead", "qa"} {
