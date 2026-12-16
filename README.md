@@ -145,6 +145,8 @@ terminal to start. Skip this step and follow
 [Claude Code desktop app](COOP.md#claude-code-desktop-app) or
 [Codex desktop app](COOP.md#codex-desktop-app).
 
+To add a positional coder without restarting the other seats, run `amq launch seat add --session NAME --model ID`. This supports tmux and Ghostty, creates a fresh worktree, and verifies the new wake. See [add a coder](docs/launch-recovery.md#add-a-coder-to-a-running-team) for retries and crash recovery.
+
 Start both agents before sending the first message. Messages that arrive
 before a recipient's wake starts remain unread but do not trigger that new
 wake. The recipient can still get them with `amq drain --include-body`.

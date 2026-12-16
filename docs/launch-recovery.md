@@ -411,6 +411,20 @@ Prepare authorizes the selected native or embedded identity contract. A daemon
 or sign-in change that changes that selection before Apply requires a new
 Prepare; Apply does not execute a different plan under the earlier authorization.
 
+## Add a coder to a running team
+
+Run `amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]` from outside the target session. The command supports tmux and Ghostty only. Other launchers and a missing or unreadable binding refuse before Prepare and write nothing.
+
+The command adds the next positional coder `<session>-N`, creates or reuses `.worktrees/<session>-coder-N`, updates `.amq/launch.json`, joins the live launch, and appends the coder to the launched team record. It then requires a live wake with no startup or delivery hold. A folder-trust or startup prompt is action-required; answer it in the new seat. The command does not adopt an existing conversation.
+
+An incomplete declared coder is a retry and keeps its number and declared model. A completed add followed by another command selects the next number. Use `--expect-n N` to refuse an unexpected selection. Dry-run prints the selected handle and writes nothing. More than one incomplete coder, a positional collision, or a shared project attached to another session refuses rather than skipping a number or moving the project.
+
+Prepare and trust confirmation finish before the declaration edit. The edit is compare-and-swap under the declaration lock. A definite failure before dispatch restores only the unchanged candidate bytes. After possible dispatch, the declaration, worktree, and execution evidence stay in place for retry.
+
+Ghostty adds one split to the bound team tab. Its add journal contains only the new seat. One unacknowledged extra split is ambiguous: close that split, run `amq cleanup --launch-journal --root ROOT`, and retry. Multiple or unreadable extra splits refuse without guessing. Tmux creates a detached window named `<session>-N`; it does not add a pane to the existing team window.
+
+One-step removal is separate. Use the existing declaration-first seat removal flow.
+
 ## Recover an exited tmux seat
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
