@@ -161,8 +161,9 @@ func CaptureConfigs(root *fsq.DeliveryRoot) ([]CaptureConfig, []CaptureConfigIss
 	return configs, issues, nil
 }
 
-// EnabledCaptureConflict returns the other seat that owns the exact enabled
-// terminal binding. Malformed peer files remain local to those seats.
+// EnabledCaptureConflict returns the other seat with the same enabled terminal
+// (harness, native session, target), whatever its attachment instance.
+// Malformed peer files remain local to those seats.
 func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (string, error) {
 	configs, _, err := CaptureConfigs(root)
 	if err != nil {
@@ -170,7 +171,7 @@ func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (st
 	}
 	for _, cfg := range configs {
 		if cfg.Seat != candidate.Seat && cfg.Enabled && cfg.Harness == candidate.Harness &&
-			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID && cfg.Instance == candidate.Instance {
+			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID {
 			return cfg.Seat, nil
 		}
 	}
