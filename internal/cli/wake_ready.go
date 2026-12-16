@@ -1,0 +1,130 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+const wakeReadyPoll = 100 * time.Millisecond
+
+type resumeSeatRow struct {
+	Handle string `json:"handle"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type resumeSeatTarget struct {
+	Session int
+	Root    string
+	Handle  string
+	Result  launch.AgentReconcileResult
+}
+
+func seatWakeReady(root, handle string, now time.Time) (bool, string) {
+	holds := inspectWakeHolds(root, handle, now, recipientHoldView)
+	if holds.startup != nil {
+		reason := holds.startup.summary(handle)
+		if holds.startup.Release != "" {
+			reason += ". " + holds.startup.Release
+		}
+		return false, reason
+	}
+	if holds.delivery != nil {
+		reason := fmt.Sprintf("%s is held by %s", handle, holds.delivery.description())
+		if holds.delivery.Release != "" {
+			reason += ". " + holds.delivery.Release
+		}
+		return false, reason
+	}
+	return wakeLive(root, handle)
+}
+
+func waitWakeReadyPoll(ctx context.Context, deadline time.Time) error {
+	delay := wakeReadyPoll
+	if remaining := time.Until(deadline); remaining < delay {
+		delay = remaining
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadline time.Time, ready func(string, string, time.Time) (bool, string)) []resumeSeatRow {
+	rows := make([]resumeSeatRow, len(targets))
+	baseReasons := make([]string, len(targets))
+	pending := make([]int, 0, len(targets))
+	for i, target := range targets {
+		rows[i] = resumeSeatRow{Handle: target.Handle, Reason: target.Result.Reason}
+		baseReasons[i] = target.Result.Reason
+		switch {
+		case target.Result.ConversationDisposition == launch.DispositionNotAttempted:
+			rows[i].Status = "not_attempted"
+		case target.Result.Code != 0:
+			rows[i].Status = "failed"
+			if rows[i].Reason == "" {
+				rows[i].Reason = "launch did not recover this seat"
+			}
+		default:
+			pending = append(pending, i)
+		}
+	}
+	for len(pending) > 0 {
+		next := pending[:0]
+		for _, i := range pending {
+			ok, reason := ready(targets[i].Root, targets[i].Handle, time.Now())
+			switch {
+			case ok:
+				rows[i].Status, rows[i].Reason = "ready", ""
+			case !time.Now().Before(deadline):
+				if baseReasons[i] != "" && reason != "" {
+					reason = baseReasons[i] + ": " + reason
+				}
+				rows[i].Status, rows[i].Reason = "failed", reason
+			default:
+				rows[i].Reason = reason
+				next = append(next, i)
+			}
+		}
+		pending = next
+		if len(pending) == 0 {
+			break
+		}
+		if err := waitWakeReadyPoll(ctx, deadline); err != nil {
+			for _, i := range pending {
+				rows[i].Status, rows[i].Reason = "failed", err.Error()
+			}
+			break
+		}
+	}
+	return rows
+}
+
+func resumeSeatFailure(rows []resumeSeatRow) (string, bool) {
+	for _, row := range rows {
+		if row.Status == "failed" {
+			parts := []string{row.Handle + " failed (look at the pane)"}
+			if strings.TrimSpace(row.Reason) != "" {
+				parts = append(parts, row.Reason)
+			}
+			return strings.Join(parts, ": "), true
+		}
+	}
+	for _, row := range rows {
+		if row.Status == "not_attempted" {
+			return row.Handle + " was not attempted; inspect the earlier failed seat", true
+		}
+	}
+	return "", false
+}

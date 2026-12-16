@@ -366,3 +366,14 @@ func validateWakeReadyFileAgainstOwnerInDir(
 	})
 	return ready, err
 }
+
+func wakeLive(root, handle string) (bool, string) {
+	decision := inspectWakeCheckDecision(root, handle).Wake
+	if decision.Live {
+		return true, ""
+	}
+	if decision.Status != "" {
+		return false, "wake is not live (" + decision.Status + ")"
+	}
+	return false, "wake is not live"
+}

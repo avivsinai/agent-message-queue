@@ -1,0 +1,56 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	ready, reason := seatWakeReady(root, "claude", time.Now())
+	if ready || !strings.Contains(reason, "wake is not live") {
+		t.Fatalf("seatWakeReady() = (%t, %q), want dead wake", ready, reason)
+	}
+}
+
+func TestWakeReadyRejectsStartupAndDeliveryHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker string
+		want   string
+	}{
+		{name: "startup", marker: `{"schema":1,"event":"Startup","harness":"claude"}`, want: "has not reported that it started"},
+		{name: "delivery", marker: `{"schema":1,"event":"PermissionRequest","harness":"claude","tool":"Bash"}`, want: "permission"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakeHoldHarness(t, wakeHoldPolicy{})
+			installHeldSeatClaudeHooks(t)
+			setLiveTestWake(t, h, "resume-ready-generation")
+			path := filepath.Join(fsq.AgentBase(h.root, h.cfg.me), wakeDialogFileName)
+			if err := os.WriteFile(path, []byte(tc.marker), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			opened := time.Now().Add(-12 * time.Minute)
+			if err := os.Chtimes(path, opened, opened); err != nil {
+				t.Fatal(err)
+			}
+			ready, reason := seatWakeReady(h.root, h.cfg.me, time.Now())
+			if ready || !strings.Contains(reason, tc.want) {
+				t.Fatalf("seatWakeReady() = (%t, %q), want hold containing %q", ready, reason, tc.want)
+			}
+		})
+	}
+}
