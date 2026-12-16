@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,6 +85,53 @@ func classify(policy Policy, facts Facts) (match, error) {
 		pullRequest: pullRequest, pullRequestMerges: pullRequestMerges}, nil
 }
 
+var recursiveDeleteScriptPattern = regexp.MustCompile(`(?i)rmtree|rm_rf|rm_r\b|rimraf|rmSync|remove_entry`)
+
+func recursiveDeleteCommand(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	switch program(words[0]) {
+	case "rm":
+		return recursiveDeleteOptions(words[1:])
+	case "git":
+		command := parseGit(words)
+		return command.name == "rm" && recursiveDeleteOptions(command.args)
+	case "find":
+		for index, word := range words[1:] {
+			if word == "-delete" {
+				return true
+			}
+			if word == "-exec" || word == "-execdir" || word == "-ok" || word == "-okdir" {
+				if index+2 < len(words) {
+					switch program(words[index+2]) {
+					case "rm", "rmdir", "unlink", "shred":
+						return true
+					}
+				}
+			}
+		}
+	case "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
+		return recursiveDeleteScriptPattern.MatchString(strings.Join(words[1:], " "))
+	}
+	return false
+}
+
+func recursiveDeleteOptions(words []string) bool {
+	for _, word := range words {
+		if word == "--" {
+			break
+		}
+		if longOption(word, "--recursive") {
+			return true
+		}
+		if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "--") && strings.ContainsAny(word[1:], "rR") {
+			return true
+		}
+	}
+	return false
+}
+
 func bashCommand(facts Facts) (string, bool, error) {
 	if !strings.EqualFold(facts.ToolName, "bash") {
 		return "", false, nil
@@ -125,6 +173,9 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int,
 			out = append(out, match{action: "unverified_shell", target: part[0]})
 		}
 		part = append([]string{program(part[0])}, part[1:]...)
+		if policy.RequireRecursiveDeleteApproval && recursiveDeleteCommand(part) {
+			out = append(out, match{action: "recursive_delete", target: part[0]})
+		}
 		switch part[0] {
 		case "amq-board":
 			if len(part) >= 3 && part[1] == "passkey" && (part[2] == "register" || part[2] == "remove") {

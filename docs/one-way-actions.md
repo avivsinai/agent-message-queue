@@ -378,6 +378,15 @@ directly.
   The gate sees every tool call, so it refuses the call before the subagent
   starts. The refusal goes only to the gate decision log, not approval or
   permission-learning state.
+- `require_recursive_delete_approval`: defaults to `false`. When `true`,
+  recursive deletion inside the current worktree asks for owner approval.
+  This covers `rm -r`, `rm -R`, and `--recursive`, `find -delete` and
+  `find -exec` deletion, recursive `git rm`, and common interpreter calls such
+  as `rmtree`, `rm_rf`, `rimraf`, and `rmSync`. The approval uses the
+  `recursive_delete` action in the board Inbox; Deny blocks the tool call.
+  Plain `rm` of one file stays ordinary, and omitting the flag preserves the
+  old behavior. The existing outside-worktree rule continues to catch `..`
+  and symlink escapes regardless of this flag.
 - `approval_ttl_seconds`: approval reuse window, default `3600`. Zero also
   selects the default. It does not stop a running tool.
 - `use_default_rules`: defaults to `true`. Set it to `false` only to replace
