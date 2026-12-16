@@ -15,7 +15,7 @@ import (
 const ownerInstructionOverdueAfter = 24 * time.Hour
 
 func IsInstructionAction(action string) bool {
-	return action == ActionInstructionAccept || action == ActionInstructionDone || action == ActionInstructionDrop || action == ActionInstructionAgain
+	return action == ActionInstructionDone || action == ActionInstructionDrop || action == ActionInstructionAgain
 }
 
 func ValidateInstructionAction(q AnswerRequest) bool {

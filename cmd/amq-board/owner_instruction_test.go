@@ -155,6 +155,21 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	if err != nil || shown.State != instruction.StateDone || shown.ResolutionID != doneResult.ID {
 		t.Fatalf("done show = %#v, %v", shown, err)
 	}
+	// A pending Done answers indeterminate before any transient guard.
+	pending := board.AnswerRequest{Action: board.ActionInstructionDone, ActionID: ownerSendTestID("A-242424242424"), Item: id, Expect: promoted.CurrentID}
+	if _, found, err := fixture.store.ReserveOwnerAction(pending, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve pending done: found=%v err=%v", found, err)
+	}
+	degraded := state
+	degraded.Input.Results = slices.Clone(state.Input.Results)
+	for i := range degraded.Input.Results {
+		if degraded.Input.Results[i].Name == "amq" {
+			degraded.Input.Results[i].Result.Status = board.StatusDegraded
+		}
+	}
+	if got := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, degraded, pending, matches); !got.Indeterminate {
+		t.Fatalf("pending done = %+v", got)
+	}
 }
 
 func instructionLifecycleJSON(data []byte) (instruction.Lifecycle, error) {
@@ -188,7 +203,7 @@ func TestOwnerInstructionAcceptWriterWaitsForReaders(t *testing.T) {
 	state := instructionAcceptState(t, fixture, board.OwnerInstruction{ID: "capture-1", Type: instruction.TypeInstruction,
 		State: instruction.StateDeviated, CurrentID: "deviation-1", Reason: "Verified subset"})
 	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: ownerSendTestID("A-171717171717"), Item: "capture-1", Expect: "deviation-1"}
-	result := submitOwnerInstructionAccept(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
+	result := submitAnswer(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
 	if result.OK || result.Indeterminate || result.Reason != instruction.AcceptWritesDisabledMessage {
 		t.Fatalf("gated board acceptance = %+v", result)
 	}
@@ -216,7 +231,6 @@ func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
 		})
 	}
 	spec := ownerInstructionAcceptSpec()
-	spec.preReserve = nil // This journal unit test has no real CLI record; the real-CLI tests cover the live precheck.
 	result := runOwnerActionWithExec(t.Context(), fixture.store, fixture.env, state, q, spec, fakeExec, func(context.Context) bool { return true })
 	if !result.OK || result.ID != "accept-action-1" || result.Item != q.Item || result.DeviationID != q.Expect || result.Channel != instruction.ChannelOwnerTerminal {
 		t.Fatalf("accept result = %+v", result)
@@ -366,7 +380,7 @@ func TestOwnerInstructionSourceViewGateRealCLI(t *testing.T) {
 
 	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: ownerSendTestID("A-141414141414"),
 		Item: rows[0].ID, Expect: rows[0].CurrentID}
-	result := submitOwnerInstructionAccept(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
+	result := submitAnswer(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
 	if result.OK || result.Indeterminate || result.Reason != instruction.AcceptWritesDisabledMessage {
 		t.Fatalf("gated real board acceptance = %+v", result)
 	}
@@ -411,7 +425,7 @@ func TestOwnerInstructionAcceptCLIRefusalsAreTerminal(t *testing.T) {
 				return
 			}
 			if !outcome.commit || !outcome.terminal || outcome.state != board.OwnerActionRefused || outcome.result.Indeterminate ||
-				!strings.Contains(outcome.result.Reason, "refusal="+tc.refusal) {
+				!strings.Contains(outcome.result.Reason, "refusal="+tc.refusal) || strings.Contains(outcome.result.Reason, "amq:") {
 				t.Fatalf("CLI refusal outcome = %+v", outcome)
 			}
 		})

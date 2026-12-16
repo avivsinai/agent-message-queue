@@ -57,7 +57,7 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 		indeterminate = "acceptance is indeterminate; inspect owner instructions before retrying"
 		expired = "action id is older than the retention window; inspect owner instructions before a new acceptance"
 	}
-	return ownerActionSpec{
+	spec := ownerActionSpec{
 		validate: func(q board.AnswerRequest) string {
 			if action == board.ActionInstructionAccept {
 				if q.Action != action || !board.ValidateInstructionAccept(q) {
@@ -155,13 +155,6 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 				"--state", state, "--me", thread.HumanHandle, "--json"}
 			return plan, ""
 		},
-		recover: func(store board.Store, q board.AnswerRequest, _ board.OwnerActionRecord, _ board.Model) (ownerActionPlan, bool) {
-			if action != board.ActionInstructionAccept {
-				return ownerActionPlan{}, false
-			}
-			return ownerActionPlan{root: store.BaseRoot, thread: instruction.CaptureThread,
-				argv: ownerInstructionAcceptArgv(q), resume: true}, true
-		},
 		reserve: func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error) {
 			if action == board.ActionInstructionAccept && plan.resume {
 				saved, found, err := store.LookupOwnerAction(q)
@@ -173,6 +166,9 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 			return store.ReserveOwnerAction(q, board.OwnerActionPending)
 		},
 		preReserve: func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+			if action == board.ActionInstructionAccept {
+				return "" // The CLI refuses stale or repeat acceptance; recovery uses its own fresh show.
+			}
 			if action == board.ActionInstructionAgain {
 				send := board.AnswerRequest{Action: board.ActionSendHandle, Handle: plan.recipient, Kind: "todo", Text: plan.stdin}
 				if reason := ownerSendSpec().preReserve(ctx, store, model, pinned, plan, send); reason != "" {
@@ -185,19 +181,6 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 			var lifecycle instruction.Lifecycle
 			valid := err == nil && json.Unmarshal(raw, &report) == nil &&
 				json.Unmarshal(report["record"], &record) == nil && json.Unmarshal(report["lifecycle"], &lifecycle) == nil
-			if action == board.ActionInstructionAccept {
-				switch {
-				case !valid || record.MessageID != q.Item:
-					return ownerInstructionRefusal(q, "owner_instructions_unavailable")
-				case lifecycle.AcceptedID != "":
-					return ownerInstructionRefusal(q, "repeat_accept") + " accepted_id=" + lifecycle.AcceptedID
-				case lifecycle.State != instruction.StateDeviated:
-					return ownerInstructionRefusal(q, "not_deviated")
-				case lifecycle.CurrentID != q.Expect || lifecycle.ResolutionID != q.Expect:
-					return ownerInstructionRefusal(q, "stale_expected_id")
-				}
-				return ""
-			}
 			if !valid || record.MessageID != q.Item || lifecycle.State != instruction.StateOpen || lifecycle.CurrentID != q.Expect ||
 				action == board.ActionInstructionAgain && (lifecycle.Assignee != plan.recipient || record.Words != plan.stdin) {
 				return "instruction changed or is unavailable; refresh before acting"
@@ -244,6 +227,15 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 			return ownerInstructionActionOutcome(q, action, raw, cmdErr)
 		},
 	}
+	// Only acceptance recovers a pending action; Done and Ask again keep the
+	// immediate indeterminate answer for a pending record.
+	if action == board.ActionInstructionAccept {
+		spec.recover = func(store board.Store, q board.AnswerRequest, _ board.OwnerActionRecord, _ board.Model) (ownerActionPlan, bool) {
+			return ownerActionPlan{root: store.BaseRoot, thread: instruction.CaptureThread,
+				argv: ownerInstructionAcceptArgv(q), resume: true}, true
+		}
+	}
+	return spec
 }
 
 func ownerInstructionActionOutcome(q board.AnswerRequest, action string, raw []byte, cmdErr error) ownerActionOutcome {
