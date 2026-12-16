@@ -70,8 +70,8 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		if err != nil {
 			return CreateResult{}, err
 		}
-		if ticket.State != ExecutionAcknowledged {
-			return CreateResult{}, errors.New("Ghostty add split has no dispatch acknowledgement; close the recorded split, clean up the launch journal, and retry")
+		if ticket.State != ExecutionAcknowledged || ticket.LaunchNonce != agent.LaunchNonce {
+			return CreateResult{}, errors.New("Ghostty add split has no matching dispatch acknowledgement; close the recorded split, clean up the launch journal, and retry")
 		}
 	} else {
 		if len(bound) == 0 {

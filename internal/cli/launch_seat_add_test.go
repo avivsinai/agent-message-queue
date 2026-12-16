@@ -46,9 +46,7 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		if err := fsq.EnsureAgentDirs(rootPath, handle); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := root.WriteFileAtomic("meta/launch/executions", handle+".json", []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeSeatAddCLIExecutionTicket(t, root, handle, project)
 	}
 	oldPrepare, oldApply := seatAddPrepare, seatAddApply
 	t.Cleanup(func() { seatAddPrepare, seatAddApply = oldPrepare, oldApply })
@@ -106,6 +104,22 @@ func writeSeatAddCLIDeclaration(t *testing.T, project string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(project, ".amq", "launch.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeSeatAddCLIExecutionTicket(t *testing.T, root *fsq.DeliveryRoot, handle, project string) {
+	t.Helper()
+	ticket := launch.ExecutionTicket{Version: launch.ExecutionTicketVersion, Handle: handle, LaunchNonce: "11111111-1111-4111-8111-111111111111",
+		Mode: launch.AdapterModeMint, Provider: "claude", State: launch.ExecutionPending, ProjectRoot: project, ProjectIdentity: "project",
+		SessionRoot: root.Base(), SessionIdentity: "session", Cwd: project, CwdIdentity: "cwd", ProviderExecutable: "/provider",
+		ProviderExecutableIdentity: "provider", AMQExecutable: "/amq", AMQExecutableIdentity: "amq",
+		EnvDigest: "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", TargetArgv: []string{"provider"}}
+	data, err := json.Marshal(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("meta/launch/executions", handle+".json", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

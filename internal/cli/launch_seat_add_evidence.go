@@ -40,7 +40,11 @@ func collectSeatAddEvidence(root *fsq.DeliveryRoot, request *launch.SeatAddReque
 	}
 	if entries, err := root.ReadDir("meta/launch/executions"); err == nil {
 		for _, entry := range entries {
-			request.TicketHandles = append(request.TicketHandles, strings.TrimSuffix(entry.Name(), ".json"))
+			handle := strings.TrimSuffix(entry.Name(), ".json")
+			if _, err := launch.LoadExecutionTicket(root, handle); err != nil {
+				return team.Record{}, fmt.Errorf("read launch ticket for %s: %w", handle, err)
+			}
+			request.TicketHandles = append(request.TicketHandles, handle)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return team.Record{}, err
