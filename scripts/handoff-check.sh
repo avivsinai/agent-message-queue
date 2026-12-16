@@ -108,6 +108,7 @@ if [[ -n "$packages" ]]; then
     export GOCACHE GOMODCACHE GOPATH GOENV
     scratch="$(mktemp -d "$HOME/.amq-th.XXXXXX")"
     trap 'rm -rf "$scratch"' EXIT
+    unset CLAUDE_CONFIG_DIR CODEX_HOME
     while IFS= read -r package; do
       [[ -n "$package" ]] || continue
       HOME="$scratch" USERPROFILE="$scratch" go test "$package"
