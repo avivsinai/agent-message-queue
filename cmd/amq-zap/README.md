@@ -264,10 +264,10 @@ does not match the stored pin.
 #### Prepare a destination volume from a scheduler job
 
 When an orchestrator (not the operator) starts the destination, put the
-checkout, the queue root, the control directory and the AMQ home on one
-durable volume. The orchestrator mounts that volume on whatever node it
-picks; the operator pairs once and later reschedules reuse the same
-pairing.
+checkout, the queue root, the control directory and the home directory
+on one durable volume. The orchestrator mounts that volume on whatever
+node it picks; the operator pairs once and later reschedules reuse the
+same pairing.
 
 **Bootstrap (one job, one mount):**
 
@@ -279,33 +279,40 @@ not match. If the bootstrap was interrupted, re-run it on the same node
 before you reschedule.
 
 Mount the same volume; never copy it. A copy gets new inodes and the
-slot returns `SLOT_MOVED`. The identity check
-(`internal/fsq/tree_identity.go:69-77`) compares platform and inode,
-ignoring the device number that a remount changes.
+slot returns `SLOT_MOVED`. The identity check compares platform and
+inode, ignoring the device number that a remount changes.
+
+Use a private HOME on the volume for the bootstrap job, for every later
+job, and for the wrapper command that runs `amq-bridge` and `amq-zap
+serve`. HOME is the only input that selects the slot index.
 
 ```sh
 # On the volume, as the bootstrap job:
+export HOME=/mnt/zap-vol/home
 volume=/mnt/zap-vol
 workspace="$volume/workspace"
 root="$workspace/.agent-mail"
 control="$volume/control/demo"
-amq_home="$volume/amq-home"
+local_host_id=hostb  # this host's bridge identity
 
 # 1. Clone the anchor at the commit that holds .amq/zap.json.
 git clone --no-checkout "$origin" "$workspace"
-git -C "$workspace" checkout "$commit" -- .
+git -C "$workspace" checkout --detach "$commit"
 
-# 2. Create the empty queue root and bridge identity.
+# 2. Create the empty queue root and the bridge host identity.
 amq init --root "$root" --agents builder
+mkdir -p "$root/bridge"
+printf '%s\n' "$local_host_id" > "$root/bridge/host-id"
+chmod 0600 "$root/bridge/host-id"
 
-# 3. Create the control directory and register the slot.
+# 3. Create the bridge key pair.
+amq-bridge identity init --root "$root"
+
+# 4. Create the control directory and register the slot.
 mkdir -p "$control"
-AMQ_HOME="$amq_home" amq-zap slot add \
-  --root "$root" --env proj --workspace "$workspace" \
-  --control "$control" --peer-host-id "$peer_host_id"
-
-# Idempotent: check before registering.
-AMQ_HOME="$amq_home" amq-zap slot list --json
+amq-zap slot list --json  # check before registering
+amq-zap slot add proj --root "$root" --workspace "$workspace" \
+  --control "$control" --peer "$peer_host_id"
 ```
 
 A second run of `amq-zap slot add` with the same arguments refuses with
@@ -318,12 +325,12 @@ above), once. The pairing and the slot are on the volume.
 **Reschedule:** the orchestrator mounts the volume on another node. The
 slot, the gate, the bridge identity and the dial record all survive:
 every stored-vs-live identity comparison on the zap path ignores the
-device number (`SamePersistedTreeIdentity`). No new pairing is needed.
+device number. No new pairing is needed.
 
 After a reschedule, verify the slot and the plan:
 
 ```sh
-AMQ_HOME="$amq_home" amq-zap slot list
+amq-zap slot list
 # SLOT_MOVED means the root identity changed (the volume was copied,
 # not mounted). Re-register from scratch.
 
@@ -331,9 +338,7 @@ amq-zap plan proj --to hostb
 ```
 
 **One writer:** the scheduler must never mount the volume in two running
-jobs. If it does, the gate refuses a second admission on a closed gate
-with `ZAP_GATE_CLOSED` and the transfer journal refuses a concurrent
-transaction with `TX_IN_FLIGHT`.
+jobs.
 
 ### Hand off work and stop writers
 
