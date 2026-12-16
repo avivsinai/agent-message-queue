@@ -1272,6 +1272,11 @@ but their notification history is retained until the incident resolves.
   this count. The line never includes capture IDs or words. The all-records read
   runs only when existing history contains an old capture with no lifecycle link;
   the open-only instruction view keeps its existing read and output.
+- `promise_overdue`: an open promise on a promoted instruction has reached its
+  due time. `PROMISE OVERDUE` shows only the instruction ID, promise number and
+  due time; promise text and re-date reasons stay in the owner-only instruction
+  view. The incident key is instruction ID, promise number and due. A re-date
+  produces one new notice, and a future re-date or close clears the problem.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.

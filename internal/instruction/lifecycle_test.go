@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func promotedFixture(t *testing.T, actor, assignee string) (*fsq.DeliveryRoot, l
 		t.Fatalf("assignee = %q, want %q", lifecycle.Assignee, wantAssignee)
 	}
 	record, projected, err := Project(root, "", input.EventID)
-	if err != nil || record.Words != input.Words || projected != lifecycle {
+	if err != nil || record.Words != input.Words || !reflect.DeepEqual(projected, lifecycle) {
 		t.Fatalf("projected = %#v, %#v, %v", record, projected, err)
 	}
 	return root, input, action, lifecycle
@@ -637,7 +638,7 @@ func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, replay, err := Apply(root, action)
-	if err != nil || replay != first {
+	if err != nil || !reflect.DeepEqual(replay, first) {
 		t.Fatalf("replay = %#v, %v", replay, err)
 	}
 	messages, err := readOwnerMessages(root)

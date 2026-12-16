@@ -9,6 +9,12 @@
       {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
       {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
       {{if .Reason}}<p class="item-meta">Resolution reason: {{.Reason}}</p>{{end}}
+      {{range .PromiseRows}}<div class="item-meta">
+        <p>{{if .Overdue}}PROMISE OVERDUE{{else}}Promise{{end}} #{{.Number}} · due {{.Due}} · {{.State}}: {{.Text}}</p>
+        {{if .Trigger}}<p>Trigger: {{.Trigger}}</p>{{end}}
+        {{range .History}}<p>Re-dated from {{.PreviousDue}} at {{.RedatedAt}}: {{.Reason}}{{if .EscalationID}} · escalation {{.EscalationID}}{{end}}</p>{{end}}
+        {{if .ClosedAt}}<p>Closed {{.ClosedAt}}{{if .CloseReason}}: {{.CloseReason}}{{end}}</p>{{end}}
+      </div>{{end}}
     </div></article>
   {{else}}<div class="empty"><h2>No open promoted owner instructions.</h2></div>{{end}}</div>
   {{end}}
