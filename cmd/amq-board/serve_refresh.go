@@ -103,8 +103,9 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, net.Listener, se
 			v6, wrapErr = net.FileListener(listenerIPv6File)
 			_ = listenerIPv6File.Close()
 			if wrapErr != nil {
+				_ = ln.Close()
 				in.logf("self-refresh IPv6 resume: %v", wrapErr)
-				v6 = nil
+				return nil, nil, serveAborted
 			}
 		}
 		if drained {

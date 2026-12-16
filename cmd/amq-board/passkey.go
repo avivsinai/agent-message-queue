@@ -107,7 +107,16 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 			return 0, err
 		}
 		if args[0] == "register" {
-			if record, ok := readServeRecord(serveRecordPath()); ok && boardServeIPv4Only(ctx, record) {
+			realBase, err := filepath.EvalSymlinks(route.BaseRoot)
+			if err != nil {
+				return exitGeneral, err
+			}
+			realBase, err = filepath.Abs(realBase)
+			if err != nil {
+				return exitGeneral, err
+			}
+			digest := storeDigest(filepath.Join(realBase, "extensions", "board"))
+			if record, ok := readServeRecord(serveRecordPath()); ok && record.StoreDigest == digest && boardServeIPv4Only(ctx, record) {
 				return exitGeneral, errors.New(board.SignoffIPv4OnlyReason)
 			}
 		}

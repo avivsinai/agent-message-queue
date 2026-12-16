@@ -118,8 +118,9 @@
     if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
     var key = event.key;
     var hold = holds.get(row);
-    if ((key === "z" || key === "Escape") && hold) {
-      event.preventDefault(); hold.cancel(); return;
+    if (key === "z" || key === "Escape") {
+      if (hold) { event.preventDefault(); hold.cancel(); return; }
+      if (row.amqSignoffCancel) { event.preventDefault(); row.amqSignoffCancel(); return; }
     }
     if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
       event.preventDefault();
@@ -151,7 +152,7 @@
       }
     } else if (key === "?") {
       event.preventDefault();
-      status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move" : "1-9 pick · Enter send · e own words · j/k move · z undo");
+      status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move · z undo" : "1-9 pick · Enter send · e own words · j/k move · z undo");
     }
   }
   content.addEventListener("keydown", onInboxKey);

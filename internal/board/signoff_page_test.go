@@ -68,6 +68,10 @@ func TestSignoffPageHoldAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys, err := os.ReadFile("web/inbox_keys.js")
+	if err != nil {
+		t.Fatal(err)
+	}
 	page, err := os.ReadFile("web/page.js")
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +113,14 @@ function fixture() {
   return {deps: deps, timers: timers, answers: answers, verifications: verifications, cancels: cancels, reports: reports};
 }
 async function flush() { for (var index = 0; index < 12; index++) { await Promise.resolve(); } }
+var keydown;
+var keyboardInbox = {dataset: {writeToken: "token"}, contains(candidate) { return candidate === row; }};
+var keyboardContent = {addEventListener(name, fn) { if (name === "keydown") { keydown = fn; } }};
+document.getElementById = function (id) { if (id === "view-inbox") { return keyboardInbox; } if (id === "content") { return keyboardContent; } return null; };
+global.window = {addEventListener() {}};
+row.dataset = {question: "item", door: "one-way", delivery: ""};
+row.closest = function (selector) { if (selector === "[data-write-token]") { return {dataset: {writeToken: "token"}}; } if (selector === "[data-question]") { return row; } return null; };
+` + string(keys) + `
 (async function () {
   var success = fixture();
   var flow = amqSignoffFlow(success.deps);
@@ -159,7 +171,19 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
   resolved.timers[0].fn();
   amqSignoffCancelAll();
   if (await pending !== null || resolved.answers.length !== 0 || resolved.cancels.length !== 1) { throw new Error("cancel after the timer lost to the final answer"); }
-  console.log("signoff hold, refresh, Undo, and pagehide passed");
+
+  for (const key of ["z", "Escape"]) {
+    var keyed = fixture();
+    flow = amqSignoffFlow(keyed.deps);
+    pending = flow(row, {action: "answer", item: "item", option: "go"}, function () {});
+    await flush();
+    if (!row.amqSignoffCancel || window.amqInboxKeys.pending()) { throw new Error("signed hold was not active outside the ordinary hold map"); }
+    var prevented = false;
+    keydown({key: key, target: row, preventDefault() { prevented = true; }});
+    keyed.timers[0].fn();
+    if (!prevented || await pending !== null || keyed.answers.length !== 0 || keyed.cancels.length !== 1) { throw new Error(key + " did not cancel the signed answer"); }
+  }
+  console.log("signoff hold, refresh, keyboard Undo, and pagehide passed");
 })().catch(function (err) { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-")
@@ -168,7 +192,7 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
 	if err != nil {
 		t.Fatalf("signoff page: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "signoff hold, refresh, Undo, and pagehide passed") {
+	if !strings.Contains(string(output), "signoff hold, refresh, keyboard Undo, and pagehide passed") {
 		t.Fatalf("signoff page output: %s", output)
 	}
 }

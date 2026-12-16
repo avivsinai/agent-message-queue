@@ -46,8 +46,8 @@ output must both be terminals. A wrong or empty word makes no change and reads
 no Keychain item. WebAuthn user verification does not prove a specific
 authenticator type.
 
-Registration on a running IPv4-only board is refused before consent: signed
-answers need a localhost board. Restart the board service on a host with
+Registration is refused before consent when the recorded board of this
+project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
 IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
 the same reason before signing and keep their terminal answer commands.
 
@@ -432,9 +432,12 @@ With live answer controls, the focused Inbox card supports these keys:
 | `z` or `Esc` | Cancel a held answer before it sends. |
 | `?` | Show the key summary. Keys never act inside a text field. |
 
-Answers wait for `answer_hold` (default 15 s) before the page posts them.
-The hold names the answer, including a denial. Until it expires, nothing is
-sent, and Undo needs no retract message. Snapshot replacement waits so the
+Ordinary answers wait for `answer_hold` (default 15 s) before the page posts
+them. A signed one-way answer always has a 15-second Undo hold after
+successful passkey verification; `answer_hold` does not change it. `z`, `Esc`,
+or Undo cancels either hold without posting an answer.
+The ordinary hold names the answer, including a denial. Until it expires,
+nothing is sent, and Undo needs no retract message. Snapshot replacement waits so the
 hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
 option requires reselection and never falls back to the recommendation.
 Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.

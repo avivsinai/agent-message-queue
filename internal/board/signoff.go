@@ -133,11 +133,11 @@ func (l *Live) SetSignoffKey(key *passkey.Key, current func(context.Context) *pa
 // signoffKey returns the pinned key only while the store still holds it.
 func (l *Live) signoffKey(ctx context.Context) (passkey.Key, string) {
 	if l.signoff.key == nil || l.signoff.current == nil {
-		return passkey.Key{}, "passkey unavailable; use the terminal or phone answer path"
+		return passkey.Key{}, "passkey unavailable; restart the board to use the registered passkey, or use the terminal or phone answer path"
 	}
 	current := l.signoff.current(ctx)
 	if current == nil {
-		return passkey.Key{}, "passkey unavailable; use the terminal or phone answer path"
+		return passkey.Key{}, "passkey unavailable; restart the board to use the registered passkey, or use the terminal or phone answer path"
 	}
 	if *current != *l.signoff.key {
 		return passkey.Key{}, "the registered passkey changed; restart the board, or use the terminal or phone answer path"

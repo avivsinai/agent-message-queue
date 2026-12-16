@@ -93,7 +93,12 @@ func (f *fakePasskeyStore) Delete(context.Context) error {
 
 func passkeyTestEnv(t *testing.T) board.Env {
 	t.Helper()
-	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + t.TempDir() + `","base_root_id":"base","me":"user"}`
+	return passkeyTestEnvForBase(t, t.TempDir())
+}
+
+func passkeyTestEnvForBase(t *testing.T, baseRoot string) board.Env {
+	t.Helper()
+	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
 	return board.Env{Dir: t.TempDir(), LookPath: func(string) (string, error) { return "/bin/amq", nil },
 		Run: ownerSendFunc(func([]string) ([]byte, error) { return []byte(raw), nil })}
 }
@@ -1010,26 +1015,45 @@ func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
 }
 
 func TestPasskeyRegisterRefusesIPv4OnlyBoardBeforeConsent(t *testing.T) {
-	clearPasskeyOwnerEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	token := strings.Repeat("a", 32)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/"+token+"/model.json" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-	if err := writeServeFile(serveRecord{URL: server.URL, Token: token, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
-	store := &fakePasskeyStore{err: passkey.ErrNoKey}
-	code, err := runPasskeyWithEnv(context.Background(), []string{"register"}, strings.NewReader(""), io.Discard, store, passkeyTestEnv(t))
-	if code != exitGeneral || err == nil || err.Error() != board.SignoffIPv4OnlyReason || store.loads != 0 {
-		t.Fatalf("IPv4-only registration code=%d err=%v Keychain reads=%d", code, err, store.loads)
+	for _, otherStore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "matching store", true: "another store"}[otherStore], func(t *testing.T) {
+			clearPasskeyOwnerEnv(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			token := strings.Repeat("a", 32)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/"+token+"/model.json" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer server.Close()
+			baseRoot := t.TempDir()
+			realBase, err := filepath.EvalSymlinks(baseRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := storeDigest(filepath.Join(realBase, "extensions", "board"))
+			if otherStore {
+				digest = storeDigest("another-store")
+			}
+			if err := writeServeFile(serveRecord{URL: server.URL, Token: token, PID: os.Getpid(), StoreDigest: digest}); err != nil {
+				t.Fatal(err)
+			}
+			store := &fakePasskeyStore{err: passkey.ErrNoKey}
+			code, err := runPasskeyWithEnv(context.Background(), []string{"register"}, strings.NewReader(""), io.Discard, store, passkeyTestEnvForBase(t, baseRoot))
+			if otherStore {
+				if code != exitGeneral || err == nil || !strings.Contains(err.Error(), "interactive owner terminal") || store.loads != 0 {
+					t.Fatalf("another store's board blocked registration: code=%d err=%v Keychain reads=%d", code, err, store.loads)
+				}
+				return
+			}
+			if code != exitGeneral || err == nil || err.Error() != board.SignoffIPv4OnlyReason || store.loads != 0 {
+				t.Fatalf("IPv4-only registration code=%d err=%v Keychain reads=%d", code, err, store.loads)
+			}
+		})
 	}
 }
 
