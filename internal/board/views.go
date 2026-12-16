@@ -151,6 +151,7 @@ var boardViews = viewRegistry{
 		text: writeInstructions,
 		fields: func(m Model) map[string]any {
 			return map[string]any{"instructions": m.Instructions, "instructions_read": m.InstructionsRead,
+				"instructions_truncated": m.InstructionsTruncated, "instruction_history_unread": m.InstructionHistoryUnread,
 				"unrecorded_owner_messages": ownerUnrecordedSummary(m)}
 		},
 	},

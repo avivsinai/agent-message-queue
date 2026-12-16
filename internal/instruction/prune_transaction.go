@@ -228,7 +228,7 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 		return paths, nil
 	}
 
-	generationPath := filepath.Join("agents", thread.HumanHandle, ".instruction-capture-generation")
+	generationPath := filepath.Join("agents", thread.HumanHandle, fsq.OwnerEvidenceGenerationFile)
 	previousGeneration, generationErr := root.ReadRegularNoFollow(generationPath)
 	if generationErr != nil && !errors.Is(generationErr, os.ErrNotExist) {
 		return paths, generationErr
@@ -261,7 +261,7 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 		if len(restoreErrors) == 0 {
 			var err error
 			if previousGenerationExists {
-				err = root.WriteHeartbeatFile("agents/"+thread.HumanHandle, ".instruction-capture-generation", previousGeneration, 0o600)
+				err = root.WriteHeartbeatFile("agents/"+thread.HumanHandle, fsq.OwnerEvidenceGenerationFile, previousGeneration, 0o600)
 			} else {
 				err = root.Remove(generationPath)
 				if errors.Is(err, os.ErrNotExist) {

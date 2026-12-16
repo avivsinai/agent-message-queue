@@ -269,7 +269,7 @@ and selected trees. For example, set `note` to the path of that file.
 
 ```sh
 amq send --root "$root" --me builder --to builder --allow-self \
-  --kind status --labels zap-handoff --body "@$note"
+  --kind status --notify passive --labels zap-handoff --body "@$note"
 ```
 
 Repeat for every mailbox in each root. Use the child root for a session.
@@ -278,7 +278,7 @@ the following command in an unpinned terminal.
 
 ```sh
 amq send --root "$root" --me user --to user --allow-self \
-  --kind status --labels zap-handoff --body "Review the builder handoff on arrival."
+  --kind status --notify passive --labels zap-handoff --body "Review the builder handoff on arrival."
 ```
 
 [Handoff selection](plan_handoff.go) needs a self-addressed status in
@@ -296,6 +296,13 @@ on both hosts. [Process checks](../../internal/zapprocess/writers.go)
 and [writer locks](../../internal/zapgate/writers.go) can refuse a move.
 The queue gate cannot stop a Git edit. Leave the source gate open for
 `plan` and `push`. Manual pause is for offline operations.
+
+Prompt capture settings stay on the source host. Run
+`amq instruction configure` on the destination to set them up again.
+A staged capture must be saved before the move. While its prompt
+capture is still enabled, send any owner message:
+`amq send --me user --to SEAT --body TEXT`. A capture that you disable
+first cannot be saved this way.
 
 ### Register the slots
 
@@ -652,14 +659,20 @@ amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PAT
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. The [export](../../internal/workspace/zap_export.go) carries
-the committed HEAD, staged index and working files of linked worktrees.
-The main checkout stays in place as the anchor. Without a selection, each
-command processes all linked worktrees in its input. Export prints each
-worktree's ID and path. On [import](../../internal/workspace/zap_import.go),
-select by ID or recorded path and specify `--at ID=PATH` for **each**
-selected worktree. The summary prints the actual repository-relative
-destination paths.
+artifact path. Without `--worktree`, [export](../../internal/workspace/zap_export.go)
+includes the main checkout and every registered worktree. It carries each
+selected checkout's committed HEAD, staged index, and working files,
+including untracked files that are not ignored. Selecting `--worktree PATH`
+limits export to the named checkout; repeat the flag to select more than one.
+The source checkouts stay in place. Export prints each worktree's ID and path.
+
+Without `--worktree`, [import](../../internal/workspace/zap_import.go)
+processes every entry in the manifest. Select entries by ID or recorded path
+and specify `--at ID=PATH` for **each** selected worktree. The summary prints
+the actual repository-relative destination paths. These standalone commands
+transfer the selected Git checkouts, not a queue or an environment. The
+whole-environment `amq-zap plan` and push/pull flow remains limited to the
+linked worktrees declared in `.amq/zap.json`; its main checkout is the anchor.
 
 `amq-zap --version` prints the build version and exits 0. A usage error —
 unknown command, missing flag, or a malformed `--at` value — prints the

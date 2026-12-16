@@ -73,6 +73,51 @@ func TestInstructionConfigureAcceptsExactPiCapture(t *testing.T) {
 	}
 }
 
+func TestInstructionConfigureWarnsAboutUnreadablePeerCapture(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	peers := []string{"peer", "z-peer"}
+	for _, peer := range peers {
+		peerDir := filepath.Join(root, "agents", peer, "extensions", "instructions")
+		if err := os.MkdirAll(peerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(peerDir, "capture.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var err error
+	_, stderr := captureOutput(t, func() error {
+		err = runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--harness", "claude",
+			"--native-session", "sess-abc", "--target-id", "cc-lead", "--instance", "inst-abc", "--enable", "--json"})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("valid enable failed because peer settings are unreadable: %v", err)
+	}
+	want := "warning: cannot read capture settings for: peer, z-peer\n"
+	if stderr != want {
+		t.Fatalf("configure warning = %q, want %q", stderr, want)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	cfg, err := instruction.ReadCaptureConfig(deliveryRoot, "lead")
+	if err != nil || !cfg.Enabled {
+		t.Fatalf("enabled configuration = %+v, %v", cfg, err)
+	}
+}
+
 // #2585 review: disable-then-move must remain available to the owner.
 func TestInstructionConfigureRefusesDuplicateSeatBinding(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)

@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type captureWarningSet struct {
@@ -160,6 +161,17 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 			Interactive: true, Words: req.Words, ObservedAt: at,
 			SourceBodySHA256: req.SourceBodySHA256,
 		}
+		admission, gateErr := zapgate.Admit(deliveryRoot.Base())
+		if gateErr != nil {
+			var refusal *zapgate.Refusal
+			if errors.As(gateErr, &refusal) {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded, project is moving\n", req.EventID)
+			} else {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: not recorded: %v\n", req.EventID, gateErr)
+			}
+			return ipc.PromptReply{CaptureStatus: "refused"}
+		}
+		defer admission.Release()
 		result, err := instruction.CaptureTerminal(deliveryRoot, input)
 		if err == nil && result.Captured && result.Reason == "capture_staged" {
 			// The lifecycle lock ingests staged evidence before it releases.

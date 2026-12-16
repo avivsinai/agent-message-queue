@@ -272,8 +272,18 @@ func TestReply_TodoDefaultsToStatus(t *testing.T) {
 	if _, err := deliverToInboxesForTest(t, root, []string{"alice"}, originalID+".md", data); err != nil {
 		t.Fatalf("DeliverToInboxes: %v", err)
 	}
-	if err := runReply([]string{"--me", "alice", "--root", root, "--id", originalID, "--body", "started", "--json"}); err != nil {
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runReply([]string{"--me", "alice", "--root", root, "--id", originalID, "--body", "started", "--json"})
+	})
+	if err != nil {
 		t.Fatalf("runReply: %v", err)
+	}
+	if got := strings.Count(stderr, statusNotifyWarning+"\n"); got != 1 {
+		t.Fatalf("stderr = %q, want one implicit-status notification choice", stderr)
+	}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("JSON stdout = %q: %v", stdout, err)
 	}
 	entries, _ := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
 	if len(entries) != 1 {
@@ -300,10 +310,10 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 	}{
 		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
 		{name: "non-closing label on any kind", args: []string{"--kind", "status", "--labels", "superseded", "--body", "later handled elsewhere"}, wantLine: true, wantGenericWarning: true},
-		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--body", "done"}, wantLine: false},
+		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--notify", "passive", "--body", "done"}, wantLine: false},
 		// Peer's 9x8o recut finding: an urgent completion must remain wake,
 		// not become the illegal urgent-plus-passive envelope.
-		{name: "urgent closing reply", args: []string{"--kind", "status", "--labels", "done", "--priority", "urgent", "--body", "done"}, wantWake: true},
+		{name: "urgent closing reply", args: []string{"--kind", "status", "--labels", "done", "--priority", "urgent", "--notify", "wake", "--body", "done"}, wantWake: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -398,7 +408,7 @@ func TestReplyWarnsOnlyWithOwnerClosingLabels(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, stderr, err := captureEnvOutput(t, func() error {
-				return runReply([]string{"--root", root, "--me", "alice", "--id", id, "--kind", tc.forwardKind, "--labels", "superseded", "--body", "superseded by other work"})
+				return runReply([]string{"--root", root, "--me", "alice", "--id", id, "--kind", tc.forwardKind, "--labels", "superseded", "--notify", "passive", "--body", "superseded by other work"})
 			})
 			if err != nil {
 				t.Fatalf("actual reply failed: %v; stderr=%q", err, stderr)

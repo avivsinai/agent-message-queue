@@ -118,6 +118,50 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	}
 }
 
+// A capped deviation history cannot discard the current open row or its overdue alert.
+func TestOwnerInstructionLargeHistoryKeepsOpenAndOverdue(t *testing.T) {
+	clearInstructionOwnerEnvironment(t)
+	store, _ := acquisitionTestStore(t)
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	open := OwnerInstruction{Root: store.BaseRoot, ID: "open-current", Type: "instruction", State: "open",
+		Created: now.Add(-48 * time.Hour).Format(time.RFC3339Nano), PromotionID: "promote-open", CurrentID: "promote-open",
+		PromotedAt: now.Add(-48 * time.Hour).Format(time.RFC3339Nano), Assignee: "coder", Words: "Current open work"}
+	rows := []OwnerInstruction{open}
+	for i := 0; i < 128; i++ {
+		rows = append(rows, OwnerInstruction{Root: store.BaseRoot, ID: "deviated-history", Type: "instruction", State: "deviated",
+			Created: now.Add(-72 * time.Hour).Format(time.RFC3339Nano), PromotionID: "promote-history", Reason: strings.Repeat("x", 64<<10)})
+	}
+	state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true,
+		Instructions: rows, InstructionsTruncated: 172, InstructionHistoryUnread: true}}}
+	if err := store.publish(&state, document{}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(store.Dir, ownerInstructionStateFile))
+	if err != nil || info.Size() > ownerInstructionStateLimit {
+		t.Fatalf("owner sidecar size = %d, err %v", info.Size(), err)
+	}
+	ownerSnapshot, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := ownerSnapshot.Project(DefaultConfig(), now, "test")
+	if !model.InstructionsRead || model.InstructionsTruncated != 172 || !model.InstructionHistoryUnread || len(model.Instructions) != 129 || model.Instructions[0].ID != open.ID {
+		t.Fatalf("large history model = read %v rows %d truncated %d", model.InstructionsRead, len(model.Instructions), model.InstructionsTruncated)
+	}
+	problems := ownerInstructionProblems(model, now)
+	if len(problems) != 1 || problems[0].Kind != ProblemInstructionOverdue || problems[0].Request != open.ID {
+		t.Fatalf("large history overdue problems = %#v", problems)
+	}
+	var text strings.Builder
+	if err := WriteViewText(&text, model, "instructions"); err != nil || !strings.Contains(text.String(), "172 omitted") || !strings.Contains(text.String(), "Deviation history not read") {
+		t.Fatalf("large history text = %q, err %v", text.String(), err)
+	}
+}
+
 // Unstable sidecar metadata must use bounded validated content, not a metadata-only identity.
 func TestOwnerInstructionRevisionReadsUnstableContent(t *testing.T) {
 	clearInstructionOwnerEnvironment(t)

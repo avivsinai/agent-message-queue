@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,19 +114,54 @@ func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[st
 	}
 }
 
+var (
+	boardTestOnce sync.Once
+	boardTestMu   sync.Mutex
+	boardTestExe  string
+	boardTestDir  string
+	boardTestErr  error
+)
+
+// buildTeamBoardCLI returns the shared amq-board binary, built once per
+// package. Uses the same sync.Once pattern as buildAMQTestBinary so a slow
+// CI runner pays the go build cost only once.
 func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
 	t.Helper()
-	boardExe := filepath.Join(t.TempDir(), "amq-board")
-	build := exec.CommandContext(ctx, "go", "build", "-o", boardExe, ".")
-	build.WaitDelay = time.Second
-	output, err := build.CombinedOutput()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return boardExe, output, fmt.Errorf("build board CLI: %w", ctxErr)
+	boardTestMu.Lock()
+	defer boardTestMu.Unlock()
+	boardTestOnce.Do(func() {
+		if boardTestDir == "" {
+			dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "amq-board-test-bin")
+			if err != nil {
+				boardTestErr = fmt.Errorf("board test binary dir: %w", err)
+				return
+			}
+			boardTestDir = dir
+		}
+		name := "amq-board"
+		if runtime.GOOS == "windows" {
+			name = "amq-board.exe"
+		}
+		exe := filepath.Join(boardTestDir, name)
+		build := exec.CommandContext(ctx, "go", "build", "-o", exe, ".")
+		build.WaitDelay = time.Second
+		build.Dir = amqBoardTestPackageDir()
+		build.Env = amqTestBuildCommandEnv()
+		output, err := build.CombinedOutput()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			boardTestErr = fmt.Errorf("build board CLI: %w", ctxErr)
+			return
+		}
+		if err != nil {
+			boardTestErr = fmt.Errorf("build board CLI: %w\n%s", err, output)
+			return
+		}
+		boardTestExe = exe
+	})
+	if boardTestErr != nil {
+		return "", nil, boardTestErr
 	}
-	if err != nil {
-		return boardExe, output, fmt.Errorf("build board CLI: %w", err)
-	}
-	return boardExe, output, nil
+	return boardTestExe, nil, nil
 }
 
 func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) (map[string][]byte, error) {
