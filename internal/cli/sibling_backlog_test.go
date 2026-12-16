@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestListWarnsOnPinnedSessionMismatch(t *testing.T) {
@@ -34,6 +35,33 @@ func TestListWarnsOnPinnedSessionMismatch(t *testing.T) {
 		!strings.Contains(stderr, targetRoot) ||
 		!strings.Contains(stderr, filepath.Join(baseRoot, "session1")) {
 		t.Fatalf("list warning must name actual and pinned roots: %q", stderr)
+	}
+}
+
+// PR2586 review: only an explicit --root authorizes silent own-base mailbox inspection.
+func TestListWarnsWhenAmbientRootDriftsToPinnedBase(t *testing.T) {
+	parent := t.TempDir()
+	baseRoot := filepath.Join(parent, ".agent-mail")
+	_ = sessionRoot(t, parent, "session1", "alice")
+	if err := fsq.EnsureAgentDirs(baseRoot, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	deliverGuardMessage(t, baseRoot, "alice", "base-drift")
+	t.Setenv("AM_ROOT", baseRoot)
+	t.Setenv("AM_BASE_ROOT", baseRoot)
+	t.Setenv("AM_SESSION", "session1")
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runList([]string{"--me", "alice", "--new", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("list drift inspection failed: %v", err)
+	}
+	if !strings.Contains(stdout, `"id": "base-drift"`) {
+		t.Fatalf("list did not inspect the base: %s", stdout)
+	}
+	if !strings.Contains(stderr, "warning: session context mismatch") ||
+		!strings.Contains(stderr, baseRoot) || !strings.Contains(stderr, filepath.Join(baseRoot, "session1")) {
+		t.Fatalf("list drift warning = %q", stderr)
 	}
 }
 

@@ -90,6 +90,12 @@ func TestTeamListWarnsOnlyOnPinnedBaseMismatch(t *testing.T) {
 	t.Setenv(envBaseRoot, pinnedBase)
 	t.Setenv(envSession, "session1")
 	t.Setenv(envMe, "worker")
+	rootID, baseID := treeIdentityTokens(pinnedRoot, pinnedBase)
+	if rootID == "" || baseID == "" {
+		t.Fatal("missing test root identity")
+	}
+	t.Setenv(envRootID, rootID)
+	t.Setenv(envBaseRootID, baseID)
 
 	stdout, stderr, err := captureEnvOutput(t, func() error {
 		return runTeamList([]string{"--root", otherBase, "--json"})

@@ -40,7 +40,7 @@ func (l listItem) GetRawTime() time.Time {
 	return l.SortKey
 }
 
-func warnListSessionMismatch(common *commonFlags, root string) error {
+func warnListSessionMismatch(allowOwnBase bool, root string) error {
 	pin, pinErr := loadSessionPin()
 	if pinErr != nil {
 		if GetExitCode(pinErr) != ExitContextMismatch {
@@ -81,15 +81,22 @@ func warnListSessionMismatch(common *commonFlags, root string) error {
 		return nil
 	}
 	if isPinnedBaseRootWithPin(root, pin) {
-		decision := sessionguard.Decide(sessionguard.Input{
-			Kind: sessionguard.KindList,
-			Pin:  sessionGuardPinStateFor(pin), Relation: sessionguard.TargetOwnPinnedBase,
-			Flags: sessionguard.Flags{ExplicitRoot: true},
-		})
-		if decision.Verdict != sessionguard.Allow {
-			return ContextMismatchError("list pinned-base inspection was not authorized")
+		if !allowOwnBase {
+			mismatch = &SessionContextError{Message: fmt.Sprintf(
+				"session context mismatch: target root %s differs from pinned root %s (AM_SESSION=%q)",
+				absPath(resolveRoot(root)), pin.ExpectedRoot, pin.Session,
+			)}
+		} else {
+			decision := sessionguard.Decide(sessionguard.Input{
+				Kind: sessionguard.KindList,
+				Pin:  sessionGuardPinStateFor(pin), Relation: sessionguard.TargetOwnPinnedBase,
+				Flags: sessionguard.Flags{ExplicitRoot: true},
+			})
+			if decision.Verdict != sessionguard.Allow {
+				return ContextMismatchError("list pinned-base inspection was not authorized")
+			}
+			return nil
 		}
-		return nil
 	}
 	decision := sessionGuardDecisionForContext(
 		sessionguard.KindList,
@@ -197,7 +204,7 @@ func runList(args []string) error {
 		}
 	}
 	if !routed {
-		if err := warnListSessionMismatch(common, root); err != nil {
+		if err := warnListSessionMismatch(common.rootExplicit(), root); err != nil {
 			return err
 		}
 	}
