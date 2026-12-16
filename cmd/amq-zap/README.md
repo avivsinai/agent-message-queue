@@ -277,8 +277,9 @@ that you must keep: empty the new volume and run the block again. After
 the pairing, never run the block again.
 
 Mount the volume at the same absolute path on every node. The slot
-stores absolute paths; a different path gives `SLOT_MOVED`. Mount the
-same volume; never copy it. A copy gets new inodes and the slot returns
+stores absolute paths; a different path fails with a missing-file
+error for that slot.json. Mount the same volume; never copy it. A
+copy at the registered path gets new inodes and the slot returns
 `SLOT_MOVED`. The identity check compares platform and inode, ignoring
 the device number that a remount changes.
 
@@ -288,6 +289,8 @@ serve`. HOME is the only input that selects the slot index.
 
 ```sh
 # On the volume, as the bootstrap job:
+(
+set -e
 export HOME=/mnt/zap-vol/home
 volume=/mnt/zap-vol
 workspace="$volume/workspace"
@@ -302,8 +305,8 @@ peer=hosta        # the other host
 git clone --no-checkout "$origin" "$workspace"
 git -C "$workspace" checkout --detach "$commit"
 
-# 2. Create the empty queue root.
-amq init --root "$root" --agents builder
+# 2. Create the empty queue root. Do not run amq init.
+mkdir -m 700 "$root"
 
 # 3. Provision the bridge host ID (once) and generate the key pair.
 (umask 077 && mkdir -p "$root/bridge" && set -C &&
@@ -311,12 +314,13 @@ amq init --root "$root" --agents builder
   amq-bridge identity init --root "$root"
 
 # 4. Create the control directory and register the slot.
-mkdir -p "$control"
+mkdir -m 700 -p "$control"
 amq-zap slot add demo --root "$root" --workspace "$workspace" \
   --control "$control" --peer "$peer"
 
-# 5. Verify.
+# 5. Verify. Empty output means the volume or HOME is not mounted.
 amq-zap slot list --json
+)
 ```
 
 **First start:** the operator pairs through the wrapper command (see
@@ -324,7 +328,7 @@ above), once. The pairing and the slot are on the volume.
 
 **Reschedule:** the orchestrator mounts the volume at the same absolute
 path on another node. The slot, the gate, the bridge identity and the
-dial record all survive: every stored-vs-live identity comparison on the
+pinned peer all survive: every stored-vs-live identity comparison on the
 zap path ignores the device number. No new pairing is needed.
 
 After a reschedule, verify the slot on the destination:
