@@ -95,6 +95,8 @@ func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
 	switch action {
 	case board.ActionSendHandle:
 		return ownerSendSpec(), true
+	case board.ActionInstructionDone, board.ActionInstructionDrop, board.ActionInstructionAgain:
+		return ownerInstructionActionSpec(action), true
 	case board.ActionChangeModel:
 		return ownerModelChangeSpec(), true
 	case board.ActionRemoveCoder:
@@ -161,6 +163,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	if q.Action == board.ActionStartAway || q.Action == board.ActionReturnAway {
 		return submitAway(ctx, store, q)
+	}
+	if board.IsInstructionAction(q.Action) {
+		return submitOwnerInstructionAction(ctx, store, env, state, q, versionMatches)
 	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
@@ -484,6 +489,9 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	message, ok := state.MessageForPublicKey(q.Item)
 	if !ok {
 		return ownerMessage{}, state.PublicMessageKeyError(q.Item)
+	}
+	if refusal := board.PermissionLearningAnswerRefusal(message); refusal != "" {
+		return ownerMessage{}, errors.New(refusal)
 	}
 	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)

@@ -1839,9 +1839,10 @@ Options:
 ```text
 $ amq instruction resolve --help
 Usage:
-  amq instruction resolve <instruction-id> --state done|deviated --expected <current-id> [--reason <text>] --json [options]
+  amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]
 
-Record an immutable done or deviated resolution linked to the expected current state.
+Record an immutable done, deviated or withdrawn resolution linked to the expected current state.
+The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.
 Only the promotion's assignee or an unpinned owner terminal can resolve.
 A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.
 Resolution does not grant approval or execution permission.
@@ -1864,7 +1865,7 @@ Options:
   -session string
         Owner session under the resolved base root
   -state string
-        Resolution: done or deviated
+        Resolution: done, deviated or owner-only withdrawn
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

@@ -28,9 +28,9 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"bad sources object", `{"liveness_window":"5m","sources":{"beads":"yes","github":false}}`, oneBadKeyChecks("sources")},
 		// Bead agent-message-queue-qxxr: all three timing keys were ignored
 		// by the hand-written decoder list despite having struct tags.
-		{"timing keys apply", `{"ready_grace":"30m","dialog_wait":"10m","decided_window":"48h","answer_hold":"20s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
-			if cfg.Board.ReadyGrace != 30*time.Minute || cfg.Board.DialogWait != 10*time.Minute || cfg.Board.DecidedWindow != 48*time.Hour || cfg.Board.AnswerHold != 20*time.Second {
-				t.Fatalf("timing settings = (%v, %v, %v, %v), want (30m, 10m, 48h, 20s)", cfg.Board.ReadyGrace, cfg.Board.DialogWait, cfg.Board.DecidedWindow, cfg.Board.AnswerHold)
+		{"timing keys apply", `{"ready_grace":"30m","dialog_wait":"10m","decided_window":"48h","answer_hold":"20s","owner_question_reminder":"48h"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.ReadyGrace != 30*time.Minute || cfg.Board.DialogWait != 10*time.Minute || cfg.Board.DecidedWindow != 48*time.Hour || cfg.Board.AnswerHold != 20*time.Second || cfg.Board.OwnerQuestionReminder != 48*time.Hour {
+				t.Fatalf("timing settings = (%v, %v, %v, %v, %v), want (30m, 10m, 48h, 20s, 48h)", cfg.Board.ReadyGrace, cfg.Board.DialogWait, cfg.Board.DecidedWindow, cfg.Board.AnswerHold, cfg.Board.OwnerQuestionReminder)
 			}
 			if len(warnings) != 0 {
 				t.Fatalf("valid timing keys warned: %v", warnings)
@@ -49,6 +49,16 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"answer hold above ten minutes keeps the default", `{"answer_hold":"25d"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if cfg.Board.AnswerHold != 15*time.Second || len(warnings) != 1 || !strings.Contains(warnings[0], "answer_hold") {
 				t.Fatalf("answer_hold = %v, warnings = %v; want the 15s default and one refusal", cfg.Board.AnswerHold, warnings)
+			}
+		}},
+		{"zero owner question reminder disables", `{"owner_question_reminder":"0s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.OwnerQuestionReminder != 0 || len(warnings) != 0 {
+				t.Fatalf("owner_question_reminder = %v, warnings = %v; want disabled without a warning", cfg.Board.OwnerQuestionReminder, warnings)
+			}
+		}},
+		{"negative owner question reminder is refused", `{"owner_question_reminder":"-1s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.OwnerQuestionReminder != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "owner_question_reminder") {
+				t.Fatalf("owner_question_reminder = %v, warnings = %v", cfg.Board.OwnerQuestionReminder, warnings)
 			}
 		}},
 		{"invalid json uses defaults", `not json`, func(t *testing.T, cfg FileConfig, warnings []string) {
@@ -99,6 +109,21 @@ func TestLoadConfigRefusals(t *testing.T) {
 			tc.check(t, cfg, warnings)
 		})
 	}
+	t.Run("project zero overrides user reminder", func(t *testing.T) {
+		dir := t.TempDir()
+		userPath := filepath.Join(dir, "user.json")
+		projectPath := filepath.Join(dir, "project.json")
+		if err := os.WriteFile(userPath, []byte(`{"owner_question_reminder":"48h"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(projectPath, []byte(`{"owner_question_reminder":"0s"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, warnings := LoadConfig(userPath, projectPath)
+		if cfg.Board.OwnerQuestionReminder != 0 || len(warnings) != 0 {
+			t.Fatalf("owner_question_reminder = %v, warnings = %v; want project override off", cfg.Board.OwnerQuestionReminder, warnings)
+		}
+	})
 }
 
 func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {

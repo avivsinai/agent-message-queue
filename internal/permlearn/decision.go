@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -12,24 +13,37 @@ import (
 type Kind string
 
 const (
-	KindAllow Kind = "allow"
-	KindTool  Kind = "tool"
-	KindTeach Kind = "teach"
-	KindBlock Kind = "block"
+	KindAllow       Kind = "allow"    // legacy remember-only answer
+	KindTool        Kind = "tool"     // legacy remember-only answer
+	KindTeach       Kind = "teach"    // legacy remember-only answer
+	KindRemember         = KindAllow  // new writes keep the deployed allow kind
+	kindRememberNew Kind = "remember" // read-only compatibility with earlier questions
+	KindWrite       Kind = "write"
+	KindBlock       Kind = "block"
 )
 
 const (
-	LabelAllow = "Allow (remember only)"
-	LabelTool  = "Tool (remember only)"
-	LabelTeach = "Teach (remember only)"
-	LabelBlock = "Keep blocked"
+	LabelAllow       = "Allow (remember only)" // legacy remember-only answer
+	LabelTool        = "Tool (remember only)"
+	LabelTeach       = "Teach (remember only)"
+	LabelRemember    = LabelAllow // new writes keep the deployed answer label
+	labelRememberNew = "Remember only"
+	LabelWrite       = "Remember and write user rule"
+	LabelWritePrefix = format.DecisionSettingsConsentSummaryPrefix
+	LabelBlock       = "Keep blocked"
+	legacyLabelBlock = LabelBlock
+	labelBlockNew    = "Deny"
 )
 
 // DecisionLabel is the exact owner-visible label for a learning choice.
 func DecisionLabel(kind Kind) (string, bool) {
 	switch kind {
-	case KindAllow:
-		return LabelAllow, true
+	case KindRemember:
+		return LabelRemember, true
+	case kindRememberNew:
+		return labelRememberNew, true
+	case KindWrite:
+		return LabelWrite, true
 	case KindTool:
 		return LabelTool, true
 	case KindTeach:
@@ -39,6 +53,25 @@ func DecisionLabel(kind Kind) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// WriteDecisionLabel is the exact explicit settings-consent option.
+func WriteDecisionLabel() string {
+	return LabelWrite
+}
+
+// WriteDecisionSummary carries the exact rule, final path, durability and scope
+// inside the signed option; the short label fits the phone's 40-codepoint cap.
+func WriteDecisionSummary(question *Question) string {
+	if question == nil {
+		return ""
+	}
+	via := ""
+	if question.SettingsVia != "" {
+		via = " via " + question.SettingsVia
+	}
+	return LabelWritePrefix + question.AutoAllowRule + " User-wide, persistent classifier prose in " +
+		question.SettingsPath + via + "; not an enforced project boundary."
 }
 
 // OwnerProof records how the owner decided without retaining signed bytes or
@@ -52,14 +85,21 @@ type OwnerProof struct {
 	EventID         string `json:"event_id,omitempty"`
 }
 
-// Decision is the first verified owner answer for one pattern. This recorder
-// never applies a choice, so Applied must remain false.
+// Decision is the first verified owner answer for one pattern. Applied means
+// the exact AutoAllowRule was verified in user settings, not that Claude's
+// classifier was run. RuleAdded records whether AMQ introduced that rule.
 type Decision struct {
-	Key     PatternKey `json:"key"`
-	Kind    Kind       `json:"kind"`
-	At      time.Time  `json:"at"`
-	Proof   OwnerProof `json:"proof"`
-	Applied bool       `json:"applied,omitempty"`
+	Key                PatternKey             `json:"key"`
+	Kind               Kind                   `json:"kind"`
+	At                 time.Time              `json:"at"`
+	Proof              OwnerProof             `json:"proof"`
+	AutoAllowRule      string                 `json:"auto_allow_rule,omitempty"`
+	RuleAdded          bool                   `json:"rule_added,omitempty"`
+	SettingsIdentity   *AutoAllowFileIdentity `json:"settings_identity,omitempty"`
+	RuleWritePending   bool                   `json:"rule_write_pending,omitempty"`
+	RuleAddIntent      bool                   `json:"rule_add_intent,omitempty"`
+	Applied            bool                   `json:"applied,omitempty"`
+	AutoAllowForgotten bool                   `json:"auto_allow_forgotten,omitempty"`
 }
 
 func validDigest(text string) bool {
@@ -72,6 +112,9 @@ func validMessageID(id string) bool {
 }
 
 func kindOffered(event Event, kind Kind) bool {
+	if kind == KindRemember || kind == kindRememberNew || kind == KindWrite {
+		return len(Offered(Class(event))) > 1
+	}
 	for _, offered := range Offered(Class(event)) {
 		if offered == kind {
 			return true
@@ -80,10 +123,9 @@ func kindOffered(event Event, kind Kind) bool {
 	return false
 }
 
-// Offered uses an allow-list of classes reviewed as safe for all four owner
-// choices. Narrowing it later requires a migration: read-side validation
-// intentionally rejects a stored decision that is no longer offered.
-// Unknown, empty, and every hard class retain only "keep blocked".
+// Offered retains the legacy validation contract. While readers are mixed,
+// questions keep the old allow and block wire values. Explicit write consent
+// remains unpublished until deployed readers accept its kind, proof, and text.
 func Offered(class RiskClass) []Kind {
 	switch class {
 	case RiskOther, RiskStop, RiskRemoteGit, RiskWrite:

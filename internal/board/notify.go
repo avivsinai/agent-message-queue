@@ -328,6 +328,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				canPrune = false
 				continue
 			}
+			if problem.Kind == ProblemFleetStalled && problem.CardID == modelOutageCause {
+				// The outage replaces model-error notices, so it keeps their audience.
+				route = noticeRoutes[ProblemSeatModelError]
+			}
 			if !stale && dormantProblem(report.Model, problem, now) {
 				// Dormancy suppresses delivery, not incident identity or ledger
 				// retention. Check keeps every obligation and its owner remedy.
@@ -634,7 +638,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					}
 					continue
 				}
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[dialogBaseIncident(entry.Incident)] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[dialogBaseIncident(entry.Incident)] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) && !modelOutageNoticeRetained(entry.Incident, delivered[entry], report.Model, now) {
 					delete(delivered, entry)
 					delete(origins, entry)
 					changed = true

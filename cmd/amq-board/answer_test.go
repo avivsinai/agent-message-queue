@@ -179,10 +179,14 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
 		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
-		if scenario == "blocking" {
-			decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
+		if scenario == "permlearn" {
+			openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--labels", "permlearn", "--body", "Remember this command?", "--thread", "permlearn/publish", "--context", decisionContext, "--json"}
+		} else {
+			if scenario == "blocking" {
+				decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
+			}
+			openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 		}
-		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 	}
 	if scenario == "single_launch_worker" {
 		// Cross-session sends need an explicit base from an unpinned shell.

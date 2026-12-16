@@ -2,6 +2,7 @@
   "reviewed_derived_fields": [
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",
+    "Snapshot.Input.Config.OwnerQuestionReminder",
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
     "Snapshot.AwayPeriods"
@@ -87,6 +88,7 @@
     "OwnerAuditQuestion.QuestionText": true,
     "OwnerAuditQuestion.Schema": true,
     "OwnerAuditQuestion.Subject": true,
+    "OwnerItem.Options[0].Effect": true,
     "PageOwnerNotice.ID": true,
     "Retro.AskRoutes[0].Binding": true,
     "Retro.AskRoutes[0].Handle": true,
