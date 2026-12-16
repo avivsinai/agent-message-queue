@@ -59,6 +59,8 @@ type OwnerInstruction struct {
 	Type        string `json:"type"`
 	State       string `json:"state"`
 	Created     string `json:"created"`
+	Author      string `json:"author,omitempty"`
+	PromotedBy  string `json:"promoted_by,omitempty"`
 	PromotionID string `json:"promotion_id,omitempty"`
 	CurrentID   string `json:"current_id,omitempty"`
 	PromotedAt  string `json:"promoted_at,omitempty"`
@@ -166,6 +168,8 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Type = clean(display.Type)
 		display.State = clean(display.State)
 		display.Created = clean(display.Created)
+		display.Author = clean(display.Author)
+		display.PromotedBy = clean(display.PromotedBy)
 		display.Assignee = clean(display.Assignee)
 		display.Reason = clean(display.Reason)
 		display.ErrorCode = clean(display.ErrorCode)
@@ -208,6 +212,12 @@ func writeInstructions(b *strings.Builder, m Model) {
 		}
 		if instruction.Created != "" {
 			fmt.Fprintf(b, " created=%s", clean(instruction.Created))
+		}
+		if instruction.Author != "" {
+			fmt.Fprintf(b, " author=%s", clean(instruction.Author))
+		}
+		if instruction.PromotedBy != "" {
+			fmt.Fprintf(b, " promoted_by=%s", clean(instruction.PromotedBy))
 		}
 		b.WriteString("\n")
 		if instruction.State == "open" && instruction.Type != "standing_order" && instruction.PromotionID != "" {
