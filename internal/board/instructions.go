@@ -196,22 +196,23 @@ func ownerUnrecordedText(summary OwnerUnrecordedSummary) string {
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
-	Root        string `json:"-"`
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	State       string `json:"state"`
-	Created     string `json:"created"`
-	SourceSeat  string `json:"source_seat,omitempty"`
-	PromotedBy  string `json:"promoted_by,omitempty"`
-	PromotionID string `json:"promotion_id,omitempty"`
-	CurrentID   string `json:"current_id,omitempty"`
-	PromotedAt  string `json:"promoted_at,omitempty"`
-	ProgressAt  string `json:"progress_at,omitempty"`
-	Assignee    string `json:"assignee,omitempty"`
-	Words       string `json:"words,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	ErrorCode   string `json:"error_code,omitempty"`
-	Overdue     bool   `json:"overdue"`
+	Root        string                `json:"-"`
+	ID          string                `json:"id"`
+	Type        string                `json:"type"`
+	State       string                `json:"state"`
+	Created     string                `json:"created"`
+	SourceSeat  string                `json:"source_seat,omitempty"`
+	PromotedBy  string                `json:"promoted_by,omitempty"`
+	PromotionID string                `json:"promotion_id,omitempty"`
+	CurrentID   string                `json:"current_id,omitempty"`
+	PromotedAt  string                `json:"promoted_at,omitempty"`
+	ProgressAt  string                `json:"progress_at,omitempty"`
+	Assignee    string                `json:"assignee,omitempty"`
+	Words       string                `json:"words,omitempty"`
+	Reason      string                `json:"reason,omitempty"`
+	ErrorCode   string                `json:"error_code,omitempty"`
+	Overdue     bool                  `json:"overdue"`
+	Promises    []instruction.Promise `json:"promises,omitempty"`
 }
 
 func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Duration, bool) {
@@ -289,11 +290,12 @@ func cleanInstructionWords(s string) string {
 
 type instructionPageRow struct {
 	OwnerInstruction
-	Title    string
-	Age      string
-	Clock    string
-	CanAct   bool
-	CanAgain bool
+	Title       string
+	Age         string
+	Clock       string
+	PromiseRows []instructionPromiseRow
+	CanAct      bool
+	CanAgain    bool
 }
 
 type instructionViewPage struct {
@@ -321,7 +323,8 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
-			CanAct: instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
+			PromiseRows: instructionPromiseRows(instruction.Promises, m.GeneratedAt),
+			CanAct:      instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
 		row.CanAgain = row.CanAct && instruction.Assignee != "" && instruction.Assignee != thread.HumanHandle
 		if row.Title == "" {
 			row.Title = display.ID
@@ -380,6 +383,16 @@ func writeInstructions(b *strings.Builder, m Model) {
 		}
 		if instruction.Reason != "" {
 			fmt.Fprintf(b, "  reason: %s\n", clean(firstLine(instruction.Reason)))
+		}
+		for _, promise := range instructionPromiseRows(instruction.Promises, m.GeneratedAt) {
+			label := "PROMISE"
+			if promise.Overdue {
+				label = "PROMISE OVERDUE"
+			}
+			fmt.Fprintf(b, "  %s #%d due %s state=%s: %s\n", label, promise.Number, promise.Due, promise.State, firstLine(promise.Text))
+			for _, redate := range promise.History {
+				fmt.Fprintf(b, "    re-dated from %s at %s: %s\n", redate.PreviousDue, redate.RedatedAt, firstLine(redate.Reason))
+			}
 		}
 	}
 }
