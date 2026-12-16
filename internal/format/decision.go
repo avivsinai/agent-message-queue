@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -19,20 +20,29 @@ import (
 // question to the owner.
 const DecisionKey = "decision"
 
+// DecisionSettingsConsentSummaryPrefix marks the one option whose signed text
+// must carry an exact rule and final settings identity.
+const DecisionSettingsConsentSummaryPrefix = "Remember and write this user-wide rule: "
+
+// DecisionWriteSummaryMax is the deployed-reader limit every writer enforces.
+// SHORTCUT: raise this to the consent limit after deployed readers accept longer summaries.
+const DecisionWriteSummaryMax = 200
+
 // Limits of a decision object. Every limit counts Unicode code points, so a
 // combining sequence or an emoji can use several.
 const (
-	decisionMinOptions  = 2
-	decisionMaxOptions  = 6
-	decisionLabelMax    = 40
-	decisionSummaryMax  = 200
-	decisionPointsMax   = 5
-	decisionPointMax    = 120
-	decisionIfLaterMax  = 200
-	decisionWhyMax      = 300
-	decisionUndoMax     = 200
-	decisionTaskRefMax  = 64
-	decisionContextPath = "context." + DecisionKey
+	decisionMinOptions        = 2
+	decisionMaxOptions        = 6
+	decisionLabelMax          = 40
+	decisionSummaryMax        = DecisionWriteSummaryMax
+	decisionConsentSummaryMax = 2300
+	decisionPointsMax         = 5
+	decisionPointMax          = 120
+	decisionIfLaterMax        = 200
+	decisionWhyMax            = 300
+	decisionUndoMax           = 200
+	decisionTaskRefMax        = 64
+	decisionContextPath       = "context." + DecisionKey
 )
 
 // TaskRefKey is the header context key that names the task a question or a
@@ -46,6 +56,13 @@ const TaskRefKey = "task_ref"
 const (
 	DoorTwoWay = "two-way"
 	DoorOneWay = "one-way"
+)
+
+// Decision effects tell interactive clients whether an answer is a denial.
+// Other and empty effects are unknown and must not enable destructive flushing.
+const (
+	DecisionEffectAllow = "allow"
+	DecisionEffectDeny  = "deny"
 )
 
 // Decision is one decision a question asks for: its options, the option the
@@ -73,6 +90,7 @@ func (d Decision) IsOneWayDoor() bool { return d.Door == DoorOneWay }
 // DecisionOption is one answer the owner can give.
 type DecisionOption struct {
 	Label   string   `json:"label"`
+	Effect  string   `json:"effect,omitempty"`
 	Summary string   `json:"summary,omitempty"`
 	Pros    []string `json:"pros,omitempty"`
 	Cons    []string `json:"cons,omitempty"`
@@ -131,6 +149,7 @@ var decisionContractKeys = map[string]string{
 // the JSON type each must have.
 var decisionOptionContractKeys = map[string]string{
 	"label":   "text",
+	"effect":  "text",
 	"summary": "text",
 	"pros":    "text-list",
 	"cons":    "text-list",
@@ -507,6 +526,35 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 	return d, true, nil
 }
 
+// ValidateOwnerQuestionGuidance applies an opted-in queue's write policy.
+// ParseDecision stays unchanged so released messages remain readable.
+func ValidateOwnerQuestionGuidance(context map[string]any) error {
+	decision, ok, err := ParseDecision(context)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%s: an owner question needs options, pros and cons, a recommendation and why", decisionContextPath)
+	}
+	if strings.TrimSpace(decision.Recommended) == "" {
+		return fmt.Errorf("%s.recommended: name the recommended option", decisionContextPath)
+	}
+	if strings.TrimSpace(decision.Why) == "" {
+		return fmt.Errorf("%s.why: explain the recommendation", decisionContextPath)
+	}
+	for i, option := range decision.Options {
+		for _, list := range []struct {
+			name   string
+			points []string
+		}{{"pros", option.Pros}, {"cons", option.Cons}} {
+			if !slices.ContainsFunc(list.points, func(point string) bool { return strings.TrimSpace(point) != "" }) {
+				return fmt.Errorf("%s.options[%d].%s: add at least one non-empty entry", decisionContextPath, i, list.name)
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateDecisionForWrite applies the rules that cannot be imposed on old
 // messages at read time. Other decision validation remains in ParseDecision.
 func ValidateDecisionForWrite(context map[string]any) error {
@@ -514,7 +562,18 @@ func ValidateDecisionForWrite(context map[string]any) error {
 	if err != nil || !ok {
 		return err
 	}
+	// Released readers refuse an unknown option key. Writers keep effect off
+	// until those readers accept it, so this refusal matches theirs.
+	options, _ := context[DecisionKey].(map[string]any)["options"].([]any)
+	for i, raw := range options {
+		if _, present := raw.(map[string]any)["effect"]; present {
+			return fmt.Errorf("%s.options[%d].effect: unknown field", decisionContextPath, i)
+		}
+	}
 	for i, option := range decision.Options {
+		if utf8.RuneCountInString(option.Summary) > DecisionWriteSummaryMax {
+			return fmt.Errorf("%s.options[%d].summary: longer than %d code points", decisionContextPath, i, DecisionWriteSummaryMax)
+		}
 		if strings.ContainsFunc(option.Summary, IsControl) {
 			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)
 		}
@@ -535,6 +594,10 @@ func (d Decision) validate() error {
 	folded := map[string]bool{}
 	for i, o := range d.Options {
 		field := fmt.Sprintf("%s.options[%d]", decisionContextPath, i)
+		summaryMax := decisionSummaryMax
+		if strings.HasPrefix(o.Summary, DecisionSettingsConsentSummaryPrefix) {
+			summaryMax = decisionConsentSummaryMax
+		}
 		switch {
 		case strings.TrimSpace(o.Label) == "":
 			return fmt.Errorf("%s.label: empty", field)
@@ -554,8 +617,8 @@ func (d Decision) validate() error {
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
 		case folded[strings.ToLower(o.Label)]:
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
-		case utf8.RuneCountInString(o.Summary) > decisionSummaryMax:
-			return fmt.Errorf("%s.summary: longer than %d code points", field, decisionSummaryMax)
+		case utf8.RuneCountInString(o.Summary) > summaryMax:
+			return fmt.Errorf("%s.summary: longer than %d code points", field, summaryMax)
 		}
 		labels[o.Label] = true
 		folded[strings.ToLower(o.Label)] = true

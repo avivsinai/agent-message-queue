@@ -143,6 +143,11 @@ environment (`GIT_ALLOW_PROTOCOL=ssh:https`). The broker must serve
 HTTPS; plain HTTP is not permitted. A broker refusal (403, timeout)
 stops the tracker check with `TRACKER_UNAVAILABLE`.
 
+The same broker serves both the push and pull paths. In each direction
+the receiving host probes the tracker before any work moves: B on push,
+A on pull. A broker refusal on either path stops the transfer with
+`TRACKER_UNAVAILABLE`; the slot gates and journal are unchanged.
+
 ### Pin the hosts
 
 From the main checkout on **each** host, set the local paths and IDs.

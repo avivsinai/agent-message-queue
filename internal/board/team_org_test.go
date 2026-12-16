@@ -638,7 +638,8 @@ context.window.amqRenderTeamOrg(view, "delta");
 if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("closed resumable team produced an empty chart");
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("chart DOM: %v\n%s", err, out)
 	}

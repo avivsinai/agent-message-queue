@@ -140,6 +140,16 @@ func (s Store) recoveryPlan(ctx context.Context, marker []byte) (recoveryPlan, e
 	if err := s.validatePublicationBase(head); err != nil {
 		return recoveryPlan{}, refuseRecovery("publication_identity", err)
 	}
+	// The CLI resolves a store with no project pin, so root and host checks
+	// alone would accept a same-root backup or replay from a reinitialized
+	// project. Honor an existing pin first, then pin the primary header's
+	// project for every predecessor and replayed document below.
+	if s.ProjectID == "" {
+		if head.ProjectID == "" {
+			return recoveryPlan{}, refuseRecovery("publication_identity", errors.New("primary snapshot has no project ID"))
+		}
+		s.ProjectID = head.ProjectID
+	}
 	if newBasePending && head.Generation == generation {
 		if len(journal) > 0 {
 			if err := s.validateObsoleteJournal(ctx, journal, head.Generation); err != nil {
@@ -204,8 +214,14 @@ func (s Store) validateObsoleteJournal(ctx context.Context, journal []byte, gene
 }
 
 func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPublication) (document, error) {
-	doc, err := publication.document(publication.content(), true)
+	// documentRecovery checks identity-bearing ops in every record during
+	// the ordinary unmarshal loop: replay collapses records, so a foreign
+	// intermediate generation restored later would otherwise vanish.
+	doc, err := publication.documentRecovery(publication.content(), true, s.ProjectID)
 	if err != nil {
+		if errors.Is(err, ErrProjectChanged) {
+			return document{}, refuseRecovery("publication_identity", err)
+		}
 		return document{}, refuseRecovery("retained_publication_invalid", err)
 	}
 	// The base header must carry this store's identity on its own: a journal
@@ -214,6 +230,9 @@ func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPub
 		return document{}, refuseRecovery("publication_identity", err)
 	}
 	if _, err := s.readParsed(ctx, doc, nil, false); err != nil {
+		if errors.Is(err, ErrProjectChanged) {
+			return document{}, refuseRecovery("publication_identity", err)
+		}
 		return document{}, refuseRecovery("retained_publication_invalid", err)
 	}
 	return doc, nil
