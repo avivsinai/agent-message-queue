@@ -20,6 +20,9 @@ import (
 
 var seatAddPrepare = launchapi.Prepare
 var seatAddApply = launchapi.ApplyWithPreflight
+var seatAddWakeWait = WaitSeatWakeReady
+
+const seatAddWakeTimeout = 2 * time.Minute
 
 func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("amq launch seat add", flag.ContinueOnError)
@@ -203,11 +206,17 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 			return result, ActionRequiredError("coder exists but its team record was not updated: %v", err)
 		}
 	}
+	wakeCtx, cancelWake := context.WithTimeout(context.Background(), seatAddWakeTimeout)
+	defer cancelWake()
+	ready, reason := seatAddWakeWait(wakeCtx, pinned.Base(), plan.Agent.Handle, time.Now().Add(seatAddWakeTimeout))
+	if !ready {
+		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s", plan.Agent.Handle, reason)
+	}
 	result.Outcome = "added"
 	result.Binding = "updated"
 	result.TrustDigest = apply.SubjectDigest
 	result.Handle = plan.Agent.Handle
-	result.Target = launch.SeatReplaceTarget{Handle: plan.Agent.Handle, Mailbox: "created", Resource: seatResource(pinned, plan.Agent.Handle)}
+	result.Target = launch.SeatReplaceTarget{Handle: plan.Agent.Handle, Mailbox: "created", WakeState: "running", Resource: seatResource(pinned, plan.Agent.Handle)}
 	for _, agent := range request.Config.Agents {
 		if agent.Handle != plan.Agent.Handle {
 			result.SiblingsUntouched = append(result.SiblingsUntouched, agent.Handle)

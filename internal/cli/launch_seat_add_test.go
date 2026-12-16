@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -48,8 +49,9 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		}
 		writeSeatAddCLIExecutionTicket(t, root, handle, project)
 	}
-	oldPrepare, oldApply := seatAddPrepare, seatAddApply
-	t.Cleanup(func() { seatAddPrepare, seatAddApply = oldPrepare, oldApply })
+	oldPrepare, oldApply, oldWakeWait := seatAddPrepare, seatAddApply, seatAddWakeWait
+	t.Cleanup(func() { seatAddPrepare, seatAddApply, seatAddWakeWait = oldPrepare, oldApply, oldWakeWait })
+	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
 	const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
 	var participants int
 	seatAddPrepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
@@ -172,6 +174,28 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	}
 	if len(cfg.Agents) != 4 || cfg.Agents[3].Handle != "demo-3" {
 		t.Fatalf("pre-dispatch failure removed the retry declaration: %+v", cfg.Agents)
+	}
+
+	seatAddApply = func(_ context.Context, request launchapi.ApplyRequestV1, preflight func() error) (launchapi.ApplyResultV1, error) {
+		if err := preflight(); err != nil {
+			return launchapi.ApplyResultV1{}, err
+		}
+		return launchapi.ApplyResultV1{Outcome: launch.ApplyOutcomeApplied, SubjectDigest: request.SubjectDigest}, nil
+	}
+	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) {
+		return false, "answer the folder trust prompt in the new seat"
+	}
+	if _, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout); err == nil || !strings.Contains(err.Error(), "trust prompt") {
+		t.Fatalf("wake hold = %v", err)
+	}
+	updated, err := team.ReadRecord(base, "demo")
+	if err != nil || len(updated.Coders) != 3 || updated.Coders[2].Handle != "demo-3" {
+		t.Fatalf("wake hold lost the team record: %+v, %v", updated, err)
+	}
+	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
+	result, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout)
+	if err != nil || result.Target.WakeState != "running" {
+		t.Fatalf("ready retry = %+v, %v", result, err)
 	}
 }
 
