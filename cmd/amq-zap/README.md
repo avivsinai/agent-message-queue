@@ -272,15 +272,15 @@ same pairing.
 **Bootstrap (one job, one mount):**
 
 Run the full bootstrap in a single job on a single mount before any
-rescheduling. The slot registration writes the gate marker and the slot
-record together on one mount; resuming an interrupted registration on a
-different node fails because the device number in the stored token does
-not match. If the bootstrap was interrupted, re-run it on the same node
-before you reschedule.
+rescheduling. Before the pairing, an interrupted bootstrap holds nothing
+that you must keep: empty the new volume and run the block again. After
+the pairing, never run the block again.
 
-Mount the same volume; never copy it. A copy gets new inodes and the
-slot returns `SLOT_MOVED`. The identity check compares platform and
-inode, ignoring the device number that a remount changes.
+Mount the volume at the same absolute path on every node. The slot
+stores absolute paths; a different path gives `SLOT_MOVED`. Mount the
+same volume; never copy it. A copy gets new inodes and the slot returns
+`SLOT_MOVED`. The identity check compares platform and inode, ignoring
+the device number that a remount changes.
 
 Use a private HOME on the volume for the bootstrap job, for every later
 job, and for the wrapper command that runs `amq-bridge` and `amq-zap
@@ -293,48 +293,52 @@ volume=/mnt/zap-vol
 workspace="$volume/workspace"
 root="$workspace/.agent-mail"
 control="$volume/control/demo"
-local_host_id=hostb  # this host's bridge identity
+origin="https://example.com/repo.git"  # the anchor repository
+commit="$anchor_commit"                 # the commit that holds .amq/zap.json
+local_id=hostb    # this host's bridge identity
+peer=hosta        # the other host
 
 # 1. Clone the anchor at the commit that holds .amq/zap.json.
 git clone --no-checkout "$origin" "$workspace"
 git -C "$workspace" checkout --detach "$commit"
 
-# 2. Create the empty queue root and the bridge host identity.
+# 2. Create the empty queue root.
 amq init --root "$root" --agents builder
-mkdir -p "$root/bridge"
-printf '%s\n' "$local_host_id" > "$root/bridge/host-id"
-chmod 0600 "$root/bridge/host-id"
 
-# 3. Create the bridge key pair.
-amq-bridge identity init --root "$root"
+# 3. Provision the bridge host ID (once) and generate the key pair.
+(umask 077 && mkdir -p "$root/bridge" && set -C &&
+  printf '%s\n' "$local_id" > "$root/bridge/host-id") &&
+  amq-bridge identity init --root "$root"
 
 # 4. Create the control directory and register the slot.
 mkdir -p "$control"
-amq-zap slot list --json  # check before registering
-amq-zap slot add proj --root "$root" --workspace "$workspace" \
-  --control "$control" --peer "$peer_host_id"
-```
+amq-zap slot add demo --root "$root" --workspace "$workspace" \
+  --control "$control" --peer "$peer"
 
-A second run of `amq-zap slot add` with the same arguments refuses with
-`SLOT_EXISTS` (exit 6). Check before registering with `amq-zap slot list
---json` to make the bootstrap idempotent.
+# 5. Verify.
+amq-zap slot list --json
+```
 
 **First start:** the operator pairs through the wrapper command (see
 above), once. The pairing and the slot are on the volume.
 
-**Reschedule:** the orchestrator mounts the volume on another node. The
-slot, the gate, the bridge identity and the dial record all survive:
-every stored-vs-live identity comparison on the zap path ignores the
-device number. No new pairing is needed.
+**Reschedule:** the orchestrator mounts the volume at the same absolute
+path on another node. The slot, the gate, the bridge identity and the
+dial record all survive: every stored-vs-live identity comparison on the
+zap path ignores the device number. No new pairing is needed.
 
-After a reschedule, verify the slot and the plan:
+After a reschedule, verify the slot on the destination:
 
 ```sh
 amq-zap slot list
-# SLOT_MOVED means the root identity changed (the volume was copied,
-# not mounted). Re-register from scratch.
+# SLOT_MOVED means the root identity changed. Mount the original volume
+# at its registered path; do not use a copy.
+```
 
-amq-zap plan proj --to hostb
+On the source host, verify the plan:
+
+```sh
+amq-zap plan demo --to hostb
 ```
 
 **One writer:** the scheduler must never mount the volume in two running
