@@ -297,6 +297,13 @@ and [writer locks](../../internal/zapgate/writers.go) can refuse a move.
 The queue gate cannot stop a Git edit. Leave the source gate open for
 `plan` and `push`. Manual pause is for offline operations.
 
+Prompt capture settings stay on the source host. Run
+`amq instruction configure` on the destination to set them up again.
+A staged capture must be saved before the move. While its prompt
+capture is still enabled, send any owner message:
+`amq send --me user --to SEAT --body TEXT`. A capture that you disable
+first cannot be saved this way.
+
 ### Register the slots
 
 On **each** host, [register the slot](../../internal/zapslot/slot.go) once with a
