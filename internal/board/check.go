@@ -443,7 +443,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	}
 	problems = append(problems, checkDeadWakes(m, problems, cfg, now)...)
 	for _, ask := range m.Asks {
-		if ask.ReplyBy.IsZero() || !ask.ReplyBy.Before(now) || ask.mergedHead {
+		replyBy := ask.ReplyBy
+		if replyBy.IsZero() {
+			replyBy = ask.reminderBy
+		}
+		if replyBy.IsZero() || !replyBy.Before(now) || ask.mergedHead {
 			continue
 		}
 		// A requester this project cannot route to cannot be answered by
@@ -452,7 +456,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		if requesterUnreachable(ask, m.UnreachableRequesters) {
 			continue
 		}
-		wait := age(now.Sub(ask.ReplyBy))
+		wait := age(now.Sub(replyBy))
 		from := clean(participantLabel(ask.From))
 		subject := cleanTitle(ask.Subject)
 		problem := Problem{Kind: ProblemReplyOverdue, Request: ask.Key}

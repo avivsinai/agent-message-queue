@@ -33,7 +33,7 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	const words = "Owner-only release wording must stay private."
 	const captureTime = "2001-02-03T04:05:06Z"
 	state.Input.Results = []NamedResult{
-		{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Unrecorded: []OwnerCapture{{Created: captureTime}}, Instructions: []OwnerInstruction{{
+		{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, UnrecordedRead: true, Unrecorded: []OwnerCapture{{Created: captureTime}}, Instructions: []OwnerInstruction{{
 			ID: "owner-order", Type: "instruction", State: "open", Created: time.Now().UTC().Format(time.RFC3339Nano), Words: words,
 		}}}},
 		{Name: "amq-history", Result: Result{Status: StatusOK}},
@@ -53,7 +53,7 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerModel := ownerSnapshot.Project(DefaultConfig(), time.Now().UTC(), "test")
-	if !ownerModel.InstructionsRead || len(ownerModel.Instructions) != 1 || ownerModel.Instructions[0].Words != words ||
+	if !ownerModel.InstructionsRead || !ownerModel.UnrecordedRead || len(ownerModel.Instructions) != 1 || ownerModel.Instructions[0].Words != words ||
 		len(ownerModel.Unrecorded) != 1 || ownerModel.Unrecorded[0].Created != captureTime {
 		t.Fatalf("owner cannot read the owner publication: %#v", ownerModel.Instructions)
 	}
@@ -65,8 +65,8 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	model := nonOwner.Project(DefaultConfig(), now, "test")
-	if len(model.Unrecorded) != 0 {
-		t.Fatal("non-owner model contains capture times")
+	if len(model.Unrecorded) != 0 || model.UnrecordedRead {
+		t.Fatal("non-owner model contains capture state")
 	}
 	encoded, err := json.Marshal(model)
 	if err != nil {
@@ -102,6 +102,7 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 			ownerSnapshot.Input.Results[i].Result.InstructionsRead = false
 			ownerSnapshot.Input.Results[i].Result.Instructions = nil
 			ownerSnapshot.Input.Results[i].Result.Unrecorded = nil
+			ownerSnapshot.Input.Results[i].Result.UnrecordedRead = false
 		}
 	}
 	if err := store.publish(&ownerSnapshot, document{}); err != nil {
@@ -112,7 +113,7 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedModel := afterFailure.Project(DefaultConfig(), time.Now().UTC(), "test")
-	if failedModel.InstructionsRead || len(failedModel.Instructions) != 0 || len(failedModel.Unrecorded) != 0 {
+	if failedModel.InstructionsRead || failedModel.UnrecordedRead || len(failedModel.Instructions) != 0 || len(failedModel.Unrecorded) != 0 {
 		t.Fatalf("failed source retained stale instructions: %#v", failedModel.Instructions)
 	}
 }

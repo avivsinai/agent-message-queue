@@ -19,17 +19,19 @@ const (
 
 // endpointQueue is the queue one send or reply endpoint lives in: the sender
 // in its source queue, recipients in their destination queue. root is the
-// delivery root whose mailboxes hold identity records.
+// delivery root whose mailboxes hold identity records. config is the selected
+// config authority, which is the base root for a session with shared config.
 type endpointQueue struct {
-	decls agentDeclarations
-	root  *fsq.DeliveryRoot
+	decls  agentDeclarations
+	root   *fsq.DeliveryRoot
+	config *fsq.DeliveryRoot
 }
 
 // endpointQueueFor reads the declarations that apply to root when configFS is
 // its selected config authority: that roster, plus root's own roster when the
 // selection is a shared base config.
 func endpointQueueFor(root, configFS *fsq.DeliveryRoot) endpointQueue {
-	q := endpointQueue{root: root, decls: agentDeclarations{roster.ReadDeliveryRoot(configFS)}}
+	q := endpointQueue{root: root, config: configFS, decls: agentDeclarations{roster.ReadDeliveryRoot(configFS)}}
 	if configFS != root {
 		q.decls = append(q.decls, roster.ReadDeliveryRoot(root))
 	}

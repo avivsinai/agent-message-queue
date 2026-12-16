@@ -247,6 +247,8 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 			amq.InstructionsRead = true
 			amq.Instructions = []board.OwnerInstruction{{ID: "quiet-live-order", Root: base, Type: "instruction", State: "open",
 				Created: now.Format(time.RFC3339Nano), Words: "Quiet live owner wording."}}
+			amq.UnrecordedRead = true
+			amq.Unrecorded = []board.OwnerCapture{{Created: now.Add(-time.Hour).Format(time.RFC3339Nano)}}
 		}
 		state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig(),
 			Results: []board.NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}},
@@ -276,6 +278,13 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		}
 		if len(model.Requests.Recent)+len(model.Requests.Older)+len(model.Requests.Undated) == 0 {
 			t.Fatal("degraded owner state dropped public request facts")
+		}
+		page := httptest.NewRecorder()
+		h.ServeHTTP(page, httptest.NewRequest("GET", "http://host/token/", nil))
+		body := page.Body.String()
+		if wantRead && !strings.Contains(body, "1 owner message not recorded") ||
+			!wantRead && !strings.Contains(body, "Owner messages not recorded: not read") {
+			t.Fatalf("cached unrecorded summary does not follow read=%v", wantRead)
 		}
 		if overlayMustChange && model.OverlayRevision == lastOverlay {
 			t.Fatalf("owner state changed without an overlay revision: %q", model.OverlayRevision)

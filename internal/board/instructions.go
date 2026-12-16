@@ -60,7 +60,7 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 
 // HasUnrecordedCaptureMessages gates the expensive all-records read to old
 // captures that no lifecycle action references.
-func HasUnrecordedCaptureMessages(messages []Message, now time.Time) bool {
+func HasUnrecordedCaptureMessages(messages []Message, baseRoot string, now time.Time) bool {
 	linked := map[string]bool{}
 	for _, message := range messages {
 		if hasInstructionLifecycle(message) {
@@ -70,7 +70,7 @@ func HasUnrecordedCaptureMessages(messages []Message, now time.Time) bool {
 		}
 	}
 	for _, message := range messages {
-		if message.Thread != instruction.CaptureThread || message.Kind != format.KindEvent ||
+		if message.Root != baseRoot || message.Thread != instruction.CaptureThread || message.Kind != format.KindEvent ||
 			message.From != thread.HumanHandle || hasInstructionLifecycle(message) || linked[message.ID] {
 			continue
 		}
@@ -85,7 +85,7 @@ func HasUnrecordedCaptureMessages(messages []Message, now time.Time) bool {
 func (s Snapshot) HasUnrecordedCapture(ctx context.Context, now time.Time) bool {
 	var messages []Message
 	s.HistoryRange(func(message Message) bool {
-		if message.Thread != instruction.CaptureThread {
+		if message.Root != s.BaseRoot || message.Thread != instruction.CaptureThread {
 			return true
 		}
 		if message.Context == nil {
@@ -97,12 +97,70 @@ func (s Snapshot) HasUnrecordedCapture(ctx context.Context, now time.Time) bool 
 		messages = append(messages, message)
 		return true
 	})
-	return HasUnrecordedCaptureMessages(messages, now)
+	return HasUnrecordedCaptureMessages(messages, s.BaseRoot, now)
 }
 
 // OwnerCapture retains only a verified capture's creation time.
 type OwnerCapture struct {
 	Created string `json:"created"`
+}
+
+// OwnerUnrecordedSummary is the owner-only view of verified base-root captures.
+// A failed read has a null count, never a zero that looks complete.
+type OwnerUnrecordedSummary struct {
+	Read      bool    `json:"read"`
+	Status    string  `json:"status"`
+	Count     *int    `json:"count"`
+	OldestAge *string `json:"oldest_age"`
+	Scope     string  `json:"scope"`
+}
+
+func ownerUnrecordedSummary(m Model) OwnerUnrecordedSummary {
+	summary := OwnerUnrecordedSummary{Read: m.UnrecordedRead, Status: "not read", Scope: "base_root"}
+	if !m.UnrecordedRead {
+		return summary
+	}
+	summary.Status = "read"
+	count := 0
+	var oldest time.Duration
+	for _, capture := range m.Unrecorded {
+		created, err := time.Parse(time.RFC3339Nano, capture.Created)
+		if err != nil {
+			continue
+		}
+		age := m.GeneratedAt.Sub(created)
+		if age < OwnerUnrecordedAfter {
+			continue
+		}
+		count++
+		if age > oldest {
+			oldest = age
+		}
+	}
+	summary.Count = &count
+	if count > 0 {
+		oldestAge := oldest.Round(time.Second).String()
+		summary.OldestAge = &oldestAge
+	}
+	return summary
+}
+
+func ownerUnrecordedText(summary OwnerUnrecordedSummary) string {
+	if !summary.Read || summary.Count == nil {
+		return "Owner messages not recorded: not read; base root only."
+	}
+	if *summary.Count == 0 {
+		return "0 owner messages not recorded; base root only."
+	}
+	noun := "messages"
+	if *summary.Count == 1 {
+		noun = "message"
+	}
+	text := fmt.Sprintf("%d owner %s not recorded", *summary.Count, noun)
+	if summary.OldestAge != nil {
+		text += "; oldest " + *summary.OldestAge
+	}
+	return text + "; base root only."
 }
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
@@ -208,12 +266,13 @@ type instructionPageRow struct {
 }
 
 type instructionViewPage struct {
-	Read bool
-	Rows []instructionPageRow
+	Read           bool
+	Rows           []instructionPageRow
+	UnrecordedText string
 }
 
 func buildInstructionPage(m Model) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, Rows: []instructionPageRow{}}
+	page := instructionViewPage{Read: m.InstructionsRead, Rows: []instructionPageRow{}, UnrecordedText: ownerUnrecordedText(ownerUnrecordedSummary(m))}
 	if !m.InstructionsRead {
 		return page
 	}
@@ -253,6 +312,7 @@ func buildInstructionPage(m Model) instructionViewPage {
 }
 
 func writeInstructions(b *strings.Builder, m Model) {
+	b.WriteString(ownerUnrecordedText(ownerUnrecordedSummary(m)) + "\n")
 	if !m.InstructionsRead {
 		b.WriteString("Owner instructions not read.\n")
 		return
@@ -304,21 +364,6 @@ func writeInstructions(b *strings.Builder, m Model) {
 
 func ownerInstructionProblems(m Model, now time.Time) []Problem {
 	var problems []Problem
-	unrecorded := 0
-	var oldest time.Duration
-	for _, capture := range m.Unrecorded {
-		created, err := time.Parse(time.RFC3339Nano, capture.Created)
-		if err != nil {
-			continue
-		}
-		age := now.Sub(created)
-		if age >= OwnerUnrecordedAfter {
-			unrecorded++
-			if age > oldest {
-				oldest = age
-			}
-		}
-	}
 	for _, instruction := range m.Instructions {
 		if !ownerInstructionIsOverdue(instruction, now) {
 			continue
@@ -332,14 +377,6 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 				clean(instruction.ID), now.Sub(clock).Round(time.Second)),
 		}
 		problems = append(problems, problem)
-	}
-	if unrecorded > 0 {
-		noun := "messages"
-		if unrecorded == 1 {
-			noun = "message"
-		}
-		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: UnrecordedOwnerMessagesRequest,
-			Text: fmt.Sprintf("%d owner %s not recorded for at least 15 minutes; oldest %s. Promote the captured owner words to an instruction or decision.", unrecorded, noun, oldest.Round(time.Second))})
 	}
 	return problems
 }

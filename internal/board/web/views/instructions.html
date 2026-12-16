@@ -1,5 +1,6 @@
 <section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
   <div class="view-heading"><h1 id="heading-{{.ID}}">{{.Title}}</h1></div>
+  <p class="item-meta">{{.Data.UnrecordedText}}</p>
   {{if not .Data.Read}}<div class="empty"><h2>Owner instructions not read.</h2><p>The rest of the board is still available.</p></div>{{else}}
   <div class="work-list">{{range .Data.Rows}}
     <article class="strip" id="instruction-{{.ID}}"><div class="item-main">

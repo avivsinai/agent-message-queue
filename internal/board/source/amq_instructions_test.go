@@ -30,7 +30,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if !result.InstructionsRead || len(result.Instructions) != 2 || len(result.Unrecorded) != 0 {
+	if !result.InstructionsRead || !result.UnrecordedRead || len(result.Instructions) != 2 || len(result.Unrecorded) != 0 {
 		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
 	open, conflict := result.Instructions[0], result.Instructions[1]
@@ -86,7 +86,7 @@ func TestAMQReadsUnrecordedTimesSeparately(t *testing.T) {
 		"amq instruction list --me user --json":              data,
 	}
 	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner, HasInstructionLifecycle: true, HasUnrecordedCapture: true})
-	if !result.InstructionsRead || len(result.Instructions) != 0 || len(result.Unrecorded) != 1 || result.Unrecorded[0].Created != created {
+	if !result.InstructionsRead || !result.UnrecordedRead || len(result.Instructions) != 0 || len(result.Unrecorded) != 1 || result.Unrecorded[0].Created != created {
 		t.Fatalf("separate owner reads = %#v", result)
 	}
 }
@@ -174,6 +174,59 @@ func TestAMQInstructionListFailureIsOptional(t *testing.T) {
 			}
 			if result.InstructionsRead || result.Coverage.Partial() || result.Coverage.Detail != "" {
 				t.Fatalf("optional read changed AMQ coverage: %#v, read = %v", result.Coverage, result.InstructionsRead)
+			}
+		})
+	}
+}
+
+func TestAMQUnrecordedReadFailureIsExplicit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		err  error
+	}{
+		{name: "command failed", err: errors.New("malformed owner message")},
+		{name: "invalid JSON", data: []byte(`{`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := BuildAMQ(AMQCapture{
+				Env: []byte(`{}`), SessionList: []byte(`{"sessions":[]}`), Who: []byte(`[]`),
+				ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`), InstructionList: []byte(`[]`),
+				UnrecordedList: tc.data, UnrecordedErr: tc.err,
+			})
+			if result.Status != board.StatusOK || result.ReadFailed || !result.InstructionsRead {
+				t.Fatalf("optional unrecorded read degraded AMQ: %#v", result)
+			}
+			if result.UnrecordedRead || len(result.Unrecorded) != 0 || result.Coverage.Partial() || result.Coverage.Detail != "" {
+				t.Fatalf("failed unrecorded read looks complete: %#v", result)
+			}
+		})
+	}
+}
+
+func TestRefreshUnrecordedOwnerMessagesReadState(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		err  error
+		read bool
+	}{
+		{name: "read", data: []byte(`[]`), read: true},
+		{name: "command failed", err: errors.New("read failed")},
+		{name: "invalid JSON", data: []byte(`{`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}}
+			runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+				want := "amq instruction list --root /base --ignore-session-pin --me user --json"
+				if strings.Join(argv, " ") != want {
+					t.Fatalf("argv = %v", argv)
+				}
+				return tc.data, tc.err
+			})
+			RefreshUnrecordedOwnerMessages(t.Context(), board.Env{Now: time.Now, Run: runner}, "/base", results)
+			if results[0].Result.UnrecordedRead != tc.read || len(results[0].Result.Unrecorded) != 0 {
+				t.Fatalf("result = %#v", results[0].Result)
 			}
 		})
 	}

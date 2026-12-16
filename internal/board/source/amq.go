@@ -94,6 +94,9 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 		}
 		if env.HasUnrecordedCapture {
 			c.UnrecordedList, c.UnrecordedErr = env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgv(c.Env))
+		} else {
+			// No old base-root candidate means a known zero without a slow read.
+			c.UnrecordedList = []byte("[]")
 		}
 	}
 	c.ObservedAt = env.Now()
@@ -365,7 +368,12 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", c.UnrecordedErr))
 	}
 	if c.UnrecordedErr == nil && c.UnrecordedList != nil {
-		res.Unrecorded, _ = readUnrecordedInstructionTimes(c.UnrecordedList, c.ObservedAt)
+		rows, err := readUnrecordedInstructionTimes(c.UnrecordedList, c.ObservedAt)
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", err))
+		} else {
+			res.Unrecorded, res.UnrecordedRead = rows, true
+		}
 	}
 	return res
 }
@@ -385,9 +393,16 @@ func unrecordedInstructionListArgv(envData []byte) []string {
 	var env struct {
 		BaseRoot string `json:"base_root"`
 	}
+	if json.Unmarshal(envData, &env) == nil {
+		return unrecordedInstructionListArgvForRoot(env.BaseRoot)
+	}
+	return unrecordedInstructionListArgvForRoot("")
+}
+
+func unrecordedInstructionListArgvForRoot(baseRoot string) []string {
 	argv := []string{"amq", "instruction", "list"}
-	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
-		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
+	if baseRoot != "" {
+		argv = append(argv, "--root", baseRoot, "--ignore-session-pin")
 	}
 	return append(argv, "--me", reservedHuman, "--json")
 }
@@ -1174,11 +1189,11 @@ func RefreshUnrecordedOwnerMessages(ctx context.Context, env board.Env, baseRoot
 		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
 			continue
 		}
-		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--json"}
-		out, err := env.Run.Run(ctx, env.Dir, argv)
+		out, err := env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgvForRoot(baseRoot))
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", err))
 			results[i].Result.Unrecorded = nil
+			results[i].Result.UnrecordedRead = false
 			return
 		}
 		rows, err := readUnrecordedInstructionTimes(out, env.Now())
@@ -1186,6 +1201,7 @@ func RefreshUnrecordedOwnerMessages(ctx context.Context, env board.Env, baseRoot
 			log.Printf("amq-board: %s", board.PublicCommandDetail("unrecorded instruction read failed", err))
 		}
 		results[i].Result.Unrecorded = rows
+		results[i].Result.UnrecordedRead = err == nil
 		return
 	}
 }

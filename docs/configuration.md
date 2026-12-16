@@ -104,6 +104,31 @@ geometry leaves the valid split tree in place and logs the reason without
 failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
 columns layout and report `layout_fallback`.
 
+## Owner question guidance
+
+A queue can require complete guidance on questions sent to the owner. Set
+`owner_questions.require_guidance` in `<root>/meta/config.json`:
+
+```json
+{
+  "owner_questions": {
+    "require_guidance": true
+  }
+}
+```
+
+The setting is off when absent or false. When enabled, `send` and `reply`
+refuse an owner-directed `--kind question` unless `context.decision` has 2 to
+6 options, at least one non-empty pro and con for every option, a
+`recommended` option, and a non-empty `why`. The refusal is a usage error
+that names the missing field, and no message is written. A session with a base
+config uses the base queue's setting. Questions to other recipients and other
+message kinds are unchanged. Priority keeps its normal default and the
+existing `--priority` flag.
+
+This is a write-side policy only. It does not change decision parsing, so
+existing messages without the extra guidance remain readable.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:
@@ -170,12 +195,30 @@ the refreshed value for new holds after a live update.
 ## Board daily digest
 
 `daily_digest` in `~/.amq/board.json` or `.amq/board.json` is an optional
-host-local `HH:MM` wall time. Empty is off. It requires the existing
-`amq-board sync --watch --notify HANDLES --as OBSERVER` recipient pair and
-sends one owner digest per day after a successful floor pass at or after that
-time. A restarted watch catches up later that day. A skipped or doubled local
-hour across DST is accepted. The watch reloads this setting on each refresh;
-a refused edit keeps the last good value.
+host-local `HH:MM` wall time. Empty is off. One-shot sync ignores it. The
+existing `amq-board sync --watch --notify HANDLES --as OBSERVER` sends one
+owner digest per day after a successful floor pass at or after that time. A
+watch without the recipient pair logs that the digest is off and continues.
+A restarted watch catches up later that day. A skipped local time can fire
+early; a doubled local time sends once. The watch reloads this setting on
+each refresh; a refused edit keeps the last good value.
+
+## Owner question reminders
+
+`owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a
+queue into a reminder time for questions to the owner that have no
+explicit `reply_by`. For example, `{"owner_question_reminder":"48h"}`
+creates a `reply_overdue` problem after 48 hours and uses the existing
+notification path. The notice goes to the `--notify` recipients; `user` must
+be in that list to remind the owner. Unset keeps the previous behavior: no
+reminder time. `0s` disables a user-file setting in a project file. The
+question still has no default answer. Explicit reply clocks, rulings,
+permission-learning questions, and non-owner questions are unchanged. A
+malformed or negative duration is ignored with a warning.
+
+A reminder at or above `obligation_max_age` (default 14 d) never fires
+because the request expires first. The first enablement sends one notice for
+each open question already past the limit.
 
 ## Hot reload
 

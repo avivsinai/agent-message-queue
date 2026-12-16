@@ -432,7 +432,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		sourceEnv.HasInstructionLifecycle = true
 		source.RefreshOwnerInstructions(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
 	}
-	if !sourceEnv.HasUnrecordedCapture && board.HasUnrecordedCaptureMessages(acquisition.Messages, r.loader.Now()) {
+	if !sourceEnv.HasUnrecordedCapture && board.HasUnrecordedCaptureMessages(acquisition.Messages, store.BaseRoot, r.loader.Now()) {
 		sourceEnv.HasUnrecordedCapture = true
 		source.RefreshUnrecordedOwnerMessages(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
 	}
