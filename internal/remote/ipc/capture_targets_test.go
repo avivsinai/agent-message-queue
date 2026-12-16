@@ -2,7 +2,9 @@ package ipc
 
 import (
 	"net"
+	"sync"
 	"testing"
+	"time"
 )
 
 func captureTestRequest(target, instance, native string) PromptRequest {
@@ -42,10 +44,7 @@ func TestCaptureProbeFromAnotherTargetDoesNotRevokeConnections(t *testing.T) {
 	if !server.confirmCaptureConnection(again, first) {
 		t.Fatal("later probe for the first target was refused")
 	}
-	server.captureMu.Lock()
-	consented := server.captureConsentedLocked(again, first)
-	server.captureMu.Unlock()
-	if !consented {
+	if !server.captureConsented(again, first) {
 		t.Fatal("another target changed the first target's connection generation")
 	}
 	server.captureConnMu.Lock()
@@ -54,6 +53,88 @@ func TestCaptureProbeFromAnotherTargetDoesNotRevokeConnections(t *testing.T) {
 		server.captureConns[connections[second.TargetID]].key != captureRequestKey(second) || server.captureConns[again].key != captureRequestKey(first) {
 		t.Fatalf("one target's consent displaced another: %#v", server.captureConns)
 	}
+}
+
+// kqo2: one stalled target must not delay another target's content save.
+func TestCaptureContentStallDoesNotDelayAnotherTarget(t *testing.T) {
+	server := &Server{}
+	saved := make(chan PromptRequest, 1)
+	server.SetPromptHandler(func(req PromptRequest) PromptReply {
+		if !req.CaptureProbe {
+			saved <- req
+		}
+		return PromptReply{Capture: req.CaptureProbe, CaptureStatus: "captured"}
+	})
+	first := captureTestRequest("target-a", "one", "native-a")
+	second := captureTestRequest("target-b", "two", "native-b")
+	connections, peers := captureTestConnections(t, server, first, second)
+	firstWaiting := make(chan struct{})
+	firstDone := make(chan struct{})
+	firstConn := &captureStalledConn{Conn: connections[first.TargetID], waiting: firstWaiting}
+	first.CaptureProbe = false
+	go func() {
+		defer close(firstDone)
+		server.handleCaptureContent(firstConn, first)
+	}()
+	defer func() {
+		_ = peers[first.TargetID].Close()
+		select {
+		case <-firstDone:
+		case <-time.After(time.Second):
+			t.Error("stalled target did not stop after its connection closed")
+		}
+	}()
+	select {
+	case <-firstWaiting:
+	case <-time.After(time.Second):
+		t.Fatal("first target did not reach its content wait")
+	}
+
+	second.CaptureProbe = false
+	second.Words = "saved independently"
+	second.EventID = "event-b"
+	second.ObservedAt = "2026-01-02T03:04:05Z"
+	second.SourceBodySHA256 = "digest"
+	data, err := promptFrame(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondConn := connections[second.TargetID]
+	if err := secondConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	go server.handleCaptureContent(secondConn, second)
+	writeSecond := make(chan error, 1)
+	go func() {
+		_, err := peers[second.TargetID].Write(append(data, '\n'))
+		writeSecond <- err
+	}()
+	defer func() { _ = peers[second.TargetID].Close() }()
+	select {
+	case got := <-saved:
+		if got.TargetID != second.TargetID || got.Words != second.Words {
+			t.Fatalf("saved content = %+v, want target B", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second target was delayed by the first target's stalled content")
+	}
+	if err := <-writeSecond; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// captureStalledConn reports the actual content-read barrier without a
+// production hook or a timing assumption. Its peer remains open, so the
+// stalled capture stays in readRecordLimit until the test closes it.
+type captureStalledConn struct {
+	net.Conn
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *captureStalledConn) Read(p []byte) (int, error) {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Conn.Read(p)
 }
 
 func TestCaptureBindingChangeRevokesOnlySameTarget(t *testing.T) {

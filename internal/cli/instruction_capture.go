@@ -131,6 +131,21 @@ func runInstructionConfigure(args []string) error {
 	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
 		return err
 	}
+	if cfg.Enabled {
+		_, issues, err := instruction.CaptureConfigs(root)
+		if err != nil {
+			return err
+		}
+		if len(issues) > 0 {
+			seats := make([]string, len(issues))
+			for i, issue := range issues {
+				seats[i] = issue.Seat
+			}
+			if err := writeStderr("warning: cannot read capture settings for: %s\n", strings.Join(seats, ", ")); err != nil {
+				return err
+			}
+		}
+	}
 	return writeJSON(os.Stdout, map[string]any{"configuration": cfg, "permission_to_execute": "not_granted"})
 }
 
