@@ -8,15 +8,27 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
 	writeSeatAddCLIDeclaration(t, project)
-	rootPath := filepath.Join(project, defaultCoopRoot, "demo")
+	base := filepath.Join(project, defaultCoopRoot)
+	if err := config.WriteConfig(filepath.Join(base, "meta", "config.json"), config.Config{Version: 1}, false); err != nil {
+		t.Fatal(err)
+	}
+	record := team.Record{Schema: team.SchemaVersion, Name: "demo", Repo: project, Session: "demo", State: "open", Origin: team.OriginLaunched,
+		SubjectDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Lead: team.Seat{Handle: "demo-lead", Program: "claude", Model: "old-model", Worktree: project},
+		Coders: []team.Seat{{Handle: "demo-1", Program: "claude", Model: "old-model", Worktree: filepath.Join(project, ".worktrees", "demo-coder-1")}}, CreatedUTC: "2026-12-09T20:00:00Z"}
+	if err := team.EnsureRecord(base, record); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(base, "demo")
 	root := openSeatAddCLIRoot(t, rootPath)
 	defer root.Close()
 	lease, err := launch.AcquireLease(root, "")
@@ -72,6 +84,10 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		}
 		if len(cfg.Agents) != 3 || cfg.Agents[2].Handle != "demo-2" || !strings.Contains(strings.Join(cfg.Agents[2].Command, " "), "new-model") {
 			t.Fatalf("attempt %d declaration = %+v", attempt, cfg.Agents)
+		}
+		updated, err := team.ReadRecord(base, "demo")
+		if err != nil || len(updated.Coders) != 2 || updated.Coders[1].Handle != "demo-2" || updated.SubjectDigest != digest {
+			t.Fatalf("attempt %d team record = %+v err=%v", attempt, updated, err)
 		}
 	}
 	if preflights != 2 || participants != 3 {

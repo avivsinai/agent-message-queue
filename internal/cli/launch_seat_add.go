@@ -151,6 +151,9 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		if plan.Agent.Worktree != nil {
 			worktree = plan.Agent.Worktree.Path
 		}
+		if worktree != "" && !filepath.IsAbs(worktree) {
+			worktree = filepath.Join(request.ProjectRoot, worktree)
+		}
 		coder := team.Seat{Handle: plan.Agent.Handle, Program: plan.Agent.Command[0], Worktree: worktree, Model: plan.Model}
 		if _, err := team.AddCoder(filepath.Dir(pinned.Base()), expectedRecord, coder, apply.SubjectDigest, time.Now().UTC()); err != nil {
 			return result, ActionRequiredError("coder exists but its team record was not updated: %v", err)

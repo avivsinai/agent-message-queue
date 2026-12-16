@@ -46,6 +46,18 @@ func AddCoder(rootPath string, expected Record, coder Seat, subjectDigest string
 		if !recordsEqual(current, expected) {
 			return fmt.Errorf("%w: team changed before coder add", ErrRecordExists)
 		}
+		for _, existing := range current.Coders {
+			if existing.Handle != coder.Handle {
+				continue
+			}
+			last := current.Coders[len(current.Coders)-1]
+			if current.SubjectDigest == subjectDigest && last.Handle == coder.Handle && last.Program == coder.Program &&
+				last.Model == coder.Model && last.Worktree == coder.Worktree && len(last.Models) != 0 {
+				updated = current
+				return nil
+			}
+			return fmt.Errorf("%w: coder %s is already recorded with different launch state", ErrRecordExists, coder.Handle)
+		}
 		var document map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &document); err != nil {
 			return err

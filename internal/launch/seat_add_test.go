@@ -43,6 +43,17 @@ func TestPlanSeatAddContinuesIncompleteCoder(t *testing.T) {
 	}
 }
 
+func TestPlanSeatAddContinuesRecordedButUnboundCoder(t *testing.T) {
+	cfg := seatAddConfig("alpha", 1, 2, 3)
+	cfg.Agents[3].Command = []string{"pi", "--model", "new-model"}
+	plan, err := PlanSeatAdd(SeatAddRequest{Session: "alpha", Model: "new-model", Config: cfg,
+		Binding: seatAddBinding("alpha", 1, 2), HasTeamRecord: true, RecordedCoders: 3,
+		TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2"}, ExpectN: 3})
+	if err != nil || plan.Agent.Handle != "alpha-3" {
+		t.Fatalf("post-record retry = %+v, %v", plan, err)
+	}
+}
+
 func TestPlanSeatAddDeliberateSecondAddUsesNextNumber(t *testing.T) {
 	cfg := seatAddConfig("alpha", 1, 2, 3)
 	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: cfg,

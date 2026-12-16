@@ -116,8 +116,8 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	selectedN := nextN
 	if len(incomplete) == 1 {
 		selectedN = incomplete[0].n
-		if request.HasTeamRecord && selectedN != nextN {
-			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s is not the next positional coder %s-%d", incomplete[0].agent.Handle, request.Session, nextN)
+		if request.HasTeamRecord && selectedN != request.RecordedCoders && selectedN != request.RecordedCoders+1 {
+			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s is not the current or next positional coder", incomplete[0].agent.Handle)
 		}
 	} else if request.HasTeamRecord && occupied[sessionCoderHandle(request.Session, nextN)] {
 		return SeatAddPlan{}, fmt.Errorf("next positional coder %s-%d already has state; inspect it instead of skipping its number", request.Session, nextN)
