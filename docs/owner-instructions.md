@@ -38,7 +38,10 @@ The seat must have a live AMQ wake owner. Setup proves that owner against the
 native process and its registry entry, attaches the tab without creating a
 phone binding, takes the attachment instance from its sentinel, and writes the
 existing capture configuration. The endpoint runs under its own `remote`
-handle. Another seat with its own terminal needs no endpoint restart. Setup
+handle. When none runs, setup starts `amq-remote up --root ROOT` in the
+background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT'`;
+it shuts down its `serve` child. Setup does not install a login
+service. Another seat with its own terminal needs no endpoint restart. Setup
 refuses a terminal already enabled for another seat and names that seat.
 
 Setup enables AMQ inspect, submit, IPC, and the prompt-capture sentinel for the
@@ -51,9 +54,8 @@ The tab stays attached for AMQ inspect, submit, IPC, and the capture sentinel.
 The printed disable command stops capture only. Setup creates no phone binding,
 so `detach --self` does not undo this attachment. There is no owner undo
 command for the setup-created manifest attachment; it remains until the tab
-exits. Setup reads existing capture settings before attachment. A concurrent
-owner configure or retention change during setup can be overwritten, but the
-result still names only the requested seat and discovered terminal.
+exits. Setup re-reads capture settings after attachment, so owner configure
+and retention changes made while it runs are preserved in the final write.
 
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers

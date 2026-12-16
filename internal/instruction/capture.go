@@ -170,7 +170,7 @@ func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (st
 	}
 	for _, cfg := range configs {
 		if cfg.Seat != candidate.Seat && cfg.Enabled && cfg.Harness == candidate.Harness &&
-			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID && cfg.Instance == candidate.Instance {
+			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID {
 			return cfg.Seat, nil
 		}
 	}

@@ -185,14 +185,6 @@ func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) 
 	requireCaptureGenerationUnchanged(t, before, beforeInfo, after, afterInfo)
 }
 
-func TestInstructionCaptureSetupNeedsOnlyRootAndSeat(t *testing.T) {
-	fixture := newCaptureSetupFixture(t)
-	out, code, err := runInstructionCaptureSetup([]string{"--root", fixture.rootPath, "--seat", "lead"}, &jsonProbe{})
-	if err != nil || code != 0 || out == nil {
-		t.Fatalf("ROOT+SEAT setup out=%#v code=%d err=%v", out, code, err)
-	}
-}
-
 func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	identity, err := fsq.SnapshotDeliveryRoot(fixture.rootPath)
@@ -220,6 +212,40 @@ func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
 	}
 }
 
+// #2605 review: setup must preserve owner changes made during attachment.
+func TestInstructionCaptureSetupPreservesConcurrentOwnerRetention(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	oldFeatures := captureEndpointFeatures
+	captureEndpointFeatures = func(stateDir string) (ipc.Features, bool, error) {
+		identity, err := fsq.SnapshotDeliveryRoot(fixture.rootPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := fsq.OpenDeliveryRoot(fixture.rootPath, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := instruction.ReadCaptureConfig(root, "lead")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.MaxRecords, cfg.MaxAgeSeconds = 10, 3600
+		if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+		_ = root.Close()
+		return oldFeatures(stateDir)
+	}
+	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
+	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
+		t.Fatalf("setup code=%d err=%v", code, err)
+	}
+	cfg := fixture.readConfig(t, "lead")
+	if cfg.MaxRecords != 10 || cfg.MaxAgeSeconds != 3600 {
+		t.Fatalf("concurrent owner retention was lost: %#v", cfg)
+	}
+}
+
 func TestInstructionCaptureSetupConfiguresSecondSeatWithoutRestart(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	oldCandidate := captureOwnerCandidateForSetup
@@ -243,6 +269,7 @@ func TestInstructionCaptureSetupConfiguresSecondSeatWithoutRestart(t *testing.T)
 	}
 }
 
+// #2605 review: post-attachment refusals must state what remains enabled.
 func TestInstructionCaptureSetupRefusesDuplicateTerminal(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
@@ -252,6 +279,11 @@ func TestInstructionCaptureSetupRefusesDuplicateTerminal(t *testing.T) {
 	_, code, err := fixture.call(t, "team-lead")
 	if code == 0 || err == nil || !strings.Contains(err.Error(), `seat "lead"`) {
 		t.Fatalf("duplicate terminal code=%d err=%v", code, err)
+	}
+	for _, want := range []string{"tab is attached", "endpoint runs", "capture was not enabled", "run setup again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("post-attachment error omits %q: %v", want, err)
+		}
 	}
 	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
 		t.Fatal("duplicate terminal wrote capture config")
@@ -266,7 +298,7 @@ func TestInstructionCaptureSetupRefusesEndpointStoppedAfterAttach(t *testing.T) 
 	captureEndpointFeatures = func(string) (ipc.Features, bool, error) { return ipc.Features{}, false, nil }
 	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
 	_, code, err := fixture.call(t, "lead")
-	if code == 0 || err == nil || !strings.Contains(err.Error(), "endpoint stopped after attachment") {
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "endpoint stopped") {
 		t.Fatalf("stopped endpoint code=%d err=%v", code, err)
 	}
 	if cfg := fixture.readConfig(t, "lead"); cfg.Enabled {

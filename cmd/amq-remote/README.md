@@ -60,6 +60,9 @@ no endpoint restart. A terminal already enabled for another seat is refused.
 After an endpoint restart changes the Claude attachment instance, rerun setup
 to refresh it. Setup leaves the tab attached; there is no owner undo command
 for this manifest attachment. The printed disable command stops capture only.
+When no endpoint runs, setup starts `amq-remote up --root ROOT` in the
+background. Stop that supervisor with `pkill -TERM -f 'amq-remote up --root ROOT'`;
+it shuts down its `serve` child. Setup installs no login service.
 
 ## Commands
 

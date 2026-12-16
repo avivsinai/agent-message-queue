@@ -640,6 +640,17 @@ func bindStopSession(home, sessionID string, locator []byte) (string, error) {
 	return token, nil
 }
 
+// pruneStalePromptEndpoints removes only sentinels left by a previous
+// endpoint for the same session, state directory, and target. The endpoint's
+// exclusive owner lock prevents a live replacement from reaching Attach too.
+func pruneStalePromptEndpoints(home, sessionID, stateDir, target string) {
+	for _, endpoint := range PromptEndpoints(home, sessionID) {
+		if endpoint.Target == target && filepath.Clean(endpoint.StateDir) == filepath.Clean(stateDir) {
+			unbindStopSession(home, sessionID, endpoint.Instance)
+		}
+	}
+}
+
 // PromptEndpoint is one attachment that serves a session, as its sentinel
 // file names it: the endpoint's state directory, the target, and the
 // attachment instance (the sentinel's name).

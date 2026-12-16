@@ -264,6 +264,7 @@ func Attach(cfg config, opts ...Option) (*Attachment, error) {
 	for _, opt := range opts {
 		opt(att)
 	}
+	pruneStalePromptEndpoints(home, reg.SessionID, att.stateDir, att.target)
 	token, err := bindStopSession(home, reg.SessionID, att.locator())
 	if err != nil && !errors.Is(err, errUnsupportedPlatform) {
 		return nil, fmt.Errorf("claude adapter: %w", err)
@@ -294,11 +295,10 @@ func defaultConfigDir(home string) string {
 	return filepath.Join(home, ".claude")
 }
 
-// sessionConfigDir is the Claude config dir of the session this process
-// runs in: CLAUDE_CONFIG_DIR when set, else home/.claude. Only code that
-// runs inside the session calls it, and SessionTranscript, which uses what
-// it names only when that file exists. A relative value is refused, never
-// resolved against a guessed directory.
+// sessionConfigDir is CLAUDE_CONFIG_DIR when set, else home/.claude.
+// Discovery, owner setup, and in-session code use it to select the registry.
+// SessionTranscript uses the same directory only when that file exists. A
+// relative value is refused, never resolved against a guessed directory.
 func sessionConfigDir(home string) (string, error) {
 	dir := harness.ClaudeConfigDir(home)
 	if !filepath.IsAbs(dir) {
@@ -498,6 +498,9 @@ func normalizeStatus(s string) string {
 // live.
 func (a *Attachment) NativeSessionID() string {
 	_, sessionID := a.observe()
+	if sessionID != "" {
+		a.trackBoundSession(sessionID)
+	}
 	return sessionID
 }
 
@@ -709,7 +712,7 @@ func SessionForPID(pid int) (Session, error) {
 		return Session{}, err
 	}
 	if reg == nil {
-		return Session{}, fmt.Errorf("no Claude session registry entry for pid %d", pid)
+		return Session{}, fmt.Errorf("no Claude session registry entry for pid %d under CLAUDE_CONFIG_DIR", pid)
 	}
 	return sessionOf(dir, reg), nil
 }
@@ -733,7 +736,7 @@ func sessionRegistryForProcess(configDir string, pid int, started time.Time) (*s
 		return nil, err
 	}
 	if reg == nil {
-		return nil, fmt.Errorf("no Claude session registry entry for pid %d", pid)
+		return nil, fmt.Errorf("no Claude session registry entry for pid %d under CLAUDE_CONFIG_DIR", pid)
 	}
 	written := time.UnixMilli(reg.UpdatedAt)
 	if reg.UpdatedAt <= 0 {

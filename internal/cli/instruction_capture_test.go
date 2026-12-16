@@ -87,7 +87,9 @@ func TestInstructionConfigureRefusesDuplicateSeatBinding(t *testing.T) {
 	if _, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) }); err != nil {
 		t.Fatalf("enable lead: %v", err)
 	}
-	args = append([]string{"--seat", "team-lead"}, binding...)
+	differentInstance := []string{"--root", root, "--harness", "claude", "--native-session", "sess-abc",
+		"--target-id", "cc-lead", "--instance", "inst-different", "--enable", "--json"}
+	args = append([]string{"--seat", "team-lead"}, differentInstance...)
 	_, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) })
 	if err == nil || !strings.Contains(err.Error(), `seat "lead"`) {
 		t.Fatalf("duplicate configure error = %v", err)

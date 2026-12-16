@@ -77,6 +77,71 @@ func TestAttachResolvesRegistryAndTarget(t *testing.T) {
 	}
 }
 
+// #2605 review: a registry session change must move the live sentinel.
+func TestNativeSessionIDTracksChangedRegistrySession(t *testing.T) {
+	if !noFollowSupported {
+		t.Skip("stop-hook sentinels need no-follow files")
+	}
+	pid := os.Getpid()
+	home := tempHome(t, pid, &sessionRegistry{Pid: pid, SessionID: "session-old", Kind: "interactive"})
+	stateDir := filepath.Join(home, "state")
+	att, err := Attach(config{Pid: pid, Home: home, Target: "cc-owner"}, WithStateDir(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldToken := att.boundToken
+	raw, err := json.Marshal(sessionRegistry{Pid: pid, SessionID: "session-new", Kind: "interactive"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registryDir(defaultConfigDir(home)), strconv.Itoa(pid)+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := att.NativeSessionID(); got != "session-new" {
+		t.Fatalf("native session = %q", got)
+	}
+	current := PromptEndpoints(home, "session-new")
+	if len(current) != 1 || current[0].StateDir != stateDir || current[0].Target != "cc-owner" || current[0].Instance == oldToken {
+		t.Fatalf("new-session sentinels = %#v", current)
+	}
+	if stale := PromptEndpoints(home, "session-old"); len(stale) != 0 {
+		t.Fatalf("old-session sentinels = %#v", stale)
+	}
+}
+
+// #2605 review: a crash must not leave two sentinels for one attachment.
+func TestAttachReplacesOnlyMatchingStaleSentinels(t *testing.T) {
+	if !noFollowSupported {
+		t.Skip("stop-hook sentinels need no-follow files")
+	}
+	pid := os.Getpid()
+	home := tempHome(t, pid, &sessionRegistry{Pid: pid, SessionID: "session-crash", Kind: "interactive"})
+	stateA, stateB := filepath.Join(home, "state-a"), filepath.Join(home, "state-b")
+	stale, err := Attach(config{Pid: pid, Home: home, Target: "cc-owner"}, WithStateDir(stateA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Attach(config{Pid: pid, Home: home, Target: "cc-other"}, WithStateDir(stateB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := Attach(config{Pid: pid, Home: home, Target: "cc-owner"}, WithStateDir(stateA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoints := PromptEndpoints(home, "session-crash")
+	if len(endpoints) != 2 {
+		t.Fatalf("sentinels after replacement = %#v", endpoints)
+	}
+	seen := map[string]string{}
+	for _, endpoint := range endpoints {
+		seen[endpoint.StateDir+"/"+endpoint.Target] = endpoint.Instance
+	}
+	if seen[stateA+"/cc-owner"] != replacement.boundToken || seen[stateA+"/cc-owner"] == stale.boundToken || seen[stateB+"/cc-other"] != other.boundToken {
+		t.Fatalf("stale or unrelated sentinel changed: %#v", seen)
+	}
+}
+
 func TestAttachRefusesUnknownPidAndNonInteractive(t *testing.T) {
 	home := t.TempDir()
 	if _, err := Attach(config{Pid: 1, Home: home}); err == nil {

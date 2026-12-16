@@ -35,6 +35,10 @@ type captureBindingOutput struct {
 	Instance      string `json:"instance"`
 }
 
+func captureSetupAttachedFailure(err error) (any, int, error) {
+	return nil, protocol.ExitActionRequired, fmt.Errorf("%w; the tab is attached and the endpoint runs; capture was not enabled; correct this and run setup again", err)
+}
+
 func instructionCommand(args []string, probe *jsonProbe) (any, int, error) {
 	if len(args) != 0 && args[0] == "capture" {
 		args = args[1:]
@@ -139,22 +143,26 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	}
 	attachedNative, err := nativeSessionOf(stateDir, session.TargetID)
 	if err != nil {
-		return nil, protocol.ExitActionRequired, err
+		return captureSetupAttachedFailure(err)
 	}
 	if attachedNative != native.ID {
-		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeUnshared,
-			"endpoint attached %s to native session %q, expected %q; capture configuration was not written", session.TargetID, attachedNative, native.ID)
+		return captureSetupAttachedFailure(protocol.Refuse(protocol.CodeUnshared,
+			"endpoint attached %s to native session %q, expected %q", session.TargetID, attachedNative, native.ID))
 	}
 	_, endpointRunning, err := captureEndpointFeatures(stateDir)
 	if err != nil {
-		return nil, protocol.ExitActionRequired, err
+		return captureSetupAttachedFailure(err)
 	}
 	if !endpointRunning {
-		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "endpoint stopped after attachment; capture configuration was not written")
+		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "the tab is attached but the endpoint stopped; capture was not enabled; start the endpoint and run setup again")
 	}
 	instance, err := captureAttachmentInstance(stateDir, session.TargetID, native.ID)
 	if err != nil {
-		return nil, protocol.ExitActionRequired, err
+		return captureSetupAttachedFailure(err)
+	}
+	cfg, err = instruction.ReadCaptureConfig(root, *seat)
+	if err != nil {
+		return captureSetupAttachedFailure(err)
 	}
 
 	newBinding := captureBindingOutput{Harness: candidate.Kind, NativeSession: native.ID, TargetID: session.TargetID, Instance: instance}
@@ -169,13 +177,13 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 		cfg.Enabled = true
 		conflict, err := instruction.EnabledCaptureConflict(root, cfg)
 		if err != nil {
-			return nil, protocol.ExitActionRequired, err
+			return captureSetupAttachedFailure(err)
 		}
 		if conflict != "" {
-			return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeUnshared, "terminal is already enabled for owner capture by seat %q", conflict)
+			return captureSetupAttachedFailure(protocol.Refuse(protocol.CodeUnshared, "terminal is already enabled for owner capture by seat %q", conflict))
 		}
 		if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
-			return nil, protocol.ExitActionRequired, err
+			return captureSetupAttachedFailure(err)
 		}
 	}
 	promptRemoved := optIn.Removed(claude.HookPrompt)
