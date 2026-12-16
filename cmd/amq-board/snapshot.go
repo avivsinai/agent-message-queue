@@ -424,13 +424,15 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	outsideWrite := memo.valid && state.Generation != memo.generation
 	slowRead := memo.valid && now.Sub(memo.checkedAt) >= unrecordedRefreshInterval
 	needRead := !memo.valid || memo.retry || outsideWrite || slowRead
-	if r.lifecycleGen == 0 || r.lifecycleGen != state.Generation || memo.retry || slowRead {
+	if r.lifecycleGen == 0 || r.lifecycleGen != state.Generation || !r.unrecordedEvidenceRead || slowRead {
 		r.lifecycleHas = state.HasInstructionLifecycle(ctx)
 		r.unrecordedHas, r.unrecordedEvidenceRead = state.HasUnrecordedCapture(ctx)
 		r.lifecycleGen = state.Generation
 	}
 	sourceEnv.HasInstructionLifecycle = r.lifecycleHas
-	sourceEnv.HasUnrecordedCapture = r.unrecordedHas && needRead
+	// A retry reads after the history read, where a degraded source or
+	// history skips the command whose result would be discarded.
+	sourceEnv.HasUnrecordedCapture = r.unrecordedHas && (!memo.valid || outsideWrite || slowRead)
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
@@ -456,7 +458,10 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	newCapture := board.HasInstructionCaptureMessages(acquisition.Messages, store.BaseRoot)
 	unrecordedHas := r.unrecordedHas || board.HasUnrecordedCaptureMessages(acquisition.Messages, store.BaseRoot)
 	needRead = needRead || newCapture
-	readAttempted := sourceEnv.HasUnrecordedCapture
+	// A source-stage read ran before this history read, so a capture or
+	// lifecycle row in this watch delta may postdate it: read again.
+	historyArrived := r.watch && newCapture
+	readAttempted := sourceEnv.HasUnrecordedCapture && !historyArrived
 	if needRead && !readAttempted && historyReadOK(acquisition.Input.Results) &&
 		(unrecordedHas || newCapture || outsideWrite || slowRead || memo.retry) {
 		sourceEnv.HasUnrecordedCapture = true
@@ -482,7 +487,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 			nextUnrecordedMemo.captures = append([]board.OwnerCapture(nil), result.Result.Unrecorded...)
 		}
 	}
-	if readAttempted || !memo.valid {
+	if readAttempted || !memo.valid || slowRead {
 		nextUnrecordedMemo.checkedAt = now
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)

@@ -62,13 +62,21 @@ func TestUnrecordedInstructionTimesRequireVerifiedCaptures(t *testing.T) {
 	promoted.Lifecycle.State, promoted.Lifecycle.PromotionID = instruction.StateOpen, "promote-1"
 	resolved := verifiedCaptureProjection("capture-resolved", created, "resolved words")
 	resolved.Lifecycle.State = instruction.StateDone
-	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved})
+	conflict := verifiedCaptureProjection("capture-conflict", created, "conflicted words")
+	conflict.ErrorCode = "conflict"
+	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved, conflict})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows, err := readUnrecordedInstructionTimes(data, now)
 	if err != nil || len(rows) != 2 || rows[0].Created != created || rows[1].Created != recent.Record.Created {
 		t.Fatalf("unrecorded times = %#v, %v", rows, err)
+	}
+}
+
+func TestUnrecordedInstructionTimesRefuseUnreadableRecord(t *testing.T) {
+	if _, err := readUnrecordedInstructionTimes([]byte(`[{"error_code":"lookup_failed"}]`), time.Now()); err == nil {
+		t.Fatal("an unreadable record was dropped while the read stayed successful")
 	}
 }
 

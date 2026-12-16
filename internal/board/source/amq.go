@@ -95,7 +95,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 		if env.HasUnrecordedCapture {
 			c.UnrecordedList, c.UnrecordedErr = env.Run.Run(ctx, env.Dir, unrecordedInstructionListArgv(c.Env))
 		} else {
-			// No old base-root candidate means a known zero without a slow read.
+			// No base-root candidate means a known zero without a slow read.
 			c.UnrecordedList = []byte("[]")
 		}
 	}
@@ -449,7 +449,13 @@ func readUnrecordedInstructionTimes(data []byte, now time.Time) ([]board.OwnerCa
 	}
 	rows := make([]board.OwnerCapture, 0, len(projections))
 	for _, projection := range projections {
-		if projection.ErrorCode != "" || projection.Lifecycle.State != instruction.StateUnpromoted ||
+		if projection.ErrorCode != "" {
+			if projection.Record.Created == "" {
+				return nil, fmt.Errorf("owner capture record could not be read")
+			}
+			continue
+		}
+		if projection.Lifecycle.State != instruction.StateUnpromoted ||
 			projection.Lifecycle.PromotionID != "" || !projection.Record.Verify().OwnerVerified {
 			continue
 		}
@@ -1182,8 +1188,8 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 	return nil
 }
 
-// RefreshUnrecordedOwnerMessages reads verified capture times only after the
-// existing history proves that a promotion-free capture is at least 15 minutes old.
+// RefreshUnrecordedOwnerMessages reads verified capture times after the
+// sync pass invalidates its memo.
 func RefreshUnrecordedOwnerMessages(ctx context.Context, env board.Env, baseRoot string, results []board.NamedResult) {
 	for i := range results {
 		if results[i].Name != "amq" {

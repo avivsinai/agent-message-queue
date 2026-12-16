@@ -181,6 +181,13 @@ func sessionPinMismatchWithPin(target string, pin sessionPin) (*SessionContextEr
 		}
 		if pin.IdentityPin {
 			if err := verifyRootUnderBase(pin.BaseRoot, pin.BaseRootID, pin.Session, target, pin.RootID); err != nil {
+				if verifyTreeIdentityToken(pin.BaseRoot, pin.BaseRootID) == TreeRelationSame &&
+					verifyTreeIdentityToken(target, pin.BaseRootID) != TreeRelationSame {
+					return &SessionContextError{Message: fmt.Sprintf(
+						"session context mismatch: target root %s differs from pinned root %s (AM_SESSION=%q)",
+						target, pin.BaseRoot, pin.Session,
+					)}, nil
+				}
 				return &SessionContextError{Message: err.Error()}, nil
 			}
 			return nil, nil
@@ -202,13 +209,6 @@ func sessionPinMismatchWithPin(target string, pin sessionPin) (*SessionContextEr
 		)}, nil
 	}
 	return nil, nil
-}
-
-func isExplicitOwnBaseRootInspectionWithPin(common *commonFlags, target string, pin sessionPin) bool {
-	if common == nil || !common.rootExplicit() {
-		return false
-	}
-	return isPinnedBaseRootWithPin(target, pin)
 }
 
 func isPinnedBaseRoot(target string) bool {

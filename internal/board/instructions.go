@@ -93,14 +93,6 @@ func HasUnrecordedCaptureMessages(messages []Message, baseRoot string) bool {
 	return false
 }
 
-type unrecordedEvidenceOpenHookKey struct{}
-
-// WithUnrecordedEvidenceOpenHook observes capture-envelope reads in tests.
-// Production contexts do not carry this hook.
-func WithUnrecordedEvidenceOpenHook(ctx context.Context, hook func(key string)) context.Context {
-	return context.WithValue(ctx, unrecordedEvidenceOpenHookKey{}, hook)
-}
-
 // HasUnrecordedCapture also reports whether every required capture envelope
 // was readable. An unreadable body must not become a successful zero.
 func (s Snapshot) HasUnrecordedCapture(ctx context.Context) (hasCapture, evidenceRead bool) {
@@ -111,9 +103,6 @@ func (s Snapshot) HasUnrecordedCapture(ctx context.Context) (hasCapture, evidenc
 			return true
 		}
 		if message.Context == nil {
-			if hook, _ := ctx.Value(unrecordedEvidenceOpenHookKey{}).(func(string)); hook != nil {
-				hook(message.Key)
-			}
 			full, err := loadHistoryEnvelope(ctx, s, message.Key)
 			if err != nil {
 				evidenceRead = false

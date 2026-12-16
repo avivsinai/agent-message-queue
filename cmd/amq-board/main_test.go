@@ -213,7 +213,7 @@ func serveInstructionHistoryFixture(root string) {
 			fmt.Fprintln(os.Stderr, "unrecorded read failed")
 			os.Exit(1)
 		}
-		if (mode == "3" || mode == "4" || mode == "7") && !strings.Contains(strings.Join(os.Args, " "), "--state open") {
+		if (mode == "3" || mode == "4" || mode == "7" || mode == "9") && !strings.Contains(strings.Join(os.Args, " "), "--state open") {
 			id := "capture-1"
 			if mode == "7" {
 				id = "capture-2"
@@ -234,6 +234,10 @@ func serveInstructionHistoryFixture(root string) {
 	case "session":
 		fmt.Print("{\"sessions\":[]}\n")
 	case "who":
+		if os.Getenv(historyInstructionEnv) == "9" {
+			fmt.Fprintln(os.Stderr, "who failed")
+			os.Exit(1)
+		}
 		fmt.Print("[]\n")
 	case "thread":
 		if len(os.Args) < 3 {
@@ -248,7 +252,7 @@ func serveInstructionHistoryFixture(root string) {
 				fmt.Fprintln(os.Stderr, "history failed")
 				os.Exit(1)
 			}
-			if mode == "2" || mode == "3" || mode == "5" {
+			if mode == "2" || mode == "3" || mode == "5" || mode == "9" {
 				fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 				return
 			}
@@ -262,7 +266,7 @@ func serveInstructionHistoryFixture(root string) {
 			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[{\"thread_id\":\"owner-instructions\",\"roots\":[{\"root\":%q,\"session\":\"\",\"agents\":[\"lead\",\"user\"],\"message_ids\":[%q]}]}],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root, root, id)
 		case "--id":
 			mode := os.Getenv(historyInstructionEnv)
-			if mode == "2" || mode == "3" || mode == "5" {
+			if mode == "2" || mode == "3" || mode == "5" || mode == "9" {
 				fmt.Print("[]\n")
 				return
 			}
