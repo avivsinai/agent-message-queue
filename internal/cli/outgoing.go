@@ -514,9 +514,9 @@ func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error)
 		return nil
 	}
 	out := outgoingJSONResult(m, o.ID)
-	outbox := outboxResult(o.OutboxErr)
-	if o.OutboxErr == nil {
-		outbox["written"] = o.OutboxWritten
+	outbox := map[string]any{"written": o.OutboxWritten}
+	if o.OutboxErr != nil {
+		outbox = outboxResult(o.OutboxErr)
 	}
 	out["outbox"] = outbox
 	delivery := map[string]any{
