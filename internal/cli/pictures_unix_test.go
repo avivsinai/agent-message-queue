@@ -304,14 +304,18 @@ func TestCleanupTmpRemovesOldIncomingUnderPictureLock(t *testing.T) {
 	}
 	old := filepath.Join(dir, ".incoming-old.png")
 	fresh := filepath.Join(dir, ".incoming-fresh.png")
-	for _, path := range []string{old, fresh} {
+	published := filepath.Join(dir, strings.Repeat("a", 64)+".png")
+	ordinary := filepath.Join(dir, "notes.txt")
+	for _, path := range []string{old, fresh, published, ordinary} {
 		if err := os.WriteFile(path, []byte("staged"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	oldTime := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(old, oldTime, oldTime); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{old, published, ordinary} {
+		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
 	}
 	delivery := openDeliveryRootForCLITest(t, root)
 	lockFile, err := delivery.OpenLockFile("meta", "removing.lock", 0o600)
@@ -336,6 +340,11 @@ func TestCleanupTmpRemovesOldIncomingUnderPictureLock(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("fresh incoming picture removed: %v", err)
+	}
+	for _, path := range []string{published, ordinary} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("non-staging file removed by tmp cleanup: %v", err)
+		}
 	}
 }
 
