@@ -15,6 +15,8 @@ import (
 const (
 	ownerInstructionOverdueAfter = 24 * time.Hour
 	OwnerUnrecordedAfter         = 15 * time.Minute
+	// UnrecordedOwnerMessagesRequest identifies the aggregate unrecorded-capture problem.
+	UnrecordedOwnerMessagesRequest = ":unrecorded-owner-messages"
 )
 
 // HasInstructionLifecycle reports whether the held publication contains an
@@ -326,7 +328,7 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 		if unrecorded == 1 {
 			noun = "message"
 		}
-		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: ":unrecorded-owner-messages",
+		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: UnrecordedOwnerMessagesRequest,
 			Text: fmt.Sprintf("%d owner %s not recorded for at least 15 minutes; oldest %s. Promote the captured owner words to an instruction or decision.", unrecorded, noun, oldest.Round(time.Second))})
 	}
 	return problems

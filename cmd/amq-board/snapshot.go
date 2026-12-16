@@ -214,9 +214,8 @@ func runSync(args []string) int {
 	store.ProjectID = initial.ProjectID
 	// Reuse the view's last-good configuration rule, without running a view.
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
-	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients); err != nil {
-		_, _ = fmt.Fprintln(log, "amq-board sync:", err)
-		return exitUsage
+	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients); *watch && err != nil {
+		_, _ = fmt.Fprintln(log, "amq-board sync: daily digest is off:", err)
 	}
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}

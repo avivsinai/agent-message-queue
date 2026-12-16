@@ -414,7 +414,9 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	setDuration("shipped_window", raw.ShippedWindow, &cfg.Board.ShippedWindow)
 	setDuration("dialog_wait", raw.DialogWait, &cfg.Board.DialogWait)
 	if v := raw.DailyDigest; v != nil {
-		if _, err := time.Parse("15:04", *v); err != nil {
+		if *v == "" {
+			cfg.Board.DailyDigest = ""
+		} else if _, err := time.Parse("15:04", *v); err != nil {
 			warn("%s: daily_digest %q is not a host-local HH:MM time; ignored", path, *v)
 		} else {
 			cfg.Board.DailyDigest = *v

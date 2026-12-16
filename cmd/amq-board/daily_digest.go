@@ -18,29 +18,27 @@ import (
 )
 
 const (
-	dailyDigestBodyLimit   = 3400
-	dailyDigestGroupLimit  = 5
-	unrecordedOwnerRequest = ":unrecorded-owner-messages"
+	dailyDigestBodyLimit  = 3400
+	dailyDigestGroupLimit = 5
 )
 
 // dailyDigestGroups is the complete allowlist for the owner digest. Other
 // floor problems remain the lead's ordinary floor work.
 var dailyDigestGroups = []struct {
-	name           string
-	kinds          []board.ProblemKind
-	onlyRequest    string
-	excludeRequest string
+	name        string
+	kinds       []board.ProblemKind
+	onlyRequest string
 }{
 	{name: "PROMISE OVERDUE", kinds: []board.ProblemKind{board.ProblemPromiseOverdue}},
-	{name: "UNRECORDED", kinds: []board.ProblemKind{board.ProblemInstructionOverdue}, onlyRequest: unrecordedOwnerRequest},
-	{name: "OVERDUE", kinds: []board.ProblemKind{board.ProblemReplyOverdue, board.ProblemNewsOverdue, board.ProblemInstructionOverdue}, excludeRequest: unrecordedOwnerRequest},
+	{name: "UNRECORDED", kinds: []board.ProblemKind{board.ProblemInstructionOverdue}, onlyRequest: board.UnrecordedOwnerMessagesRequest},
+	{name: "OVERDUE", kinds: []board.ProblemKind{board.ProblemReplyOverdue, board.ProblemNewsOverdue, board.ProblemInstructionOverdue}},
 	{name: "WAITING ON OWNER", kinds: []board.ProblemKind{board.ProblemDecisionWithoutOptions, board.ProblemDoorWithoutGo, board.ProblemSeatWaitsOnDialog}},
 	{name: "ORPHANED", kinds: []board.ProblemKind{board.ProblemNotWorked, board.ProblemSeatSilentOnWork}},
 }
 
 func dailyDigestGroup(problem board.Problem) string {
 	for _, group := range dailyDigestGroups {
-		if group.onlyRequest != "" && problem.Request != group.onlyRequest || group.excludeRequest != "" && problem.Request == group.excludeRequest {
+		if group.onlyRequest != "" && problem.Request != group.onlyRequest {
 			continue
 		}
 		if slices.Contains(group.kinds, problem.Kind) {
@@ -75,10 +73,11 @@ func formatDailyDigest(day string, problems []board.Problem) string {
 			lines = append(lines, fmt.Sprintf("+%d more", len(rows)-shown))
 		}
 	}
+	const omitted = "\n+More rows omitted."
 	var body strings.Builder
 	for _, line := range lines {
-		if body.Len()+len(line)+1 > dailyDigestBodyLimit {
-			body.WriteString("\n+More rows omitted.")
+		if body.Len()+len(line)+1 > dailyDigestBodyLimit-len(omitted) {
+			body.WriteString(omitted)
 			break
 		}
 		body.WriteString(line)
@@ -144,16 +143,23 @@ type dailyDigestNotifier struct {
 	recipients []string
 	log        io.Writer
 	sentDay    string
+	doneDay    string
 	logDay     string
-	logText    string
+	logged     map[string]bool
 }
 
 func (n *dailyDigestNotifier) decision(day, text string) {
-	if n.log == nil || n.logDay == day && n.logText == text {
+	if n.log == nil {
 		return
 	}
+	if n.logDay != day {
+		n.logDay, n.logged = day, map[string]bool{}
+	}
+	if n.logged[text] {
+		return
+	}
+	n.logged[text] = true
 	_, _ = fmt.Fprintf(n.log, "amq-board: daily digest %s: %s\n", day, text)
-	n.logDay, n.logText = day, text
 }
 
 func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, report board.NotifyReport) {
@@ -165,6 +171,14 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 	if !due {
 		return
 	}
+	if n.sentDay == day {
+		n.decision(day, "skipped-already-sent")
+		return
+	}
+	if n.doneDay == day {
+		n.decision(day, "skipped-healthy")
+		return
+	}
 	if !report.Evaluated || report.Err != nil {
 		reason := "floor was not evaluated"
 		if report.Err != nil {
@@ -173,8 +187,12 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		n.decision(day, "failed: "+reason)
 		return
 	}
-	if n.sentDay == day {
-		n.decision(day, "skipped-already-sent")
+	problems := board.ActiveProblems(report.Model, report.Problems, now)
+	if !slices.ContainsFunc(problems, func(problem board.Problem) bool {
+		return dailyDigestGroup(problem) != "" && len(strings.Fields(problem.Text)) > 0
+	}) {
+		n.doneDay = day
+		n.decision(day, "skipped-healthy")
 		return
 	}
 	root := n.store.BaseRoot
@@ -191,14 +209,7 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 			n.decision(day, "skipped-already-sent")
 			return nil
 		}
-		hasRows := slices.ContainsFunc(report.Problems, func(problem board.Problem) bool {
-			return dailyDigestGroup(problem) != "" && len(strings.Fields(problem.Text)) > 0
-		})
-		if !hasRows {
-			n.decision(day, "skipped-healthy")
-			return nil
-		}
-		body := formatDailyDigest(day, report.Problems)
+		body := formatDailyDigest(day, problems)
 		in, ok := n.env.Run.(board.InputRunner)
 		if !ok {
 			return errors.New("daily digest runner does not support stdin")
@@ -206,6 +217,9 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		argv := []string{"amq", "send", "--me", n.observer, "--to", strings.Join(n.recipients, ","),
 			"--kind", "status", "--priority", "normal", "--notify", "wake",
 			"--subject", "Daily owner digest " + day, "--labels", "daily-digest:" + day, "--body", "-"}
+		if len(n.recipients) > 1 {
+			argv = append(argv, "--thread", "daily-digest/"+day)
+		}
 		if _, err := in.WithInput(strings.NewReader(body)).Run(ctx, n.env.Dir, argv); err != nil {
 			return err
 		}

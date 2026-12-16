@@ -14,12 +14,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestDailyDigestGroupsAndExcludesLeadFloorWork(t *testing.T) {
 	problems := []board.Problem{
 		{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"},
-		{Kind: board.ProblemInstructionOverdue, Request: unrecordedOwnerRequest, Text: "2 owner messages not recorded"},
+		{Kind: board.ProblemInstructionOverdue, Request: board.UnrecordedOwnerMessagesRequest, Text: "2 owner messages not recorded"},
 		{Kind: board.ProblemInstructionOverdue, Request: "instruction-1", Text: "instruction-1 is 24h old"},
 		{Kind: board.ProblemReplyOverdue, Text: "reply is overdue"},
 		{Kind: board.ProblemNewsOverdue, Text: "news is overdue"},
@@ -38,6 +40,9 @@ func TestDailyDigestGroupsAndExcludesLeadFloorWork(t *testing.T) {
 	}
 	if strings.Contains(body, "lead-only PR failure") {
 		t.Fatalf("excluded floor kind reached the digest:\n%s", body)
+	}
+	if !strings.Contains(body, "UNRECORDED\n- 2 owner messages not recorded\n\nOVERDUE\n- instruction-1 is 24h old\n") {
+		t.Fatalf("unrecorded and instruction rows share a group:\n%s", body)
 	}
 }
 
@@ -143,6 +148,10 @@ func TestDailyDigestRealSendDedupesAcrossRestart(t *testing.T) {
 	if !strings.Contains(log.String(), "skipped-already-sent") {
 		t.Fatalf("missing restart dedupe log: %s", log.String())
 	}
+	n.after(t.Context(), cfg, board.NotifyReport{Err: errors.New("stale")})
+	if strings.Contains(log.String(), "failed:") {
+		t.Fatalf("a completed day logged a later failure: %s", log.String())
+	}
 	already, err := dailyDigestAlreadySent(n.store.BaseRoot, n.observer, []string{"other"}, n.env.Now().Format("2006-01-02"), time.UTC)
 	if err != nil || already {
 		t.Fatalf("different recipient set deduped: %v, %v", already, err)
@@ -170,6 +179,10 @@ func TestDailyDigestHealthyFloorSendsNothing(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "skipped-healthy") {
 		t.Fatalf("healthy decision was silent: %s", log.String())
+	}
+	n.after(t.Context(), board.Config{DailyDigest: "06:30"}, board.NotifyReport{Evaluated: true, Problems: []board.Problem{{Kind: board.ProblemReplyOverdue, Text: "late problem"}}})
+	if got := len(digestOutbox(t, n)); got != 0 {
+		t.Fatalf("a later pass replaced the morning's healthy decision with %d messages", got)
 	}
 }
 
@@ -220,5 +233,143 @@ func TestDailyDigestConfigAndLocalTime(t *testing.T) {
 	now := time.Date(2026, 3, 8, 4, 0, 0, 0, location)
 	if day, due := dailyDigestDue("02:30", now); !due || day != "2026-03-08" {
 		t.Fatalf("DST catch-up = %s, %v", day, due)
+	}
+}
+
+func TestDailyDigestOneShotSyncIgnoresTime(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	f := newAnswerFixtureMode(t, exe, "", false, true, "")
+	testenv.ClearSessionRouting()
+	t.Setenv("AM_ME", thread.HumanHandle)
+	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(f.projectDir)
+	if err := os.MkdirAll(filepath.Join(f.projectDir, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".amq", board.ConfigFile), []byte(`{"daily_digest":"06:30"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runSync(nil); code != 0 {
+		t.Fatalf("one-shot sync with daily_digest = %d, want 0", code)
+	}
+}
+
+func TestDailyDigestTwoRecipientsSendOnce(t *testing.T) {
+	n, _, log := newDailyDigestTestNotifier(t)
+	runner := n.env.Run.(execRunner)
+	cmd := exec.Command(runner.amqExe, "init", "--root", n.env.Dir, "--agents", "alpha", "--add")
+	cmd.Env = runner.amqEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("add second recipient: %v: %s", err, out)
+	}
+	n.recipients = []string{"lead", "alpha"}
+	cfg := board.Config{DailyDigest: "06:30"}
+	report := board.NotifyReport{Evaluated: true, Problems: []board.Problem{{Kind: board.ProblemReplyOverdue, Text: "reply is overdue"}}}
+	n.after(t.Context(), cfg, report)
+	for _, order := range [][]string{{"lead", "alpha"}, {"alpha", "lead"}} {
+		restarted := *n
+		restarted.sentDay, restarted.recipients = "", order
+		restarted.after(t.Context(), cfg, report)
+	}
+	if got := len(digestOutbox(t, n)); got != 1 {
+		t.Fatalf("two-recipient digests=%d, want 1; log=%s", got, log.String())
+	}
+}
+
+func TestDailyDigestUsesActiveProblems(t *testing.T) {
+	n, _, _ := newDailyDigestTestNotifier(t)
+	report := board.NotifyReport{Evaluated: true, Problems: []board.Problem{
+		{Kind: board.ProblemSeatSilentOnWork, Session: "s", Handle: "w1", Request: "r1", Text: "w1 is silent on request one"},
+		{Kind: board.ProblemSeatSilentOnWork, Session: "s", Handle: "w1", Request: "r2", Text: "w1 is silent on request two"},
+	}}
+	n.after(t.Context(), board.Config{DailyDigest: "06:30"}, report)
+	entries := digestOutbox(t, n)
+	if len(entries) != 1 {
+		t.Fatalf("sent=%d", len(entries))
+	}
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(digestOutboxRoot(n), n.observer), entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(message.Body, "- w1 is silent"); got != 1 {
+		t.Fatalf("silent rows=%d, want 1:\n%s", got, message.Body)
+	}
+}
+
+func TestDailyDigestBodyCapIncludesMarker(t *testing.T) {
+	head := len("Daily owner digest 2026-12-16\n") + len("\n") + len("PROMISE OVERDUE\n")
+	body := formatDailyDigest("2026-12-16", []board.Problem{
+		{Kind: board.ProblemPromiseOverdue, Text: strings.Repeat("a", 3400-head-len("- ")-1)},
+		{Kind: board.ProblemNotWorked, Text: "card has no worker"},
+	})
+	if len(body) > 3400 {
+		t.Fatalf("body=%d bytes, want <= 3400", len(body))
+	}
+}
+
+func TestDailyDigestFailureLoggedOncePerDay(t *testing.T) {
+	n, _, log := newDailyDigestTestNotifier(t)
+	runner := n.env.Run.(execRunner)
+	runner.amqExe = filepath.Join(n.store.BaseRoot, "missing-amq")
+	n.env.Run = runner
+	cfg := board.Config{DailyDigest: "06:30"}
+	sick := board.NotifyReport{Evaluated: true, Problems: []board.Problem{{Kind: board.ProblemReplyOverdue, Text: "reply is overdue"}}}
+	n.after(t.Context(), cfg, sick)
+	n.after(t.Context(), cfg, board.NotifyReport{Evaluated: true})
+	n.after(t.Context(), cfg, sick)
+	if got := strings.Count(log.String(), "failed:"); got != 1 {
+		t.Fatalf("failed logged %d times:\n%s", got, log.String())
+	}
+}
+
+func TestDailyDigestProjectEmptyTurnsOff(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", board.ConfigFile), []byte(`{"daily_digest":"06:30"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".amq", board.ConfigFile), []byte(`{"daily_digest":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := loadConfigFiles(dir, home)
+	if cfg.Board.DailyDigest != "" || len(warnings) != 0 {
+		t.Fatalf("digest=%q warnings=%q", cfg.Board.DailyDigest, warnings)
+	}
+}
+
+func TestDailyDigestOutboxRecordIsDigestOnly(t *testing.T) {
+	n, _, log := newDailyDigestTestNotifier(t)
+	dir := fsq.AgentOutboxSent(digestOutboxRoot(n), n.observer)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(at time.Time, labels []string, body string) {
+		id, err := format.NewMessageID(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := (format.Message{Header: format.Header{Schema: 1, ID: id, From: "observer", To: []string{"lead"}, Thread: "p2p/lead__observer", Created: at.Format(time.RFC3339Nano), Kind: "status", Labels: labels}, Body: body}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".md"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(n.env.Now(), []string{"floor"}, "Floor notice")
+	write(n.env.Now().Add(-24*time.Hour), []string{"floor"}, strings.Repeat("z", 300<<10))
+	n.after(t.Context(), board.Config{DailyDigest: "06:30"}, board.NotifyReport{Evaluated: true, Problems: []board.Problem{{Kind: board.ProblemReplyOverdue, Text: "reply is overdue"}}})
+	if got := len(digestOutbox(t, n)); got != 3 {
+		t.Fatalf("outbox files=%d, want 3; log=%s", got, log.String())
 	}
 }
