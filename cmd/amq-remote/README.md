@@ -57,6 +57,9 @@ proves the seat's managed wake owner against the live Claude process, attaches
 without a phone binding, and writes capture configuration from the live
 attachment. It never installs a hook. Another seat with its own terminal needs
 no endpoint restart. A terminal already enabled for another seat is refused.
+After an endpoint restart changes the Claude attachment instance, rerun setup
+to refresh it. Setup leaves the tab attached; there is no owner undo command
+for this manifest attachment. The printed disable command stops capture only.
 
 ## Commands
 

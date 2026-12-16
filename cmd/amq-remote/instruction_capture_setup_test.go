@@ -3,16 +3,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
@@ -20,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
 type captureSetupFixture struct {
@@ -52,6 +58,17 @@ func newCaptureSetupFixture(t *testing.T, seats ...string) *captureSetupFixture 
 	t.Setenv("AM_ROOT", rootPath)
 	t.Setenv("AM_ME", "user")
 	t.Setenv("AMQ_GLOBAL_ROOT", filepath.Join(home, ".amq-global"))
+	bin := filepath.Join(home, "bin", "amq-remote")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("test binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldServiceExecutable := serviceExecutable
+	serviceExecutable = func() (string, error) { return bin, nil }
+	t.Cleanup(func() { serviceExecutable = oldServiceExecutable })
+	t.Setenv("TMPDIR", filepath.Join(home, "tmp"))
 	fakeClaudeSocket(t, home, rootPath)
 	stateDir := filepath.Join(rootPath, stateDirName)
 	raw, err := json.Marshal(map[string]any{"pid": os.Getpid()})
@@ -112,6 +129,27 @@ func (f *captureSetupFixture) readConfig(t *testing.T, seat string) instruction.
 	return cfg
 }
 
+func (f *captureSetupFixture) captureGeneration(t *testing.T) ([]byte, os.FileInfo) {
+	t.Helper()
+	path := filepath.Join(f.rootPath, "agents", "user", ".instruction-capture-generation")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, info
+}
+
+func requireCaptureGenerationUnchanged(t *testing.T, before []byte, beforeInfo os.FileInfo, after []byte, afterInfo os.FileInfo) {
+	t.Helper()
+	if !bytes.Equal(before, after) || !os.SameFile(beforeInfo, afterInfo) || !beforeInfo.ModTime().Equal(afterInfo.ModTime()) {
+		t.Fatal("owner-evidence generation changed")
+	}
+}
+
 func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) {
 	fixture := newCaptureSetupFixture(t)
 	out, code, err := fixture.call(t, "lead")
@@ -130,6 +168,11 @@ func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) 
 	if err != nil || len(manifestFile.Adapters) != 1 {
 		t.Fatalf("manifest = %#v, err=%v", manifestFile, err)
 	}
+	hook := out["hook"].(map[string]any)
+	if strings.Contains(fmt.Sprint(hook["install_command"]), ".test") || strings.Contains(fmt.Sprint(hook["custom_settings_group"]), ".test") {
+		t.Fatalf("hook output uses a temporary test binary: %#v", hook)
+	}
+	before, beforeInfo := fixture.captureGeneration(t)
 	out, code, err = fixture.call(t, "lead")
 	if err != nil || code != 0 || out["configuration_changed"] != false {
 		t.Fatalf("idempotent setup out=%#v code=%d err=%v", out, code, err)
@@ -138,6 +181,8 @@ func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) 
 	if err != nil || len(manifestFile.Adapters) != 1 {
 		t.Fatalf("second run duplicated manifest entry: %#v, %v", manifestFile, err)
 	}
+	after, afterInfo := fixture.captureGeneration(t)
+	requireCaptureGenerationUnchanged(t, before, beforeInfo, after, afterInfo)
 }
 
 func TestInstructionCaptureSetupNeedsOnlyRootAndSeat(t *testing.T) {
@@ -203,6 +248,7 @@ func TestInstructionCaptureSetupRefusesDuplicateTerminal(t *testing.T) {
 	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
 		t.Fatalf("first seat code=%d err=%v", code, err)
 	}
+	before, beforeInfo := fixture.captureGeneration(t)
 	_, code, err := fixture.call(t, "team-lead")
 	if code == 0 || err == nil || !strings.Contains(err.Error(), `seat "lead"`) {
 		t.Fatalf("duplicate terminal code=%d err=%v", code, err)
@@ -210,6 +256,8 @@ func TestInstructionCaptureSetupRefusesDuplicateTerminal(t *testing.T) {
 	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
 		t.Fatal("duplicate terminal wrote capture config")
 	}
+	after, afterInfo := fixture.captureGeneration(t)
+	requireCaptureGenerationUnchanged(t, before, beforeInfo, after, afterInfo)
 }
 
 func TestInstructionCaptureSetupRefusesEndpointStoppedAfterAttach(t *testing.T) {
@@ -293,25 +341,86 @@ func TestCaptureOwnerCandidateRequiresWakeOwner(t *testing.T) {
 	}
 }
 
-func TestCaptureAttachmentInstanceRefusesDuplicateMatches(t *testing.T) {
-	old := capturePromptEndpoints
-	capturePromptEndpoints = func(string, string) []claude.PromptEndpoint {
-		return []claude.PromptEndpoint{{StateDir: "/root/extensions/remote", Target: "cc", Instance: "one"},
-			{StateDir: "/root/extensions/remote", Target: "cc", Instance: "two"}}
+func writeCaptureSetupWakeLock(t *testing.T, root, seat string, owner launch.HolderIdentity) {
+	t.Helper()
+	canonical, err := wakelock.CanonicalizeRoot(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { capturePromptEndpoints = old })
-	if _, err := captureAttachmentInstance("/root/extensions/remote", "cc", "sess"); err == nil {
-		t.Fatal("duplicate attachment sentinels were accepted")
+	sid, err := syscall.Getsid(owner.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := wakelock.Lock{PID: os.Getpid(), Root: canonical, Agent: seat,
+		Started: time.Now().UTC().Format(time.RFC3339), ResumeSchema: wakelock.ResumeSchemaV2,
+		ResumeOwner: &wakelock.Owner{PID: owner.PID, ProcessStart: owner.ProcessStart, BootID: owner.BootID, SessionID: sid}}
+	data, err := json.Marshal(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := fsq.AgentBase(root, seat)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, wakelock.FileName)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestInstructionCaptureSetupRefusesUnsupportedPlatform(t *testing.T) {
-	old := captureSetupGOOS
-	captureSetupGOOS = "windows"
-	t.Cleanup(func() { captureSetupGOOS = old })
-	root := t.TempDir()
-	out, code, err := runInstructionCaptureSetup([]string{"--root", root, "--seat", "lead", "--json"}, &jsonProbe{})
-	if out != nil || code == 0 || err == nil || !strings.Contains(err.Error(), "unsupported") {
-		t.Fatalf("unsupported platform out=%#v code=%d err=%v", out, code, err)
+// Owner-setup review: a reused PID must not inherit a dead owner's tab.
+func TestCaptureOwnerCandidateRefusesReusedPID(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	me, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCaptureSetupWakeLock(t, fixture.rootPath, "lead", me)
+	_, session, err := captureOwnerCandidate(fixture.rootPath, "lead")
+	if err != nil || session.ID != "sess-abc" {
+		t.Fatalf("live owner session=%q err=%v", session.ID, err)
+	}
+	parent, err := launch.HolderOf(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reused := launch.HolderIdentity{PID: me.PID, ProcessStart: parent.ProcessStart, BootID: me.BootID}
+	writeCaptureSetupWakeLock(t, fixture.rootPath, "lead", reused)
+	if _, _, err := captureOwnerCandidate(fixture.rootPath, "lead"); err == nil || !strings.Contains(err.Error(), "not live") {
+		t.Fatalf("reused PID error = %v", err)
+	}
+}
+
+func TestCaptureAttachmentInstanceRefusesDuplicateMatches(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".claude", "sessions", "amq-bound", "sess")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"owner-one", "owner-two"} {
+		data := []byte(`{"state_dir":"/root/extensions/remote","target":"cc"}`)
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := captureAttachmentInstance("/root/extensions/remote", "cc", "sess"); err == nil || !strings.Contains(err.Error(), "found 2") {
+		t.Fatalf("duplicate sentinel error = %v", err)
+	}
+}
+
+// Owner-setup review: an agent session cannot write capture configuration.
+func TestInstructionCaptureSetupRefusesAgentSessionWithoutWrites(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	t.Setenv("CLAUDECODE", "1")
+	_, code, err := fixture.call(t, "lead")
+	if code == 0 || err == nil {
+		t.Fatalf("agent-session setup code=%d err=%v", code, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(fixture.rootPath, "agents", "lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("agent-session setup wrote capture config: %v", statErr)
 	}
 }

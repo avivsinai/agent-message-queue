@@ -50,23 +50,25 @@ func TestCandidateForProcessUsesExactLiveRegistry(t *testing.T) {
 	}
 }
 
+// Owner-setup review: each row must reach its named attachment guard.
 func TestCandidateForProcessRefusesStaleAndUnattachableEntries(t *testing.T) {
 	pid := os.Getpid()
 	started := time.Now()
 	for _, tc := range []struct {
 		name string
 		reg  sessionRegistry
+		want string
 	}{
-		{name: "stale_pid", reg: sessionRegistry{Pid: pid, SessionID: "s-old", Kind: "interactive", MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: started.Add(-time.Hour).UnixMilli()}},
-		{name: "not_interactive", reg: sessionRegistry{Pid: pid, SessionID: "s", Kind: "background", MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: started.UnixMilli()}},
-		{name: "no_socket", reg: sessionRegistry{Pid: pid, SessionID: "s", Kind: "interactive", UpdatedAt: started.UnixMilli()}},
+		{name: "stale_pid", want: "predates its process", reg: sessionRegistry{Pid: pid, SessionID: "s-old", Kind: "interactive", MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: started.Add(-time.Hour).UnixMilli()}},
+		{name: "not_interactive", want: "not interactive", reg: sessionRegistry{Pid: pid, SessionID: "s", Kind: "background", MessagingSocketPath: "/tmp/cc.sock", UpdatedAt: started.Add(time.Second).UnixMilli()}},
+		{name: "no_socket", want: "no messaging socket", reg: sessionRegistry{Pid: pid, SessionID: "s", Kind: "interactive", UpdatedAt: started.Add(time.Second).UnixMilli()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := tempHome(t, pid, &tc.reg)
 			t.Setenv("HOME", home)
 			t.Setenv("CLAUDE_CONFIG_DIR", "")
-			if _, _, err := CandidateForProcess(pid, started); err == nil {
-				t.Fatal("unusable native registry entry was accepted")
+			if _, _, err := CandidateForProcess(pid, started); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
 			}
 		})
 	}

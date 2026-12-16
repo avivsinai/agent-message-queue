@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -27,8 +26,6 @@ import (
 var (
 	captureOwnerCandidateForSetup = captureOwnerCandidate
 	captureEndpointFeatures       = ipc.EndpointFeatures
-	capturePromptEndpoints        = claude.PromptEndpoints
-	captureSetupGOOS              = runtime.GOOS
 )
 
 type captureBindingOutput struct {
@@ -65,11 +62,11 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	if err != nil {
 		return nil, protocol.ExitUsage, err
 	}
-	if captureSetupGOOS != "darwin" {
-		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeUnsupported, "owner capture setup is unsupported on %s; no files changed", captureSetupGOOS)
+	if runtime.GOOS != "darwin" {
+		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeUnsupported, "owner capture setup is unsupported on %s; no files changed", runtime.GOOS)
 	}
 	if err := ownerproof.GuardWrite(c.root, thread.HumanHandle); err != nil {
-		return nil, exitcode.GetExitCode(err), err
+		return nil, protocol.ExitActionRequired, err
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(c.root)
 	if err != nil {
@@ -120,7 +117,7 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	if err != nil {
 		return nil, protocol.ExitActionRequired, fmt.Errorf("read prompt hook opt-in: %w", err)
 	}
-	self, err := os.Executable()
+	self, err := hookExecutable()
 	if err != nil {
 		return nil, protocol.ExitActionRequired, err
 	}
@@ -131,7 +128,7 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	started := false
 	if isEndpointUnreachable(err) {
 		if _, err = persistAdapter(stateDir, manifest.Adapter{Kind: reg.Kind, Target: reg.Target, Config: reg.Config}); err == nil {
-			if err = startCaptureEndpoint(root.Base(), stateDir); err == nil {
+			if err = startEndpoint(root.Base(), stateDir); err == nil {
 				started = true
 				session, err = awaitRegister(stateDir, reg)
 			}
@@ -170,6 +167,13 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	if changed {
 		cfg.Harness, cfg.NativeSession, cfg.TargetID, cfg.Instance = newBinding.Harness, newBinding.NativeSession, newBinding.TargetID, newBinding.Instance
 		cfg.Enabled = true
+		conflict, err := instruction.EnabledCaptureConflict(root, cfg)
+		if err != nil {
+			return nil, protocol.ExitActionRequired, err
+		}
+		if conflict != "" {
+			return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeUnshared, "terminal is already enabled for owner capture by seat %q", conflict)
+		}
 		if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
 			return nil, protocol.ExitActionRequired, err
 		}
@@ -226,7 +230,7 @@ func captureAttachmentInstance(stateDir, target, nativeSession string) (string, 
 		return filepath.Clean(path)
 	}
 	var matches []string
-	for _, endpoint := range capturePromptEndpoints(home, nativeSession) {
+	for _, endpoint := range claude.PromptEndpoints(home, nativeSession) {
 		if canonical(endpoint.StateDir) == canonical(stateDir) && endpoint.Target == target {
 			matches = append(matches, endpoint.Instance)
 		}
