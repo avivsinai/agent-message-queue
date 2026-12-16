@@ -129,7 +129,7 @@ func TestOwnerInstructionLargeHistoryKeepsOpenAndOverdue(t *testing.T) {
 			Created: now.Add(-72 * time.Hour).Format(time.RFC3339Nano), PromotionID: "promote-history", Reason: strings.Repeat("x", 64<<10)})
 	}
 	state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true,
-		Instructions: rows, InstructionsTruncated: 172}}}
+		Instructions: rows, InstructionsTruncated: 172, InstructionHistoryUnread: true}}}
 	if err := store.publish(&state, document{}); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestOwnerInstructionLargeHistoryKeepsOpenAndOverdue(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := ownerSnapshot.Project(DefaultConfig(), now, "test")
-	if !model.InstructionsRead || model.InstructionsTruncated != 172 || len(model.Instructions) != 129 || model.Instructions[0].ID != open.ID {
+	if !model.InstructionsRead || model.InstructionsTruncated != 172 || !model.InstructionHistoryUnread || len(model.Instructions) != 129 || model.Instructions[0].ID != open.ID {
 		t.Fatalf("large history model = read %v rows %d truncated %d", model.InstructionsRead, len(model.Instructions), model.InstructionsTruncated)
 	}
 	problems := ownerInstructionProblems(model, now)
@@ -150,7 +150,7 @@ func TestOwnerInstructionLargeHistoryKeepsOpenAndOverdue(t *testing.T) {
 		t.Fatalf("large history overdue problems = %#v", problems)
 	}
 	var text strings.Builder
-	if err := WriteViewText(&text, model, "instructions"); err != nil || !strings.Contains(text.String(), "172 omitted") {
+	if err := WriteViewText(&text, model, "instructions"); err != nil || !strings.Contains(text.String(), "172 omitted") || !strings.Contains(text.String(), "Deviation history not read") {
 		t.Fatalf("large history text = %q, err %v", text.String(), err)
 	}
 }

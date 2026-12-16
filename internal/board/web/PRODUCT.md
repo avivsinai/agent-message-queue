@@ -150,10 +150,12 @@ structured identity controls how source records are grouped.
   indexed. Open records at least 24 hours past that clock carry an Overdue
   flag. Conflicted history shows its error code without alerting. A failed
   optional read says Owner instructions not read and does not degrade AMQ.
-  At most 128 non-open history rows are retained, with the omitted count
+  At most 128 deviated rows are retained within the sidecar room left by
+  current open and error rows, including promise text, with the omitted count
   shown; current open rows and their overdue alerts are independent of that
-  cap. An older CLI without --include-deviations gets an open-only retry only
-  for the exact unsupported-flag usage error.
+  cap. If history is too large to read, open rows still show and the page says
+  the history was not read. An older CLI without --include-deviations gets an
+  open-only retry only for the exact unsupported-flag usage error.
 
 ## Evidence on Hand
 

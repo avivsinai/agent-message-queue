@@ -98,6 +98,47 @@ func TestRefreshOwnerInstructionsFallsBackForOldCLI(t *testing.T) {
 	}
 }
 
+func TestAMQInstructionListRetriesOpenWhenHistoryTooLarge(t *testing.T) {
+	openJSON := []byte(`[{"record":{"message_id":"open-1","type":"instruction","words":"Open","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"coder"}}]`)
+	calls := 0
+	runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+		switch strings.Join(argv, " ") {
+		case "amq env --json":
+			return []byte(`{}`), nil
+		case "amq session list --json":
+			return []byte(`{"sessions":[]}`), nil
+		case "amq who --json":
+			return []byte(`[]`), nil
+		case "amq thread open --all-sessions --json":
+			return []byte(`{"schema":"amq/thread-open/v1"}`), nil
+		case "amq instruction list --me user --state open --include-deviations --json":
+			calls++
+			return nil, &board.OutputLimitError{Program: "amq", Max: 64 << 20}
+		case "amq instruction list --me user --state open --json":
+			calls++
+			return openJSON, nil
+		default:
+			return nil, errors.New("unexpected command")
+		}
+	})
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: time.Now, Run: runner, HasInstructionLifecycle: true})
+	if calls != 2 || !result.InstructionsRead || !result.InstructionHistoryUnread || len(result.Instructions) != 1 {
+		t.Fatalf("oversized history fallback calls=%d result=%#v", calls, result)
+	}
+	results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}}
+	calls = 0
+	RefreshOwnerInstructions(context.Background(), board.Env{Run: historyRunnerFunc(func(argv []string) ([]byte, error) {
+		calls++
+		if strings.Contains(strings.Join(argv, " "), "--include-deviations") {
+			return nil, &board.OutputLimitError{Program: "amq", Max: 64 << 20}
+		}
+		return openJSON, nil
+	})}, "/base", results)
+	if calls != 2 || !results[0].Result.InstructionsRead || !results[0].Result.InstructionHistoryUnread || len(results[0].Result.Instructions) != 1 {
+		t.Fatalf("oversized refresh fallback calls=%d results=%#v", calls, results)
+	}
+}
+
 func TestAMQInstructionListDoesNotFallbackForUnrelatedErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -107,18 +148,37 @@ func TestAMQInstructionListDoesNotFallbackForUnrelatedErrors(t *testing.T) {
 		{name: "same text different status", err: exitcode.WithExitCode(exitcode.ExitError, errors.New("flag provided but not defined: -include-deviations"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := BuildAMQ(AMQCapture{Env: []byte(`{}`), SessionList: []byte(`{"sessions":[]}`), Who: []byte(`[]`),
-				ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`), InstructionErr: tc.err})
-			if result.InstructionsRead {
-				t.Fatalf("unrelated error used fallback: %#v", result)
+			openCalls := 0
+			runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+				switch strings.Join(argv, " ") {
+				case "amq env --json":
+					return []byte(`{}`), nil
+				case "amq session list --json":
+					return []byte(`{"sessions":[]}`), nil
+				case "amq who --json":
+					return []byte(`[]`), nil
+				case "amq thread open --all-sessions --json":
+					return []byte(`{"schema":"amq/thread-open/v1"}`), nil
+				case "amq instruction list --me user --state open --include-deviations --json":
+					return nil, tc.err
+				case "amq instruction list --me user --state open --json":
+					openCalls++
+					return []byte(`[]`), nil
+				default:
+					return nil, errors.New("unexpected command")
+				}
+			})
+			result := (AMQ{}).Read(context.Background(), board.Env{Now: time.Now, Run: runner, HasInstructionLifecycle: true})
+			if result.InstructionsRead || openCalls != 0 {
+				t.Fatalf("unrelated acquisition error used fallback: open calls=%d result=%#v", openCalls, result)
 			}
 			results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}}
 			calls := 0
-			runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+			refreshRunner := historyRunnerFunc(func(argv []string) ([]byte, error) {
 				calls++
 				return nil, tc.err
 			})
-			RefreshOwnerInstructions(context.Background(), board.Env{Run: runner}, "/base", results)
+			RefreshOwnerInstructions(context.Background(), board.Env{Run: refreshRunner}, "/base", results)
 			if calls != 1 || results[0].Result.InstructionsRead {
 				t.Fatalf("unrelated refresh error used fallback: calls=%d results=%#v", calls, results)
 			}
@@ -134,16 +194,76 @@ func TestAMQInstructionListCapsHistoryAndKeepsOpen(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		id := fmt.Sprintf("deviated-%03d", i)
 		projections = append(projections, instruction.Projection{Record: instruction.Record{MessageID: id, Type: "instruction", Words: "Historical words", Created: "2026-01-01T11:00:00Z"},
-			Lifecycle: instruction.Lifecycle{Type: "instruction", State: "deviated", PromotionID: "promote-" + id, Reason: strings.Repeat("x", 64<<10)}})
+			Lifecycle: instruction.Lifecycle{Type: "instruction", State: "deviated", PromotionID: "promote-" + id, CurrentID: "current-" + id, Reason: strings.Repeat("x", 64<<10)}})
 	}
+	projections = append(projections, instruction.Projection{Record: instruction.Record{MessageID: "history-error"},
+		Lifecycle: instruction.Lifecycle{PromotionID: "promote-error"}, ErrorCode: "conflict"})
 	data, err := json.Marshal(projections)
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := BuildAMQ(AMQCapture{Env: []byte(`{}`), SessionList: []byte(`{"sessions":[]}`), Who: []byte(`[]`),
 		ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`), InstructionList: data})
-	if !result.InstructionsRead || len(result.Instructions) != 129 || result.InstructionsTruncated != 172 || result.Instructions[0].ID != "open-1" {
+	if !result.InstructionsRead || len(result.Instructions) != 130 || result.InstructionsTruncated != 172 || result.Instructions[0].ID != "open-1" {
 		t.Fatalf("large history read = rows %d truncated %d read %v", len(result.Instructions), result.InstructionsTruncated, result.InstructionsRead)
+	}
+	kept := make(map[string]bool, len(result.Instructions))
+	for _, row := range result.Instructions {
+		kept[row.ID] = true
+	}
+	if !kept["deviated-299"] || kept["deviated-000"] || !kept["history-error"] {
+		t.Fatalf("history retention newest=%v oldest=%v error=%v", kept["deviated-299"], kept["deviated-000"], kept["history-error"])
+	}
+}
+
+func TestReadInstructionListBudgetIncludesCurrentRows(t *testing.T) {
+	projections := []instruction.Projection{{Record: instruction.Record{MessageID: "open-large", Words: strings.Repeat("<", 1_000_000)},
+		Lifecycle: instruction.Lifecycle{State: instruction.StateOpen, PromotionID: "promote-open"}}}
+	for i := 0; i < 45; i++ {
+		projections = append(projections, instruction.Projection{Record: instruction.Record{MessageID: fmt.Sprintf("deviated-%02d", i)},
+			Lifecycle: instruction.Lifecycle{State: instruction.StateDeviated, PromotionID: "promote-deviation", CurrentID: fmt.Sprintf("current-%02d", i), Reason: strings.Repeat("<", 64<<10)}})
+	}
+	data, err := json.Marshal(projections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, truncated, err := readInstructionList(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) >= board.OwnerInstructionStateLimit || len(rows) == 0 || rows[0].ID != "open-large" || truncated == 0 {
+		t.Fatalf("current-row budget rows=%d truncated=%d bytes=%d", len(rows), truncated, len(encoded))
+	}
+}
+
+func TestReadInstructionListHistoryBudgetCountsPromiseText(t *testing.T) {
+	projections := make([]instruction.Projection, 0, 4)
+	for i := 0; i < 3; i++ {
+		promises := make([]instruction.Promise, 100)
+		for j := range promises {
+			promises[j] = instruction.Promise{Number: j + 1, Text: strings.Repeat("p", 64<<10), State: instruction.PromiseStateOpen, Due: "2026-12-16T18:00:00Z"}
+		}
+		projections = append(projections, instruction.Projection{Record: instruction.Record{MessageID: fmt.Sprintf("promise-history-%d", i)}, Lifecycle: instruction.Lifecycle{State: instruction.StateDeviated, PromotionID: "promote", CurrentID: fmt.Sprintf("deviate-%d", i), Promises: promises}})
+	}
+	projections = append(projections, instruction.Projection{Record: instruction.Record{MessageID: "current-open", Words: "keep visible"}, Lifecycle: instruction.Lifecycle{State: instruction.StateOpen, PromotionID: "promote-open", CurrentID: "promote-open"}})
+	data, err := json.Marshal(projections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, truncated, err := readInstructionList(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if truncated == 0 || len(encoded) >= board.OwnerInstructionStateLimit || rows[len(rows)-1].ID != "current-open" {
+		t.Fatalf("promise history rows=%d truncated=%d bytes=%d", len(rows), truncated, len(encoded))
 	}
 }
 

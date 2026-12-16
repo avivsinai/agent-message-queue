@@ -73,7 +73,7 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	const hostile = "REASON\r\x1b[2J\x1b[31mFORGED \u202eevil<script>"
 	m := Build(Input{Now: now, Config: DefaultConfig(), Results: []NamedResult{{Name: "amq", Result: Result{
-		Status: StatusOK, InstructionsRead: true,
+		Status: StatusOK, InstructionsRead: true, InstructionHistoryUnread: true, InstructionsTruncated: 2,
 		Instructions: []OwnerInstruction{
 			{ID: "open-1", Type: "instruction", State: "open", Created: now.Add(-25 * time.Hour).Format(time.RFC3339), PromotionID: "promote-open-1", CurrentID: "promote-open-1", PromotedAt: now.Add(-25 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: "Review the release evidence."},
 			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
@@ -118,6 +118,12 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	if !strings.Contains(text.String(), "overdue") || !strings.Contains(html.String(), "Overdue") {
 		t.Fatal("overdue is not shown in text and HTML")
 	}
+	historyFields := view.JSONFields(m)
+	if historyFields["instructions_truncated"] != 2 || historyFields["instruction_history_unread"] != true ||
+		!strings.Contains(text.String(), "2 omitted") || !strings.Contains(text.String(), "Deviation history not read") ||
+		!strings.Contains(html.String(), "2 omitted") || !strings.Contains(html.String(), "Deviation history not read") {
+		t.Fatalf("history signals fields=%#v text=%q html=%q", historyFields, text.String(), html.String())
+	}
 	if !strings.Contains(html.String(), "Evidence is attached.") {
 		t.Fatal("resolution reason is not shown in HTML")
 	}
@@ -140,6 +146,9 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
+	}
+	if strings.Contains(html.String(), `<button type="submit"`) && strings.Contains(html.String(), "Accept this deviation") {
+		t.Fatal("read-only HTML contains an Accept submit button")
 	}
 	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
 		if strings.Contains(html.String(), `data-dispatch-form="`+action+`"`) {

@@ -692,6 +692,28 @@ func TestLifecycleReadsAcceptWithWriterDisabled(t *testing.T) {
 	}
 }
 
+func TestLifecycleAcceptRejectsPromiseFields(t *testing.T) {
+	for name, set := range map[string]func(*Action){
+		"promise":    func(action *Action) { action.Promise = 1 },
+		"due":        func(action *Action) { action.Due = "2026-12-16T18:00:00Z" },
+		"trigger":    func(action *Action) { action.Trigger = "release done" },
+		"escalation": func(action *Action) { action.EscalationID = "escalation-1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			action := newTestAction(ActionAccept, thread.HumanHandle, "capture-1")
+			action.ExpectedID = "deviation-1"
+			set(&action)
+			message, err := actionMessage(action)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := decodeAction(message, message.Header.Context[LifecycleContext]); !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("accept with %s decoded: %v", name, err)
+			}
+		})
+	}
+}
+
 func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 	deviatedFixture := func(t *testing.T) (*fsq.DeliveryRoot, lifecycleInput, Action, Lifecycle) {
 		root, input, _, current := promotedFixture(t, "lead", "coder")

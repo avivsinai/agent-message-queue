@@ -17,6 +17,23 @@ func promiseInstructionForTest(due string) OwnerInstruction {
 		}}}
 }
 
+func TestDeviatedInstructionDoesNotShowPromiseOverdue(t *testing.T) {
+	row := promiseInstructionForTest("2026-12-16T18:00:00Z")
+	row.State = instruction.StateDeviated
+	model := Model{InstructionsRead: true, Instructions: []OwnerInstruction{row}, GeneratedAt: time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)}
+	page := buildInstructionPage(model)
+	if len(page.Rows) != 1 || len(page.Rows[0].PromiseRows) != 1 || page.Rows[0].PromiseRows[0].Overdue {
+		t.Fatalf("deviated promise page = %#v", page.Rows)
+	}
+	var text strings.Builder
+	if err := WriteViewText(&text, model, "instructions"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text.String(), "PROMISE OVERDUE") || !strings.Contains(text.String(), "PROMISE #2") {
+		t.Fatalf("deviated promise text = %q", text.String())
+	}
+}
+
 func TestPromiseFloorRedactsTextAndCloseClears(t *testing.T) {
 	// The due time itself is overdue.
 	now := time.Date(2026, 12, 16, 18, 0, 0, 0, time.UTC)

@@ -392,11 +392,14 @@ empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
 and durable owner-action journal as other board mutations once the writer is
 enabled.
 
-The board retains at most 128 non-open history rows and reports how many were
-omitted. Current open instructions are independent of that cap, including
-their overdue alerts. When an older CLI rejects `--include-deviations`, the
-board retries open-only only for that exact unsupported-flag usage error.
-Other read errors leave the owner instruction read unavailable.
+The board retains the newest 128 deviated rows within the sidecar room left
+by current open and error rows, including promise text, and reports how many
+rows were omitted. Current open instructions are independent of that cap,
+including their overdue alerts. If history is too large to read, the open rows
+still show and the page says the history was not read. When an older CLI
+rejects `--include-deviations`, the board retries open-only only for that exact
+unsupported-flag usage error. Other read errors leave the owner instruction
+read unavailable.
 
 For the board's overdue clock, dispatch the order with a direct reference:
 

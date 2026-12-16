@@ -985,7 +985,7 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		}
 	case ActionAccept:
 		if action.ExpectedID == "" || action.InstructionSHA256 != "" || action.SuccessorID != "" ||
-			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" {
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: acceptance fields", ErrInvalidAction)
 		}
 	case ActionSupersede:

@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	ownerInstructionStateSchema   = 2
-	ownerInstructionStateLimit    = 16 << 20
+	ownerInstructionStateSchema = 2
+	ownerInstructionStateLimit  = 16 << 20
+	// OwnerInstructionStateLimit is the owner sidecar bound readers budget history against.
+	OwnerInstructionStateLimit    = ownerInstructionStateLimit
 	ownerInstructionStateFile     = "owner-instructions.json"
 	ownerInstructionRevisionFile  = "owner-instructions-revision.json"
 	ownerInstructionRevisionLimit = 128
@@ -30,13 +32,14 @@ const (
 // between the sidecar and snapshot writes from attaching stale instructions.
 // Revision matching also covers quiet updates within one generation.
 type ownerInstructionState struct {
-	Schema       int                `json:"schema"`
-	Generation   uint64             `json:"generation"`
-	Revision     string             `json:"revision"`
-	Read         bool               `json:"read"`
-	Truncated    int                `json:"truncated,omitempty"`
-	Instructions []OwnerInstruction `json:"instructions"`
-	Roots        []string           `json:"roots,omitempty"`
+	Schema        int                `json:"schema"`
+	Generation    uint64             `json:"generation"`
+	Revision      string             `json:"revision"`
+	Read          bool               `json:"read"`
+	Truncated     int                `json:"truncated,omitempty"`
+	HistoryUnread bool               `json:"history_unread,omitempty"`
+	Instructions  []OwnerInstruction `json:"instructions"`
+	Roots         []string           `json:"roots,omitempty"`
 }
 
 func readOwnerInstructionRevision(dir string) (string, error) {
@@ -113,7 +116,7 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 			continue
 		}
 		doc := ownerInstructionState{Schema: ownerInstructionStateSchema, Generation: state.Generation,
-			Read: named.Result.InstructionsRead, Truncated: named.Result.InstructionsTruncated, Instructions: named.Result.Instructions}
+			Read: named.Result.InstructionsRead, Truncated: named.Result.InstructionsTruncated, HistoryUnread: named.Result.InstructionHistoryUnread, Instructions: named.Result.Instructions}
 		if doc.Read {
 			doc.Roots = make([]string, len(doc.Instructions))
 			for i := range doc.Instructions {
@@ -175,6 +178,7 @@ func clearOwnerInstructions(state *Snapshot) {
 			state.Input.Results[i].Result.Instructions = nil
 			state.Input.Results[i].Result.InstructionsRead = false
 			state.Input.Results[i].Result.InstructionsTruncated = 0
+			state.Input.Results[i].Result.InstructionHistoryUnread = false
 		}
 	}
 }
@@ -206,6 +210,7 @@ func (s Store) attachOwnerInstructions(state *Snapshot) {
 		}
 		state.Input.Results[i].Result.InstructionsRead = doc.Read
 		state.Input.Results[i].Result.InstructionsTruncated = doc.Truncated
+		state.Input.Results[i].Result.InstructionHistoryUnread = doc.HistoryUnread
 		if !doc.Read {
 			return
 		}

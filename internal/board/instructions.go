@@ -188,13 +188,14 @@ func OwnerInstructionShowCommand(root, session, id string) string {
 }
 
 type instructionViewPage struct {
-	Read      bool
-	Truncated int
-	Rows      []instructionPageRow
+	Read          bool
+	Truncated     int
+	HistoryUnread bool
+	Rows          []instructionPageRow
 }
 
 func buildInstructionPage(m Model) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, Truncated: m.InstructionsTruncated, Rows: []instructionPageRow{}}
+	page := instructionViewPage{Read: m.InstructionsRead, Truncated: m.InstructionsTruncated, HistoryUnread: m.InstructionHistoryUnread, Rows: []instructionPageRow{}}
 	if !m.InstructionsRead {
 		return page
 	}
@@ -214,7 +215,7 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
-			PromiseRows: instructionPromiseRows(instruction.Promises, m.GeneratedAt),
+			PromiseRows: instructionPromiseRows(instruction, m.GeneratedAt),
 			CanAct:      instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
 		row.CanAccept = instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
 		if row.CanAccept {
@@ -247,6 +248,9 @@ func writeInstructions(b *strings.Builder, m Model) {
 		return
 	}
 	fmt.Fprintf(b, "Owner instructions (%d open or deviated)\n", len(m.Instructions))
+	if m.InstructionHistoryUnread {
+		fmt.Fprintln(b, "Deviation history not read: it is too large to read.")
+	}
 	if m.InstructionsTruncated > 0 {
 		fmt.Fprintf(b, "Earlier deviation history truncated: %d omitted.\n", m.InstructionsTruncated)
 	}
@@ -287,7 +291,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 		if instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
 			fmt.Fprintf(b, "  %s\n", ownerInstructionAcceptCommand(instruction))
 		}
-		for _, promise := range instructionPromiseRows(instruction.Promises, m.GeneratedAt) {
+		for _, promise := range instructionPromiseRows(instruction, m.GeneratedAt) {
 			label := "PROMISE"
 			if promise.Overdue {
 				label = "PROMISE OVERDUE"
