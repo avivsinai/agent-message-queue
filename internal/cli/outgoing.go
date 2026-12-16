@@ -350,9 +350,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		}
 		context[picture.ContextKey] = refs
 		body = picture.AppendBody(body, refs)
-		// A crash before publication leaves a dot-prefixed staging file that
-		// no cleanup removes. A crash after inbox commit leaves the question
-		// naming a missing picture.
+		// A crash before publication leaves a dot-prefixed staging file for
+		// tmp cleanup. A crash after inbox commit leaves the question naming
+		// a missing picture.
 	}
 	msg := format.Message{
 		Header: format.Header{
@@ -454,7 +454,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 			if errors.As(err, &committed) && len(storedPictures) > 0 {
 				keepPictures = true
 				if publishErr := picture.Publish(m.sourceFS, storedPictures); publishErr != nil {
-					err = joinOutcomeErr(err, UsageError("%v; message durability is indeterminate", publishErr))
+					err = joinOutcomeErr(err, fmt.Errorf("%v; message durability is indeterminate", publishErr))
 				}
 			}
 			return o, reportDeliveryError(id, err)

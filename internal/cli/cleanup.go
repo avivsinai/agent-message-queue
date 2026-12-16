@@ -203,13 +203,18 @@ func runCleanup(args []string) error {
 	root := resolveRoot(common.Root)
 	now := time.Now()
 
-	var tmpCandidates []string
+	var tmpCandidates, incomingTmpCandidates []string
 	if *olderFlag != "" {
 		var err error
 		tmpCandidates, err = fsq.FindTmpFilesOlderThan(root, now.Add(-tmpDuration))
 		if err != nil {
 			return err
 		}
+		incomingTmpCandidates, err = findIncomingPictureFiles(root, now.Add(-tmpDuration))
+		if err != nil {
+			return err
+		}
+		tmpCandidates = append(tmpCandidates, incomingTmpCandidates...)
 	}
 	var wakeQuarantineCandidates []wakeQuarantineCleanupCandidate
 	if *wakeQuarantineOlderFlag != "" {
@@ -442,11 +447,50 @@ func runCleanup(args []string) error {
 		}
 	}
 
-	for _, path := range tmpCandidates {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	incomingTmp := make(map[string]bool, len(incomingTmpCandidates))
+	for _, path := range incomingTmpCandidates {
+		incomingTmp[path] = true
+	}
+	removeTmp := func() error {
+		for _, path := range tmpCandidates {
+			if incomingTmp[path] {
+				info, err := os.Stat(path)
+				if os.IsNotExist(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if !info.ModTime().Before(now.Add(-tmpDuration)) {
+					continue
+				}
+			}
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			removed++
+		}
+		return nil
+	}
+	if len(incomingTmpCandidates) > 0 {
+		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
+		if err != nil {
 			return err
 		}
-		removed++
+		delivery, err := fsq.OpenDeliveryRoot(absPath(root), identity)
+		if err != nil {
+			return err
+		}
+		err = delivery.WithMailboxRemovalLock(removeTmp)
+		_ = delivery.Close()
+		if errors.Is(err, fsq.ErrLockBusy) {
+			return ActionRequiredError("a picture send or another cleanup holds the mailbox lock on %s; try again", root)
+		}
+		if err != nil {
+			return err
+		}
+	} else if err := removeTmp(); err != nil {
+		return err
 	}
 	for _, candidate := range wakeQuarantineCandidates {
 		done, err := removeWakeQuarantineCandidate(root, candidate)
@@ -633,6 +677,31 @@ func writeLaunchJournalCleanupReport(action string, report launchJournalCleanupR
 		}
 	}
 	return nil
+}
+
+func findIncomingPictureFiles(root string, cutoff time.Time) ([]string, error) {
+	dir := fsq.AgentRemoteFiles(root, thread.HumanHandle)
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), ".incoming-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			matches = append(matches, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return matches, nil
 }
 
 func historyNote(bytes int64) string {

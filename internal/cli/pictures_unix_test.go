@@ -296,6 +296,49 @@ func TestPicturePublishFailureReturnsCommittedAndFinishesSteps(t *testing.T) {
 	}
 }
 
+func TestCleanupTmpRemovesOldIncomingUnderPictureLock(t *testing.T) {
+	root := newCleanupMailboxRoot(t, reservedHumanHandle)
+	dir := fsq.AgentRemoteFiles(root, reservedHumanHandle)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, ".incoming-old.png")
+	fresh := filepath.Join(dir, ".incoming-fresh.png")
+	for _, path := range []string{old, fresh} {
+		if err := os.WriteFile(path, []byte("staged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	delivery := openDeliveryRootForCLITest(t, root)
+	lockFile, err := delivery.OpenLockFile("meta", "removing.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := lock.LockShared(lockFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCleanup([]string{"--root", root, "--tmp-older-than", "1h", "--yes"}); GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("tmp cleanup did not wait for the picture lock: %v", err)
+	}
+	if err := lock.Unlock(lockFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCleanup([]string{"--root", root, "--tmp-older-than", "1h", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old incoming picture survived: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh incoming picture removed: %v", err)
+	}
+}
+
 func TestPictureRollbackOnlyBeforeInboxCommit(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
