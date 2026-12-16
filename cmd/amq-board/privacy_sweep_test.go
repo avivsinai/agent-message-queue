@@ -222,7 +222,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order", "--context", `{"decision":{"options":[{"label":"Digest"},{"label":"Skip"}],"decided":"Digest","door":"two-way"}}`)
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Choose the concise design", "--thread", "plain-decision", "--context", `{"decision":{"options":[{"label":"Concise"},{"label":"Verbose"}],"decided":"Concise","door":"two-way"}}`)
-	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "status", "--body", "Coverage gap probe", "--thread", "coverage-missing")
+	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "status", "--notify", "passive", "--body", "Coverage gap probe", "--thread", "coverage-missing")
 	historyEnv := f.env
 	historyEnv.Run = privacyMissingBodyRunner{Runner: f.env.Run}
 	history, messages, evidence, receipts := source.ReadHistory(t.Context(), historyEnv, f.store.BaseRoot, nil, nil)

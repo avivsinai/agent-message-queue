@@ -21,7 +21,7 @@ import (
 func TestPublicReadCommandsKeepTheirSession(t *testing.T) {
 	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
-	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Wrong session status")
+	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "worker", "--to", "asker", "--kind", "status", "--notify", "passive", "--thread", "publish", "--body", "Wrong session status")
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Read == nil {
 		t.Fatalf("decided records = %+v", f.model.Inbox.Decided)
 	}

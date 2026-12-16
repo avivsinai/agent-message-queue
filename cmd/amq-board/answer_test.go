@@ -310,7 +310,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 // decision record addressed to the owner.
 func withSiblingStatus(f *answerFixture) {
 	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
-	f.run("send", "--root", ownerRoot, "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Status for a different session's asker")
+	f.run("send", "--root", ownerRoot, "--me", "worker", "--to", "asker", "--kind", "status", "--notify", "passive", "--thread", "publish", "--body", "Status for a different session's asker")
 }
 
 func newDecisionRecordFixture(t *testing.T, exe string, opts ...func(*answerFixture)) *answerFixture {
