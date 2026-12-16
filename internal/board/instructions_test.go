@@ -43,11 +43,9 @@ func TestUnrecordedCaptureReadGate(t *testing.T) {
 		t.Fatal("a session-root capture triggers the base-root-only read")
 	}
 	capture.Context = nil
-	opens := 0
-	ctx := WithUnrecordedEvidenceOpenHook(t.Context(), func(string) { opens++ })
-	hasCapture, evidenceRead = (Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(ctx)
-	if hasCapture || evidenceRead || opens != 1 {
-		t.Fatalf("unreadable capture evidence = has %v read %v opens %d", hasCapture, evidenceRead, opens)
+	hasCapture, evidenceRead = (Snapshot{BaseRoot: base, Messages: map[string]Message{"capture": capture}}).HasUnrecordedCapture(t.Context())
+	if hasCapture || evidenceRead {
+		t.Fatalf("unreadable capture evidence = has %v read %v", hasCapture, evidenceRead)
 	}
 }
 

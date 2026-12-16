@@ -400,7 +400,8 @@ do not count as unrecorded. No mailbox message is modified. Only candidate
 records get the fail-closed lifecycle projection. Capture retention can leave
 historical gate evidence after mailbox deletion, so a later read returns zero.
 History size pruning can temporarily undercount, including zero, until the
-hourly read repairs it.
+hourly read repairs it. A capture deleted from the mailbox can stay in the
+count for up to an hour because its history row remains until that read.
 
 Instruction rows are owner-only. The words are the owner's. A captured row
 labels its source seat as `typed_in`; a legacy record omits that seat. The

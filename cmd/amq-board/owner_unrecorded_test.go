@@ -19,20 +19,18 @@ func TestUnrecordedReadStateMatrix(t *testing.T) {
 	}
 	for _, source := range states {
 		for _, history := range states {
-			for _, gate := range []string{"closed", "opening", "open"} {
-				t.Run(source.name+"_"+history.name+"_"+gate, func(t *testing.T) {
-					results := []board.NamedResult{
-						{Name: "amq", Result: board.Result{Status: source.status, ReadFailed: source.readFailed,
-							UnrecordedRead: true, Unrecorded: []board.OwnerCapture{{Created: "2026-01-02T03:04:05Z"}}}},
-						{Name: "amq-history", Result: board.Result{Status: history.status, ReadFailed: history.readFailed}},
-					}
-					validateUnrecordedResult(results, true)
-					got := results[0].Result
-					if want := source.ok && history.ok; got.UnrecordedRead != want || !want && len(got.Unrecorded) != 0 {
-						t.Fatalf("read = %v captures = %d, want read %v with no stale count", got.UnrecordedRead, len(got.Unrecorded), want)
-					}
-				})
-			}
+			t.Run(source.name+"_"+history.name, func(t *testing.T) {
+				results := []board.NamedResult{
+					{Name: "amq", Result: board.Result{Status: source.status, ReadFailed: source.readFailed,
+						UnrecordedRead: true, Unrecorded: []board.OwnerCapture{{Created: "2026-01-02T03:04:05Z"}}}},
+					{Name: "amq-history", Result: board.Result{Status: history.status, ReadFailed: history.readFailed}},
+				}
+				validateUnrecordedResult(results, true)
+				got := results[0].Result
+				if want := source.ok && history.ok; got.UnrecordedRead != want || !want && len(got.Unrecorded) != 0 {
+					t.Fatalf("read = %v captures = %d, want read %v with no stale count", got.UnrecordedRead, len(got.Unrecorded), want)
+				}
+			})
 		}
 	}
 	t.Run("unreadable_capture_body", func(t *testing.T) {
