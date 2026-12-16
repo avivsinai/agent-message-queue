@@ -21,7 +21,7 @@ import (
 func TestDailyDigestGroupsAndExcludesLeadFloorWork(t *testing.T) {
 	problems := []board.Problem{
 		{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"},
-		{Kind: board.ProblemInstructionOverdue, Request: board.UnrecordedOwnerMessagesRequest, Text: "2 owner messages not recorded"},
+		{Kind: board.ProblemInstructionOverdue, Request: ":unrecorded-owner-messages", Text: "legacy unrecorded row"},
 		{Kind: board.ProblemInstructionOverdue, Request: "instruction-1", Text: "instruction-1 is 24h old"},
 		{Kind: board.ProblemReplyOverdue, Text: "reply is overdue"},
 		{Kind: board.ProblemNewsOverdue, Text: "news is overdue"},
@@ -33,7 +33,7 @@ func TestDailyDigestGroupsAndExcludesLeadFloorWork(t *testing.T) {
 		{Kind: board.ProblemPRCIFailed, Text: "lead-only PR failure"},
 	}
 	body := formatDailyDigest("2026-12-16", problems)
-	for _, want := range []string{"PROMISE OVERDUE", "UNRECORDED", "OVERDUE", "WAITING ON OWNER", "ORPHANED", "2 owner messages not recorded", "card has no worker"} {
+	for _, want := range []string{"PROMISE OVERDUE", "OVERDUE", "WAITING ON OWNER", "ORPHANED", "legacy unrecorded row", "card has no worker"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("digest missing %q:\n%s", want, body)
 		}
@@ -41,8 +41,8 @@ func TestDailyDigestGroupsAndExcludesLeadFloorWork(t *testing.T) {
 	if strings.Contains(body, "lead-only PR failure") {
 		t.Fatalf("excluded floor kind reached the digest:\n%s", body)
 	}
-	if !strings.Contains(body, "UNRECORDED\n- 2 owner messages not recorded\n\nOVERDUE\n- instruction-1 is 24h old\n") {
-		t.Fatalf("unrecorded and instruction rows share a group:\n%s", body)
+	if strings.Contains(body, "UNRECORDED\n") || !strings.Contains(body, "OVERDUE\n- legacy unrecorded row\n- instruction-1 is 24h old\n") {
+		t.Fatalf("legacy unrecorded row did not use the ordinary group:\n%s", body)
 	}
 }
 
@@ -61,11 +61,7 @@ func TestDailyDigestBodyIsBounded(t *testing.T) {
 	var problems []board.Problem
 	for _, group := range dailyDigestGroups {
 		for i := 0; i < dailyDigestGroupLimit+2; i++ {
-			problem := board.Problem{Kind: group.kinds[0], Text: strings.Repeat("x", 800)}
-			if group.onlyRequest != "" {
-				problem.Request = group.onlyRequest
-			}
-			problems = append(problems, problem)
+			problems = append(problems, board.Problem{Kind: group.kinds[0], Text: strings.Repeat("x", 800)})
 		}
 	}
 	body := formatDailyDigest("2026-12-16", problems)

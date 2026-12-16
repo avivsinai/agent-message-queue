@@ -25,12 +25,10 @@ const (
 // dailyDigestGroups is the complete allowlist for the owner digest. Other
 // floor problems remain the lead's ordinary floor work.
 var dailyDigestGroups = []struct {
-	name        string
-	kinds       []board.ProblemKind
-	onlyRequest string
+	name  string
+	kinds []board.ProblemKind
 }{
 	{name: "PROMISE OVERDUE", kinds: []board.ProblemKind{board.ProblemPromiseOverdue}},
-	{name: "UNRECORDED", kinds: []board.ProblemKind{board.ProblemInstructionOverdue}, onlyRequest: board.UnrecordedOwnerMessagesRequest},
 	{name: "OVERDUE", kinds: []board.ProblemKind{board.ProblemReplyOverdue, board.ProblemNewsOverdue, board.ProblemInstructionOverdue}},
 	{name: "WAITING ON OWNER", kinds: []board.ProblemKind{board.ProblemDecisionWithoutOptions, board.ProblemDoorWithoutGo, board.ProblemSeatWaitsOnDialog}},
 	{name: "ORPHANED", kinds: []board.ProblemKind{board.ProblemNotWorked, board.ProblemSeatSilentOnWork}},
@@ -38,9 +36,6 @@ var dailyDigestGroups = []struct {
 
 func dailyDigestGroup(problem board.Problem) string {
 	for _, group := range dailyDigestGroups {
-		if group.onlyRequest != "" && problem.Request != group.onlyRequest {
-			continue
-		}
 		if slices.Contains(group.kinds, problem.Kind) {
 			return group.name
 		}

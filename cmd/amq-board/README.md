@@ -1364,8 +1364,7 @@ The digest uses the existing check output once. Its complete kind table is:
 | Group | Included problem kinds |
 | --- | --- |
 | `PROMISE OVERDUE` | `promise_overdue` |
-| `UNRECORDED` | `instruction_overdue` only for the typed unrecorded-owner-messages request |
-| `OVERDUE` | `reply_overdue`, `news_overdue`, and other `instruction_overdue` rows |
+| `OVERDUE` | `reply_overdue`, `news_overdue`, and `instruction_overdue` |
 | `WAITING ON OWNER` | `decision_without_options`, `door_without_go`, `seat_waits_on_dialog` |
 | `ORPHANED` | `in_progress_not_worked`, `seat_silent_on_work` |
 

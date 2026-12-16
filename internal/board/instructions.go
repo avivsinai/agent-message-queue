@@ -15,8 +15,6 @@ import (
 const (
 	ownerInstructionOverdueAfter = 24 * time.Hour
 	OwnerUnrecordedAfter         = 15 * time.Minute
-	// UnrecordedOwnerMessagesRequest identifies the aggregate unrecorded-capture problem.
-	UnrecordedOwnerMessagesRequest = ":unrecorded-owner-messages"
 )
 
 // HasInstructionLifecycle reports whether the held publication contains an
