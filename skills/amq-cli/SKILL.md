@@ -1,6 +1,6 @@
 ---
 name: amq-cli
-version: 0.274.0 # x-release-please-version
+version: 0.275.0 # x-release-please-version
 description: Coordinate coding agents through AMQ. Use for agent messages, inboxes, receipts, sessions, wake delivery, cross-project routing, managed launches, or AMQ diagnostics. Use amq-spec for collaborative design; do not use this for general message queues or single-agent work.
 metadata:
   short-description: Inter-agent messaging via AMQ CLI
@@ -33,7 +33,7 @@ Use the first case that applies:
 
 - A request (`todo`, `question`, `review_request`) must state the wanted outcome, done check, scope boundary, expected time, and output location.
 - Send actionable work with `--notify wake`, routine FYIs with `--notify passive`, and availability with `amq presence set`. Send no pure acknowledgements ("started", "got it") — silence is normal. Automated callers own deduplication; AMQ threads correlate but do not deduplicate.
-- Reply to `todo` defaults to `--kind status` (`--kind todo` opens a new request). Close completed `todo` with `--kind status --labels done`, cancel honestly with `--kind decision --labels withdrawn` (follow each drained item's `Close with:` recipe). Close independent requests separately; the last `--refs` entry is the direct reply target.
+- Reply to `todo` defaults to `--kind status` (`--kind todo` opens a new request). Ask: "Will the receiver do something now? yes: wake, no: passive." Use `--notify passive` for progress and other status records. A non-urgent `reply --labels done` becomes passive without a warning; add `--notify wake` when its result releases the next actor. Close completed `todo` with `--kind status --labels done --notify wake` when the result releases the next actor, cancel honestly with `--kind decision --labels withdrawn` (follow each drained item's `Close with:` recipe). Close independent requests separately; the last `--refs` entry is the direct reply target.
 - A hand-written `done` reply is passive by default. When it hands finished work to someone who must act now, such as a reviewer, add `--notify wake`; the drain's `Close with:` recipe already adds it for a `done` completion.
 - The requester can send a `decision` reply labelled `settled-through` to close its requests to that same owner in that thread through that opener; preview bulk settlement with `amq thread settle --older-than <dur> --dry-run` before sending markers.
 - An owner terminal can close a question answered by a newer AMQ owner message with `amq thread settle --me user --requester <handle> --thread <id> --superseded-by <owner-message-id> --reason <text>`. The owner message must be newer than the question and addressed to the requester. The board and Buzz show `settled in chat`; a late plain Buzz reply keeps main's answer-linked closing reply.

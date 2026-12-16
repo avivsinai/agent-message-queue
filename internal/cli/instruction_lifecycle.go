@@ -13,10 +13,13 @@ import (
 )
 
 type instructionMutationResult struct {
-	ActionID   string                `json:"action_id"`
-	Record     instruction.Record    `json:"record"`
-	Lifecycle  instruction.Lifecycle `json:"lifecycle"`
-	Permission string                `json:"permission_to_execute"`
+	ActionID      string                `json:"action_id"`
+	Operation     string                `json:"operation"`
+	InstructionID string                `json:"instruction_id"`
+	Channel       string                `json:"channel"`
+	Record        instruction.Record    `json:"record"`
+	Lifecycle     instruction.Lifecycle `json:"lifecycle"`
+	Permission    string                `json:"permission_to_execute"`
 }
 
 func actorInstructionFlags(common *commonFlags) error {
@@ -87,13 +90,14 @@ func runInstructionResolve(args []string) error {
 	fs := flag.NewFlagSet("instruction resolve", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Instruction or promoted capture ID")
-	stateFlag := fs.String("state", "", "Resolution: done or deviated")
+	stateFlag := fs.String("state", "", "Resolution: done, deviated or owner-only withdrawn")
 	expectedFlag := fs.String("expected", "", "Current ID returned by instruction show")
 	reasonFlag := fs.String("reason", "", "Required deviation reason: literal text, @file, or stdin")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
-	usage := usageWithFlags(fs, "amq instruction resolve <instruction-id> --state done|deviated --expected <current-id> [--reason <text>] --json [options]",
-		"Record an immutable done or deviated resolution linked to the expected current state.",
+	usage := usageWithFlags(fs, "amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]",
+		"Record an immutable done, deviated or withdrawn resolution linked to the expected current state.",
+		"The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.",
 		"Only the promotion's assignee or an unpinned owner terminal can resolve.",
 		"A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.",
 		"Resolution does not grant approval or execution permission.")
@@ -107,8 +111,8 @@ func runInstructionResolve(args []string) error {
 	if *idFlag == "" || *expectedFlag == "" {
 		return UsageError("instruction resolve requires an instruction ID and --expected")
 	}
-	if *stateFlag != instruction.StateDone && *stateFlag != instruction.StateDeviated {
-		return UsageError("--state must be done or deviated")
+	if *stateFlag != instruction.StateDone && *stateFlag != instruction.StateDeviated && *stateFlag != instruction.StateWithdrawn {
+		return UsageError("--state must be done, deviated or withdrawn")
 	}
 	reason := ""
 	if *stateFlag == instruction.StateDeviated {
@@ -125,6 +129,31 @@ func runInstructionResolve(args []string) error {
 		return UsageError("--reason is only valid for a deviated resolution")
 	}
 	return runInstructionAction(common, *sessionFlag, *ignoreSessionPinFlag, instruction.ActionResolve, *idFlag, *expectedFlag, "", *stateFlag, "", "", "", reason)
+}
+
+func runInstructionAccept(args []string) error {
+	fs := flag.NewFlagSet("instruction accept", flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	idFlag := fs.String("id", "", "Deviated instruction or promoted capture ID")
+	expectedFlag := fs.String("expected", "", "Current deviation ID returned by instruction show")
+	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
+	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	usage := usageWithFlags(fs, "amq instruction accept <instruction-id> --expected <deviation-id> --json [options]",
+		"Accept the exact current deviation through the unpinned owner terminal.",
+		"Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.",
+		"Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.",
+		"This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.")
+	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
+	if err != nil {
+		return err
+	} else if handled {
+		return nil
+	}
+	*idFlag = idValue
+	if *idFlag == "" || *expectedFlag == "" {
+		return UsageError("instruction accept requires an instruction ID and --expected")
+	}
+	return runInstructionAction(common, *sessionFlag, *ignoreSessionPinFlag, instruction.ActionAccept, *idFlag, *expectedFlag, "", "", "", "", "", "")
 }
 
 func runInstructionSupersede(args []string) error {
@@ -158,6 +187,13 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	if err := actorInstructionFlags(common); err != nil {
 		return err
 	}
+	if operation == instruction.ActionAccept && common.Me != thread.HumanHandle {
+		return UsageError("instruction accept instruction_id=%s deviation_id=%s channel=%s refusal=agent_channel",
+			idValue, expected, instruction.ChannelAgentSession)
+	}
+	if operation == instruction.ActionResolve && state == instruction.StateWithdrawn && common.Me != thread.HumanHandle {
+		return UsageError("instruction drop must run as the reserved %q mailbox", thread.HumanHandle)
+	}
 	if operation == instruction.ActionSupersede && common.Me != thread.HumanHandle {
 		return UsageError("instruction supersede must run as the reserved %q mailbox", thread.HumanHandle)
 	}
@@ -178,8 +214,7 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 			return err
 		}
 	}
-	// instruction promote/resolve/supersede writes lifecycle records: admit
-	// before any mutation.
+	// Lifecycle commands write immutable owner evidence: admit before mutation.
 	admission, err := admitZapGate(root.Base())
 	if err != nil {
 		return err
@@ -225,6 +260,6 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		return err
 	}
 	record.Type = lifecycle.Type
-	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Record: record,
-		Lifecycle: lifecycle, Permission: "not_granted"})
+	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Operation: operation,
+		InstructionID: id, Channel: channel, Record: record, Lifecycle: lifecycle, Permission: "not_granted"})
 }

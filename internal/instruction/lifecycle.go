@@ -24,6 +24,7 @@ const (
 
 	ActionPromote   = "promote"
 	ActionResolve   = "resolve"
+	ActionAccept    = "accept"
 	ActionSupersede = "supersede"
 
 	ChannelOwnerTerminal = "owner_terminal"
@@ -42,7 +43,16 @@ const (
 	TypeTerminalCapture = "terminal_capture"
 
 	maxDeviationReasonBytes = 64 << 10
+
+	AcceptWritesDisabledMessage           = "instruction acceptance turns on in a later release; nothing was written"
+	WithdrawnResolveWritesDisabledMessage = "instruction drop turns on in a later release; nothing was written"
 )
+
+// SHORTCUT: accept writer gate; enable after deployed readers decode accept and owner-action channel/deviation_id.
+const AcceptWritesEnabled = false
+
+// SHORTCUT: withdrawn-resolution writer gate; enable after deployed readers decode resolve state=withdrawn.
+const WithdrawnResolveWritesEnabled = false
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")
@@ -66,6 +76,10 @@ type Action struct {
 	Kind              string `json:"kind,omitempty"`
 	State             string `json:"state,omitempty"`
 	SuccessorID       string `json:"successor_id,omitempty"`
+	Promise           int    `json:"promise,omitempty"`
+	Due               string `json:"due,omitempty"`
+	Trigger           string `json:"trigger,omitempty"`
+	EscalationID      string `json:"escalation_id,omitempty"`
 
 	MessageID string    `json:"-"`
 	Created   time.Time `json:"-"`
@@ -75,17 +89,19 @@ type Action struct {
 // Lifecycle is a projection, not a second record. CurrentID is the promotion,
 // origin, or latest terminal action that the next mutation must name.
 type Lifecycle struct {
-	State        string `json:"state"`
-	Type         string `json:"type"`
-	CurrentID    string `json:"current_id,omitempty"`
-	PromotionID  string `json:"promotion_id,omitempty"`
-	PromotedAt   string `json:"promoted_at,omitempty"`
-	PromotedBy   string `json:"promoted_by,omitempty"`
-	Assignee     string `json:"assignee,omitempty"`
-	Actor        string `json:"actor,omitempty"`
-	ResolutionID string `json:"resolution_id,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	SuccessorID  string `json:"successor_id,omitempty"`
+	State        string    `json:"state"`
+	Type         string    `json:"type"`
+	CurrentID    string    `json:"current_id,omitempty"`
+	PromotionID  string    `json:"promotion_id,omitempty"`
+	PromotedAt   string    `json:"promoted_at,omitempty"`
+	PromotedBy   string    `json:"promoted_by,omitempty"`
+	Assignee     string    `json:"assignee,omitempty"`
+	Actor        string    `json:"actor,omitempty"`
+	ResolutionID string    `json:"resolution_id,omitempty"`
+	AcceptedID   string    `json:"accepted_id,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+	SuccessorID  string    `json:"successor_id,omitempty"`
+	Promises     []Promise `json:"promises,omitempty"`
 }
 
 // Projection is one original record and its derived lifecycle.
@@ -128,6 +144,16 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 // ProjectOpen projects explicitly promoted records whose lifecycle is open.
 // Only records with lifecycle actions need the per-record lookup.
 func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
+	return projectRetained(root, false)
+}
+
+// ProjectRetained projects promoted records that remain on the owner board:
+// open instructions and deviations, including owner-accepted deviations.
+func ProjectRetained(root *fsq.DeliveryRoot) ([]Projection, error) {
+	return projectRetained(root, true)
+}
+
+func projectRetained(root *fsq.DeliveryRoot, includeDeviations bool) ([]Projection, error) {
 	history, lifecycle, err := scanInstructionHistoryForOpen(root)
 	if err != nil {
 		return nil, err
@@ -146,7 +172,7 @@ func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return projectHistoryRecords(root, history, ids, true)
+	return projectHistoryRecords(root, history, ids, true, includeDeviations)
 }
 
 // projectAll reads one header-filtered history snapshot, then projects every
@@ -162,10 +188,10 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return projectHistoryRecords(root, history, ids, false)
+	return projectHistoryRecords(root, history, ids, false, false)
 }
 
-func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, ids []string, openOnly bool) ([]Projection, error) {
+func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, ids []string, openOnly, includeDeviations bool) ([]Projection, error) {
 	out := make([]Projection, 0, len(ids))
 	for _, id := range ids {
 		record, err := Lookup(root, root.Base(), id)
@@ -193,7 +219,8 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		}
 		projection.ErrorCode = projectionErrorCode(projection.Err)
 		if openOnly {
-			if projection.Err == nil && (projection.Lifecycle.State != StateOpen || projection.Lifecycle.PromotionID == "") {
+			retainedState := projection.Lifecycle.State == StateOpen || includeDeviations && projection.Lifecycle.State == StateDeviated
+			if projection.Err == nil && (!retainedState || projection.Lifecycle.PromotionID == "") {
 				continue
 			}
 			if projection.Err != nil {
@@ -253,6 +280,15 @@ func projectionErrorCode(err error) string {
 // only new filenames, validates the new message, and commits its references.
 // Replaying identical bytes is a no-op; reusing an ID for another action fails.
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
+	if action.Operation == ActionAccept && !AcceptWritesEnabled {
+		return Record{}, Lifecycle{}, errors.New(AcceptWritesDisabledMessage)
+	}
+	if promiseOperation(action.Operation) && !promiseWritesReleased {
+		return Record{}, Lifecycle{}, ErrPromiseWritesUnavailable
+	}
+	if action.Operation == ActionResolve && action.State == StateWithdrawn && !WithdrawnResolveWritesEnabled {
+		return Record{}, Lifecycle{}, errors.New(WithdrawnResolveWritesDisabledMessage)
+	}
 	if err := validateActionIdentity(action); err != nil {
 		return Record{}, Lifecycle{}, err
 	}
@@ -372,11 +408,14 @@ func actionMessage(action Action) (format.Message, error) {
 
 func actionRefs(action Action) []string {
 	values := []string{action.InstructionID}
-	if action.Operation == ActionResolve || action.Operation == ActionSupersede {
+	if action.Operation == ActionResolve || action.Operation == ActionAccept || action.Operation == ActionSupersede || promiseOperation(action.Operation) {
 		values = append(values, action.ExpectedID)
 	}
 	if action.Operation == ActionSupersede {
 		values = append(values, action.SuccessorID)
+	}
+	if action.Operation == ActionPromiseRedate && action.EscalationID != "" {
+		values = append(values, action.EscalationID)
 	}
 	refs := make([]string, 0, len(values))
 	for _, value := range values {
@@ -782,6 +821,9 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 				lifecycle.Assignee = action.Actor
 			}
 		case ActionResolve:
+			if action.State == StateWithdrawn && action.Channel != ChannelOwnerTerminal {
+				return Lifecycle{}, fmt.Errorf("%w: only the owner can withdraw an instruction", ErrUnauthorized)
+			}
 			if lifecycle.State != StateOpen || action.ExpectedID != lifecycle.CurrentID || lifecycle.ResolutionID != "" {
 				return Lifecycle{}, fmt.Errorf("%w: stale or divergent resolution", ErrConflict)
 			}
@@ -793,6 +835,21 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.ResolutionID = action.MessageID
 			lifecycle.Actor = action.Actor
 			lifecycle.Reason = action.Reason
+		case ActionAccept:
+			if action.Channel != ChannelOwnerTerminal {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "agent_channel", ErrUnauthorized)
+			}
+			if lifecycle.AcceptedID != "" {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "repeat_accept", ErrConflict)
+			}
+			if lifecycle.State != StateDeviated {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "not_deviated", ErrConflict)
+			}
+			if action.ExpectedID != lifecycle.CurrentID {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "stale_expected_id", ErrConflict)
+			}
+			lifecycle.CurrentID = action.MessageID
+			lifecycle.AcceptedID = action.MessageID
 		case ActionSupersede:
 			if action.Channel != ChannelOwnerTerminal {
 				return Lifecycle{}, fmt.Errorf("%w: only the owner can supersede", ErrUnauthorized)
@@ -811,6 +868,10 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.ResolutionID = action.MessageID
 			lifecycle.Actor = action.Actor
 			lifecycle.SuccessorID = action.SuccessorID
+		case ActionPromiseAdd, ActionPromiseRedate, ActionPromiseClose:
+			if err := applyPromiseAction(&lifecycle, action); err != nil {
+				return Lifecycle{}, err
+			}
 		default:
 			return Lifecycle{}, fmt.Errorf("%w: unknown operation %q", ErrConflict, action.Operation)
 		}
@@ -823,6 +884,15 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 		lifecycle.CurrentID = withdrawalID
 	}
 	return lifecycle, nil
+}
+
+func acceptRefusal(action Action, lifecycle Lifecycle, reason string, kind error) error {
+	deviationID := action.ExpectedID
+	if reason == "repeat_accept" && lifecycle.ResolutionID != "" {
+		deviationID = lifecycle.ResolutionID
+	}
+	return fmt.Errorf("%w: instruction accept instruction_id=%s deviation_id=%s accepted_id=%s channel=%s refusal=%s",
+		kind, action.InstructionID, deviationID, lifecycle.AcceptedID, action.Channel, reason)
 }
 
 func isWithdrawal(message format.Message, id string) bool {
@@ -862,7 +932,8 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 	}
 	allowed := map[string]bool{"schema": true, "operation": true, "actor": true, "channel": true,
 		"instruction_id": true, "expected_id": true, "instruction_sha256": true,
-		"assignee": true, "kind": true, "state": true, "successor_id": true}
+		"assignee": true, "kind": true, "state": true, "successor_id": true,
+		"promise": true, "due": true, "trigger": true, "escalation_id": true}
 	for key, value := range object {
 		if !allowed[key] || value == nil {
 			return Action{}, fmt.Errorf("%w: unknown or null context field %q", ErrInvalidAction, key)
@@ -897,28 +968,38 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 	switch action.Operation {
 	case ActionPromote:
 		if action.Kind != TypeInstruction && action.Kind != TypeDecision && action.Kind != TypeStandingOrder ||
-			action.ExpectedID != "" || action.InstructionSHA256 != "" || action.State != "" || action.SuccessorID != "" || action.Reason != "" {
+			action.ExpectedID != "" || action.InstructionSHA256 != "" || action.State != "" || action.SuccessorID != "" || action.Reason != "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: promotion fields", ErrInvalidAction)
 		}
 		if action.Assignee != "" && fsq.ValidateHandle(action.Assignee) != nil {
 			return Action{}, fmt.Errorf("%w: assignee", ErrInvalidAction)
 		}
 	case ActionResolve:
-		if action.State != StateDone && action.State != StateDeviated || action.Kind != "" || action.Assignee != "" ||
-			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" {
+		if action.State != StateDone && action.State != StateDeviated && action.State != StateWithdrawn || action.Kind != "" || action.Assignee != "" ||
+			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: resolution fields", ErrInvalidAction)
 		}
 		if action.State == StateDeviated && strings.TrimSpace(action.Reason) == "" ||
-			action.State == StateDone && action.Reason != "" || len(action.Reason) > maxDeviationReasonBytes {
+			(action.State == StateDone || action.State == StateWithdrawn) && action.Reason != "" || len(action.Reason) > maxDeviationReasonBytes {
 			return Action{}, fmt.Errorf("%w: deviation reason is required and done has no reason", ErrInvalidAction)
+		}
+	case ActionAccept:
+		if action.ExpectedID == "" || action.InstructionSHA256 != "" || action.SuccessorID != "" ||
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" || !emptyPromiseFields(action) {
+			return Action{}, fmt.Errorf("%w: acceptance fields", ErrInvalidAction)
 		}
 	case ActionSupersede:
 		if action.ExpectedID == "" || action.SuccessorID == "" || action.InstructionSHA256 == "" ||
-			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" {
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" || !emptyPromiseFields(action) {
 			return Action{}, fmt.Errorf("%w: supersession fields", ErrInvalidAction)
 		}
 		if len(action.InstructionSHA256) != 64 {
 			return Action{}, fmt.Errorf("%w: instruction body digest", ErrInvalidAction)
+		}
+	case ActionPromiseAdd, ActionPromiseRedate, ActionPromiseClose:
+		action, err = validatePromiseAction(action)
+		if err != nil {
+			return Action{}, err
 		}
 	default:
 		return Action{}, fmt.Errorf("%w: unknown operation %q", ErrInvalidAction, action.Operation)

@@ -85,6 +85,7 @@ type threadOpenDestination = thread.Destination
 type threadOpenRecipe struct {
 	Kind   string   `json:"kind"`
 	Labels []string `json:"labels"`
+	Notify string   `json:"notify,omitempty"`
 }
 
 type threadOpenActivity struct {
@@ -518,7 +519,7 @@ func obligationJSON(ob *thread.Obligation, now time.Time) threadOpenObligation {
 		State:       ob.State,
 		NewsBy:      opener.NewsBy,
 		Completion:  completionRecipe(opener.Kind),
-		Acknowledge: threadOpenRecipe{Kind: format.KindStatus, Labels: []string{}},
+		Acknowledge: threadOpenRecipe{Kind: format.KindStatus, Labels: []string{}, Notify: format.NotifyPassive},
 		AgeSeconds:  int64(now.Sub(opener.RawTime) / time.Second),
 	}
 	if opener.NewsBy != "" {

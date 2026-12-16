@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -20,6 +21,11 @@ func TestTeamBoardBuildHonorsParentDeadline(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	t.Cleanup(cancel)
+	// Reset the shared Once so the deadline-triggered build actually runs.
+	boardTestMu.Lock()
+	boardTestOnce = sync.Once{}
+	boardTestExe, boardTestErr = "", nil
+	boardTestMu.Unlock()
 	start := time.Now()
 	_, err := collectTeamCreatePublicFaces(ctx, t, teamRealCLIFixture{}, nil, "", "", nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -31,4 +37,9 @@ func TestTeamBoardBuildHonorsParentDeadline(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("collect faces returned after %s, beyond the bounded diagnostic window", elapsed)
 	}
+	// Restore for subsequent tests.
+	boardTestMu.Lock()
+	boardTestOnce = sync.Once{}
+	boardTestExe, boardTestErr = "", nil
+	boardTestMu.Unlock()
 }

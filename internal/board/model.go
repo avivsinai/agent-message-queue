@@ -65,7 +65,13 @@ type Config struct {
 	DecidedWindow time.Duration
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
-	DialogWait    time.Duration
+	DialogWait time.Duration
+	// OwnerQuestionReminder is how long an owner question without an explicit
+	// deadline waits before reply_overdue. Zero disables the default deadline.
+	OwnerQuestionReminder time.Duration
+	// AnswerHold is how long the page waits before it sends an answer.
+	// Zero sends at once.
+	AnswerHold    time.Duration
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
 }
@@ -77,7 +83,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
+	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, AnswerHold: 15 * time.Second, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.
@@ -156,8 +162,10 @@ type Model struct {
 	AnsweredDoors map[string]bool `json:"-"`
 	withdrawnPRs  map[string]bool
 	// Instructions are promoted owner records and their read-only lifecycle.
-	Instructions     []OwnerInstruction `json:"instructions"`
-	InstructionsRead bool               `json:"instructions_read"`
+	Instructions             []OwnerInstruction `json:"instructions"`
+	InstructionsRead         bool               `json:"instructions_read"`
+	InstructionsTruncated    int                `json:"instructions_truncated,omitempty"`
+	InstructionHistoryUnread bool               `json:"instruction_history_unread,omitempty"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way
@@ -479,6 +487,8 @@ func Build(in Input) Model {
 		if nr.Name == "amq" {
 			amqStatus, amqDetail = r.Status, r.Detail
 			m.InstructionsRead = r.InstructionsRead
+			m.InstructionsTruncated = r.InstructionsTruncated
+			m.InstructionHistoryUnread = r.InstructionHistoryUnread
 			if r.AMQ != nil {
 				amqCtx = r.AMQ
 			}

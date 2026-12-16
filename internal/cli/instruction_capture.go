@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
@@ -118,8 +119,34 @@ func runInstructionConfigure(args []string) error {
 		}
 	}
 	cfg.Enabled = *enable
+	if cfg.Enabled {
+		conflict, err := enabledCaptureConflict(root, cfg)
+		if err != nil {
+			return err
+		}
+		if conflict != "" {
+			return ContextMismatchError("terminal is already enabled for owner capture by seat %q", conflict)
+		}
+	}
 	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
 		return err
 	}
+	if cfg.Enabled {
+		_, issues, err := instruction.CaptureConfigs(root)
+		if err != nil {
+			_ = writeStderr("warning: cannot check the capture settings of other seats: %v\n", err)
+		}
+		if len(issues) > 0 {
+			seats := make([]string, len(issues))
+			for i, issue := range issues {
+				seats[i] = issue.Seat
+			}
+			_ = writeStderr("warning: cannot read capture settings for: %s\n", strings.Join(seats, ", "))
+		}
+	}
 	return writeJSON(os.Stdout, map[string]any{"configuration": cfg, "permission_to_execute": "not_granted"})
+}
+
+func enabledCaptureConflict(root *fsq.DeliveryRoot, candidate instruction.CaptureConfig) (string, error) {
+	return instruction.EnabledCaptureConflict(root, candidate)
 }

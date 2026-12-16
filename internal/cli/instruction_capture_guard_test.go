@@ -24,6 +24,9 @@ type ownerProofWriterCase struct {
 
 func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 	return []ownerProofWriterCase{
+		{path: "instruction accept", name: "lifecycle accept", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
+			return runInstruction([]string{"accept", "--root", root, "--me", "user", "--expected", "missing", "--json", evidence.EventID})
+		}},
 		{path: "instruction configure", name: "instruction configure", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
 		}},
@@ -41,6 +44,9 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		}},
 		{path: "permissions decide", name: "permission decision as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
 			return runPermissionsDecide([]string{"pattern", "block"})
+		}},
+		{path: "permissions forget", name: "permission forget as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runPermissionsForget([]string{"pattern"})
 		}},
 		{path: "permissions reset", name: "permission reset as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
 			return runPermissionsReset(nil)

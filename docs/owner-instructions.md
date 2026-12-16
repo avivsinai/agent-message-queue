@@ -47,6 +47,34 @@ conflicting, unknown, or unreadable settings are not silently treated as off.
 The setting is re-read for each native input. `--disable` stops new evidence at
 the next input without changing the saved binding or retention settings.
 
+For each native prompt, the endpoint reads `agents/` and selects exactly one
+enabled configuration with the exact live binding. More than 512 entries
+refuses capture for every seat. Adding or changing a seat's configuration
+takes effect without an endpoint restart. `amq instruction configure --enable`
+refuses a terminal already enabled for another seat and names that seat.
+Directly duplicated files make the binding ambiguous: the probe refuses it and
+reports the conflicting seats. A stale enabled configuration that an older
+endpoint ignored can cause this collision after upgrade; capture stops until
+one seat is disabled. A malformed configuration affects only its own seat and
+is reported once per change.
+
+For Pi, an enabled configuration that an older endpoint ignored becomes active
+after upgrade because the bridge generation survives an endpoint restart. For
+Claude Code, every endpoint start creates a new attachment instance. Find its
+`owner-*` filename under `~/.claude/sessions/amq-bound/<native-session>/`, then
+rerun configure from the owner terminal with that instance, as after any
+restart on main:
+
+```sh
+amq instruction configure --root /path/to/queue --me user --seat SEAT \
+  --harness claude --native-session SESSION --target-id TARGET \
+  --instance INSTANCE --enable --json
+```
+
+Run the endpoint under its own `remote` handle. Do not set `--me` to a real
+seat such as `lead`: the endpoint imports that handle's command mailbox and
+would consume ordinary mail sent to the seat.
+
 Claude Code prompts use only the live endpoint's in-process
 `UserPromptSubmit` handler. The channel binding proves the seat and root, not
 a separate human process. Configuration is owner-only and rejects an agent
@@ -59,8 +87,9 @@ harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
 digest only after consent on that channel. The endpoint binds consent to the
 target, instance, native session, and a generation. Attachment replacement
-and endpoint shutdown close older channels. Rebind closes those channels
-before waiting for the content lock. The endpoint checks live consent before
+closes older channels for that target. Rebind and endpoint shutdown close all
+channels before waiting for the content lock. The endpoint checks live consent
+before
 and after reading content, with a two-second bound, so a native session
 switch or capture-off between those checks stops before the prompt handler.
 It checks the binding again before writing. The content frame does not run
@@ -190,6 +219,7 @@ Useful JSON fields are:
 | `lifecycle.promoted_by` | The actual promoting actor. |
 | `lifecycle.assignee` | The agent that may record its own done/deviated result. |
 | `lifecycle.resolution_id` | The current done/deviated/supersede action. |
+| `lifecycle.accepted_id` | The owner action that accepted the exact deviation, when present. |
 | `lifecycle.actor` | The actual actor of that current resolution. |
 | `lifecycle.reason` | The exact deviation reason. |
 | `lifecycle.successor_id` | The linked replacement after owner supersession. |
@@ -209,6 +239,40 @@ the requested origin check only and never grants execution permission.
 
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
+
+## Promises and due times
+
+A promise belongs to one promoted instruction and its assignee, the doer. Its
+identity is `<instruction-message-id>#<number>`. Lifecycle actions
+`promise_add`, `promise_redate`, and `promise_close` project the promise text,
+current due time, optional trigger, state, re-date history, and close evidence.
+Every mutation names the expected current lifecycle action. A stale action,
+duplicate sequence, closed promise, or actor other than the assignee conflicts
+and writes nothing. Closing a promise does not resolve the instruction.
+
+Use `amq instruction promise list --json` at the owner terminal to inspect open
+promises; `--all` includes closed promises and `--instruction` selects one
+instruction. This reader release refuses add, re-date, and close with exit 6
+and zero new lifecycle entries. The writer remains closed until a later
+release; the reader learns the record shape first.
+
+Each re-date requires a reason and appends the previous due time to history.
+From the third re-date onward, the reader requires a non-empty escalation ID
+and stores it as given. A missing ID makes only that instruction a history
+error; other instructions still project. The reader does not look up the
+question because its state can change after the re-date.
+
+Before writing a third or later re-date, the writer release must check that the
+question is from the same doer to `user`, is unanswered and unsettled, and
+carries `context.task_ref` exactly equal to the instruction message ID. Missing,
+answered, settled, unrelated, or wrong-sender questions refuse that write.
+
+An open promise is overdue when the current time reaches its due time. The
+`promise_overdue` floor problem starts with `PROMISE OVERDUE` and shows only the
+promise identity and due time. Promise text and re-date reasons stay in the
+owner-only instruction view. The notification dedupe key is instruction ID,
+promise number, and due time. A re-date produces one new incident; a future
+re-date or close clears the previous problem immediately.
 
 ## Owner write identity
 
@@ -284,13 +348,64 @@ amq instruction resolve <event-id> --root <root> --expected <current-id> --state
 
 An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
-instruction.
+instruction. The owner instructions page's Done button uses this existing
+`resolve --state done` operation.
+
+This release reads `resolve --state withdrawn` history. The Drop writer turns
+on in a later release after deployed readers understand that state. Until
+then the CLI and board action refuse with `instruction drop turns on in a
+later release; nothing was written`, before writing lifecycle or journal data.
+Only the unpinned owner terminal can drop an instruction.
+
+Ask again reuses ordinary delivery instead of adding a lifecycle operation.
+It sends the exact current words to the current assignee as a todo referencing
+the instruction ID:
+
+```sh
+amq send --me user --to <assignee> --kind todo --refs <event-id> --body @words.txt --json
+```
+
+The instruction stays open and its current ID does not change. The message
+format appends a final newline when the captured words do not end with one;
+no other text is added.
+
+This release reads acceptance history. Accepting turns on in a later release,
+after deployed readers understand the operation and journal fields. Until then
+the CLI and board action refuse with `instruction acceptance turns on in a
+later release; nothing was written`, before writing lifecycle or journal data.
+
+When enabled, the owner can accept the exact current deviation without erasing
+its reason:
+
+```sh
+amq instruction accept <event-id> --me user --root <root> --expected <deviation-id> --json
+```
+
+Only the unpinned owner terminal can accept. The instruction must be deviated,
+and `--expected` must name its current deviation ID. Agent channels, open or
+done records, stale IDs, and repeat acceptance are refused. Acceptance sets
+`lifecycle.accepted_id` and advances `lifecycle.current_id`; it keeps the
+state `deviated` and retains `resolution_id` and `reason`. It grants no
+execution permission. The Owner instructions board retains deviated rows,
+shows their acceptance, and offers the action only while `accepted_id` is
+empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
+and durable owner-action journal as other board mutations once the writer is
+enabled.
+
+The board retains the newest 128 deviated rows within the sidecar room left
+by current open and error rows, including promise text, and reports how many
+rows were omitted. Current open instructions are independent of that cap,
+including their overdue alerts. If history is too large to read, the open rows
+still show and the page says the history was not read. When an older CLI
+rejects `--include-deviations`, the board retries open-only only for that exact
+unsupported-flag usage error. Other read errors leave the owner instruction
+read unavailable.
 
 For the board's overdue clock, dispatch the order with a direct reference:
 
 ```sh
 amq send --me lead --to coder --kind todo --refs <event-id> --body "Implement the order"
-amq send --me coder --to lead --kind status --refs <todo-id> --body "Progress"
+amq send --me coder --to lead --kind status --refs <todo-id> --notify passive --body "Progress"
 ```
 
 Only newer scoped status progress from the assignee on a request referencing
@@ -315,12 +430,15 @@ different content is a conflict. Existing standing-order withdrawal remains a
 separate terminal fact. Lifecycle projection fails closed on unknown,
 unreadable, or divergent history.
 
-Promotion, resolution, and supersession are `event` messages with low priority,
-passive notification, structured `context.instruction_lifecycle`, and immutable
-`refs` links. Owner-inbox delivery is the commit point and protects referenced
-evidence. An outbox-only copy after a crash has no lifecycle effect until an
-identical re-apply, which then counts it once. Projection uses only the acting
-sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
+Promotion, resolution, acceptance, and supersession are `event` messages with
+low priority, passive notification, structured `context.instruction_lifecycle`,
+and immutable `refs` links. An agent action commits its sender outbox before
+owner-inbox delivery. An owner action commits directly to the owner outbox and
+needs no inbox redelivery. An agent outbox-only copy after a crash has no
+lifecycle effect until an identical re-apply, which then counts it once.
+Projection uses only the acting sender's matching outbox copy, so agent work is
+not credited to `user`. The channel field is an unpinned-terminal convention,
+not a signature.
 No lifecycle record grants approval or execution permission.
 
 Run `amq instruction list --json` from the owner terminal to read every record
@@ -337,7 +455,9 @@ recovered or replaced source shows on the next pass. An unreadable source uses
 the existing not-read state and never retains stale open rows. No mailbox message
 is modified. Only candidate records get the fail-closed lifecycle projection.
 
-Instruction rows are owner-only. They stay out of the shared board snapshot
+Instruction rows are owner-only. The words are the owner's. A captured row
+labels its source seat as `typed_in`; a legacy record omits that seat. The
+promoter comes from the existing lifecycle record. Rows stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
 no instruction rows in static HTML or JSON. An independent mode-0600 revision

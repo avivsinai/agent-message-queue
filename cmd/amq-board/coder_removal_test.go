@@ -238,6 +238,7 @@ func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
 		}, body: coderRemovalBody, status: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newModelChangeFixture(t)
 			if tc.prepare != nil {
 				tc.prepare(t, f)
@@ -270,6 +271,7 @@ func TestOwnerCoderRemovalRefusesAgentShellAndSeatPin(t *testing.T) {
 	t.Parallel()
 	for _, marker := range sessionguard.AgentSessionMarkers() {
 		t.Run(marker, func(t *testing.T) {
+			t.Parallel()
 			f := newModelChangeFixture(t, func(f *answerFixture) { f.environment = []string{marker + "=agent-shell"} })
 			id := modelChangeTestID("aaaabbbbcccc")
 			if got := f.serve(f.request(coderRemovalBody(id))); got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), boardOwnerIdentityRefusal) {
@@ -629,6 +631,7 @@ func TestOwnerCoderRemovalJournalGuardFailuresRefuse(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newModelChangeFixture(t)
 			tc.prepare(t, f)
 			id := modelChangeTestID("eeeeeeeeeeee")
