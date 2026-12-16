@@ -472,6 +472,8 @@ historical gate evidence after mailbox deletion, so a later read returns zero.
 History size pruning can temporarily undercount, including zero, until the
 hourly read repairs it. A capture deleted from the mailbox can stay in the
 count for up to an hour because its history row remains until that read.
+If capture times would push the owner sidecar past its size limit, the
+instruction rows stay and the summary says `not read`.
 
 Instruction rows are owner-only. The words are the owner's. A captured row
 labels its source seat as `typed_in`; a legacy record omits that seat. The
