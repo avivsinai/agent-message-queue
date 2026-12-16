@@ -345,6 +345,13 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err != nil {
 			return err
 		}
+		if action.Operation == ActionPromiseRedate {
+			// Write-only bound: the candidate lifecycle holds the new entry, so
+			// a stored history past the limit refuses here, not in any reader.
+			if err := checkPromiseHistoryBound(lifecycle, action.Promise); err != nil {
+				return err
+			}
+		}
 		outbox := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
 		if action.Actor != thread.HumanHandle {
 			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {

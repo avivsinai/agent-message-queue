@@ -16,10 +16,8 @@ const (
 	PromiseStateDone = "done"
 
 	maxPromiseTextBytes = 64 << 10
-	// The writer bounds one promise's re-date history so many or long reasons
-	// cannot fill the 16 MiB owner view and hide current work. The owner
-	// sidecar reserves current rows first; promise text counts in its budget
-	// (see board.readInstructionList).
+	// The writer bounds one promise's re-date history so that it cannot
+	// displace other instructions in the owner view; readers accept any length.
 	maxPromiseRedateCount        = 64
 	maxPromiseRedateReasonsBytes = 256 << 10
 	// promiseWritesReleased keeps writers closed while released readers learn
@@ -108,6 +106,27 @@ func promiseReasonBytes(promise *Promise) int {
 	return total
 }
 
+// checkPromiseHistoryBound refuses a re-date on a promise whose stored
+// history already fills the writer bound. The lifecycle holds the new entry,
+// so both comparisons are strict. Readers never call this: they accept any
+// stored history length.
+func checkPromiseHistoryBound(lifecycle Lifecycle, number int) error {
+	for i := range lifecycle.Promises {
+		if lifecycle.Promises[i].Number != number {
+			continue
+		}
+		promise := lifecycle.Promises[i]
+		if len(promise.History) > maxPromiseRedateCount {
+			return fmt.Errorf("%w: promise re-date history is full", ErrInvalidAction)
+		}
+		if promiseReasonBytes(&promise) > maxPromiseRedateReasonsBytes {
+			return fmt.Errorf("%w: promise re-date reasons exceed the total size bound", ErrInvalidAction)
+		}
+		return nil
+	}
+	return nil
+}
+
 func applyPromiseAction(lifecycle *Lifecycle, action Action) error {
 	if lifecycle.State != StateOpen || lifecycle.PromotionID == "" || action.ExpectedID != lifecycle.CurrentID {
 		return fmt.Errorf("%w: promise change is stale or the instruction is not open", ErrConflict)
@@ -138,15 +157,6 @@ func applyPromiseAction(lifecycle *Lifecycle, action Action) error {
 			// The reader requires a stored ID; the writer validates that question before writing.
 			if len(promise.History) >= 2 && action.EscalationID == "" {
 				return fmt.Errorf("%w: third and later promise re-dates require escalation", ErrConflict)
-			}
-			// The re-date count and the promise's total stored reason size are
-			// bounded at write time; the owner view reserves open rows first,
-			// so an unbounded history here would push current work out.
-			if len(promise.History) >= maxPromiseRedateCount {
-				return fmt.Errorf("%w: promise re-date history is full", ErrInvalidAction)
-			}
-			if promiseReasonBytes(promise)+len(action.Reason) > maxPromiseRedateReasonsBytes {
-				return fmt.Errorf("%w: promise re-date reasons exceed the total size bound", ErrInvalidAction)
 			}
 			promise.History = append(promise.History, PromiseRedate{PreviousDue: promise.Due, Reason: action.Reason,
 				RedatedAt: action.Created.UTC().Format(time.RFC3339Nano), EscalationID: action.EscalationID})
