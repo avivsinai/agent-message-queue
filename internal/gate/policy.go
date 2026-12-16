@@ -26,13 +26,14 @@ type Rule struct {
 
 // Policy lives under one_way_actions in root config. A missing policy is off.
 type Policy struct {
-	Enabled              bool     `json:"enabled"`
-	RequireSubagentModel bool     `json:"require_subagent_model,omitempty"`
-	ApprovalTTLSeconds   int64    `json:"approval_ttl_seconds,omitempty"`
-	UseDefaultRules      *bool    `json:"use_default_rules,omitempty"`
-	Rules                []Rule   `json:"rules,omitempty"`
-	OwnedPushURLs        []string `json:"owned_push_urls,omitempty"`
-	ProtectedBranches    []string `json:"protected_branches,omitempty"`
+	Enabled                        bool     `json:"enabled"`
+	RequireSubagentModel           bool     `json:"require_subagent_model,omitempty"`
+	RequireRecursiveDeleteApproval bool     `json:"require_recursive_delete_approval,omitempty"`
+	ApprovalTTLSeconds             int64    `json:"approval_ttl_seconds,omitempty"`
+	UseDefaultRules                *bool    `json:"use_default_rules,omitempty"`
+	Rules                          []Rule   `json:"rules,omitempty"`
+	OwnedPushURLs                  []string `json:"owned_push_urls,omitempty"`
+	ProtectedBranches              []string `json:"protected_branches,omitempty"`
 }
 
 // PushTarget is the remote and branch selected by Git for a bare push.
