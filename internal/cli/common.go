@@ -10,10 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -985,6 +987,23 @@ func validateDecisionContext(context map[string]any) error {
 		return UsageError("%v", err)
 	}
 	if _, _, err := format.ParseTriage(context); err != nil {
+		return UsageError("%v", err)
+	}
+	return nil
+}
+
+func validateOwnerQuestionGuidance(root *fsq.DeliveryRoot, kind string, recipients []string, context map[string]any) error {
+	if kind != format.KindQuestion || !slices.Contains(recipients, thread.HumanHandle) {
+		return nil
+	}
+	required, err := config.OwnerQuestionGuidanceRequired(root)
+	if err != nil {
+		return fmt.Errorf("read owner question policy: %w", err)
+	}
+	if !required {
+		return nil
+	}
+	if err := format.ValidateOwnerQuestionGuidance(context); err != nil {
 		return UsageError("%v", err)
 	}
 	return nil

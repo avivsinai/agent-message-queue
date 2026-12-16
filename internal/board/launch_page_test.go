@@ -107,7 +107,8 @@ vm.runInContext(SCRIPT, context);
 `
 	harness = strings.ReplaceAll(harness, "RENDER_SCRIPT", strconv.Quote(script))
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(script), 1)
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("launch confirmation: %v\n%s", err, out)
 	}

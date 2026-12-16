@@ -8,6 +8,35 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.275.0](https://github.com/avivsinai/agent-message-queue/compare/v0.274.0...v0.275.0) (2026-12-15)
+
+
+### Features
+
+* **board:** distinguish requested and running models ([#2559](https://github.com/avivsinai/agent-message-queue/issues/2559)) ([3ec2f2e](https://github.com/avivsinai/agent-message-queue/commit/3ec2f2e507e5cb3e2ad07e0adfe6285b7113bd8a))
+* **board:** read-only Owner instructions view ([#2543](https://github.com/avivsinai/agent-message-queue/issues/2543)) ([66f7c46](https://github.com/avivsinai/agent-message-queue/commit/66f7c4663953ad0e254cbb0367478635c990bbe4))
+* **board:** recover interrupted publications ([#2552](https://github.com/avivsinai/agent-message-queue/issues/2552)) ([ba81099](https://github.com/avivsinai/agent-message-queue/commit/ba8109941a0287aedfb1a6ed13e48676e0381bd8))
+* **gate:** classify glab MR writes and protect Codex rules, Git hooks and submodule config ([#2525](https://github.com/avivsinai/agent-message-queue/issues/2525)) ([2e651b5](https://github.com/avivsinai/agent-message-queue/commit/2e651b54ec80eba7d312b0739fb0a8d1f2dcdea0))
+* **team:** reopen and list declared teams ([#2580](https://github.com/avivsinai/agent-message-queue/issues/2580)) ([ebb71a5](https://github.com/avivsinai/agent-message-queue/commit/ebb71a57623b85f84680501f7ea784f3bf54fca0))
+* **zap:** preview one seat worktree ([#2574](https://github.com/avivsinai/agent-message-queue/issues/2574)) ([c6102b7](https://github.com/avivsinai/agent-message-queue/commit/c6102b731aa9e4ccb4023db684971b817ca4480e))
+
+
+### Bug Fixes
+
+* **board:** isolate invalid mailbox names ([#2579](https://github.com/avivsinai/agent-message-queue/issues/2579)) ([e555667](https://github.com/avivsinai/agent-message-queue/commit/e555667c461c85c428d0952495e03ee3d276c001))
+* **board:** pin the project ID during publication recovery ([#2575](https://github.com/avivsinai/agent-message-queue/issues/2575)) ([a461478](https://github.com/avivsinai/agent-message-queue/commit/a461478c3802f1495ad0367d04747bf80def8fd2))
+* **cli:** list every supported harness in instruction configure help ([#2565](https://github.com/avivsinai/agent-message-queue/issues/2565)) ([089b73a](https://github.com/avivsinai/agent-message-queue/commit/089b73aacb97fc6f695643415ed7cb3141483f3f))
+* **cli:** name reply lookup root and handle ([#2572](https://github.com/avivsinai/agent-message-queue/issues/2572)) ([2ce802f](https://github.com/avivsinai/agent-message-queue/commit/2ce802f6e1875d1ce938aaa188cefea380db0f19))
+* **launch:** check the Pi bridge before replacing an exited seat ([#2570](https://github.com/avivsinai/agent-message-queue/issues/2570)) ([436c35a](https://github.com/avivsinai/agent-message-queue/commit/436c35a9a7d554328622fa07ce6a6cca65598d71))
+* **launch:** show the replacement command for an exited Rex Codex seat ([#2577](https://github.com/avivsinai/agent-message-queue/issues/2577)) ([1f386ad](https://github.com/avivsinai/agent-message-queue/commit/1f386adffb27cc0728fc05d9dec1b4ad6890ae76))
+* **zap:** normalize git+https tracker URLs and prove broker probe ([#2562](https://github.com/avivsinai/agent-message-queue/issues/2562)) ([#2576](https://github.com/avivsinai/agent-message-queue/issues/2576)) ([5451d21](https://github.com/avivsinai/agent-message-queue/commit/5451d2191a065db83b591dcca58847ffab615718))
+* **zap:** report tracker schema mismatch ([#2568](https://github.com/avivsinai/agent-message-queue/issues/2568)) ([a476ed5](https://github.com/avivsinai/agent-message-queue/commit/a476ed55bcd0fd26e8de0595d39f06578d7fbac1)), closes [#2562](https://github.com/avivsinai/agent-message-queue/issues/2562)
+
+
+### Performance Improvements
+
+* **board:** release grouping links after a watcher reload ([#2567](https://github.com/avivsinai/agent-message-queue/issues/2567)) ([40d6621](https://github.com/avivsinai/agent-message-queue/commit/40d66213254ecc8d6d9f581f5abe83acd4d638bf))
+
 ## [0.274.0](https://github.com/avivsinai/agent-message-queue/compare/v0.273.0...v0.274.0) (2026-12-15)
 
 

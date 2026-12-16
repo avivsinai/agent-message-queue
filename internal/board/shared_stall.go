@@ -62,7 +62,7 @@ func selectSharedStallWindows(candidates []sharedStallCandidate, counted map[str
 // original reason and activity time remains in the grouped text. Dead wakes,
 // dialogs and plan limits retain their separate remedies.
 func groupSharedStalls(m Model, cfg Config, now time.Time, problems []Problem, diskFreeBytes *uint64) []Problem {
-	problems = groupSharedModelErrors(m, problems)
+	problems = groupSharedModelErrors(m, groupModelOutages(m, now, problems))
 	counted := map[string]int{}
 	eligible := map[string]bool{}
 	for _, p := range problems {

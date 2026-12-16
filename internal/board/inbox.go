@@ -60,6 +60,7 @@ type OwnerItem struct {
 // OwnerOption is one option of a decision.
 type OwnerOption struct {
 	Label   string   `json:"label"`
+	Effect  string   `json:"effect,omitempty"`
 	Summary string   `json:"summary,omitempty"`
 	Pros    []string `json:"pros,omitempty"`
 	Cons    []string `json:"cons,omitempty"`
@@ -202,6 +203,15 @@ type Inbox struct {
 // Decided records the messages that carry a taken option: a record asks for
 // nothing, so it never counts as waiting. Answered questions are likewise
 // closed history, not another obligation.
+// PermissionLearningAnswerRefusal keeps ordinary board replies from
+// suppressing a phone question without recording its owner decision.
+func PermissionLearningAnswerRefusal(message Message) string {
+	if slices.Contains(message.Labels, "permlearn") {
+		return "Answer on the phone, or run `amq permissions decide <key> block` from the project to keep it blocked."
+	}
+	return ""
+}
+
 func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
@@ -247,6 +257,10 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 		}
 	} else if why != "" {
 		it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
+	}
+	if refusal := PermissionLearningAnswerRefusal(message); refusal != "" {
+		it.Options = nil
+		it.NoAnswer = refusal
 	}
 	notValid := it.NoAnswer != ""
 	if a.answer != nil {
