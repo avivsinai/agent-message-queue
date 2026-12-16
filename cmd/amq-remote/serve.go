@@ -250,8 +250,9 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	server.SetActivityHandler(activity.MirrorHandler(ep))
 	// A Claude Code session's prompt hook reports each prompt here and takes
 	// the text of the granted request whose stub raised it.
-	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, *me, stderr))
-	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, c.root, *me))
+	warningSet := captureWarnings(nil)
+	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, stderr, warningSet))
+	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, c.root, stderr, warningSet))
 	ep.SetBindingChangedHandler(server.RevokeCaptureBindings)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -604,9 +605,10 @@ func promptHandler(ep *core.Endpoint) ipc.PromptHandler {
 // promptHandlerWithOwnerCapture preserves promptHandler's reply even when
 // observation is disabled, refused, or fails. The report has already proved
 // its terminal to the endpoint before any owner evidence can be stored.
-func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr io.Writer) ipc.PromptHandler {
-	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seat, stderr)
-	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, seat)
+func promptHandlerWithOwnerCapture(ep *core.Endpoint, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) ipc.PromptHandler {
+	warnings := captureWarnings(optionalWarnings)
+	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, stderr, warnings)
+	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, stderr, warnings)
 	handler := withOwnerCapture(promptHandler(ep), func(req ipc.PromptRequest) { capture(req) })
 	return func(req ipc.PromptRequest) ipc.PromptReply {
 		// Pi owns the consented channel and waits for its definite capture

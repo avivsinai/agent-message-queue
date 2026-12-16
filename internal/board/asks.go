@@ -28,6 +28,9 @@ type Ask struct {
 	// mergedHead keeps exact merged-head review requests out of reviewer nudges
 	// until the requester or reviewer settles them on the bus.
 	mergedHead bool
+	// reminderBy is the owner_question_reminder deadline of a non-ruling owner
+	// question without reply_by, paused by away periods like ReplyBy.
+	reminderBy time.Time
 
 	// answer is the route of an ask owed by the owner handle.
 	answer *ObligationFacts

@@ -2,6 +2,7 @@ package claude
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
@@ -242,6 +244,128 @@ func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
 	records := gateDecisionsForTest(t, home)
 	if len(records) != 1 || records[0]["decision"] != "allow" {
 		t.Fatalf("ordinary enabled decision with no missing-policy record = %+v", records)
+	}
+}
+
+func TestGateHookSubagentModelPolicy(t *testing.T) {
+	required := `{"enabled":true,"require_subagent_model":true}`
+	tests := []struct {
+		name, policy, tool, input, mode, want string
+	}{
+		{name: "Agent requires a model", policy: required, tool: "Agent", input: `{"prompt":"research"}`, want: "deny"},
+		{name: "Task requires a model", policy: required, tool: "Task", input: `{"prompt":"research"}`, want: "deny"},
+		{name: "no prompt mode still denies", policy: required, tool: "Agent", input: `{"prompt":"research"}`, mode: "bypassPermissions", want: "deny"},
+		{name: "Agent accepts a model", policy: required, tool: "Agent", input: `{"prompt":"research","model":"sonnet"}`, want: "allow"},
+		{name: "Task accepts a model", policy: required, tool: "Task", input: `{"prompt":"research","model":"sonnet"}`, want: "allow"},
+		{name: "model key is exact", policy: required, tool: "Agent", input: `{"prompt":"research","Model":"sonnet"}`, want: "deny"},
+		{name: "fork inherits the parent model", policy: required, tool: "Agent", input: `{"prompt":"research","subagent_type":"fork"}`, want: "allow"},
+		{name: "policy is opt in", policy: `{"enabled":true}`, tool: "Task", input: `{"prompt":"research"}`, want: "allow"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			enableGateForTest(t, home)
+			if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte(tc.policy), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mode := tc.mode
+			if mode == "" {
+				mode = "default"
+			}
+			payload := `{"hook_event_name":"PreToolUse","session_id":"fixture-session","permission_mode":` + mustJSON(mode) + `,"cwd":` + mustJSON(cwd) +
+				`,"tool_use_id":"toolu_fixture","tool_name":` + mustJSON(tc.tool) + `,"tool_input":` + tc.input + `}`
+			var output bytes.Buffer
+			if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 {
+				t.Fatalf("exit = %d", code)
+			}
+			if tc.want == "allow" {
+				if output.Len() != 0 {
+					t.Fatalf("decision output = %q; want ordinary allow", output.String())
+				}
+				return
+			}
+			_, decision, reason := gateResponse(t, output.String())
+			if decision != tc.want || reason != "name a model for this subagent (model field)" {
+				t.Fatalf("decision = %q, reason = %q", decision, reason)
+			}
+			if requests := pendingGateRequests(t, home); len(requests) != 0 {
+				t.Fatalf("requests = %+v; want no approval state", requests)
+			}
+			approvalState := filepath.Join(home, ".amq", "extensions", "actiongate", "state.json")
+			if _, err := os.Stat(approvalState); !os.IsNotExist(err) {
+				t.Fatalf("approval state file: %v; want none", err)
+			}
+			if _, err := os.Stat(gateLearningStatePath(home)); !os.IsNotExist(err) {
+				t.Fatalf("learning state: %v; want none", err)
+			}
+		})
+	}
+}
+
+func TestGateHookRecursiveDeleteApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, action string
+		allow                 bool
+	}{
+		{name: "recursive delete asks", command: "rm -rf build", action: "recursive_delete"},
+		{name: "plain file delete stays ordinary", command: "rm file.txt", allow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			enableGateForTest(t, home)
+			policy := []byte(`{"enabled":true,"require_recursive_delete_approval":true}`)
+			if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), policy, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runGateGit(t, context.Background(), repo, "init", "-b", "main")
+			runGateGit(t, context.Background(), repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial")
+			var output bytes.Buffer
+			if code := RunGateHook(home, strings.NewReader(gatePayload(repo, tc.command)), &output); code != 0 {
+				t.Fatalf("exit = %d", code)
+			}
+			if tc.allow {
+				if output.Len() != 0 {
+					t.Fatalf("decision output = %q; want ordinary allow", output.String())
+				}
+				return
+			}
+			_, decision, _ := gateResponse(t, output.String())
+			if decision != "ask" {
+				t.Fatalf("decision = %q; want ask", decision)
+			}
+			requests := pendingGateRequests(t, home)
+			if len(requests) != 1 || requests[0].Action != tc.action || requests[0].Status != "pending" {
+				t.Fatalf("requests = %+v; want pending %s", requests, tc.action)
+			}
+			scope, err := openGateScope(home, "fixture-session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := scope.Store().DenyTool(requests[0].ID, requests[0].ToolCallID, "owner denied", time.Now()); err != nil {
+				scope.Close()
+				t.Fatal(err)
+			}
+			scope.Close()
+			output.Reset()
+			if code := RunGateHook(home, strings.NewReader(gatePayload(repo, tc.command)), &output); code != 0 {
+				t.Fatalf("denied replay exit = %d", code)
+			}
+			_, decision, _ = gateResponse(t, output.String())
+			if decision == "allow" {
+				t.Fatal("owner denial authorized the repeated tool call")
+			}
+			// A retry may open a fresh ask, but the denied request never grants
+			// execution. Only the terminal owner response can run the first call.
+			denied := false
+			for _, request := range pendingGateRequests(t, home) {
+				if request.ID == requests[0].ID {
+					denied = request.Status == "denied"
+				}
+			}
+			if !denied {
+				t.Fatalf("original request %s is not denied", requests[0].ID)
+			}
+		})
 	}
 }
 
