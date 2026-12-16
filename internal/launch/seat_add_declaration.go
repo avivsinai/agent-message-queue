@@ -30,33 +30,67 @@ func PrepareSeatAddDeclaration(path string, plan SeatAddPlan) (SeatAddPlan, erro
 	if len(plan.Config.Agents) != len(current.Agents)+1 {
 		return SeatAddPlan{}, errors.New("seat add declaration changes more than one agent")
 	}
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(original, &document); err != nil {
-		return SeatAddPlan{}, err
-	}
-	var agents []json.RawMessage
-	if err := json.Unmarshal(document["agents"], &agents); err != nil {
-		return SeatAddPlan{}, err
-	}
 	agent, err := json.Marshal(plan.Agent)
 	if err != nil {
 		return SeatAddPlan{}, err
 	}
-	agents = append(agents, agent)
-	document["agents"], err = json.Marshal(agents)
+	updated, err := appendDeclaredAgent(original, agent)
 	if err != nil {
 		return SeatAddPlan{}, err
 	}
-	updated, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return SeatAddPlan{}, err
-	}
-	updated = append(updated, '\n')
 	if _, err := ParseProjectConfig(resolved, updated); err != nil {
 		return SeatAddPlan{}, err
 	}
 	plan.DeclarationUpdated = updated
 	return plan, nil
+}
+
+func appendDeclaredAgent(data, agent []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		if key != "agents" {
+			if err := discardJSONValue(decoder); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		lastStart := -1
+		for decoder.More() {
+			lastStart = jsonValueStart(data, int(decoder.InputOffset()))
+			var existing json.RawMessage
+			if err := decoder.Decode(&existing); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		close := int(decoder.InputOffset()) - 1
+		prefix := data[:close]
+		trimmed := bytes.TrimRight(prefix, " \t\r\n")
+		whitespace := prefix[len(trimmed):]
+		updated := append([]byte(nil), trimmed...)
+		if lastStart >= 0 {
+			updated = append(updated, ',')
+		}
+		updated = append(updated, whitespace...)
+		updated = append(updated, agent...)
+		updated = append(updated, whitespace...)
+		updated = append(updated, data[close:]...)
+		return updated, nil
+	}
+	return nil, errors.New("declaration has no agents array")
 }
 
 func withSeatAddDeclarationLock(path string, fn func() error) error {
@@ -84,7 +118,7 @@ func withSeatAddDeclarationLock(path string, fn func() error) error {
 
 // WriteDeclarationLocked writes the prepared edit if the original is unchanged.
 func (p *SeatAddPlan) WriteDeclarationLocked() error {
-	if p.DeclarationWritten || bytes.Equal(p.DeclarationOriginal, p.DeclarationUpdated) {
+	if p.DeclarationWritten {
 		return nil
 	}
 	return withSeatAddDeclarationLock(p.DeclarationPath, func() error {
@@ -94,6 +128,9 @@ func (p *SeatAddPlan) WriteDeclarationLocked() error {
 		}
 		if !bytes.Equal(current, p.DeclarationOriginal) {
 			return errors.New("launch declaration changed before coder add")
+		}
+		if bytes.Equal(p.DeclarationOriginal, p.DeclarationUpdated) {
+			return nil
 		}
 		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(p.DeclarationPath), filepath.Base(p.DeclarationPath), p.DeclarationUpdated, p.DeclarationMode.Perm()); err != nil {
 			return fmt.Errorf("write coder declaration: %w", err)

@@ -39,6 +39,34 @@ func TestAddCoderRefusesStaleExpectedRecord(t *testing.T) {
 	}
 }
 
+func TestAddCoderRefusesClosedAndChangedDigestRetry(t *testing.T) {
+	root := initializedRoot(t)
+	record := testRecord(root, "alpha")
+	if err := EnsureRecord(root, record); err != nil {
+		t.Fatal(err)
+	}
+	coder := Seat{Handle: "alpha-1", Program: "pi", Model: "model-b", Worktree: filepath.Join(record.Repo, ".worktrees", "alpha-coder-1")}
+	stored, err := ReadRecord(root, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddCoder(root, stored, coder, record.SubjectDigest, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = ReadRecord(root, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddCoder(root, stored, coder, "sha256:"+strings.Repeat("d", 64), time.Now()); err == nil {
+		t.Fatal("same coder with a different launch subject was accepted")
+	}
+	closed := stored
+	closed.State = "closed"
+	if _, err := AddCoder(root, closed, Seat{Handle: "alpha-2", Program: "pi", Worktree: filepath.Join(record.Repo, ".worktrees", "alpha-coder-2")}, closed.SubjectDigest, time.Now()); err == nil {
+		t.Fatal("closed team accepted a coder")
+	}
+}
+
 func TestAddCoderPreservesUnknownKeysAndUsesAddTime(t *testing.T) {
 	root := initializedRoot(t)
 	record := testRecord(root, "alpha")

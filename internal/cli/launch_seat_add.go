@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -24,8 +25,8 @@ func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("amq launch seat add", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {
-		fmt.Fprintln(stdout, "Usage: amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]")
-		fmt.Fprintln(stdout, "Add a coder to a running positional team. Supported launchers: tmux and Ghostty only.")
+		_, _ = fmt.Fprintln(stdout, "Usage: amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]")
+		_, _ = fmt.Fprintln(stdout, "Add a coder to a running positional team. Supported launchers: tmux and Ghostty only.")
 		fs.PrintDefaults()
 	}
 	var session, explicitRoot, model, program string
@@ -55,10 +56,7 @@ func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 	if jsonOut {
 		if err != nil {
 			result.ExitCode = exitcode.GetExitCode(err)
-			result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[result.ExitCode]
-			if result.Reason == "" {
-				result.Reason = "local_error"
-			}
+			result.Reason = seatAddErrorReason(err, result.ExitCode)
 			why := err.Error()
 			result.Remedy = &why
 			result.Outcome = "error"
@@ -66,11 +64,42 @@ func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 		}
 		_ = writeJSON(stdout, result)
 	} else if result.Outcome == "planned" {
-		fmt.Fprintf(stdout, "Coder add planned: %s model=%s\nNothing was written.\n", result.Target.Handle, result.Model)
+		if _, writeErr := fmt.Fprintf(stdout, "Coder add planned: %s model=%s\nNothing was written.\n", result.Target.Handle, result.Model); writeErr != nil {
+			return writeErr
+		}
 	} else if err == nil {
-		fmt.Fprintf(stdout, "Coder added: %s mailbox=created wake=not-checked\n", result.Target.Handle)
+		resourceLabel, resource := "window", result.Session+"-"+strings.TrimPrefix(result.Target.Handle, result.Session+"-")
+		if result.Backend != nil && *result.Backend == launch.LauncherGhostty {
+			resourceLabel, resource = "split", result.Target.Resource
+		}
+		if _, writeErr := fmt.Fprintf(stdout, "Coder added: %s model=%s mailbox=created wake=%s\nworktree: %s\n%s: %s\n", result.Target.Handle, result.Model, result.Target.WakeState, result.Worktree, resourceLabel, resource); writeErr != nil {
+			return writeErr
+		}
 	}
 	return err
+}
+
+func seatAddErrorReason(err error, code int) string {
+	if code != ExitActionRequired {
+		reason := map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch"}[code]
+		if reason == "" {
+			return "local_error"
+		}
+		return reason
+	}
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "seat add supports tmux and Ghostty"), strings.Contains(message, "coder add Prepare"):
+		return "placement_unsupported"
+	case strings.Contains(message, "DefaultSession"):
+		return "session_mismatch"
+	case strings.Contains(message, "trust confirmation"):
+		return "untrusted_config_digest"
+	case strings.Contains(message, "readable live binding"):
+		return "binding_unavailable"
+	default:
+		return "action_required"
+	}
 }
 
 func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN int, dryRun bool, stdout io.Writer) (launch.SeatReplaceResult, error) {
@@ -83,9 +112,6 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		return result, err
 	}
 	defer func() { _ = pinned.Close() }()
-	if callerInTargetSession(session, pinned.Base()) {
-		return result, ActionRequiredError("run coder add from outside the target session")
-	}
 	if err := guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), session); err != nil {
 		return result, err
 	}
@@ -101,12 +127,17 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 	if err != nil {
 		return result, err
 	}
+	if cfg.DefaultSession != session {
+		return result, ActionRequiredError("DefaultSession %s differs from selected session %s", cfg.DefaultSession, session)
+	}
 	binding, err := launch.LoadBinding(pinned)
 	if err != nil {
 		return result, ActionRequiredError("coder add requires a readable live binding: %v", err)
 	}
+	result.Backend = new(string)
+	*result.Backend = binding.Backend
 	projectRoot := filepath.Dir(filepath.Dir(declarationPath))
-	request := launch.SeatAddRequest{ProjectRoot: projectRoot, Session: cfg.DefaultSession, Program: program, Model: model, Config: cfg, Binding: binding, ExpectN: expectN}
+	request := launch.SeatAddRequest{ProjectRoot: projectRoot, Session: session, Program: program, Model: model, Config: cfg, Binding: binding, ExpectN: expectN}
 	expectedRecord, err := collectSeatAddEvidence(pinned, &request)
 	if err != nil {
 		return result, err
@@ -122,6 +153,15 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 	result.Target.Handle = plan.Agent.Handle
 	result.Model = plan.Model
 	result.DeclarationPath = declarationPath
+	result.Target.WakeState = "not-checked"
+	if plan.Agent.Worktree != nil {
+		result.Worktree = plan.Agent.Worktree.Path
+		if !filepath.IsAbs(result.Worktree) {
+			result.Worktree = filepath.Join(projectRoot, result.Worktree)
+		}
+	} else {
+		result.Worktree = projectRoot
+	}
 	applyRequest, err := prepareLaunchSeatAdd(pinned, plan, binding, dryRun, stdout)
 	if err != nil {
 		return result, err
@@ -136,15 +176,19 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		return result, err
 	}
 	defer zap.Release()
-	apply, err := seatAddApply(context.Background(), applyRequest, func() error {
-		return plan.WriteDeclarationLocked()
-	})
-	if err != nil || apply.Outcome == launch.ApplyOutcomeActionRequired {
-		rollbackSeatAddDeclaration(pinned, plan)
-		if err != nil {
-			return result, err
+	apply := launchapi.ApplyResultV1{Outcome: launch.ApplyOutcomeApplied, SubjectDigest: applyRequest.SubjectDigest}
+	_, ticketErr := launch.LoadExecutionTicket(pinned, plan.Agent.Handle)
+	alreadyApplied := request.HasTeamRecord && seatResource(pinned, plan.Agent.Handle) != "" && ticketErr == nil
+	if !alreadyApplied {
+		apply, err = seatAddApply(context.Background(), applyRequest, func() error {
+			return plan.WriteDeclarationLocked()
+		})
+		if err != nil || apply.Outcome == launch.ApplyOutcomeActionRequired {
+			if err != nil {
+				return result, err
+			}
+			return result, ActionRequiredError("coder add was not applied: %s", apply.ReasonCode)
 		}
-		return result, ActionRequiredError("coder add was not applied: %s", apply.ReasonCode)
 	}
 	if request.HasTeamRecord {
 		worktree := ""
@@ -154,7 +198,7 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		if worktree != "" && !filepath.IsAbs(worktree) {
 			worktree = filepath.Join(request.ProjectRoot, worktree)
 		}
-		coder := team.Seat{Handle: plan.Agent.Handle, Program: plan.Agent.Command[0], Worktree: worktree, Model: plan.Model}
+		coder := team.Seat{Handle: plan.Agent.Handle, Program: plan.Agent.Adapter, Worktree: worktree, Model: plan.Model}
 		if _, err := team.AddCoder(filepath.Dir(pinned.Base()), expectedRecord, coder, apply.SubjectDigest, time.Now().UTC()); err != nil {
 			return result, ActionRequiredError("coder exists but its team record was not updated: %v", err)
 		}
@@ -170,16 +214,6 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		}
 	}
 	return result, nil
-}
-
-func rollbackSeatAddDeclaration(root *fsq.DeliveryRoot, plan launch.SeatAddPlan) {
-	if _, err := launch.LoadBinding(root); err == nil && seatResource(root, plan.Agent.Handle) != "" {
-		return
-	}
-	if _, err := launch.LoadExecutionTicket(root, plan.Agent.Handle); err == nil {
-		return
-	}
-	_ = plan.RollbackDeclarationLocked()
 }
 
 func seatResource(root *fsq.DeliveryRoot, handle string) string {
@@ -203,6 +237,9 @@ func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, bindi
 		return request, err
 	}
 	request.SubjectDigest = prepared.SubjectDigest
+	if err := validateSeatAddPrepare(plan, binding, prepared); err != nil {
+		return request, ActionRequiredError("%v", err)
+	}
 	if len(prepared.RequiredActions) == 0 {
 		return request, nil
 	}
@@ -213,7 +250,9 @@ func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, bindi
 		return request, ActionRequiredError("the coder add requires local trust confirmation in a terminal")
 	}
 	data, _ := json.MarshalIndent(plan.Config, "", "  ")
-	fmt.Fprintln(stdout, string(data))
+	if _, err := fmt.Fprintln(os.Stderr, string(data)); err != nil {
+		return request, err
+	}
 	confirmed, err := setupConfirm(launchInput(), "Trust this exact coder-add declaration and its commands?")
 	if err != nil {
 		return request, err

@@ -636,6 +636,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var create CreateResult
 	resolvedPlacement := journal.Placement
 	var joinBinding *BindingRecord
+	var joinRevision string
 	var joinKept []string
 	recoveredCreate := false
 	journalActive := hasJournal
@@ -851,23 +852,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				added := make([]plannedAgent, 0, 1)
 				for i := range planned {
 					if planned[i].write {
-						oldNonce := planned[i].plan.LaunchNonce
-						planned[i].plan.LaunchNonce = joinBinding.LaunchNonce
-						for _, dynamic := range planned[i].plan.DynamicArgv {
-							if dynamic.Kind == DynamicArgLaunchNonce && dynamic.Index >= 0 && dynamic.Index < len(planned[i].plan.Argv) && planned[i].plan.Argv[dynamic.Index] == oldNonce {
-								planned[i].plan.Argv[dynamic.Index] = joinBinding.LaunchNonce
-							}
-						}
-						if planned[i].record.State == CapturePending {
-							planned[i].record.LaunchNonce = joinBinding.LaunchNonce
-						}
 						added = append(added, planned[i])
 					}
 				}
 				if len(added) != 1 {
-					return result, errors.New("Ghostty coder add journal requires exactly one new seat")
+					return result, errors.New("ghostty coder add journal requires exactly one new seat")
 				}
-				journal.LaunchNonce = joinBinding.LaunchNonce
 				journal.Plan = Plan{Version: PlanVersion, Agents: []AgentPlan{added[0].plan}}
 				journal.PlanDigest, err = journal.Plan.SemanticDigest()
 				if err != nil {
@@ -895,6 +885,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		ticketAgents := ticketAgentsForCreate(planned, joinBinding)
+		if hasJournal && isGhosttyAddJournal(journal, binding, request.Config) {
+			_, err := LoadExecutionTicket(request.Root, journal.Plan.Agents[0].Handle)
+			if err == nil {
+				ticketAgents = nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return result, err
+			}
+		}
 		if err := writeExecutionTickets(request, lease, ticketAgents, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
 			return result, err
 		}
@@ -923,6 +921,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		candidateHook := persistCandidate
 		if !journalActive {
 			candidateHook = nil
+		} else if isGhosttyAddJournal(journal, binding, request.Config) && journal.Phase == JournalCreated {
+			candidateHook = func(candidate BindingRecord) error {
+				if journal.Binding == nil || !reflect.DeepEqual(candidate, *journal.Binding) {
+					return errors.New("ghostty add candidate differs from the created journal")
+				}
+				return nil
+			}
 		}
 		outcomeReported = true
 		createPlacement := request.Placement
@@ -934,13 +939,20 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, err
 			}
 		}
+		if ghosttyJoinJournal {
+			joinRevision = ghosttyAddRevision(journal.PlanDigest, joinBinding.EffectiveGeneration(), journal.CreatedAt)
+		}
+		joinCandidate := journal.CandidateBinding
+		if isGhosttyAddJournal(journal, binding, request.Config) && journal.Phase == JournalCreated {
+			joinCandidate = journal.Binding
+		}
 		create, err = backend.Create(CreateRequest{
 			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
 			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
-			JoinCandidate:    journal.CandidateBinding,
-			JoinRevision:     ghosttyAddRevision(journal.PlanDigest),
+			JoinCandidate:    joinCandidate,
+			JoinRevision:     joinRevision,
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
 			PersistCandidate: candidateHook,
 		})
@@ -1019,7 +1031,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, err
 			}
 			if ghosttyJoinJournal {
-				candidate.Revision = ghosttyAddRevision(journal.PlanDigest)
+				if create.Binding.Revision != joinRevision {
+					return result, errors.New("ghostty add binding revision changed before publication")
+				}
+				candidate.Revision = create.Binding.Revision
 			}
 			if candidate != nil {
 				candidate.BootID = journal.BootID
@@ -1383,10 +1398,12 @@ func finalizeCreatedState(root *fsq.DeliveryRoot, create CreateResult, backendNa
 			// succeed while the wrapper is killed before exec.
 			if ticket, ticketErr := LoadExecutionTicket(root, agent.plan.Handle); ticketErr == nil && ticket.State == ExecutionAcknowledged {
 				record, recordErr := LoadConversation(root, agent.plan.Handle)
-				if recordErr != nil {
+				if recordErr != nil && !errors.Is(recordErr, os.ErrNotExist) {
 					return nil, recordErr
 				}
-				agent.record = record
+				if recordErr == nil {
+					agent.record = record
+				}
 			} else if ticketErr != nil && !errors.Is(ticketErr, os.ErrNotExist) {
 				return nil, ticketErr
 			}

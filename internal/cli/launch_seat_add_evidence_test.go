@@ -22,7 +22,7 @@ func TestCheckSharedSeatAddProjectRefusesSameProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := openSeatAddCLIRoot(t, otherPath)
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	ticket := launch.ExecutionTicket{
 		Version: launch.ExecutionTicketVersion, Handle: "other-1", LaunchNonce: "11111111-1111-4111-8111-111111111111",
 		Mode: launch.AdapterModeMint, Provider: "claude", State: launch.ExecutionPending, ProjectRoot: project, ProjectIdentity: "project",

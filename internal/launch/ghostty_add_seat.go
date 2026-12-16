@@ -7,38 +7,19 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"time"
 )
 
-func ghosttyAddRevision(planDigest string) string {
-	sum := sha256.Sum256([]byte("amq/ghostty-add-revision\x00" + planDigest))
+func ghosttyAddRevision(planDigest, baselineGeneration string, createdAt time.Time) string {
+	sum := sha256.Sum256([]byte("amq/ghostty-add-revision\x00" + planDigest + "\x00" + baselineGeneration + "\x00" + createdAt.UTC().Format(time.RFC3339Nano)))
 	sum[6] = sum[6]&0x0f | 0x40
 	sum[8] = sum[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
-func validGhosttyAddTicketLease(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket) bool {
-	journal, err := LoadJournal(root)
-	if err != nil || journal.Backend != LauncherGhostty || journal.JoinBinding != nil || journal.seatIntent() != nil ||
-		ticket.State != ExecutionPending || ticket.LaunchNonce != journal.LaunchNonce || len(journal.Plan.Agents) != 1 || journal.Plan.Agents[0].Handle != ticket.Handle {
-		return false
-	}
-	binding, err := LoadBinding(root)
-	if err != nil || binding.LaunchNonce != journal.LaunchNonce {
-		return false
-	}
-	for _, resource := range binding.Resources.Resources {
-		if resource.Agent == ticket.Handle {
-			return false
-		}
-	}
-	return lease != nil && validUUID(lease.LaunchNonce())
-}
-
 func isGhosttyAddJournal(journal LaunchJournal, binding BindingRecord, config ProjectConfig) bool {
 	if journal.Backend != LauncherGhostty || journal.JoinBinding != nil || journal.seatIntent() != nil ||
-		binding.Backend != LauncherGhostty || journal.LaunchNonce != binding.LaunchNonce ||
+		binding.Backend != LauncherGhostty ||
 		len(journal.Plan.Agents) != 1 || len(journal.Agents) != 1 || len(journal.Conversations) != 1 || len(config.Agents) < 2 {
 		return false
 	}
@@ -73,7 +54,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 	}
 	detect := b.Detect()
 	if !detect.Available {
-		return CreateResult{}, &DefinitePreCreateError{Err: errors.New("Ghostty is unavailable")}
+		return CreateResult{}, &DefinitePreCreateError{Err: errors.New("ghostty is unavailable")}
 	}
 	windowID, nonce, err := parseGhosttyWindowResource(baseline)
 	if err != nil || nonce != baseline.LaunchNonce {
@@ -102,7 +83,11 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		}
 	}
 	if len(extras) > 1 || len(extras) == 0 && req.JoinCandidate != nil || len(extras) == 1 && req.JoinCandidate == nil {
-		return CreateResult{}, errors.New("unclassified Ghostty add split; close only the recorded extra split, clean up the launch journal, and retry")
+		detail := fmt.Errorf("unclassified ghostty add split in window %s terminals %v; close only those extra splits, run amq cleanup --launch-journal --root %s, and retry", windowID, extras, req.Root.Base())
+		if req.JoinCandidate == nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: detail}
+		}
+		return CreateResult{}, detail
 	}
 	candidate := baseline
 	candidate.Revision = req.JoinRevision
@@ -111,10 +96,9 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 	if len(extras) == 1 {
 		terminalID = extras[0]
 		candidate.Resources.Resources = append(candidate.Resources.Resources, ResourceIdentity{OpaqueID: ghosttyTerminalPrefix + terminalID, Agent: agent.Handle})
-		marker := candidate
-		marker.BootID = req.JoinCandidate.BootID
-		marker.CallerContext = cloneCallerContext(req.JoinCandidate.CallerContext)
-		if !reflect.DeepEqual(marker, *req.JoinCandidate) {
+		candidate.BootID = req.JoinCandidate.BootID
+		candidate.CallerContext = cloneCallerContext(req.JoinCandidate.CallerContext)
+		if !reflect.DeepEqual(candidate, *req.JoinCandidate) {
 			return CreateResult{}, errors.New("recorded Ghostty add terminal differs from the live split")
 		}
 		ticket, err := LoadExecutionTicket(req.Root, agent.Handle)
@@ -122,11 +106,11 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 			return CreateResult{}, err
 		}
 		if ticket.State != ExecutionAcknowledged || ticket.LaunchNonce != agent.LaunchNonce {
-			return CreateResult{}, errors.New("Ghostty add split has no matching dispatch acknowledgement; close the recorded split, clean up the launch journal, and retry")
+			return CreateResult{}, errors.New("ghostty add split has no matching dispatch acknowledgement; close the recorded split, clean up the launch journal, and retry")
 		}
 	} else {
 		if len(bound) == 0 {
-			return CreateResult{}, &DefinitePreCreateError{Err: errors.New("Ghostty add has no parent terminal")}
+			return CreateResult{}, &DefinitePreCreateError{Err: errors.New("ghostty add has no parent terminal")}
 		}
 		parent := bound[len(bound)-1]
 		raw, err := b.run(context.Background(), "split", parent, req.ProjectRoot, paneSplitDirection(baseline.Placement.Effective.Layout))

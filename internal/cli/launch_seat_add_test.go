@@ -30,7 +30,7 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	}
 	rootPath := filepath.Join(base, "demo")
 	root := openSeatAddCLIRoot(t, rootPath)
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	lease, err := launch.AcquireLease(root, "")
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +54,17 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	var participants int
 	seatAddPrepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
 		participants = len(request.Intent.Participants)
-		return launchapi.PrepareResultV1{Outcome: launchapi.PrepareOutcomeReady, SubjectDigest: digest}, nil
+		observations := make([]launchapi.ParticipantObservationV1, 0, len(request.Intent.Participants))
+		for _, participant := range request.Intent.Participants {
+			disposition := "created"
+			for _, resource := range binding.Resources.Resources {
+				if resource.Agent == participant.Handle {
+					disposition = "kept"
+				}
+			}
+			observations = append(observations, launchapi.ParticipantObservationV1{Handle: participant.Handle, Disposition: disposition})
+		}
+		return launchapi.PrepareResultV1{Outcome: launchapi.PrepareOutcomeReady, SubjectDigest: digest, Observations: observations}, nil
 	}
 	preflights := 0
 	seatAddApply = func(_ context.Context, request launchapi.ApplyRequestV1, preflight func() error) (launchapi.ApplyResultV1, error) {
@@ -90,6 +100,115 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	}
 	if preflights != 2 || participants != 3 {
 		t.Fatalf("preflights=%d participants=%d", preflights, participants)
+	}
+
+	// A live, ticketed coder whose record write was interrupted must not be applied again.
+	binding.Resources.Resources = append(binding.Resources.Resources, launch.ResourceIdentity{Agent: "demo-2", OpaqueID: "pane:2"})
+	lease, err = launch.AcquireLease(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	writeSeatAddCLIExecutionTicket(t, root, "demo-2", project)
+	recordPath := filepath.Join(base, "extensions", "amq-team", "teams", "demo.json")
+	data, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	var coders []json.RawMessage
+	if err := json.Unmarshal(document["coders"], &coders); err != nil {
+		t.Fatal(err)
+	}
+	document["coders"], _ = json.Marshal(coders[:1])
+	data, _ = json.MarshalIndent(document, "", "  ")
+	if err := os.WriteFile(recordPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seatAddApply = func(_ context.Context, request launchapi.ApplyRequestV1, preflight func() error) (launchapi.ApplyResultV1, error) {
+		return launchapi.ApplyResultV1{Outcome: launch.ApplyOutcomeActionRequired, ReasonCode: "binding_present_without_resumable_conversation"}, nil
+	}
+	t.Setenv(envSession, "demo")
+	t.Setenv(envBaseRoot, base)
+	t.Setenv(envRoot, rootPath)
+	t.Setenv(envMe, "demo-lead")
+	if _, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 2, false, os.Stdout); err != nil {
+		t.Fatalf("bound unrecorded in-session retry: %v", err)
+	}
+	for _, key := range []string{envSession, envBaseRoot, envRoot, envMe} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A definite failure after roster provisioning keeps the declaration for retry.
+	seatAddApply = func(_ context.Context, request launchapi.ApplyRequestV1, preflight func() error) (launchapi.ApplyResultV1, error) {
+		if err := preflight(); err != nil {
+			return launchapi.ApplyResultV1{}, err
+		}
+		if err := fsq.EnsureAgentDirs(rootPath, "demo-3"); err != nil {
+			t.Fatal(err)
+		}
+		return launchapi.ApplyResultV1{Outcome: launch.ApplyOutcomeActionRequired, ReasonCode: "definite_pre_create"}, nil
+	}
+	if _, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout); err == nil {
+		t.Fatal("definite Apply failure succeeded")
+	}
+	data, err = os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := launch.ParseProjectConfig(filepath.Join(project, ".amq", "launch.json"), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Agents) != 4 || cfg.Agents[3].Handle != "demo-3" {
+		t.Fatalf("pre-dispatch failure removed the retry declaration: %+v", cfg.Agents)
+	}
+}
+
+func TestLaunchSeatAddRefusesDefaultSessionMismatch(t *testing.T) {
+	project, _ := launchCLIFixture(t, "alpha", "beta")
+	writeSeatAddCLIDeclaration(t, project)
+	declarationPath := filepath.Join(project, ".amq", "launch.json")
+	data, err := os.ReadFile(declarationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := launch.ParseProjectConfig(declarationPath, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DefaultSession = "alpha"
+	cfg.Agents[0].Handle, cfg.Agents[1].Handle = "alpha-lead", "alpha-1"
+	data, _ = json.Marshal(cfg)
+	if err := os.WriteFile(declarationPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := openSeatAddCLIRoot(t, filepath.Join(project, defaultCoopRoot, "beta"))
+	defer func() { _ = root.Close() }()
+	lease, err := launch.AcquireLease(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := launch.BindingRecord{Version: launch.BindingVersion, Backend: launch.LauncherTMux, HostIdentity: "host", InstanceIdentity: "instance", Profile: "tmux", LaunchNonce: "nonce", Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion}}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = executeLaunchSeatAdd("beta", "", "new-model", "", 0, true, os.Stdout)
+	if err == nil || !strings.Contains(err.Error(), "DefaultSession") {
+		t.Fatalf("default-session mismatch = %v", err)
 	}
 }
 

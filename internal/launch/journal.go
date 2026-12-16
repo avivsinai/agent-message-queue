@@ -588,9 +588,22 @@ func (record LaunchJournal) ValidateRequest(request ReconcileRequest) error {
 			return fmt.Errorf("launch journal execution options changed for %q", agent.Handle)
 		}
 	}
-	for handle := range request.ExecutionOptions {
-		if _, ok := seenExecution[handle]; !ok {
-			return fmt.Errorf("launch journal has no execution options carrier for %q", handle)
+	if len(request.ExecutionOptions) > len(seenExecution) {
+		binding, bindingErr := LoadBinding(request.Root)
+		addJournal := bindingErr == nil && isGhosttyAddJournal(record, binding, request.Config)
+		for handle := range request.ExecutionOptions {
+			if _, ok := seenExecution[handle]; ok {
+				continue
+			}
+			boundSibling := false
+			if addJournal {
+				for _, resource := range binding.Resources.Resources {
+					boundSibling = boundSibling || resource.Agent == handle
+				}
+			}
+			if !boundSibling {
+				return fmt.Errorf("launch journal has no execution options carrier for %q", handle)
+			}
 		}
 	}
 	return nil
@@ -745,6 +758,10 @@ func journalPlacementMatches(record LaunchJournal, request ReconcileRequest) err
 
 func journalMatchesBinding(journal LaunchJournal, binding BindingRecord) bool {
 	launchNonce := journal.LaunchNonce
+	if journal.Backend == LauncherGhostty && journal.JoinBinding == nil && journal.seatIntent() == nil &&
+		len(journal.Plan.Agents) == 1 && binding.LaunchNonce != journal.LaunchNonce && binding.Revision != "" {
+		launchNonce = binding.LaunchNonce
+	}
 	if journal.JoinBinding != nil {
 		launchNonce = journal.JoinBinding.LaunchNonce
 	}

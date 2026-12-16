@@ -413,7 +413,7 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 
 ## Add a coder to a running team
 
-Run `amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]` from outside the target session. The command supports tmux and Ghostty only. Other launchers and a missing or unreadable binding refuse before Prepare and write nothing.
+Run `amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]`. The lead may run it from inside the target session. The command supports tmux and Ghostty only. Other launchers and a missing or unreadable binding refuse before Prepare and write nothing.
 
 The command adds the next positional coder `<session>-N`, creates or reuses `.worktrees/<session>-coder-N`, updates `.amq/launch.json`, joins the live launch, and appends the coder to the launched team record. It then requires a live wake with no startup or delivery hold. A folder-trust or startup prompt is action-required; answer it in the new seat. The command does not adopt an existing conversation.
 

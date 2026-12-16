@@ -6,9 +6,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+func TestGhosttyAddRevisionBindsBaselineAndAttempt(t *testing.T) {
+	created := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
+	first := ghosttyAddRevision("sha256:plan", "baseline-a", created)
+	if first != ghosttyAddRevision("sha256:plan", "baseline-a", created) {
+		t.Fatal("same add journal changed revision")
+	}
+	if first == ghosttyAddRevision("sha256:plan", "baseline-b", created) || first == ghosttyAddRevision("sha256:plan", "baseline-a", created.Add(time.Second)) {
+		t.Fatal("baseline or add attempt did not change revision")
+	}
+}
 
 func TestGhosttyReconcileAddsDeclaredSeat(t *testing.T) {
 	_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
@@ -22,6 +34,7 @@ func TestGhosttyReconcileAddsDeclaredSeat(t *testing.T) {
 		{Handle: "demo-2", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled},
 	}
 	request.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep, "demo-2": OnLiveKeep}
+	request.CallerContext = map[string]string{"amq_operation": "seat-add"}
 	result, err := Reconcile(request)
 	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
 		t.Fatalf("Ghostty add Reconcile = %+v, %v", result, err)
@@ -59,6 +72,7 @@ func TestGhosttyReconcileAddRetryDoesNotRedispatchUnacknowledgedSplit(t *testing
 		{Handle: "demo-2", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled},
 	}
 	request.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep, "demo-2": OnLiveKeep}
+	request.CallerContext = map[string]string{"amq_operation": "seat-add"}
 	request.CrashHook = func(stage string) error {
 		if stage == "add_candidate_written" {
 			return errors.New("injected crash after split")

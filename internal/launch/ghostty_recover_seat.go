@@ -614,7 +614,7 @@ func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error
 			return errors.New("ghostty ticket differs from pending coder add")
 		}
 		base, err := LoadBinding(root)
-		if err != nil || base.LaunchNonce != j.LaunchNonce {
+		if err != nil {
 			return errors.New("original Ghostty binding changed before coder add dispatch")
 		}
 		candidate := *j.CandidateBinding

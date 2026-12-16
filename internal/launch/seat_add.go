@@ -56,11 +56,21 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 		return SeatAddPlan{}, errors.New("seat numbers must be positive")
 	}
 	occupied := map[string]bool{}
+	worktreeOwners := map[string]string{}
 	for _, handle := range request.Mailboxes {
 		occupied[handle] = true
 	}
 	for _, path := range request.Worktrees {
-		occupied[filepath.Base(filepath.Clean(path))] = true
+		base := filepath.Base(filepath.Clean(path))
+		occupied[base] = true
+		prefix := request.Session + "-coder-"
+		text := strings.TrimPrefix(base, prefix)
+		n, err := strconv.Atoi(text)
+		if strings.HasPrefix(base, prefix) && err == nil && n >= 1 && strconv.Itoa(n) == text {
+			handle := sessionCoderHandle(request.Session, n)
+			occupied[handle] = true
+			worktreeOwners[handle] = base
+		}
 	}
 	for _, handle := range request.TicketHandles {
 		occupied[handle] = true
@@ -78,7 +88,13 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	for _, handle := range request.TicketHandles {
 		tickets[handle] = true
 	}
-	maxN, nextN := 0, 1
+	maxN := 0
+	for handle := range occupied {
+		if n, ok := positionalCoderNumber(request.Session, handle); ok && n > maxN {
+			maxN = n
+		}
+	}
+	var nextN int
 	candidates := []seatAddCandidate{}
 	incomplete := []seatAddCandidate{}
 	for i, agent := range request.Config.Agents {
@@ -120,7 +136,11 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s is not the current or next positional coder", incomplete[0].agent.Handle)
 		}
 	} else if request.HasTeamRecord && occupied[sessionCoderHandle(request.Session, nextN)] {
-		return SeatAddPlan{}, fmt.Errorf("next positional coder %s-%d already has state; inspect it instead of skipping its number", request.Session, nextN)
+		handle := sessionCoderHandle(request.Session, nextN)
+		if worktree := worktreeOwners[handle]; worktree != "" {
+			return SeatAddPlan{}, fmt.Errorf("worktree %s already exists for next positional coder %s", worktree, handle)
+		}
+		return SeatAddPlan{}, fmt.Errorf("next positional coder %s already has state; inspect it instead of skipping its number", handle)
 	}
 	if request.ExpectN != 0 && request.ExpectN != selectedN {
 		return SeatAddPlan{}, fmt.Errorf("--expect-n %d does not match selected coder number %d", request.ExpectN, selectedN)
@@ -187,31 +207,43 @@ func validateSeatAddModel(agent ProjectAgentConfig, program, model string) error
 
 func newSeatAddAgent(request SeatAddRequest, candidates []seatAddCandidate, n int) (ProjectAgentConfig, error) {
 	var sources []ProjectAgentConfig
-	provider := request.Program
+	providers := map[string]bool{}
 	for _, candidate := range candidates {
 		agent := candidate.agent
 		if agent.Wrapper != nil || len(agent.Env) != 0 || len(agent.Command) == 0 {
 			continue
 		}
 		current, err := ManagedProvider(agent.Command[0])
-		if err != nil || current == "" || current == ACPProvider {
-			continue
+		if err == nil && current != "" && current != ACPProvider {
+			providers[current] = true
 		}
-		if provider != "" && current != provider {
-			continue
-		}
-		if provider == "" {
+	}
+	provider := request.Program
+	if provider == "" && len(providers) > 1 {
+		return ProjectAgentConfig{}, errors.New("sibling coders use different providers; pass --program")
+	}
+	if provider == "" {
+		for current := range providers {
 			provider = current
 		}
-		if current != provider {
-			return ProjectAgentConfig{}, errors.New("sibling coders use different providers; pass --program")
+	}
+	for _, candidate := range candidates {
+		agent := candidate.agent
+		if agent.Wrapper != nil || len(agent.Env) != 0 || len(agent.Command) == 0 {
+			continue
 		}
-		sources = append(sources, agent)
+		current, err := ManagedProvider(agent.Command[0])
+		if err == nil && current == provider {
+			sources = append(sources, agent)
+		}
 	}
 	if provider == "" {
 		return ProjectAgentConfig{}, errors.New("--program is required when no direct managed coder exists")
 	}
 	if len(sources) == 0 {
+		if len(candidates) != 0 {
+			return ProjectAgentConfig{}, errors.New("no direct managed coder declaration is available to clone")
+		}
 		command := []string{provider, "--model", request.Model}
 		if _, err := ValidateStaticProviderInput(command[0], command[1:], nil); err != nil {
 			return ProjectAgentConfig{}, err

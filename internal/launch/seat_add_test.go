@@ -3,6 +3,7 @@ package launch
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -76,9 +77,39 @@ func TestPlanSeatAddDeliberateSecondAddUsesNextNumber(t *testing.T) {
 
 func TestPlanSeatAddRefusesMultipleIncompleteCoders(t *testing.T) {
 	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1, 2),
-		Binding: seatAddBinding("alpha"), HasTeamRecord: true, RecordedCoders: 0}
-	if _, err := PlanSeatAdd(request); err == nil {
-		t.Fatal("multiple incomplete coders were accepted")
+		Binding: seatAddBinding("alpha"), HasTeamRecord: true, RecordedCoders: 0, TicketHandles: []string{"alpha-lead"}}
+	if _, err := PlanSeatAdd(request); err == nil || !strings.Contains(err.Error(), "multiple incomplete coders") {
+		t.Fatalf("two incomplete coders = %v", err)
+	}
+}
+
+func TestPlanSeatAddRefusesWorktreeCollision(t *testing.T) {
+	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1, 2),
+		Binding: seatAddBinding("alpha", 1, 2), HasTeamRecord: true, RecordedCoders: 2,
+		TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2"}, Worktrees: []string{"alpha-coder-3"}}
+	if _, err := PlanSeatAdd(request); err == nil || !strings.Contains(err.Error(), "alpha-coder-3") {
+		t.Fatalf("worktree collision = %v", err)
+	}
+}
+
+func TestPlanSeatAddNoRecordUsesHighestMailboxNumber(t *testing.T) {
+	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1, 2),
+		Binding: seatAddBinding("alpha", 1, 2), TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2"}, Mailboxes: []string{"alpha-3"}}
+	plan, err := PlanSeatAdd(request)
+	if err != nil || plan.Agent.Handle != "alpha-4" {
+		t.Fatalf("no-record mailbox numbering = %+v, %v", plan, err)
+	}
+}
+
+func TestPlanSeatAddMixedProvidersRequireProgram(t *testing.T) {
+	cfg := seatAddConfig("alpha", 1, 2)
+	cfg.Agents[2].Command = []string{"codex", "--model", "old-model"}
+	cfg.Agents[2].Adapter = "codex"
+	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: cfg,
+		Binding: seatAddBinding("alpha", 1, 2), HasTeamRecord: true, RecordedCoders: 2,
+		TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2"}}
+	if _, err := PlanSeatAdd(request); err == nil || !strings.Contains(err.Error(), "--program") {
+		t.Fatalf("mixed providers = %v", err)
 	}
 }
 
