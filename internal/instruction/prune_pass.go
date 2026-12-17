@@ -140,9 +140,30 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 }
 
 // RetainedConflictOriginalName returns the original capture filename when name
-// identifies a conflict retained by owner-evidence capture or pruning.
+// identifies a conflict retained by owner-evidence capture or pruning. Repeated
+// pruning can append more than one conflict suffix to the same capture.
 func RetainedConflictOriginalName(name string) (string, bool) {
-	return pruneConflictOriginalName(name)
+	if !strings.HasPrefix(name, pruneStagePrefix) {
+		return "", false
+	}
+	original := strings.TrimPrefix(name, pruneStagePrefix)
+	for {
+		marker := strings.LastIndex(original, ".conflict-")
+		if marker < 0 {
+			break
+		}
+		token := original[marker+len(".conflict-"):]
+		if len(token) != 16 || strings.IndexFunc(token, func(r rune) bool {
+			return !strings.ContainsRune("0123456789abcdef", r)
+		}) >= 0 {
+			return "", false
+		}
+		original = original[:marker]
+	}
+	if fsq.ValidateMessageFilename(original) != nil {
+		return "", false
+	}
+	return original, true
 }
 
 func pruneConflictOriginalName(name string) (string, bool) {
