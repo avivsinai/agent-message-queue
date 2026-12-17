@@ -417,11 +417,10 @@ reassignment command. Receipts and ordinary status replies do not resolve an
 instruction. The owner instructions page's Done button uses this existing
 `resolve --state done` operation.
 
-This release reads `resolve --state withdrawn` history. The Drop writer turns
-on in a later release after deployed readers understand that state. Until
-then the CLI and board action refuse with `instruction drop turns on in a
-later release; nothing was written`, before writing lifecycle or journal data.
-Only the unpinned owner terminal can drop an instruction.
+`resolve --state withdrawn` records an owner-only withdrawal. The owner
+instructions page's Drop button uses this operation and its durable
+owner-action journal. Only the unpinned owner terminal can drop an open
+instruction; stale IDs and agent channels are refused before writing.
 
 Ask again reuses ordinary delivery instead of adding a lifecycle operation.
 It sends the exact current words to the current assignee as a todo referencing
@@ -435,13 +434,7 @@ The instruction stays open and its current ID does not change. The message
 format appends a final newline when the captured words do not end with one;
 no other text is added.
 
-This release reads acceptance history. Accepting turns on in a later release,
-after deployed readers understand the operation and journal fields. Until then
-the CLI and board action refuse with `instruction acceptance turns on in a
-later release; nothing was written`, before writing lifecycle or journal data.
-
-When enabled, the owner can accept the exact current deviation without erasing
-its reason:
+The owner can accept the exact current deviation without erasing its reason:
 
 ```sh
 amq instruction accept <event-id> --me user --root <root> --expected <deviation-id> --json
@@ -455,8 +448,7 @@ state `deviated` and retains `resolution_id` and `reason`. It grants no
 execution permission. The Owner instructions board retains deviated rows,
 shows their acceptance, and offers the action only while `accepted_id` is
 empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
-and durable owner-action journal as other board mutations once the writer is
-enabled.
+and durable owner-action journal as other board mutations.
 
 The board retains the newest 128 deviated rows within the sidecar room left
 by current open and error rows, including promise text, and reports how many
