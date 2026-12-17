@@ -138,7 +138,7 @@ func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
 			missing = append(missing, agent.Handle)
 		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 || binding.Backend == LauncherGhostty && len(missing) != 1 {
 		return ""
 	}
 	return fmt.Sprintf("the running layout has no seat for %s; to keep its live seats and open the missing ones, run amq launch --session %s --on-live %s",

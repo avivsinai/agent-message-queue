@@ -9,6 +9,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+// Recovery authorization: a matching journal must not bypass Prepare's plan
+// or trust subject.
 func TestApplyRecoveryKeepsPlanAndTrustAuthorization(t *testing.T) {
 	request, dependencies, _ := committedRunnableApplyFixture(t)
 	prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)

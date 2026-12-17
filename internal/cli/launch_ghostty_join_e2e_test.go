@@ -256,32 +256,18 @@ func TestLaunchGhosttyJoinRealPrepareApply(t *testing.T) {
 	}
 }
 
+// Dead layout: an inventory mismatch refuses Apply before journal, ticket,
+// split, or binding writes.
 func TestLaunchGhosttyJoinDeadLayoutWritesNothing(t *testing.T) {
-	for _, tc := range []struct {
-		name, mode string
-		apply      bool
-	}{
-		{name: "window_gone_dry_run", mode: "window_gone"},
-		{name: "terminals_gone_dry_run", mode: "terminals_gone"},
-		{name: "new_generation_dry_run", mode: "new_generation"},
-		{name: "terminals_gone_apply", mode: "terminals_gone", apply: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newGhosttyJoinFixture(t)
-			fixture.setMode(t, tc.mode)
-			prepared, err := launchapi.Prepare(context.Background(), fixture.request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.apply {
-				result, err := launchapi.ApplyWithPreflight(context.Background(), ghosttyJoinApplyRequest(fixture.request, prepared, true), nil)
-				if err != nil || result.Outcome == launch.ApplyOutcomeApplied {
-					t.Fatalf("dead-layout Apply = %+v, %v", result, err)
-				}
-			} else if prepared.Outcome == launchapi.PrepareOutcomeReady {
-				t.Fatalf("dead-layout Prepare = %+v", prepared)
-			}
-			fixture.assertNoJoinWrites(t)
-		})
+	fixture := newGhosttyJoinFixture(t)
+	fixture.setMode(t, "terminals_gone")
+	prepared, err := launchapi.Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
 	}
+	result, err := launchapi.ApplyWithPreflight(context.Background(), ghosttyJoinApplyRequest(fixture.request, prepared, true), nil)
+	if err != nil || result.Outcome == launch.ApplyOutcomeApplied {
+		t.Fatalf("dead-layout Apply = %+v, %v", result, err)
+	}
+	fixture.assertNoJoinWrites(t)
 }

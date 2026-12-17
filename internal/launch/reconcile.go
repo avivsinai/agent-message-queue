@@ -782,7 +782,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					recordRexSeatRefusal(&result, err)
 					return result, nil
 				}
-				markExitedGhosttySeats(request, binding, &result)
 			}
 		}
 		attachSafe := true
@@ -925,7 +924,18 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		var joinProgress func(JoinDelta) error
 		if journalActive && joinJournal {
 			joinProgress = func(delta JoinDelta) error {
-				// A retry that reopens a seat replaces its record.
+				// A retry that reopens a seat replaces its record. Re-arm its ticket
+				// first so the new terminal cannot be adopted without dispatch.
+				reopened := slices.ContainsFunc(journal.JoinDeltas, func(prior JoinDelta) bool { return prior.Handle == delta.Handle })
+				if reopened && backendName == LauncherGhostty {
+					for _, agent := range createAgents {
+						if agent.plan.Handle == delta.Handle {
+							if err := writeExecutionTickets(ticketRequest, lease, []plannedAgent{agent}, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
+								return err
+							}
+						}
+					}
+				}
 				journal.JoinDeltas = append(slices.DeleteFunc(slices.Clone(journal.JoinDeltas),
 					func(prior JoinDelta) bool { return prior.Handle == delta.Handle }), delta)
 				if err := WriteJournal(request.Root, lease, journal); err != nil {

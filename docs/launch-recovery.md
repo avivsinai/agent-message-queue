@@ -494,8 +494,17 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux without an explicit placement and Rex support this; other layouts refuse
-with `placement_unsupported`.
+tmux without an explicit placement, Rex, and Ghostty support this; other
+layouts refuse with `placement_unsupported`. Ghostty accepts exactly one newly
+declared seat per launch.
+
+In Ghostty, the join records its split before dispatch. If an interrupted
+launch leaves a split whose agent did not start, close the terminal named in
+the refusal and run `amq launch --on-live keep` again. If the recorded layout
+is gone, inspect `amq cleanup --launch-journal --root ROOT --dry-run`, then
+launch again. A binding without a generation token, or a generation probe that
+fails, is unknown rather than absent; close the old Ghostty window before
+launching a new generation.
 
 In Rex, each new seat opens beside the last pane of the bound tab.
 

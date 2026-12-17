@@ -53,6 +53,8 @@ func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
 	}
 }
 
+// Live-seat preview: multiple missing Ghostty seats must be refused in every
+// created row, matching Apply instead of returning early.
 func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 	_, request, binding := seedGhosttyJoinRequest(t)
 	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "demo-3", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
@@ -78,6 +80,8 @@ func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 	}
 }
 
+// Crash retry: a recorded split requires acknowledgement or an explicit
+// terminal close, and must never receive a second dispatch.
 func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
 	for _, acknowledged := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unacknowledged", true: "acknowledged"}[acknowledged], func(t *testing.T) {
@@ -119,6 +123,42 @@ func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
 	}
 }
 
+// Crash retry after backend_created: an acknowledged terminal closed before
+// retry must be reopened and dispatched, never adopted as an empty seat.
+func TestGhosttyJoinRetryReopensClosedAcknowledgedTerminal(t *testing.T) {
+	fake, request, _ := seedGhosttyJoinRequest(t)
+	request.CrashHook = func(stage string) error {
+		if stage == "backend_created" {
+			return errors.New("injected crash before binding commit")
+		}
+		return nil
+	}
+	if _, err := Reconcile(request); err == nil {
+		t.Fatal("join did not stop after backend creation")
+	}
+	request.CrashHook = nil
+	acknowledgeGhosttyJoinTicket(t, request.Root, "demo-2")
+	fake.mu.Lock()
+	fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
+	fake.mu.Unlock()
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("retry with a closed acknowledged terminal = %+v, %v", result, err)
+	}
+	splits, inputs := 0, 0
+	for _, call := range fake.ops() {
+		if call[0] == "split" {
+			splits++
+		}
+		if call[0] == "input-text" && len(call) > 2 && strings.Contains(call[2], "demo-2") {
+			inputs++
+		}
+	}
+	if splits != 3 || inputs != 2 {
+		t.Fatalf("retry splits=%d new-seat inputs=%d, want 3 and 2", splits, inputs)
+	}
+}
+
 func acknowledgeGhosttyJoinTicket(t *testing.T, root *fsq.DeliveryRoot, handle string) {
 	t.Helper()
 	ticket, err := LoadExecutionTicket(root, handle)
@@ -144,6 +184,8 @@ func acknowledgeGhosttyJoinTicket(t *testing.T, root *fsq.DeliveryRoot, handle s
 	}
 }
 
+// Generation inspection: probe errors and missing tokens are unknown, never
+// proof that the live window is absent.
 func TestGhosttyInspectOnlyProvenGenerationChangeIsAbsent(t *testing.T) {
 	for _, test := range []struct {
 		name           string

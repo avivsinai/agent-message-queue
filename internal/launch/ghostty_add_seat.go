@@ -11,19 +11,6 @@ func ghosttyJoinDelta(handle, nonce, windowID, terminalID string) JoinDelta {
 	return JoinDelta{Handle: handle, SessionNonce: nonce, WindowID: windowID, PaneID: terminalID}
 }
 
-func markExitedGhosttySeats(request ReconcileRequest, binding BindingRecord, result *ReconcileResult) {
-	if !request.Config.RecoverExitedSeats {
-		return
-	}
-	for _, candidate := range ghosttyPresentSeatCandidates(request, binding, nil) {
-		for i := range result.Agents {
-			if result.Agents[i].Handle == candidate.Handle {
-				result.Agents[i].Reason = exitedSeatRerunReason
-			}
-		}
-	}
-}
-
 // addDeclaredSeat opens one declared seat in the bound Ghostty window. The
 // join delta is durable before dispatch, so a retry never sends a second
 // command to a terminal whose child acknowledgement is unknown.
@@ -58,7 +45,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 	generation := closeGeneration(baseline)
 	liveGeneration, err := b.run(context.Background(), "app-generation")
 	if err := verifyCloseGeneration(generation, liveGeneration, err); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%w; inspect amq cleanup --launch-journal --root %s --dry-run, then launch again", err, shellQuote(req.Root.Base())))
 	}
 	agent := req.Plan.Agents[0]
 	terminals, err := b.windowTerminals(context.Background(), windowID)
@@ -71,7 +58,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 	}
 	for _, id := range bound {
 		if !slices.Contains(terminals, id) {
-			return fail(fmt.Errorf("bound Ghostty terminal %s is absent", id))
+			return fail(fmt.Errorf("bound Ghostty terminal %s is absent; inspect amq cleanup --launch-journal --root %s --dry-run, then launch again", id, shellQuote(req.Root.Base())))
 		}
 	}
 	journaled := ""
