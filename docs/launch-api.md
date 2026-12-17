@@ -154,7 +154,7 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Claude | `--model` | safe value |
 | Claude | `-n`, `--name` | session label; `--name=<label>` is also accepted |
 | Claude | `--no-chrome`, `--safe-mode`, `--verbose` | none |
-| Claude | `--permission-mode` | `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, or `plan` |
+| Claude | `--permission-mode` | `acceptEdits`, `auto`, `manual`, `dontAsk`, or `plan` |
 | Codex | `-c` | `model_reasoning_effort=<value>` with `minimal`, `low`, `medium`, `high`, or `xhigh`, or `approvals_reviewer=<value>` with `user`, `auto_review`, or `guardian_subagent`, where the value may carry one surrounding pair of double quotes; `sandbox_workspace_write.writable_roots=[]` (never a path list), `sandbox_workspace_write.writable_roots=["__AMQ_MAILBOXES__"]` (the one token; AMQ fills in the `agents` directory of the seat's session root at execution time), or `sandbox_workspace_write.network_access=<value>` with `true` or `false`, unquoted; Codex applies these pins above `config.toml`, so a project or user configuration cannot widen a `workspace-write` sandbox; duplicate or unknown keys are rejected |
 | Codex | `--ask-for-approval` | `on-request` only; codex-cli refuses `untrusted` at start, and `never` is not admitted |
 | Codex | `--model` | safe value |
@@ -169,6 +169,11 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Google CLI (`agy`) | `--effort` | `low`, `medium`, `high`, `xhigh`, or `max` |
 | Google CLI (`agy`) | `--mode` | `accept-edits`, `auto`, or `plan` |
 | Google CLI (`agy`) | `--model` | safe value |
+
+Operator bypass input also accepts the exact two-argument Claude form
+`--permission-mode bypassPermissions`. It is not one argv token, and a seat
+accepts at most one `--permission-mode` flag so provider values cannot be
+reordered.
 
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
@@ -811,8 +816,8 @@ start, not for Prepare or dry-run.
 A seat command with a Pi user trust flag, agy
 `--dangerously-skip-permissions`, Codex `--yolo`, or Claude
 `--permission-mode bypassPermissions` needs this AMQ release or later on
-every machine that launches the project. Older releases refuse that seat with
-`provider_arguments_changed` and can start the other seats.
+every machine that launches the project. Older releases refuse that seat
+(code 6) and can start the other seats.
 
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool

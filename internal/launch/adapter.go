@@ -367,8 +367,10 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	}
 	switch provider {
 	case ClaudeProvider:
-		if err := validateSingleStaticArgument(args, "--allowedTools"); err != nil {
-			return "", err
+		for _, name := range []string{"--allowedTools", "--permission-mode"} {
+			if err := validateSingleStaticArgument(args, name); err != nil {
+				return "", err
+			}
 		}
 	case CodexProvider:
 		if err := validateCodexConfigOverrides(args); err != nil {
@@ -456,7 +458,7 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 // staticBypassArgCount recognizes one exact token or an allow-listed
 // two-token form such as "--permission-mode bypassPermissions".
 func staticBypassArgCount(args []string, index int, allowed map[string]struct{}) int {
-	if _, ok := allowed[args[index]]; ok {
+	if _, ok := allowed[args[index]]; ok && !strings.Contains(args[index], " ") {
 		return 1
 	}
 	if index+1 < len(args) {

@@ -69,9 +69,9 @@ func TestCommittedConfigStillRejectsUnknownAndAMQOwnedFlags(t *testing.T) {
 		rejections [][]string
 		adapter    func(string) HarnessAdapter
 	}{
-		{provider: ClaudeProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-skip-permissions=true"}, {"--permission-mode=bypassPermissions"}, {"--permission-mode", "bypassPermissions=1"}}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
-		{provider: CodexProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-bypass-approvals-and-sandbox=1"}, {"--yolo=1"}}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
-		{provider: PiProvider, flag: "--session-id", rejections: [][]string{{"--approve=true"}, {"--no-approve=1"}, {"-a=true"}, {"-na=1"}}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
+		{provider: ClaudeProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-skip-permissions=true"}, {"--permission-mode=bypassPermissions"}, {"--permission-mode bypassPermissions"}, {"--permission-mode", "bypassPermissions=1"}, {"--permission-mode", "bypasspermissions"}, {"--permission-mode", "bypassPermissions", "--permission-mode", "plan"}}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
+		{provider: CodexProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-bypass-approvals-and-sandbox=1"}, {"--yolo=1"}, {"--YOLO"}}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
+		{provider: PiProvider, flag: "--session-id", rejections: [][]string{{"--approve=true"}, {"--no-approve=1"}, {"-a=true"}, {"-na=1"}, {"-A"}}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
 		{provider: AgyProvider, flag: "--conversation", rejections: [][]string{{"--dangerously-skip-permissions=1"}}, adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
 	}
 	for _, test := range tests {
@@ -82,6 +82,9 @@ func TestCommittedConfigStillRejectsUnknownAndAMQOwnedFlags(t *testing.T) {
 			for _, args := range rejections {
 				if err := ValidateCommittedConfig(adapter, CommittedConfigRequest{ProjectRoot: project, Args: args}); err == nil {
 					t.Fatalf("ValidateCommittedConfig accepted %q", args)
+				}
+				if _, err := ValidateStaticProviderInput(executable, args, nil); err == nil {
+					t.Fatalf("ValidateStaticProviderInput accepted %q", args)
 				}
 			}
 		})

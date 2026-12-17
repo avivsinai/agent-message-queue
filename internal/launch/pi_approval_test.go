@@ -240,6 +240,33 @@ func TestPiApprovalMissingWorktreeKeepsSymlinkedParentDenial(t *testing.T) {
 	}
 }
 
+func TestPiUserTrustFlagsSkipSavedTrust(t *testing.T) {
+	for _, flag := range []string{"--approve", "-a", "--no-approve", "-na"} {
+		t.Run(flag, func(t *testing.T) {
+			project, executable := testExecutable(t, PiProvider)
+			agentDir := t.TempDir()
+			t.Setenv(piAgentDirEnv, agentDir)
+			if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), []byte("invalid"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			request := planRequest(project, PiProvider)
+			request.ApprovePi = true
+			request.BypassArgs = []string{flag}
+			plan, err := NewPiAdapter(executable).PlanFresh(request)
+			if err != nil {
+				t.Fatalf("user trust flag read the saved trust store: %v", err)
+			}
+			expectedApprovals := 0
+			if flag == "--approve" {
+				expectedApprovals = 1
+			}
+			if countArg(plan.Argv, "--approve") != expectedApprovals || countArg(plan.Argv, flag) != 1 {
+				t.Fatalf("user flag %q built argv %v", flag, plan.Argv)
+			}
+		})
+	}
+}
+
 func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 	for _, test := range []struct {
 		name     string
