@@ -201,17 +201,25 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 // default status. Prompt and start events replace the session; ending and
 // notification events match it.
 func SetHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool) (Presence, error) {
-	return setHookActivity(root, handle, state, sessionID, background, replaceSession, "", nil)
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, state == "running" && replaceSession, "", nil)
+}
+
+// SetHookActivityTurnStart reports activity whose turn-start meaning is
+// independent of replacement. Agy uses it because working events must match
+// the relay's existing session fence. The fence is checked before finished
+// is cleared.
+func SetHookActivityTurnStart(root, handle, state, sessionID string, background *bool, replaceSession, turnStart bool) (Presence, error) {
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, turnStart, "", nil)
 }
 
 // SetHookActivityWithCheck gates activity with check inside the presence
 // lock. A refused check leaves the stored presence unchanged. The opaque
 // sourceGeneration records the authority whose activity was reported.
 func SetHookActivityWithCheck(root, handle, state, sessionID string, background *bool, replaceSession bool, sourceGeneration string, check func() error) (Presence, error) {
-	return setHookActivity(root, handle, state, sessionID, background, replaceSession, sourceGeneration, check)
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, state == "running" && replaceSession, sourceGeneration, check)
 }
 
-func setHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool, sourceGeneration string, check func() error) (Presence, error) {
+func setHookActivity(root, handle, state, sessionID string, background *bool, replaceSession, turnStart bool, sourceGeneration string, check func() error) (Presence, error) {
 	switch state {
 	case "", "running", "idle":
 	default:
@@ -258,6 +266,9 @@ func setHookActivity(root, handle, state, sessionID string, background *bool, re
 		}
 		if state == "" {
 			state = "idle"
+		}
+		if turnStart && p.Status == "finished" {
+			p.Status = "active"
 		}
 		activity.State = state
 		activity.SessionID = sessionID

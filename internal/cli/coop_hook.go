@@ -37,6 +37,7 @@ const coopHookBeadTimeout = 2 * time.Second
 
 func runCoopHook(args []string) error {
 	fs := flag.NewFlagSet("coop hook", flag.ContinueOnError)
+	hostPID := fs.Int("host-pid", 0, "PID of the process that ran a seat-status hook ($PPID)")
 	usage := usageWithFlags(fs, "amq coop hook session-start|pre-compact|stop|prompt|seat-status|wait|codex-wait|codex-prompt|codex-stop",
 		"Hook receivers for the co-op hooks; amq coop install-hooks installs them.",
 		"They read AM_ME, AM_ROOT and the session pin from the environment, or the",
@@ -95,7 +96,7 @@ func runCoopHook(args []string) error {
 	} else if handled {
 		return nil
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() == 0 || fs.Arg(0) != "seat-status" && fs.NArg() != 1 {
 		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, seat-status, wait, codex-wait, codex-prompt, codex-stop")
 	}
 	switch fs.Arg(0) {
@@ -108,7 +109,14 @@ func runCoopHook(args []string) error {
 	case "prompt":
 		return writeCoopPrompt(os.Stdin, os.Stdout)
 	case "seat-status":
-		return writeClaudeSeatStatus(os.Stdin)
+		statusFlags := flag.NewFlagSet("coop hook seat-status", flag.ContinueOnError)
+		statusHostPID := statusFlags.Int("host-pid", *hostPID, "PID of the process that ran the hook ($PPID)")
+		if handled, err := parseFlags(statusFlags, fs.Args()[1:], usage); err != nil {
+			return err
+		} else if handled {
+			return nil
+		}
+		return writeClaudeSeatStatus(os.Stdin, *statusHostPID)
 	case "wait":
 		return runCoopWait(context.Background())
 	case "codex-wait":

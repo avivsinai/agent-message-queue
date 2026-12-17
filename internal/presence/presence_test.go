@@ -76,7 +76,7 @@ func TestPresenceWriteRead(t *testing.T) {
 // writer, changing the age of the separate manual presence record.
 func TestHookActivityPreservesManualPresence(t *testing.T) {
 	root := t.TempDir()
-	before, err := SetStatus(root, "worker", "finished", "handed off")
+	before, err := SetStatus(root, "worker", "busy", "handed off")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,12 +87,41 @@ func TestHookActivityPreservesManualPresence(t *testing.T) {
 		}
 	}
 	got, err := Read(root, "worker")
-	if err != nil || got.Status != "finished" || got.Note != "handed off" || got.NoteAt != before.NoteAt || got.LastSeen != before.LastSeen {
+	if err != nil || got.Status != "busy" || got.Note != "handed off" || got.NoteAt != before.NoteAt || got.LastSeen != before.LastSeen {
 		t.Fatalf("after hook activity: p=%+v err=%v", got, err)
 	}
 	activity := got.HookActivity
 	if activity == nil || activity.State != "running" || !activity.BackgroundActive || activity.SessionID != "session-1" || activity.ObservedAt == "" {
 		t.Fatalf("hook activity = %+v", activity)
+	}
+}
+
+func TestHookTurnStartClearsFinishedAfterFenceCheck(t *testing.T) {
+	root := t.TempDir()
+	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
+	background := false
+	if _, err := SetHookActivity(root, "worker", "idle", "session-a", &background, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetHookActivity(root, "worker", "running", "session-a", &background, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(root, "worker")
+	if err != nil || got.Status != "active" || got.Note != "handed off" {
+		t.Fatalf("turn start did not clear only finished: %+v, err=%v", got, err)
+	}
+
+	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetHookActivityTurnStart(root, "worker", "running", "session-b", &background, false, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Read(root, "worker")
+	if err != nil || got.Status != "finished" || got.HookActivity == nil || got.HookActivity.SessionID != "session-a" {
+		t.Fatalf("mismatched fence cleared finished or replaced activity: %+v, err=%v", got, err)
 	}
 }
 
