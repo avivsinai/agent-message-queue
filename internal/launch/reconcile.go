@@ -207,11 +207,7 @@ func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
 func Reconcile(request ReconcileRequest) (ReconcileResult, error) {
-	result, err := reconcile(request, false)
-	if err == nil && !request.DryRun {
-		addAgentTerminals(request.Root, &result)
-	}
-	return result, err
+	return reconcile(request, false)
 }
 
 // PreviewReboot checks the same resume plan and existing trust as an apply.
@@ -687,6 +683,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, err
 				}
 				result.Backend, result.Outcome = journal.Backend, OutcomeCreated
+				setAgentTerminals(&result, binding)
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
@@ -737,6 +734,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, err
 				}
 				result.Backend, result.Outcome = journal.Backend, OutcomeCreated
+				setAgentTerminals(&result, binding)
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
@@ -1045,6 +1043,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := WriteBinding(request.Root, lease, *candidate); err != nil {
 			return result, err
 		}
+		setAgentTerminals(&result, *candidate)
 		if err := callCrashHook(request.CrashHook, "binding_written"); err != nil {
 			return result, err
 		}
@@ -2143,6 +2142,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				return selected, backend, detect, false, nil
 			}
 			result.Backend, result.Outcome, result.AggregateCode = selected, OutcomeAttached, 0
+			setAgentTerminals(result, binding)
 			result.Evidence = focused.Evidence
 			return selected, backend, detect, false, nil
 		}

@@ -986,6 +986,7 @@ nonempty backend; partially empty identity is invalid.
 For the Rex backend, each agent in the JSON result of `amq launch` that was
 created, attached, or recovered has a `terminal` object with `backend`, `tab`
 (`window:<id>`), and `pane` (`block:<id>`). The `rex` CLI accepts both ids.
+The ids come from the binding that this launch published or attached to.
 Other backends and dry runs omit it.
 
 ## Seat replacement conversation retention

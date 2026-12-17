@@ -291,6 +291,7 @@ func settleRexIntent(r ReconcileRequest, j LaunchJournal, result ReconcileResult
 		return result
 	}
 	result.Backend, result.AggregateCode, result.Outcome, result.Reason, result.Remedy = LauncherRex, 0, OutcomeRecovered, "", ""
+	setAgentTerminals(&result, *j.CandidateBinding)
 	return result
 }
 
@@ -902,6 +903,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	if err := WriteBinding(r.Root, publish, candidate); err != nil {
 		return refuse("cannot publish replacement pane "+newID, err)
 	}
+	setAgentTerminals(result, candidate)
 	for i := range result.Agents {
 		if row := &result.Agents[i]; row.Handle == handle {
 			row.RecoveredPane, row.ResumedID, row.ConversationDisposition, row.Reason = newID, target.record.Identity.ID, DispositionResumed, "recovered"

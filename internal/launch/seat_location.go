@@ -25,16 +25,12 @@ type AgentTerminal struct {
 	Pane    string `json:"pane"`
 }
 
-// addAgentTerminals reads the pane of each seat from the binding that this
-// launch published or attached to. A seat without one bound pane gets none.
-func addAgentTerminals(root *fsq.DeliveryRoot, result *ReconcileResult) {
-	switch result.Outcome {
-	case OutcomeCreated, OutcomeAttached, OutcomeRecovered:
-	default:
-		return
-	}
-	binding, present, err := loadOptionalBinding(root)
-	if err != nil || !present || binding.Backend != LauncherRex {
+// setAgentTerminals names the pane of each seat in binding, the record that
+// this launch published or attached to. It is never read again afterwards: a
+// later launch may have published another one. A seat without one bound pane
+// gets none.
+func setAgentTerminals(result *ReconcileResult, binding BindingRecord) {
+	if binding.Backend != LauncherRex {
 		return
 	}
 	window, _, err := parseRexWindowResource(binding)
