@@ -68,6 +68,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 		if err := b.markPane(ctx, windowFields[1], agent, nonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		b.protectWindowTitle(windowFields[0])
 		delta := JoinDelta{Handle: agent.Handle, SessionID: sessionID, SessionName: name, SessionNonce: nonce,
 			Epoch: parseTmuxEpoch(*req.JoinBinding), WindowID: windowFields[0], PaneID: windowFields[1]}
 		if req.JoinProgress != nil {

@@ -296,10 +296,10 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
 	sessionID, windowID, paneID = fields[0], fields[1], fields[2]
-	b.protectWindowTitle(ctx, windowID)
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
+	b.protectWindowTitle(windowID)
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
 	if req.Placement.ConsultantCount() > 0 {
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxSessionResource(sessionID, name)}, panes, paneID)
@@ -385,13 +385,13 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid window identities %q", strings.TrimSpace(out))
 	}
 	paneID := fields[1]
-	b.protectWindowTitle(ctx, windowID)
 	if err := b.markOwnedWindow(ctx, windowID, first.LaunchNonce); err != nil {
 		return CreateResult{}, err
 	}
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
+	b.protectWindowTitle(windowID)
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
 	if consultants > 0 {
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)

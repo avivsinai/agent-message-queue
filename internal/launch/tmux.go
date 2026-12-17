@@ -185,6 +185,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
+	b.protectWindowTitle(windowID)
 	for _, agent := range req.Plan.Agents[1:] {
 		createdWindow, createErr := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
 			"-t", "="+name, "-n", tmuxWindowTitle(req, agent, false), agentCommand(req, agent))...)
@@ -201,6 +202,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := b.markPane(ctx, windowFields[1], agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		b.protectWindowTitle(windowFields[0])
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {

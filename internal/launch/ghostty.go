@@ -277,9 +277,6 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
 		}
 	}
-	if err := b.nameCreatedTerminals(windowID, tabID, req, terminalIDs); err != nil {
-		b.warnGhosttyTitle(err)
-	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
 	live, err := b.run(context.Background(), "app-generation")
 	if err := verifyCloseGeneration(generation, live, err); err != nil {
@@ -305,6 +302,9 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		}
 	}
 	b.rememberGeneration(nonce, windowID)
+	if err := b.nameCreatedTerminals(windowID, tabID, req, terminalIDs); err != nil {
+		b.warnGhosttyTitle(err)
+	}
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
 }
 
@@ -331,7 +331,7 @@ func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req Create
 	if len(args) == 4 {
 		return nil
 	}
-	ctx, cancel := b.inspectCallContext()
+	ctx, cancel := context.WithTimeout(context.Background(), backendTitleTimeout)
 	defer cancel()
 	_, err := b.run(ctx, args...)
 	return err

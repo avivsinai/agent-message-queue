@@ -198,6 +198,7 @@ func (b *TmuxBackend) createReplacementWindow(ctx context.Context, binding Bindi
 			return "", "", fmt.Errorf("mark replacement pane generation for %s: %w", agent.Handle, err)
 		}
 	}
+	b.protectWindowTitle(windowID)
 	return windowID, paneID, nil
 }
 

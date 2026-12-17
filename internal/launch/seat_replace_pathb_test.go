@@ -380,6 +380,39 @@ func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 	}
 }
 
+func TestReplaceSeatPathBTitleTimeoutDoesNotBlockReplacement(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	original := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "automatic-rename") {
+			f.mu.Lock()
+			paneID := f.created[len(f.created)-1]
+			generationStamped := f.panes[paneID].generation != ""
+			f.mu.Unlock()
+			if !generationStamped {
+				t.Error("title update ran before replacement generation stamping")
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return original(ctx, args...)
+	}
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 0 || res.Outcome != "replaced" || res.Target.Resource != "tmux:v1:pane:%31" {
+		t.Fatalf("replacement with title timeout = %+v", res)
+	}
+	binding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resource, count := findBoundResource(binding, "coder"); count != 1 || resource.OpaqueID != "tmux:v1:pane:%31" {
+		t.Fatalf("replacement binding = %+v, count %d", resource, count)
+	}
+}
+
 func TestReplaceSeatPathBRefusesNonSessionLayoutAndLiveDefaultSeat(t *testing.T) {
 	// Live non-retained seat (remain-on-exit off) refuses seat_live_or_unverified, not seat_leaf_moved.
 	f := newPathBSeatFixture(t, false)
