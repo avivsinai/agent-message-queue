@@ -6,7 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
+
+func processImageVersion(pid int) (string, error) {
+	return selfupgrade.ReadEmbeddedVersion(fmt.Sprintf("/proc/%d/exe", pid))
+}
 
 func processImageMatches(pid int, installedExe string) (bool, error) {
 	file, err := os.Open(fmt.Sprintf("/proc/%d/exe", pid))

@@ -7,6 +7,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/semver"
 )
 
+const boardSelfRefreshIntroduction = "0.227.0"
+
+func boardSelfRefreshCapable(runningVersion string) bool {
+	running, runningOK := semver.Parse(runningVersion)
+	introduced, introducedOK := semver.Parse(boardSelfRefreshIntroduction)
+	return runningOK && introducedOK && semver.CompareCore(running, introduced) >= 0
+}
+
 // OlderPublisherNotice is the operator-facing one-line evidence about the
 // writer of the loaded snapshot — distinct from the reader's freshly
 // projected model. Versions that cannot be compared as releases produce

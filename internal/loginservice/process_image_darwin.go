@@ -11,6 +11,21 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
+func processImageVersion(pid int) (string, error) {
+	path, err := selfupgrade.ProcessExecutablePath(pid)
+	if err != nil {
+		return "", err
+	}
+	if !selfupgrade.InStore(path) {
+		mapped, err := selfupgrade.InspectDarwinMappedImage(pid, selfupgrade.ProcessExecutablePath)
+		if err != nil {
+			return "", err
+		}
+		path = mapped.Path
+	}
+	return selfupgrade.ReadEmbeddedVersion(path)
+}
+
 func processImageMatches(pid int, installedExe string) (bool, error) {
 	running, err := selfupgrade.ProcessExecutablePath(pid)
 	if err != nil {

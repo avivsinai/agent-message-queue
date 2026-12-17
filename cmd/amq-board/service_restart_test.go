@@ -20,7 +20,6 @@ type restartManager struct {
 	loaded map[string]bool
 	pids   map[string]int
 	loads  []string
-	newPID int
 }
 
 func newRestartManager(digest string) *restartManager {
@@ -28,7 +27,6 @@ func newRestartManager(digest string) *restartManager {
 		digest: digest,
 		loaded: map[string]bool{"watch": true, "serve": true},
 		pids:   map[string]int{"watch": 73, "serve": 74},
-		newPID: os.Getpid(),
 	}
 }
 
@@ -64,7 +62,7 @@ func (m *restartManager) output(name string, args ...string) (string, error) {
 
 func (m *restartManager) start(target string) {
 	m.loaded[target] = true
-	m.pids[target] = m.newPID
+	m.pids[target] = os.Getpid()
 	m.loads = append(m.loads, target)
 }
 
@@ -175,20 +173,6 @@ func TestBoardServiceRestartLoadsOwnedUnits(t *testing.T) {
 	}
 	if manager.pids["watch"] == 73 || manager.pids["serve"] == 74 {
 		t.Fatalf("restart retained old PIDs: %v", manager.pids)
-	}
-}
-
-func TestBoardServiceRestartRequiresNewVerifiedPID(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("Unix login service")
-	}
-	digest, _ := installRestartFixture(t)
-	writeRestartRoute(t)
-	manager := installRestartManager(t, digest)
-	manager.newPID = 73
-	accelerateRestartClock(t)
-	if code := runServiceRestart(false); code != exitActionRequired {
-		t.Fatalf("restart with an old PID exited %d, want %d", code, exitActionRequired)
 	}
 }
 

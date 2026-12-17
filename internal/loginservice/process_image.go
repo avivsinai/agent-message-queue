@@ -23,3 +23,22 @@ func (u Unit) RunningImageMatches(installedExe string) (bool, error) {
 	}
 	return matched, nil
 }
+
+// RunningImageVersion reads the embedded release from the manager-owned
+// process image. It never executes the image and revalidates the PID after
+// reading so a replacement cannot supply the running version.
+func (u Unit) RunningImageVersion() (string, error) {
+	pid, ok := u.ProcessID()
+	if !ok {
+		return "", fmt.Errorf("running process identity is unavailable")
+	}
+	version, err := processImageVersion(pid)
+	if err != nil {
+		return "", err
+	}
+	current, ok := u.ProcessID()
+	if !ok || current != pid {
+		return "", fmt.Errorf("service process changed during version inspection")
+	}
+	return version, nil
+}

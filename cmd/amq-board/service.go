@@ -656,11 +656,13 @@ func servicePublisherEvidence(dir, pathEnv, session, marker string) servicePubli
 	if marker != boardUnitMarker+digest && marker != boardServeUnitMarker+digest {
 		return servicePublisher{}
 	}
+	publisher := servicePublisher{stateDir: store.Dir}
 	state, err := store.ReadView(context.Background())
 	if err != nil {
-		return servicePublisher{}
+		return publisher
 	}
-	return servicePublisher{version: state.Input.Version, stateDir: store.Dir, capable: state.Input.SelfRefresh, known: true}
+	publisher.version, publisher.capable, publisher.known = state.Input.Version, state.Input.SelfRefresh, true
+	return publisher
 }
 
 func boardNoSelfUpgrade(args []string) bool {
@@ -677,13 +679,20 @@ func runningImageRemedy(u loginservice.Unit, installedExe, processKey string, no
 	if probeErr == nil && matched {
 		return "", "", true
 	}
+	if probeErr != nil {
+		return "running binary unknown", "amq-board service restart", false
+	}
+	runningVersion, err := u.RunningImageVersion()
+	if err != nil {
+		return "running binary unknown", "amq-board service restart", false
+	}
 	evidence := publisher()
 	decision := selfupgrade.Decision{}
-	if evidence.known && processKey != "" {
+	if evidence.stateDir != "" && processKey != "" {
 		decision = selfupgrade.CheckInstalledRefresh(selfupgrade.Config{
-			ProcessKey: processKey, Locator: installedExe, RunningVersion: evidence.version,
+			ProcessKey: processKey, Locator: installedExe, RunningVersion: runningVersion,
 			StateDir: evidence.stateDir, NoSelfUpgrade: noSelfUpgrade,
-		}, evidence.capable, time.Now())
+		}, boardSelfRefreshCapable(runningVersion), time.Now())
 	}
 	return imageDriftRemedy(probeErr, matched, decision)
 }
@@ -692,14 +701,11 @@ func imageDriftRemedy(probeErr error, matched bool, refresh selfupgrade.Decision
 	if probeErr == nil && matched {
 		return "", "", true
 	}
-	if refresh.State == selfupgrade.StateReady {
-		if probeErr != nil {
-			return "refresh pending: running binary unverified", "", true
-		}
-		return "refresh pending: running binary differs from disk", "", true
-	}
 	if probeErr != nil {
-		return "running binary unverified", "amq-board service restart", false
+		return "running binary unknown", "amq-board service restart", false
+	}
+	if refresh.State == selfupgrade.StateReady {
+		return "refresh pending: running binary differs from disk", "", true
 	}
 	return "restart needed: running binary differs from disk", "amq-board service restart", false
 }

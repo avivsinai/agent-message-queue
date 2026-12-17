@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,18 +95,21 @@ func managerOutputForBoardPID(pid int) (string, error) {
 	return strconv.Itoa(pid) + "\n", nil
 }
 
-func TestImageDriftRemedyWaitsForReadyRefresh(t *testing.T) {
-	reason, fix, keepNotice := imageDriftRemedy(nil, false, selfupgrade.Decision{State: selfupgrade.StateReady})
-	if reason != "refresh pending: running binary differs from disk" || fix != "" || !keepNotice {
-		t.Fatalf("ready refresh remedy = %q, %q, keep notice %t", reason, fix, keepNotice)
-	}
-}
-
 func buildVersionedImage(t *testing.T, path, version string) {
 	t.Helper()
 	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	source := filepath.Join(dir, "candidate.go")
-	if err := os.WriteFile(source, []byte("package main\nvar version string\nfunc main() {}\n"), 0o600); err != nil {
+	program := `package main
+import ("fmt"; "os"; "time")
+var version string
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--version" { fmt.Println(version); return }
+	time.Sleep(time.Minute)
+}`
+	if err := os.WriteFile(source, []byte(program), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env := amqTestBuildCommandEnv()
@@ -122,30 +126,110 @@ func buildVersionedImage(t *testing.T, path, version string) {
 	}
 }
 
-func TestRunningImageRemedyUsesPublisherRefreshEvidence(t *testing.T) {
+func startVersionedImage(t *testing.T, path, version string) int {
+	t.Helper()
+	buildVersionedImage(t, path, version)
+	cmd := exec.Command(path)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	return cmd.Process.Pid
+}
+
+// B1a: a new watch publication must not make an older serve process look current.
+func TestServeRefreshUsesProcessVersionNotPublication(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	oldVersion := version
+	version = "1.1.0"
+	t.Cleanup(func() { version = oldVersion })
+	run, _ := watchFixture(t)
+	published, err := run.pass(context.Background())
+	if err != nil || published.Input.Version != "1.1.0" {
+		t.Fatalf("publication = %+v, %v", published.Input, err)
+	}
+	project := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(project)
+	t.Setenv("HOME", project)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(project, "tmp"))
+	t.Setenv("PATH", project)
+	route, err := json.Marshal(boardContext{Root: run.store.BaseRoot, RootID: run.store.BaseRootID, BaseRoot: run.store.BaseRoot, BaseRootID: run.store.BaseRootID, Session: "sample", Project: project, Me: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	amq := "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(route) + "'; fi\n"
+	if err := os.WriteFile(filepath.Join(project, "amq"), []byte(amq), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newExe := filepath.Join(project, "amq-board")
+	buildVersionedImage(t, newExe, "1.1.0")
+	oldExe := filepath.Join(project, "old", "amq-board")
+	pid := startVersionedImage(t, oldExe, "1.0.0")
+	previousExe, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() {
+		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
+	})
+	serviceExecutable = func() (string, error) { return newExe, nil }
+	loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(pid) }
+	loginservice.Run = func(name string, args ...string) error {
+		_, err := loginservice.RunOutput(name, args...)
+		return err
+	}
+	digest := storeDigest(run.store.Dir)
+	u := boardServeUnit(digest)
+	configureServe(&u, project, newExe, "sample", filepath.Join(run.store.Dir, "serve.log"))
+	raw, err := u.Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := u.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := inspectBoardServeForStore(versionRunner{exe: newExe}, digest)
+	if err != nil || st.State != "stale" || st.Reason != "refresh pending: running binary differs from disk" || st.Fix != "" {
+		t.Fatalf("serve status = %+v, %v", st, err)
+	}
+}
+
+// B1: refresh remedies must use the running process release and its own held record.
+func TestRunningImageRemedyUsesProcessRefreshEvidence(t *testing.T) {
 	digest, exe := installImageStatusFixture(t, false)
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}
 	buildVersionedImage(t, exe, "1.1.0")
+	runningExe := filepath.Join(filepath.Dir(exe), "running", "amq-board")
+	pid := startVersionedImage(t, runningExe, "1.0.0")
+	loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(pid) }
 	u := boardServiceUnit(digest)
 	storeDir := filepath.Join(filepath.Dir(exe), "extensions", "board")
 	publisher := func() servicePublisher {
-		return servicePublisher{version: "1.0.0", stateDir: storeDir, capable: true, known: true}
+		return servicePublisher{version: "9.9.9", stateDir: storeDir, capable: false, known: true}
 	}
 	for _, tc := range []struct {
 		name       string
-		capable    bool
 		disabled   bool
 		held       bool
 		wantReason string
 		wantFix    string
 		keepNotice bool
 	}{
-		{name: "ready", capable: true, wantReason: "refresh pending: running binary differs from disk", keepNotice: true},
-		{name: "incapable publisher", wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
-		{name: "disabled", capable: true, disabled: true, wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
-		{name: "held", capable: true, held: true, wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
+		{name: "ready", wantReason: "refresh pending: running binary differs from disk", keepNotice: true},
+		{name: "disabled", disabled: true, wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
+		{name: "held", held: true, wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.held {
@@ -164,7 +248,6 @@ func TestRunningImageRemedyUsesPublisherRefreshEvidence(t *testing.T) {
 				}
 			}
 			evidence := publisher()
-			evidence.capable = tc.capable
 			reason, fix, keepNotice := runningImageRemedy(u, exe, "board-watch", tc.disabled, func() servicePublisher { return evidence })
 			if reason != tc.wantReason || fix != tc.wantFix || keepNotice != tc.keepNotice {
 				t.Fatalf("remedy = %q, %q, keep notice %t; want %q, %q, %t", reason, fix, keepNotice, tc.wantReason, tc.wantFix, tc.keepNotice)
@@ -173,6 +256,7 @@ func TestRunningImageRemedyUsesPublisherRefreshEvidence(t *testing.T) {
 	}
 }
 
+// B2: stale unit content must keep its install remedy when the process image also differs.
 func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
 	for _, serve := range []bool{false, true} {
 		t.Run(fmt.Sprintf("serve_%t", serve), func(t *testing.T) {
@@ -235,6 +319,7 @@ func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
 	}
 }
 
+// Process-image drift must be detected, and an unreadable PID or image must fail closed.
 func TestServiceStatusChecksRunningImage(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -245,18 +330,20 @@ func TestServiceStatusChecksRunningImage(t *testing.T) {
 	}{
 		{name: "watch binary changed", changed: true, reason: "restart needed: running binary differs from disk"},
 		{name: "serve binary changed", serve: true, changed: true, reason: "restart needed: running binary differs from disk"},
-		{name: "dead process identity", dead: true, reason: "running binary unverified"},
-		{name: "serve identity error", serve: true, dead: true, reason: "running binary unverified"},
+		{name: "dead process identity", dead: true, reason: "running binary unknown"},
+		{name: "serve identity error", serve: true, dead: true, reason: "running binary unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			digest, exe := installImageStatusFixture(t, tc.serve)
 			if tc.changed {
+				t.Setenv(selfupgrade.EnvNoSelfUpgrade, "1")
 				if err := os.Remove(exe); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(exe, []byte("different image"), 0o700); err != nil {
-					t.Fatal(err)
-				}
+				buildVersionedImage(t, exe, "1.1.0")
+				runningExe := filepath.Join(filepath.Dir(exe), "running", "amq-board")
+				pid := startVersionedImage(t, runningExe, "1.0.0")
+				loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(pid) }
 			}
 			if tc.dead {
 				loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(99999999) }

@@ -50,6 +50,7 @@ func TestKillSwitchDefaultAndLastGoodOff(t *testing.T) {
 	}
 }
 
+// B1: status must share controller decisions without creating refresh state.
 func TestCheckInstalledRefreshDecidesReadOnly(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	f := newControllerFixture(t, "1.0.0", "1.1.0")

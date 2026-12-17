@@ -2358,15 +2358,16 @@ its listener handover.
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
 and observer. For a running unit it also compares the manager-owned process
-image with the installed image, including a macOS version-store copy. When
-self-refresh is ready to take a strictly newer installed release, a mismatch
-says `refresh pending: running binary differs from disk` and needs no action.
-Otherwise it says `restart needed: running binary differs from disk` and names
-`amq-board service restart`. An unreadable or replaced process identity uses
-the same refresh-pending or restart remedy and says `running binary
-unverified`. Neither case is reported as current. A stale unit definition
-keeps `amq-board service install` as its remedy. Text status prints the token
-URL only after resolving the
+image with the installed image, including a macOS version-store copy. The
+running release and self-refresh capability come from each unit's own process
+image, not from the published view. When self-refresh is ready to take a
+strictly newer installed release, a mismatch says `refresh pending: running
+binary differs from disk` and needs no action. Otherwise it says `restart
+needed: running binary differs from disk` and names `amq-board service
+restart`. An unreadable PID or image says `running binary unknown` and always
+names `amq-board service restart`. Neither case is reported as current. A
+stale unit definition keeps `amq-board service install` as its remedy. Text
+status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly
 `http://127.0.0.1:<port>` (or `http://localhost:<port>` from a transitional
