@@ -105,9 +105,6 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 			// public label key. Keep it so a later ProjectCheckWith derives the
 			// same public names as a full read instead of panicking.
 			state.labelKey = s.labelKey
-			// Owner-only rows live beside the shared snapshot. Compact reads need
-			// the same generation and revision checks as full reads.
-			s.attachOwnerInstructions(&state)
 		}
 		return state, err
 	}
