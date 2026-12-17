@@ -2089,13 +2089,6 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		}) {
 			*outcomeReported = true
 		}
-		if request.RecoveryGeneration != "" && result.Outcome != OutcomeActionRequired {
-			markPlannedAgents(result, planned, 6, RebootReasonSeatRecoveryUnavailable)
-			for _, agent := range planned {
-				result.Agents[agent.index].ConversationDisposition = DispositionActionRequired
-			}
-			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, RebootReasonSeatRecoveryUnavailable
-		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
 		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{

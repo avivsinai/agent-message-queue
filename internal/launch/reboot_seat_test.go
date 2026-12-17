@@ -2,6 +2,7 @@ package launch
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,6 +85,84 @@ func TestPreviousBootRecoveryReconcilesOnce(t *testing.T) {
 	}
 	if state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends); state.Status != "skipped" || state.Reason != "layout_present" {
 		t.Fatalf("second InspectReboot() = %+v; want no repeated recovery", state)
+	}
+}
+
+func TestRecoveryGenerationReconcilesEligibleLayout(t *testing.T) {
+	for _, strictSubset := range []bool{false, true} {
+		name := "single seat"
+		handles := []string{"first"}
+		if strictSubset {
+			name = "strict subset"
+			handles = append(handles, "second")
+		}
+		t.Run(name, func(t *testing.T) {
+			previous := previousRebootBootID
+			f := newGhosttyRecoveryFixture(t, handles...)
+			for _, handle := range handles {
+				setGhosttyRebootHolderForSeat(t, f, handle, &previous, "previous process start")
+			}
+			if strictSubset {
+				f.closeSeatTerminal(t, "second")
+			}
+			f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+			f.request.ResumeOnly = true
+			f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+			result, err := Reconcile(f.request)
+			if err != nil || result.Outcome != OutcomeRecovered || result.AggregateCode != 0 || !slices.Equal(f.dispatched, handles) {
+				t.Fatalf("delegated recovery = %+v, %v; dispatched=%v", result, err, f.dispatched)
+			}
+		})
+	}
+}
+
+func TestRecoveryGenerationRefusesAbsentLayoutWithoutCreate(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	f.closeSeatTerminal(t, "first")
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	windows := f.fake.windowCount()
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "previous_boot_layout_absent" {
+		t.Fatalf("absent delegated recovery = %+v, %v", result, err)
+	}
+	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+		t.Fatalf("absent recovery created or restarted a seat: windows=%d dispatched=%v", f.fake.windowCount(), f.dispatched)
+	}
+}
+
+func TestRecoveryGenerationRefusesJournalWithoutCreate(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	var saved LaunchJournal
+	f.atSubmit = func(j LaunchJournal) { saved = j; f.acknowledge(t, j.GhosttySeat.Handle) }
+	if result, err := Reconcile(f.request); err != nil || result.Outcome != OutcomeRecovered {
+		t.Fatalf("prepare journal = %+v, %v", result, err)
+	}
+	lease, err := AcquireLease(f.request.Root, saved.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = WriteJournal(f.request.Root, lease, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	f.dispatched = nil
+	windows := f.fake.windowCount()
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "launch_journal_present" {
+		t.Fatalf("journaled delegated recovery = %+v, %v", result, err)
+	}
+	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+		t.Fatalf("journaled recovery created or restarted a seat: windows=%d dispatched=%v", f.fake.windowCount(), f.dispatched)
 	}
 }
 
