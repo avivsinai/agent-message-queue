@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -206,7 +207,7 @@ func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 	if recovered.RecoveredPane != replaced || recovered.ResumedID == "" {
 		t.Fatalf("missing resumed terminal or conversation in result: %+v", recovered)
 	}
-	var split, command, enter int
+	var split, command, enter, nameOverrides int
 	for _, op := range f.fake.ops()[beforeOps:] {
 		switch op[0] {
 		case "split":
@@ -221,10 +222,15 @@ func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 			if op[1] != replaced {
 				t.Fatalf("submitted to %s", op[1])
 			}
+		case "name-overrides":
+			nameOverrides++
+			if !reflect.DeepEqual(op, []string{"name-overrides", "", "", "collab", replaced, "collab/first"}) {
+				t.Fatalf("recovery name override = %v", op)
+			}
 		}
 	}
-	if split != 1 || command != 1 || enter != 1 {
-		t.Fatalf("splits=%d commands=%d submissions=%d", split, command, enter)
+	if split != 1 || command != 1 || enter != 1 || nameOverrides != 1 {
+		t.Fatalf("splits=%d commands=%d submissions=%d name-overrides=%d", split, command, enter, nameOverrides)
 	}
 	after.Resources.Resources[first] = before.Resources.Resources[first]
 	if !reflect.DeepEqual(before, after) {
@@ -232,6 +238,24 @@ func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 	}
 	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
 		t.Fatalf("remaining intent = %t, %v", present, err)
+	}
+}
+
+func TestGhosttyRecoveryTitleFailureIsNotFatal(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.closeSeatTerminal(t, "first")
+	f.markSeatProcessExited(t, "first")
+	f.fake.fail = "name-overrides"
+	var warnings []string
+	f.backend.logf = func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	}
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
+		t.Fatalf("recover with title failure = %+v, %v", got, err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "launch continues") {
+		t.Fatalf("warnings = %v", warnings)
 	}
 }
 
