@@ -478,17 +478,16 @@ func loopbackHostAlias(published, requested string) bool {
 		((publishedHost == "localhost" && requestedHost == "127.0.0.1") || (publishedHost == "127.0.0.1" && requestedHost == "localhost"))
 }
 
-// With ReadRequests each of the three read routes rebuilds first.
-
 const bareRootHelp = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AMQ Board</title>
-<style>
-:root{color-scheme:light;--page:#faf9f5;--ink:#1f1e1d;--body:#4a4843;--accent:#9a4a2a;--line:#e5e1d6}body{max-width:42rem;margin:0 auto;padding:clamp(2rem,8vw,5rem) 1.5rem;background:var(--page);color:var(--ink);font:400 1rem/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}h1{max-width:15ch;margin:.25rem 0 1.25rem;font:700 clamp(2rem,7vw,3.25rem)/1.1 ui-serif,Georgia,serif;letter-spacing:-.03em}p,li{color:var(--body)}.label{margin:0;color:var(--accent);font-size:.8125rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase}section{margin-top:2rem;padding-top:1.25rem;border-top:1px solid var(--line)}code{padding:.15em .3em;background:var(--line);border-radius:.25rem}pre{padding:1rem;background:var(--line);border-radius:.5rem;overflow:auto}pre code{padding:0;background:none}@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#131922;--ink:#f1f4f8;--body:#d0d8e4;--accent:#a8c0ff;--line:#394654}}
-</style></head><body><main><p class="label">AMQ Board</p><h1>Open your board with its private link.</h1>
+</head><body><main><p>AMQ Board</p><h1>Open your board with its private link.</h1>
 <p>The board URL contains a secret token. This bare address shows no board data.</p>
-<section><h2>Find your link</h2><p>On this machine, open <code>~/.amq/board/serve.json</code>. It contains the current board URL and token.</p>
+<section><h2>Find your link</h2><p>On this machine, open <code>~/.amq/board/serve.json</code>. It holds <code>url</code> and <code>token</code>. Open <code>&lt;url&gt;/&lt;token&gt;/</code>.</p>
+<p>If the board runs as a login service, <code>amq-board service status</code> prints its link in the project.</p>
 <p>Or start a new board:</p><pre><code>amq-board serve</code></pre><p>In a terminal, the command prints the full private link.</p></section></main></body></html>`
+
+// With ReadRequests each of the three read routes rebuilds first.
 
 // Handler serves the live view. Tokenless GET / returns only static help.
 // The tokenless /loopback-proof?<64 hex nonce> challenge is the only other
@@ -517,7 +516,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			return
 		}
 		if r.URL.Path == "/" && r.Method == http.MethodGet {
-			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 			h.Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(bareRootHelp))
 			return

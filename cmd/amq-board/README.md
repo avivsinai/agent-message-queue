@@ -2033,7 +2033,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
 `http://localhost:<port>`, and uses a random token on every route except the
-tokenless `/loopback-proof` nonce challenge. Host checks refuse DNS rebinding
+tokenless `/loopback-proof` nonce challenge and a static help page at the bare
+`/`. Host checks refuse DNS rebinding
 except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on

@@ -147,7 +147,7 @@ func TestBareRootExplainsHowToOpenBoard(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET / = %d, want 200: %q", response.Code, body)
 	}
-	for _, want := range []string{"~/.amq/board/serve.json", "amq-board serve", "private"} {
+	for _, want := range []string{"~/.amq/board/serve.json", "amq-board serve", "&lt;url&gt;/&lt;token&gt;/", "private"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET / help does not contain %q: %q", want, body)
 		}
@@ -155,11 +155,15 @@ func TestBareRootExplainsHowToOpenBoard(t *testing.T) {
 	if strings.Contains(body, token) || strings.Contains(body, "private board page") {
 		t.Fatalf("GET / exposed private content: %q", body)
 	}
+	if strings.Contains(fmt.Sprint(response.Header()), token) || response.Header().Get("Location") != "" {
+		t.Fatalf("GET / exposed a token or redirect in headers: %v", response.Header())
+	}
 	if got := response.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
 		t.Errorf("Content-Type = %q", got)
 	}
-	if got := response.Header().Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'") || !strings.Contains(got, "frame-ancestors 'none'") {
-		t.Errorf("Content-Security-Policy = %q", got)
+	const wantCSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	if got := response.Header().Get("Content-Security-Policy"); got != wantCSP {
+		t.Errorf("Content-Security-Policy = %q, want %q", got, wantCSP)
 	}
 }
 
@@ -187,8 +191,8 @@ func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
 	}
 }
 
-// Design 8 route contract (finding 15): every route needs the token; without
-// it model.json and refresh are 404 and a refresh is never started.
+// Design 8 route contract (finding 15): board data routes need the token;
+// without it model.json and refresh are 404 and a refresh is never started.
 func TestDialogOnlyResolverKeepsActionsRouteOpen(t *testing.T) {
 	const host = "127.0.0.1:4100"
 	calls := 0
