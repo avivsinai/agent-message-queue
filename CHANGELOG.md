@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.279.0](https://github.com/avivsinai/agent-message-queue/compare/v0.278.1...v0.279.0) (2026-12-17)
+
+
+### Features
+
+* **board:** user display title, default appearance, and an always-on desktop sidebar ([#2643](https://github.com/avivsinai/agent-message-queue/issues/2643)) ([9d2baa8](https://github.com/avivsinai/agent-message-queue/commit/9d2baa8690058fd20fd9acd89b018009f09e5970))
+* **launch:** restore a rebooted fleet and report each seat's readiness ([#2628](https://github.com/avivsinai/agent-message-queue/issues/2628)) ([0af1b6d](https://github.com/avivsinai/agent-message-queue/commit/0af1b6da2face2ea04b21c3e204c3020e8fd17a0))
+
+
+### Bug Fixes
+
+* **board:** calm one-line notice when run outside a git repository ([#2639](https://github.com/avivsinai/agent-message-queue/issues/2639)) ([99e5cbb](https://github.com/avivsinai/agent-message-queue/commit/99e5cbb1cbe96c9d7477e7a2e1d7dd0d59fcb1fa))
+* **team:** warn on ambient base drift ([#2644](https://github.com/avivsinai/agent-message-queue/issues/2644)) ([60e8ea0](https://github.com/avivsinai/agent-message-queue/commit/60e8ea0a09b36fda5c9b7f095b77c8abd98d8ec6))
+* **zap:** export retained owner capture conflicts ([#2641](https://github.com/avivsinai/agent-message-queue/issues/2641)) ([6ed7610](https://github.com/avivsinai/agent-message-queue/commit/6ed7610efaed37f7a757c5dbeb3e67446ade9628))
+
 ## [0.278.1](https://github.com/avivsinai/agent-message-queue/compare/v0.278.0...v0.278.1) (2026-12-17)
 
 

@@ -109,12 +109,12 @@ func TestNewTeamEmptyDefaultsAreArrays(t *testing.T) {
 func TestNewTeamMissingConfigurationIsExplicit(t *testing.T) {
 	model := Model{Config: DefaultConfig()}
 	view := newTeam(model.Config.TeamRoots, nil)
-	if view.Available || view.Repositories == nil || !strings.Contains(view.Reason, "team.roots") {
+	if view.Available || view.Repositories == nil || !strings.Contains(view.Reason, "amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude") {
 		t.Fatalf("empty New team projection = %+v", view)
 	}
 	var text strings.Builder
 	writeNewTeam(&text, model)
-	if !strings.Contains(text.String(), "No configured repositories or models") {
+	if !strings.Contains(text.String(), "No repositories are configured. Add one:") {
 		t.Fatalf("missing configuration text = %q", text.String())
 	}
 }

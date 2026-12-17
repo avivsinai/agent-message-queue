@@ -277,7 +277,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		cfg.Board.TeamRoots = nil
 		seen := map[string]bool{}
 		for _, rawRoot := range raw.Team.Roots {
-			root, err := validatedTeamRepository(rawRoot)
+			root, err := ValidateTeamRepository(rawRoot)
 			if err != nil {
 				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
 				continue
@@ -421,7 +421,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		cfg.Deprecations = append(cfg.Deprecations, path+": nav_layout is deprecated; the sidebar is always used")
 		switch *raw.NavLayout {
 		case "top", "sidebar":
-			cfg.Board.NavLayout = *raw.NavLayout
+			// Accepted for compatibility; no stored setting remains.
 		default:
 			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
 		}
