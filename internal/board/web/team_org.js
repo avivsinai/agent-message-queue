@@ -239,7 +239,7 @@
     addCanvasEdge(parts, false, to.x, middle, to.y - middle, waits);
   }
   function layoutCanvas(parts) {
-    if (!parts.frame || !parts.stage || !parts.edges || !canvasActive(parts)) { return; }
+    if (!parts.frame || !parts.stage || !parts.edges || !canvasActive(parts) || !parts.frame.clientWidth) { canvasLayout = null; return; }
     var root = parts.tree.querySelector(".team-org-root"), teams = Array.prototype.slice.call(parts.tree.querySelectorAll("[data-team-org-session]"));
     var items = [];
     if (root) { items.push({node:root, width:260, x:24, y:24}); }
@@ -407,13 +407,15 @@
       if (!canvasActive(parts) || event.button !== 0 || event.target.closest("button")) { return; }
       cancelCanvasGesture();
       canvasDrag = {id:event.pointerId, x:event.clientX, y:event.clientY, lastX:event.clientX, lastY:event.clientY, moved:false};
-      parts.frame.setPointerCapture(event.pointerId);
-      parts.stage.style.willChange = "transform";
     });
     parts.frame.addEventListener("pointermove", function (event) {
       if (!canvasDrag || canvasDrag.id !== event.pointerId) { return; }
       var distance = Math.abs(event.clientX - canvasDrag.x) + Math.abs(event.clientY - canvasDrag.y);
-      if (distance > 4) { canvasDrag.moved = true; }
+      if (!canvasDrag.moved && distance > 4) {
+        canvasDrag.moved = true;
+        parts.frame.setPointerCapture(event.pointerId);
+        parts.stage.style.willChange = "transform";
+      }
       if (!canvasDrag.moved) { return; }
       event.preventDefault();
       parts.frame.classList.add("is-dragging");
@@ -439,7 +441,9 @@
     }, true);
     if (!bindCanvas.resize) {
       bindCanvas.resize = true;
-      window.addEventListener("resize", function () { if (boundCanvasParts && canvasActive(boundCanvasParts)) { applyCanvasTransform(boundCanvasParts, false); } });
+      // A press released outside the frame before the drag threshold never reaches the frame.
+      window.addEventListener("pointerup", function (event) { if (canvasDrag && !canvasDrag.moved && canvasDrag.id === event.pointerId) { cancelCanvasGesture(); } }, true);
+      window.addEventListener("resize", function () { if (boundCanvasParts && canvasActive(boundCanvasParts)) { if (canvasLayout) { applyCanvasTransform(boundCanvasParts, false); } else { layoutCanvas(boundCanvasParts); } } });
     }
   }
   function readModel() {

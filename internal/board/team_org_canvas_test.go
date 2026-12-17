@@ -81,10 +81,11 @@ class FakeElement {
   setPointerCapture(id) { this.captured = id; }
   getBoundingClientRect() { return {left:0, top:0, width:this.clientWidth || 0, height:this.clientHeight || 0}; }
   focus() { document.activeElement = this; this.dispatchEvent({type:"focusin", target:this}); }
-  get clientWidth() { return this.attrs["data-team-org-frame"] !== undefined ? (this._clientWidth || 1000) : this.offsetWidth; }
+  get clientWidth() { if (hiddenView) return 0; return this.attrs["data-team-org-frame"] !== undefined ? (this._clientWidth || 1000) : this.offsetWidth; }
   set clientWidth(value) { this._clientWidth = value; }
-  get clientHeight() { return this.attrs["data-team-org-frame"] !== undefined ? 600 : this.offsetHeight; }
+  get clientHeight() { if (hiddenView) return 0; return this.attrs["data-team-org-frame"] !== undefined ? 600 : this.offsetHeight; }
   get offsetWidth() {
+    if (hiddenView) return 0;
     if (this.classList.contains("team-org-root")) return 260;
     const team = this.closest(".team-org-team");
     if (this.classList.contains("team-org-team")) return Number((this.style.values["--team-width"] || "260px").slice(0, -2));
@@ -96,6 +97,7 @@ class FakeElement {
     return team ? Number(team.style.values["--team-width"].slice(0, -2)) : 260;
   }
   get offsetHeight() {
+    if (hiddenView) return 0;
     if (this.classList.contains("team-org-node")) return 42 + Math.floor(this.textContent.length / 55) * 12;
     if (this.classList.contains("team-org-role")) return 0;
     if (this.classList.contains("team-org-name")) return 24;
@@ -111,6 +113,7 @@ class FakeElement {
     return children.reduce((sum, child) => sum + child.offsetHeight, 0) + Math.max(0, children.length - 1) * 12;
   }
   get offsetLeft() {
+    if (hiddenView) return 0;
     if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
     if (this.tag !== "li" || !this.parentElement || this.parentElement.tag !== "ul") return 0;
     const group = this.parentElement.parentElement;
@@ -119,6 +122,7 @@ class FakeElement {
     return (index % columns) * (this.children[0].offsetWidth + 10);
   }
   get offsetTop() {
+    if (hiddenView) return 0;
     if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
     if (this.classList.contains("team-org-node")) return 0;
     if (this.tag === "ul") {
@@ -164,11 +168,12 @@ function makeModel() {
   }
   return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
 }
+let hiddenView = false, phone = false;
 const encoded = {textContent:""};
 const storage = {}, frames = [], windowListeners = {};
 const document = {activeElement:null, createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { if (id === "model") return encoded; return current ? current.view.querySelectorAll("[data-team-org-node]").find(node => node.id === id) || null : null; }};
 const window = {sessionStorage:{getItem(key) { return storage[key] || null; }, setItem(key, value) { storage[key] = String(value); }},
-  getComputedStyle(node) { return {overflow:node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible"}; },
+  getComputedStyle(node) { return {overflow:!phone && node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible"}; },
   requestAnimationFrame(callback) { frames.push(callback); return frames.length; }, cancelAnimationFrame(id) { frames[id - 1] = null; },
   addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); }};
 const context = {window, document, console};
@@ -189,6 +194,8 @@ function point(node) {
   const view = transform(); return {x:(x + node.offsetWidth / 2) * view.k + view.dx, y:(y + node.offsetHeight / 2) * view.k + view.dy};
 }
 function assert(ok, message) { if (!ok) throw new Error(message); }
+hiddenView = true; render(); hiddenView = false; render();
+{ const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
 render();
 assert(current.container.classList.contains("is-canvas"), "default canvas mode was not applied");
 assert(current.tree.querySelectorAll("[data-team-org-node]").length === 122, "one DOM lost seats or notes");
@@ -216,18 +223,24 @@ wheel({deltaY:10000, ctrlKey:true}); flushFrames(); assert(transform().k === 0.5
 click(current.container.querySelector("[data-team-org-fit]")); assert(transform().k >= 0.5 && current.percent.textContent !== "", "Fit did not update the view");
 const card = current.tree.querySelector('[data-session="session-5"]');
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:1, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:1, clientX:303, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:1, buttons:1, clientX:303, clientY:200}));
 card.dispatchEvent(event("pointerup", {pointerId:1, clientX:303, clientY:200}));
 assert(!click(card).defaultPrevented, "3 px click was swallowed");
+assert(current.frame.captured === undefined, "T1 a click captured the pointer, so the browser sends its click to the frame, not the link");
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:2, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:2, clientX:305, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:2, buttons:1, clientX:305, clientY:200}));
 card.dispatchEvent(event("pointerup", {pointerId:2, clientX:305, clientY:200}));
 assert(click(card).defaultPrevented, "5 px drag-end click was not swallowed");
+assert(current.frame.captured === 2, "T1 a drag did not capture the pointer");
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:3, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:3, clientX:306, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:3, buttons:1, clientX:306, clientY:200}));
 card.dispatchEvent(event("pointercancel", {pointerId:3, clientX:306, clientY:200}));
 assert(!current.frame.classList.contains("is-dragging") && !current.stage.style.willChange, "pointer cancellation left gesture state");
 assert(!click(card).defaultPrevented, "pointer cancellation armed click suppression");
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
+card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
+{ const v = transform(), stageHeight = Number(current.stage.style.height.slice(0, -2)); assert(v.dx === 24 && Math.abs(v.dy - (600 - 24 - stageHeight * v.k)) < 0.001, "T4 a drag moved the chart out of its frame bounds: " + JSON.stringify(v)); }
 click(current.container.querySelector('[data-team-org-mode="list"]'));
 assert(!current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "list" && !current.stage.style.transform, "List did not restore the nested list or persist only mode");
 click(current.container.querySelector('[data-team-org-mode="canvas"]'));
@@ -246,8 +259,15 @@ assert(Math.abs(restoredPoint.x - focusedPoint.x) < 0.001 && Math.abs(restoredPo
 assert((current.frame.listeners.wheel || []).length === 1, "replacement frame bound duplicate input");
 const beforeResize = transform().k; current.frame.clientWidth = 700;
 (windowListeners.resize || []).forEach(listener => listener()); assert(transform().k === beforeResize, "resize unexpectedly refit the canvas");
+click(current.container.querySelector("[data-team-org-fit]"));
+{ const fitView = current.stage.style.transform; const again = makeView(); current = again; render();
+  assert(current.stage.style.transform === fitView, "T5 a publication undid Fit: " + fitView + " -> " + current.stage.style.transform); }
 model.team_org.root = null; encoded.textContent = JSON.stringify(model); render();
 const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
+{ phone = true; const narrow = makeView(); current = narrow; render(); phone = false;
+  (windowListeners.resize || []).forEach(listener => listener());
+  const teams = current.tree.querySelectorAll("[data-team-org-session]");
+  assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
