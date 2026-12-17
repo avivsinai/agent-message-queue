@@ -24,7 +24,7 @@
         {{end}}
       </li>{{end}}
     </ul>
-    <div class="team-org-legend" aria-label="Chart legend" data-team-org-legend></div>
+    <div class="team-org-legend" data-team-org-legend></div>
   </section>{{end}}
   {{range $index, $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}"{{if $index}} hidden{{end}}>

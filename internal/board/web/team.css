@@ -66,8 +66,11 @@
 .team-ask-line { color: var(--accent-text); font-size: .75rem; overflow-wrap: anywhere; }
 [data-view="team"] .station-word { border-color: transparent; color: var(--muted); background: var(--tint); font-size: .75rem; }
 [data-view="team"] .station-word.station-running,
-[data-view="team"] .station-word.station-working { color: var(--good); background: var(--good-bg); }
-[data-view="team"] .station-word.station-waits { color: #fff; background: var(--wait); }
+[data-view="team"] .station-word.station-working,
+[data-view="team"] .team-org-node.station-running .team-org-state,
+[data-view="team"] .team-org-node.station-working .team-org-state { color: var(--good); background: var(--good-bg); }
+[data-view="team"] .station-word.station-waits,
+[data-view="team"] .team-org-node.station-waits .team-org-state { color: #fff; background: var(--wait); }
 .team-q-state a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 .team-no-coders { margin-top: .5rem; }
 .team-compose { flex: none; padding-top: .625rem; }

@@ -111,7 +111,10 @@
     if (legend) {
       legend.textContent = "";
       words.forEach(function (word) { legend.append(element("span", "team-org-legend-item", word)); });
-      legend.append(element("span", "team-org-legend-item team-org-legend-path", "path to who waits for you"));
+      var teamWaits = model.team_org.teams.some(function (face) {
+        return anyWaiting((face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []));
+      });
+      if (teamWaits) { legend.append(element("span", "team-org-legend-item team-org-legend-path", "path to who waits for you")); }
     }
   }
   function readModel() {
@@ -138,7 +141,7 @@
       if (anyWaiting((face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []))) { lastWaitTeam = index; }
     });
     container.removeAttribute("data-team-org-waits");
-    if (lastWaitTeam >= 0 || waiting(model.team_org.root)) { container.setAttribute("data-team-org-waits", "true"); }
+    if (lastWaitTeam >= 0) { container.setAttribute("data-team-org-waits", "true"); }
     if (model.team_org.root) {
       var root = element("li", "team-org-root");
       root.append(element("span", "team-org-role", "Coordinator · Head of the org"), seat(model.team_org.root));
