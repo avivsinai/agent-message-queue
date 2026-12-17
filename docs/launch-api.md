@@ -804,25 +804,26 @@ the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
 Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
-## Managed startup gate
+## Managed startup hold
 
-A managed launch without the harness's dialog guard must prove its startup
-state clear before provider exec. An unclear state returns action required
-with `managed_startup_unclear`, prints a remedy, writes no new Startup
-marker, and does not start the provider. This includes an unreadable or
-missing Claude trust config, an untrusted Claude folder, and a Codex trust,
-hook-review, update, or resume-directory state AMQ cannot rule out. A
-managed no-hook Claude launch with `--dangerously-skip-permissions` also
-refuses with `managed_startup_bypass`: its one-time bypass screen has no
-reliable readiness signal. Answer that screen directly and retry with the
-Claude dialog hook, or remove the flag. Manual `amq coop exec` keeps its
-existing attended behavior.
+A managed launch without the harness's dialog guard starts the provider
+when its startup state is unclear and publishes a Startup hold instead of
+returning a provider refusal. This covers an unreadable or missing Claude
+trust config, an untrusted Claude folder or linked worktree, a Codex trust,
+hook-review, update, or resume-directory state AMQ cannot rule out, and
+Cursor's unreadable startup state. A bypass flag is allowed. When its
+one-time acceptance screen has no reliable readiness signal, the seat also
+starts with a Startup hold of kind `bypass`. Manual `amq coop exec` keeps
+its existing attended behavior.
 
+The launch prints the provider start and the exact operator-close command.
 An existing Startup marker holds at any age, with or without a hook. A
-shared trust record or launcher exit does not release it. After the screen
-is gone, the owner can close it with
-`amq wake dialog --me <seat> --harness <harness> close`; a later clear
-launch also removes it.
+shared trust record or launcher exit does not release it. After answering
+any screen and starting the first turn, the owner can close the exact hold
+with `amq wake dialog --me <seat> --root <root> close-startup --opened-at
+<opened-at> --kind=<kind>`. Use the values printed by the launch or hold
+remedy. The command reads no stdin and cannot close a different launch's
+marker. A later clear launch also removes it.
 
 ## Claude launch plan trust and preview placeholder
 

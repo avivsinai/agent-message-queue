@@ -15,8 +15,8 @@ import (
 )
 
 // A manual coop exec with no AMQ dialog hook keeps its plain doorbell.
-// Managed unclear starts refuse instead; Startup markers left by an older
-// launch keep holding even without a hook (startup_hold_s1_test.go).
+// Managed unclear starts hold instead; Startup markers left by an older
+// launch keep holding even without a hook (startup_hold_test.go).
 func TestWakeRingsAPlainDoorbellWithoutDialogHooks(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")

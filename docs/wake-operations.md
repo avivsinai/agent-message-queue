@@ -761,11 +761,11 @@ event as missing only when that release supports it.
   Codex can also show its update prompt first, whose default choice runs
   the upgrade. A manual launch without the guard gets no `Startup` marker,
   runs no Codex probe, and keeps a Codex seat on the daemon. A managed
-  no-hook launch uses the same read-only startup decision and refuses an
-  unclear start before exec, with `managed_startup_unclear` and a remedy;
-  it writes no new marker and starts no harness. A managed no-hook Claude
-  launch with `--dangerously-skip-permissions` likewise refuses because its
-  one-time bypass screen has no reliable readiness signal. With the guard
+  no-hook launch uses the same read-only startup decision, starts the
+  provider, and publishes a Startup hold when the state is unclear. It
+  prints an exact operator-close command. A bypass flag is allowed; when
+  its one-time acceptance screen has no reliable readiness signal, the
+  managed seat starts with a hold of kind `bypass`. With the guard
   on, before it execs either harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
   `CLAUDE_CONFIG_DIR` or the home directory) for the directory or an
@@ -780,8 +780,8 @@ event as missing only when that release supports it.
   update prompt or, on a release that reviews hooks, the hook review is not
   ruled out (see below). Otherwise it removes a
   `Startup` marker an earlier launch left. A Claude Code trust file AMQ
-  cannot read writes no marker on a manual launch and refuses a managed
-  no-hook launch. Until coop exec has done this, its wake
+  cannot read writes no marker on a manual launch and starts a managed
+  no-hook launch with a hold. Until coop exec has done this, its wake
   types nothing: coop exec passes the wake a startup-hold pipe and closes it
   afterwards, and exec or exit closes it too.
 
@@ -806,9 +806,11 @@ event as missing only when that release supports it.
   removes the marker. No Startup hold releases because of age or a missing
   hook, since Enter on a trust screen can accept trust for the user.
 
-  After the screen is gone, close a stale hold with
-  `amq wake dialog --me SEAT --harness claude close`, substituting `codex`
-  or `cursor` for `claude` as needed. Or end the old seat and start it in
+  After the screen is gone, close the exact stale hold with the command
+  printed by the launch or hold remedy: `amq wake dialog --me SEAT --root
+  ROOT close-startup --opened-at OPENED_AT --kind=KIND`. It reads no stdin
+  and matches the event, opening timestamp, and kind, so it cannot close a
+  newer launch's hold or a permission/turn marker. Or end the old seat and start it in
   the same session with its original `amq coop exec` command and
   conversation resume arguments; a clear relaunch removes the marker. If
   the relaunch reports a stale owner-bound wake, inspect

@@ -322,7 +322,9 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	rootFlag := fs.String("root", "", "Root directory for the queue (default: AM_ROOT, else .amqrc discovery from the hook's cwd)")
 	harness := fs.String("harness", "claude", "Hook input of claude, codex or cursor")
 	hostPID := fs.Int("host-pid", 0, "Pid of the process that ran the hook ($PPID); a Claude Code open records it as the dialog's host")
-	usage := usageWithFlags(fs, "amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit",
+	openedAt := fs.String("opened-at", "", "Exact Startup marker opening timestamp for operator close")
+	kind := fs.String("kind", "", "Exact Startup marker kind for operator close")
+	usage := usageWithFlags(fs, "amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit|close-startup",
 		"Claude Code hook receiver for the wake dialog guard; amq wake install-dialog-hook",
 		"installs it. Reads the hook input JSON on stdin.",
 		"",
@@ -333,37 +335,46 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 		"removes it; for codex without AM_* the seat is the one amq coop exec recorded for",
 		"the hook's session_id.",
 		"On macOS the Claude submit hook records the submitting host and closes the dialog.",
+		"close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.",
 		"Always exits 0 once the arguments parse and prints nothing.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
-	if fs.NArg() != 1 || (fs.Arg(0) != "open" && fs.Arg(0) != "close" && fs.Arg(0) != "submit") {
-		return UsageError("wake dialog needs exactly one of open, close or submit")
+	if fs.NArg() != 1 || (fs.Arg(0) != "open" && fs.Arg(0) != "close" && fs.Arg(0) != "submit" && fs.Arg(0) != "close-startup") {
+		return UsageError("wake dialog needs exactly one of open, close, submit or close-startup")
+	}
+	closeStartup := fs.Arg(0) == "close-startup"
+	if closeStartup && (!flagWasVisited(fs, "opened-at") || !flagWasVisited(fs, "kind")) {
+		return UsageError("wake dialog close-startup requires --opened-at and --kind")
 	}
 	open := fs.Arg(0) == "open"
-	codex := *harness == "codex"
-	turn := codex || *harness == "cursor"
-	if !turn && *harness != "claude" {
+	codex := !closeStartup && *harness == "codex"
+	turn := !closeStartup && (codex || *harness == "cursor")
+	if !closeStartup && !turn && *harness != "claude" {
 		return UsageError("wake dialog --harness must be claude, codex or cursor")
 	}
 
 	var in wakeDialogHookInput
-	inputErr := json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in)
-	if errors.Is(inputErr, io.EOF) {
-		inputErr = nil
+	if closeStartup {
 		in.emptyInput = true
+	} else {
+		inputErr := json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in)
+		if errors.Is(inputErr, io.EOF) {
+			inputErr = nil
+			in.emptyInput = true
+		}
+		if !open && inputErr != nil {
+			return nil
+		}
+		in.ownIdentity = hasOwnHookIdentity()
+		if codex && adoptCodexHookIdentity(in.SessionID) != nil {
+			return nil
+		}
 	}
 	in.hostPID = *hostPID
-	in.cursorReceiver = *harness == "cursor"
-	if !open && inputErr != nil {
-		return nil
-	}
-	in.ownIdentity = hasOwnHookIdentity()
-	if codex && adoptCodexHookIdentity(in.SessionID) != nil {
-		return nil
-	}
+	in.cursorReceiver = !closeStartup && *harness == "cursor"
 
 	root := *rootFlag
 	if root == "" {
@@ -393,6 +404,9 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	}
 	defer func() { _ = agentDir.Close() }()
 	_ = agentDir.withFD(func(dirfd int) error {
+		if closeStartup {
+			return closeStartupMarkerAt(dirfd, agentDir, *openedAt, *kind)
+		}
 		if in.cursorReceiver && fs.Arg(0) == "submit" {
 			recordWakeSubmit(dirfd, agentDir, in)
 		}
@@ -564,6 +578,22 @@ func removeWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, remove func(cur
 		return removeWakeDialogEntriesAt(dirfd, agentDir, func(name string, raw []byte, _ os.FileInfo) bool {
 			return (name == "" || name == wakeDialogLegacyEntry) && remove(raw)
 		})
+	})
+}
+
+// closeStartupMarkerAt removes only the operator-named Startup marker. It
+// cannot close a permission/turn marker or a newer Startup launch.
+func closeStartupMarkerAt(dirfd int, agentDir *wakeAgentDir, openedAt, kind string) error {
+	return removeWakeDialogMarkerIf(dirfd, agentDir, func(current []byte) bool {
+		var marker wakeDialogMarker
+		if json.Unmarshal(current, &marker) != nil || marker.Schema != 1 || marker.Event != wakeDialogStartupEvent ||
+			marker.OpenedAt != openedAt || marker.Kind != kind {
+			return false
+		}
+		if marker.Kind == claudeNativeStartupKind {
+			return acknowledgeClaudeNativeOperatorClose(dirfd, agentDir, marker)
+		}
+		return true
 	})
 }
 

@@ -2703,7 +2703,7 @@ Options:
 ```text
 $ amq wake dialog --help
 Usage:
-  amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit
+  amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit|close-startup
 
 Claude Code hook receiver for the wake dialog guard; amq wake install-dialog-hook
 installs it. Reads the hook input JSON on stdin.
@@ -2715,6 +2715,7 @@ stdin removes it. With --harness codex or cursor only a turn or session event
 removes it; for codex without AM_* the seat is the one amq coop exec recorded for
 the hook's session_id.
 On macOS the Claude submit hook records the submitting host and closes the dialog.
+close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.
 Always exits 0 once the arguments parse and prints nothing.
 
 Options:
@@ -2722,8 +2723,12 @@ Options:
         Hook input of claude, codex or cursor (default "claude")
   -host-pid int
         Pid of the process that ran the hook ($PPID); a Claude Code open records it as the dialog's host
+  -kind string
+        Exact Startup marker kind for operator close
   -me string
         Agent handle (or AM_ME)
+  -opened-at string
+        Exact Startup marker opening timestamp for operator close
   -root string
         Root directory for the queue (default: AM_ROOT, else .amqrc discovery from the hook's cwd)
 ```

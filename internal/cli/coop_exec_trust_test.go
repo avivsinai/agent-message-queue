@@ -1001,7 +1001,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		}
 		hold := result.StartupHold
 		if hold == nil || hold.OpenedAt != start.Format(time.RFC3339) ||
-			!strings.Contains(hold.Remedy, "amq wake dialog --me bob --harness cursor close") ||
+			!strings.Contains(hold.Remedy, "close-startup") || !strings.Contains(hold.Remedy, "2020-01-01T00:00:00Z") || !strings.Contains(hold.Remedy, "--kind=") ||
 			strings.Contains(hold.Remedy, "install-dialog-hook") ||
 			!strings.Contains(hold.Remedy, "amq drain --me bob --for-turn") {
 			t.Fatalf("owner startup diagnostic = %+v", hold)

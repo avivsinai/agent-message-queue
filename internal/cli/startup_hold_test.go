@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,9 +13,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-// Trust D3 S1: another terminal's Claude trust record is shared state, not
-// evidence that this terminal's startup screen closed. The hold also has no
-// hook or freshness limit that can turn it into a plain doorbell.
+// Another terminal's Claude trust record is shared state, not evidence that
+// this terminal's startup screen closed. The hold has no hook or age limit.
 func TestClaudeStartupRecordDoesNotReleaseNoHookHold(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	configDir := t.TempDir()
@@ -27,7 +27,6 @@ func TestClaudeStartupRecordDoesNotReleaseNoHookHold(t *testing.T) {
 	if err := os.Chtimes(marker, opened, opened); err != nil {
 		t.Fatal(err)
 	}
-	// A second terminal accepts trust after this terminal's marker opened.
 	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
 	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
 		t.Fatal(err)
@@ -41,14 +40,13 @@ func TestClaudeStartupRecordDoesNotReleaseNoHookHold(t *testing.T) {
 		t.Fatalf("Startup marker = %q, %v; want the original hold", got, err)
 	}
 	hold := inspectWakeHolds(h.root, "codex", h.now, recipientHoldView).startup
-	if hold == nil || !strings.Contains(hold.Remedy, "amq wake dialog --me codex --harness claude close") ||
-		strings.Contains(hold.Remedy, "install-dialog-hook") {
+	if hold == nil || !strings.Contains(hold.Remedy, "close-startup") || strings.Contains(hold.Remedy, "install-dialog-hook") {
 		t.Fatalf("legacy hold remedy = %#v, want the explicit close command without hook installation", hold)
 	}
 }
 
-// Trust D3 S1: marker.Launch is the coop launcher, not the harness. Its death
-// cannot prove that a child no longer owns the terminal's startup screen.
+// marker.Launch is the coop launcher, not the harness. Its death cannot prove
+// that a child no longer owns the terminal's startup screen.
 func TestStartupLauncherExitDoesNotReleaseNoHookHold(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	raw := []byte(`{"schema":1,"event":"Startup","harness":"codex","cwd":"` + real + `","opened_at":"x","launch":{"pid":99999999,"process_start":"1"}}` + "\n")
@@ -69,27 +67,41 @@ func TestStartupLauncherExitDoesNotReleaseNoHookHold(t *testing.T) {
 	}
 }
 
-// Trust D3 S1: a managed no-hook launch with an unclear startup refuses
-// before exec. It leaves the old marker byte-for-byte intact for an old wake,
-// and its aged no-hook hold still types nothing.
-func TestManagedClaudeUnknownTrustRefusesWithoutHook(t *testing.T) {
+func readStartupMarkerForTest(t *testing.T, path string) wakeDialogMarker {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read Startup marker: %v", err)
+	}
+	var marker wakeDialogMarker
+	if err := json.Unmarshal(raw, &marker); err != nil {
+		t.Fatalf("decode Startup marker: %v", err)
+	}
+	if marker.Schema != 1 || marker.Event != wakeDialogStartupEvent || marker.OpenedAt == "" {
+		t.Fatalf("invalid Startup marker: %#v", marker)
+	}
+	return marker
+}
+
+func TestManagedClaudeUnknownTrustStartsWithHold(t *testing.T) {
 	h, _, _, marker := newCodexTrustDialogHarness(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	_, stderr, err := captureEnvOutput(t, func() error {
 		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", nil, false)
 	})
-	if err == nil || GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "managed_startup_unclear") {
-		t.Fatalf("managed Claude unknown-trust error = %v, want action-required managed_startup_unclear", err)
+	if err != nil {
+		t.Fatalf("managed Claude unknown-trust start: %v", err)
 	}
-	if !strings.Contains(stderr, "remedy: start Claude directly in this folder and accept workspace trust") {
-		t.Fatalf("managed Claude refusal remedy = %q", stderr)
+	held := readStartupMarkerForTest(t, marker)
+	if held.Harness != "claude" {
+		t.Fatalf("Startup marker = %#v", held)
 	}
-	if _, readErr := os.Stat(marker); !os.IsNotExist(readErr) {
-		t.Fatalf("Startup marker after refused Claude launch = %v, want none", readErr)
+	if !strings.Contains(stderr, "close-startup") || !strings.Contains(stderr, held.OpenedAt) || !strings.Contains(stderr, "--root") {
+		t.Fatalf("managed startup remedy = %q, marker = %#v", stderr, held)
 	}
 }
 
-func TestManagedClaudeBypassPermissionsRefusesWithoutHook(t *testing.T) {
+func TestManagedClaudeBypassStartsWithHold(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	configDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
@@ -97,21 +109,81 @@ func TestManagedClaudeBypassPermissionsRefusesWithoutHook(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"schema":1,"event":"Startup","harness":"claude","cwd":"` + real + `","opened_at":"x"}` + "\n")
-	if err := os.WriteFile(marker, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	_, stderr, err := captureEnvOutput(t, func() error {
 		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", []string{"--dangerously-skip-permissions"}, false)
 	})
-	if err == nil || GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "managed_startup_bypass") {
-		t.Fatalf("managed Claude bypass error = %v, want action-required managed_startup_bypass", err)
+	if err != nil {
+		t.Fatalf("managed Claude bypass start: %v", err)
 	}
-	if !strings.Contains(stderr, "answer its one-time bypass-permission screen") || !strings.Contains(stderr, "remove the flag") {
-		t.Fatalf("managed Claude bypass remedy = %q", stderr)
+	held := readStartupMarkerForTest(t, marker)
+	if held.Kind != "bypass" {
+		t.Fatalf("bypass Startup marker = %#v, want kind bypass", held)
 	}
-	if got, readErr := os.ReadFile(marker); readErr != nil || string(got) != string(raw) {
-		t.Fatalf("Startup marker after bypass refusal = %q, %v; want unchanged", got, readErr)
+	if !strings.Contains(stderr, "close-startup") || strings.Contains(stderr, "managed_startup_bypass") {
+		t.Fatalf("managed bypass remedy = %q", stderr)
+	}
+}
+
+func TestManagedClaudeLinkedWorktreeStartsWithHold(t *testing.T) {
+	h, _, real, marker := newCodexTrustDialogHarness(t)
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	worktree := filepath.Join(real, ".worktrees", "coder")
+	if err := os.MkdirAll(worktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+filepath.Join(real, ".git", "worktrees", "coder")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(worktree); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldWD) })
+	_, _, err = captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", nil, false)
+	})
+	if err != nil {
+		t.Fatalf("managed linked-worktree start: %v", err)
+	}
+	held := readStartupMarkerForTest(t, marker)
+	if held.Cwd != worktree {
+		t.Fatalf("linked-worktree Startup marker = %#v", held)
+	}
+}
+
+func TestManagedCodexEmbeddedResumeStartsWithHold(t *testing.T) {
+	h, _, _, marker := newCodexTrustDialogHarness(t)
+	_, _, err := captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/codex", []string{"resume", "01999999-9999-7999-8999-999999999999"}, false)
+	})
+	if err != nil {
+		t.Fatalf("managed embedded Codex resume: %v", err)
+	}
+	held := readStartupMarkerForTest(t, marker)
+	if held.Kind != wakeStartupKindResumeDir {
+		t.Fatalf("resume Startup marker = %#v", held)
+	}
+}
+
+func TestManagedCursorStartsWithHold(t *testing.T) {
+	h, _, _, marker := newCodexTrustDialogHarness(t)
+	_, _, err := captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/cursor-agent", nil, false)
+	})
+	if err != nil {
+		t.Fatalf("managed Cursor start: %v", err)
+	}
+	held := readStartupMarkerForTest(t, marker)
+	if held.Harness != "cursor" {
+		t.Fatalf("Cursor Startup marker = %#v", held)
 	}
 }
 
@@ -140,17 +212,9 @@ func TestManagedClaudeTrustedStartupClearsOldHold(t *testing.T) {
 	}
 }
 
-func TestManagedUnclearStartupRefusesWithoutHook(t *testing.T) {
+func TestManagedUnclearStartupExecsWithHold(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	if err := os.Remove(filepath.Join(real, ".git")); err != nil {
-		t.Fatal(err)
-	}
-	raw := []byte(`{"schema":1,"event":"Startup","harness":"claude","cwd":"` + real + `","opened_at":"x"}` + "\n")
-	if err := os.WriteFile(marker, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	opened := h.now.Add(-wakeDialogQuietHold - time.Minute)
-	if err := os.Chtimes(marker, opened, opened); err != nil {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(t.TempDir(), "codex")
@@ -175,22 +239,29 @@ func TestManagedUnclearStartupRefusesWithoutHook(t *testing.T) {
 		cleanupWakeHelper: func(bool) error { cleanupCalls++; return nil },
 	}
 	_, stderr, err := captureEnvOutput(t, c.execAgent)
-	if err == nil || GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "managed_startup_unclear") {
-		t.Fatalf("managed unclear startup error = %v, want action-required managed_startup_unclear", err)
+	if err == nil || !strings.Contains(err.Error(), "exec returned without replacing process") {
+		t.Fatalf("managed start error = %v, want the fake exec boundary", err)
 	}
-	if execCalls != 0 || cleanupCalls != 1 {
-		t.Fatalf("exec calls = %d, wake cleanup calls = %d; want 0 and 1", execCalls, cleanupCalls)
+	if execCalls != 1 || cleanupCalls != 1 {
+		t.Fatalf("exec calls = %d, wake cleanup calls = %d; want 1 and 1", execCalls, cleanupCalls)
 	}
-	if !strings.Contains(stderr, "remedy: ") || !strings.Contains(stderr, "retry the managed launch") ||
-		!strings.Contains(stderr, "amq wake dialog --me codex --harness codex close") {
-		t.Fatalf("managed refusal remedy = %q", stderr)
-	}
-	if got, readErr := os.ReadFile(marker); readErr != nil || string(got) != string(raw) {
-		t.Fatalf("Startup marker after refusal = %q, %v; want no new marker form", got, readErr)
+	held := readStartupMarkerForTest(t, marker)
+	if !strings.Contains(stderr, "close-startup") || !strings.Contains(stderr, held.OpenedAt) {
+		t.Fatalf("managed startup remedy = %q, marker = %#v", stderr, held)
 	}
 	h.send("a", format.PriorityUrgent)
 	h.scan(h.cfg)
 	if len(h.injected) != 0 {
-		t.Fatalf("typed %q after the managed launch refused", h.injected)
+		t.Fatalf("typed %q into the held startup screen", h.injected)
+	}
+}
+
+func TestManualCodexNoHookKeepsPlainStartupDecision(t *testing.T) {
+	decision, err := decideCodexLaunch("/usr/local/bin/codex", nil, nil, t.TempDir(), coopNamedChoice{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decision.decided || decision.hold || decision.embeddedOnly || decision.marker != (wakeDialogMarker{}) {
+		t.Fatalf("manual no-hook decision = %#v, want decided with no hold or marker", decision)
 	}
 }

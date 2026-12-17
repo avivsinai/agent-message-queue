@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +26,7 @@ import (
 // quits. A doorbell at Codex's update prompt runs the upgrade. Startup holds
 // release only on launch-specific hook/host evidence or a later clear
 // launch, never on a shared trust record, launcher exit, or marker age.
-// Without a hook, a managed unclear launch refuses instead; manual coop
+// Without a hook, a managed unclear launch starts with a hold; manual coop
 // exec keeps its plain-doorbell behavior. With a hook, Claude releases at
 // SessionStart and Codex at its first turn, since Codex runs SessionStart
 // hooks only when a turn starts (core/src/session/turn.rs
@@ -218,35 +217,39 @@ func syncStartupDialogMarker(root, handle, binaryPath string, args []string, rec
 }
 
 // syncManagedStartupDialogMarker assesses a managed launch the same way,
-// but refuses an unclear no-hook start before exec instead of typing into it.
+// but starts an unclear no-hook launch with a Startup hold instead of
+// refusing it or typing into its startup screens.
 func syncManagedStartupDialogMarker(root, handle, binaryPath string, args []string, recorded bool) error {
 	return syncStartupDialogMarkerMode(root, handle, binaryPath, args, recorded, true)
 }
 
 func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string, recorded, managed bool) error {
 	guard := launchDialogGuard(binaryPath)
-	if managed && guard == "" && launch.ProviderForExecutable(binaryPath) == launch.ClaudeProvider && slices.Contains(args, "--dangerously-skip-permissions") {
-		_ = writeStderr("remedy: start Claude directly with the same flag and answer its one-time bypass-permission screen; retry with the Claude dialog hook enabled, or remove the flag\n")
-		return ActionRequiredError("managed_startup_bypass: Claude --dangerously-skip-permissions can show a one-time startup screen AMQ cannot detect; Claude was not started")
-	}
 	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "" || managed)
 	if err != nil {
 		return err
 	}
 	if managed && guard == "" {
-		// Claude's unreadable or missing config is not proof of a clear start.
-		// Keep the manual reader's meaning; only the managed gate refuses it.
 		wd, err := os.Getwd()
 		if err != nil {
 			return err
 		}
-		if name, dir, trust := startupTrustDialog(binaryPath, args, wd); name == launch.ClaudeProvider && trust != startupTrustAccepted && !hold {
+		if name, dir, trust := startupTrustDialog(binaryPath, args, wd); name != "" && trust != startupTrustAccepted && !hold {
 			marker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: name, Cwd: dir}
 			hold = true
 		}
-		if hold {
-			return refuseManagedStartup(handle, marker)
+	}
+	if managed && guard == "" && startupBypassMayShowScreen(binaryPath, args) {
+		if marker.Harness == "" {
+			wd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			facts, _ := harness.ForExecutable(binaryPath)
+			marker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: facts.Name, Cwd: wd}
 		}
+		marker.Kind = "bypass"
+		hold = true
 	}
 	facts, _ := harness.ForExecutable(binaryPath)
 	if facts.Name == harness.Agy {
@@ -257,31 +260,28 @@ func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string,
 	return publishStartupDialogMarker(root, handle, marker, hold, guard)
 }
 
-// refuseManagedStartup stops a managed no-hook launch whose startup screen
-// cannot be ruled out. Manual coop exec keeps its attended behavior.
-func refuseManagedStartup(handle string, marker wakeDialogMarker) error {
-	name := marker.Harness
-	if name == "" {
-		name = "the harness"
+// startupBypassMayShowScreen reports a provider flag whose one-time acceptance
+// screen has no pinned AMQ no-screen record. The flag is allowed; only the
+// doorbell waits.
+func startupBypassMayShowScreen(binaryPath string, args []string) bool {
+	provider := launch.ProviderForExecutable(binaryPath)
+	for _, arg := range args {
+		switch provider {
+		case launch.ClaudeProvider, launch.AgyProvider:
+			if arg == "--dangerously-skip-permissions" {
+				return true
+			}
+		case launch.CodexProvider:
+			if arg == "--dangerously-bypass-approvals-and-sandbox" {
+				return true
+			}
+		case launch.CursorProvider:
+			if arg == "--force" || arg == "--yolo" {
+				return true
+			}
+		}
 	}
-	remedy := "complete the harness startup screens directly, then retry the managed launch"
-	switch {
-	case marker.Harness == launch.CodexProvider && codexlaunch.NearestGitAncestor(marker.Cwd) == "":
-		remedy = "use a Git checkout trusted by Codex, then retry the managed launch"
-	case marker.Harness == launch.CodexProvider && marker.Kind == wakeStartupKindUpdate:
-		remedy = "disable Codex's startup update check where policy allows, then retry the managed launch"
-	case marker.Harness == launch.CodexProvider:
-		remedy = "start Codex directly and complete its trust, hook-review, and resume-directory screens, then retry the managed launch"
-	case marker.Harness == launch.ClaudeProvider:
-		remedy = "start Claude directly in this folder and accept workspace trust, then retry the managed launch"
-	case marker.Harness == harness.Cursor:
-		remedy = "start Cursor directly in this folder and complete workspace trust, then retry the managed launch"
-	}
-	if marker.Harness == launch.ClaudeProvider || marker.Harness == launch.CodexProvider || marker.Harness == harness.Cursor {
-		remedy += fmt.Sprintf("; to clear a stale hold after its screen is gone, run: amq wake dialog --me %s --harness %s close", handle, marker.Harness)
-	}
-	_ = writeStderr("remedy: %s\n", remedy)
-	return ActionRequiredError("managed_startup_unclear: %s startup in %s is not proven clear; %s was not started", name, marker.Cwd, name)
+	return false
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness
@@ -384,14 +384,34 @@ func decideStartupDialogMarker(binaryPath string, args []string, recorded, guard
 	return marker, hold, nil
 }
 
+func startupCloseArgs(root, handle string, marker wakeDialogMarker) []string {
+	return []string{"--me", handle, "--root", root, "--opened-at", marker.OpenedAt, "--kind=" + marker.Kind, "close-startup"}
+}
+
+func startupCloseCommand(root, handle string, marker wakeDialogMarker) string {
+	var command strings.Builder
+	command.WriteString("amq wake dialog")
+	for _, arg := range startupCloseArgs(root, handle, marker) {
+		command.WriteByte(' ')
+		command.WriteString(shellQuote(arg))
+	}
+	return command.String()
+}
+
 // publishStartupDialogMarker publishes a decided Startup marker and says on
 // stderr which doorbell the launch gets: "dialog guard: plain" (text and
 // Enter, never held for a dialog), or "dialog guard: proper (<harness>)"
 // when guard names the harness whose dialog hook or relay holds it, then
 // the seat's delivery line.
 func publishStartupDialogMarker(root, handle string, marker wakeDialogMarker, hold bool, guard string) error {
+	if hold && marker.OpenedAt == "" {
+		marker.OpenedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	if err := syncStartupDialogMarkerState(root, handle, marker, hold); err != nil {
 		return err
+	}
+	if hold {
+		_ = writeStderr("startup: %s starts with its doorbell held; answer any startup screen and start its first turn, then close the hold with: %s\n", handle, startupCloseCommand(root, handle, marker))
 	}
 	if guard == "" {
 		_ = writeStderr("dialog guard: plain\n")
@@ -434,7 +454,9 @@ func syncStartupDialogMarkerState(root, handle string, marker wakeDialogMarker, 
 				return json.Unmarshal(current, &marker) == nil && marker.Event == wakeDialogStartupEvent
 			})
 		}
-		marker.OpenedAt = time.Now().UTC().Format(time.RFC3339)
+		if marker.OpenedAt == "" {
+			marker.OpenedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		raw, err := json.Marshal(marker)
 		if err != nil {
 			return err
@@ -903,7 +925,7 @@ func withWakeStartupHold(source func(time.Time) (wakeDialogState, error), releas
 }
 
 // describeWakeStartupHold preserves the legacy startup_hold wire object.
-func describeWakeStartupHold(handle string, marker wakeDialogMarker, modTime, now time.Time) *wakeStartupHoldStatus {
+func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTime, now time.Time) *wakeStartupHoldStatus {
 	const held = "input stays held, and the wake shows the held-doorbell notice at once"
 	var release string
 	switch {
@@ -928,11 +950,7 @@ func describeWakeStartupHold(handle string, marker wakeDialogMarker, modTime, no
 	}
 	if now.Sub(modTime) >= wakeDialogQuietHold {
 		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
-		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
-		switch marker.Harness {
-		case harness.Claude, harness.Codex, harness.Cursor:
-			action = fmt.Sprintf("After the screen is gone, close this hold with: amq wake dialog --me %s --harness %s close.", handle, marker.Harness)
-		}
+		action := "After the screen is gone, close this hold with: " + startupCloseCommand(root, handle, marker) + "."
 		hold.Remedy = hold.summary(handle) + ". Look at its terminal and answer the prompt if one is open. If the terminal is ready, its startup hooks may not be reaching AMQ. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
 	}
 	return hold
