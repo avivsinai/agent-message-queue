@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 // These tests use real AMQ CLI operations. Only typed launch and the named
@@ -39,6 +42,56 @@ func realTeamRecoveryFixture(t *testing.T) (teamRealCLIFixture, board.AnswerRequ
 	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: fmt.Sprintf("A-%08x-%012x", time.Now().Unix()/60, 1), Payload: string(payload)}
 	operations := newTeamTestOperations(t, f.base, false, new(int))
 	return f, q, request, operations
+}
+
+func TestTeamCreateLegacyRefusalUndoRemovesSavedFleet(t *testing.T) {
+	f, q, request, operations := realTeamRecoveryFixture(t)
+	operations.afterSessionCreate = func() { panic("stop after session create") }
+	if _, panicked := callTeamCreate(t, f, q, operations); panicked == nil {
+		t.Fatal("first call did not stop")
+	}
+	saved, found, err := f.store.LookupOwnerAction(q)
+	if err != nil || !found {
+		t.Fatalf("lookup saved session: %v, %t", err, found)
+	}
+	plan, err := decodeTeamCreatePlan(saved.Payload, request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.SessionRootID, err = fsq.StableTreeIdentity(plan.SessionRoot); err != nil {
+		t.Fatal(err)
+	}
+	fleet, data, err := legacyTeamFleet(request, plan.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Fleet, plan.FleetData, plan.LegacyRecovery = fleet, data, true
+	if err := os.WriteFile(plan.FleetPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.CommitOwnerAction(q, saved.State, teamSessionCreated, saved.Result, payload, false); err != nil {
+		t.Fatal(err)
+	}
+	resume := newTeamTestOperationsForRecovery(t, f.base, false, new(int), false)
+	resume.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "refused", Disposition: launchapi.MutationDispositionNotAppliedV1}, nil
+	}
+	result, panicked := callTeamCreate(t, f, q, resume)
+	if panicked != nil || result.Outcome != "launch undone" || result.Indeterminate {
+		t.Fatalf("legacy undo = %+v, panic=%v", result, panicked)
+	}
+	if _, err := os.Stat(plan.FleetPath); !os.IsNotExist(err) {
+		t.Fatalf("saved fleet remains after undo: %v", err)
+	}
+	after, found, err := f.store.LookupOwnerAction(q)
+	if err != nil || !found || after.State != teamRefused || !after.Terminal {
+		t.Fatalf("legacy undo state = %+v, %t, %v", after, found, err)
+	}
 }
 
 func TestTeamCreateRetriesDeliveryAfterCommittedLaunch(t *testing.T) {

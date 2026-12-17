@@ -723,40 +723,29 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 	return launcher, err
 }
 
-func normalizeLegacyTeamFleet(plan teamCreatePlan) error {
+func teamSetupInput(plan teamCreatePlan) (teamCreatePlan, func(), error) {
 	if !plan.LegacyRecovery {
-		return nil
+		return plan, func() {}, nil
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(plan.SessionRoot)
+	dir, err := os.MkdirTemp("", "amq-team-legacy-fleet-")
 	if err != nil {
-		return err
+		return plan, func() {}, err
 	}
-	child, err := fsq.OpenDeliveryRoot(plan.SessionRoot, identity)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = child.Close() }()
+	cleanup := func() { _ = os.RemoveAll(dir) }
 	encoded, err := json.MarshalIndent(plan.Fleet, "", "  ")
 	if err != nil {
-		return err
+		cleanup()
+		return plan, func() {}, err
 	}
-	encoded = append(encoded, '\n')
-	const name = "extensions/teams/fleet.json"
-	current, err := child.ReadRegularNoFollow(name)
-	if err == nil && bytes.Equal(current, encoded) {
-		return nil
+	plan.FleetPath = filepath.Join(dir, "fleet.json")
+	if err := os.WriteFile(plan.FleetPath, append(encoded, '\n'), 0o600); err != nil {
+		cleanup()
+		return plan, func() {}, err
 	}
-	if err != nil {
-		return err
-	}
-	_, err = child.WriteFileAtomic(filepath.Dir(name), filepath.Base(name), encoded, 0o600)
-	return err
+	return plan, cleanup, nil
 }
 
 func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (teamSetupPreviewResult, string, error) {
-	if err := normalizeLegacyTeamFleet(plan); err != nil {
-		return teamSetupPreviewResult{}, "", errors.New("the saved team declaration could not be read for the current setup decoder")
-	}
 	args := append(teamSetupArgs(plan), "--preview")
 	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
 	var result teamSetupResult
@@ -793,7 +782,12 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if record.State == teamSetupApplied {
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
-	preview, launcher, err := prepareTeamSetup(ctx, env, plan)
+	setupPlan, cleanup, err := teamSetupInput(plan)
+	if err != nil {
+		return teamCreateFailure(result, teamSetupPreview, "team setup could not prepare its private declaration", err)
+	}
+	defer cleanup()
+	preview, launcher, err := prepareTeamSetup(ctx, env, setupPlan)
 	if err != nil {
 		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
 		return teamCreateFailure(result, teamSetupPreview, "team setup preview failed; inspect the board log", cause)
@@ -824,7 +818,7 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if operations.beforeSetupApply != nil {
 		operations.beforeSetupApply()
 	}
-	args := append(teamSetupArgs(plan), "--apply", plan.SetupDigest)
+	args := append(teamSetupArgs(setupPlan), "--apply", plan.SetupDigest)
 	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
 	var applied teamSetupResult
 	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
