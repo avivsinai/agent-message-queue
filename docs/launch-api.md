@@ -169,6 +169,7 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Google CLI (`agy`) | `--effort` | `low`, `medium`, `high`, `xhigh`, or `max` |
 | Google CLI (`agy`) | `--mode` | `accept-edits`, `auto`, or `plan` |
 | Google CLI (`agy`) | `--model` | safe value |
+| Google CLI (`agy`) | `--dangerously-skip-permissions` | none; this exact owner-trusted flag precedes the AMQ-owned conversation argument |
 
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
@@ -297,7 +298,8 @@ A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
 than silently selecting a different conversation). After the interactive terminal resumes, AMQ does not observe its reported id or
 change the saved conversation. Exited managed tmux seat recovery is only for Pi
-and Claude Code seats; an exited `agy` seat refuses recovery with exit `6`
+and Claude Code seats; an exited `agy` seat refuses before respawn with exit `6`
+and a single-seat `amq launch seat replace` remedy
 ([Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat)).
 The separate `amq-acp host` observes and records a mismatch when it opens agy's
 headless session protocol.
@@ -783,7 +785,7 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
 other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
-For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
+For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with a single-seat `amq launch seat replace` command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 
