@@ -8,6 +8,29 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.278.1](https://github.com/avivsinai/agent-message-queue/compare/v0.278.0...v0.278.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **board:** fail unrecorded summary on capture conflicts ([#2634](https://github.com/avivsinai/agent-message-queue/issues/2634)) ([5bbe829](https://github.com/avivsinai/agent-message-queue/commit/5bbe8296ce6f686a01282588b18a8de7ba1dbc22))
+* **board:** preserve malformed context in watch history ([#2635](https://github.com/avivsinai/agent-message-queue/issues/2635)) ([002ed82](https://github.com/avivsinai/agent-message-queue/commit/002ed8223a7a9e2ea85dc621bb5bb5a034773835))
+* **cli:** honor explicit reply kind for pictures ([#2636](https://github.com/avivsinai/agent-message-queue/issues/2636)) ([031826d](https://github.com/avivsinai/agent-message-queue/commit/031826d826b751275e9efdefcdcf66f216671ff2))
+
+## [0.278.0](https://github.com/avivsinai/agent-message-queue/compare/v0.277.0...v0.278.0) (2026-12-17)
+
+
+### Features
+
+* **permlearn:** accept board channel for block decisions ([#2629](https://github.com/avivsinai/agent-message-queue/issues/2629)) ([79952d1](https://github.com/avivsinai/agent-message-queue/commit/79952d14e2dfe10580bd0cc87ef6507e65a9bce7))
+
+
+### Bug Fixes
+
+* **board:** rebuild after a watched directory disappears ([#2630](https://github.com/avivsinai/agent-message-queue/issues/2630)) ([8835e49](https://github.com/avivsinai/agent-message-queue/commit/8835e4908588ad9962b3937098f9cce60412273e))
+* **board:** refuse a second watcher on the same board ([#2623](https://github.com/avivsinai/agent-message-queue/issues/2623)) ([f390011](https://github.com/avivsinai/agent-message-queue/commit/f3900118b11d8323a389d4c6af47f04a63567ead))
+* **cli:** give stale settlement a full verification budget ([#2631](https://github.com/avivsinai/agent-message-queue/issues/2631)) ([4396113](https://github.com/avivsinai/agent-message-queue/commit/4396113071336474513a014687353265de80e0d8))
+
 ## [0.277.0](https://github.com/avivsinai/agent-message-queue/compare/v0.276.0...v0.277.0) (2026-12-16)
 
 

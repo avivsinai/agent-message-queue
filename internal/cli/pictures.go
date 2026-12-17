@@ -57,7 +57,7 @@ func preparePictures(m outgoingMessage, originalKind, body string, paths []strin
 		return nil, authorizeOutgoingBody(m, body)
 	}
 	allowed := len(m.recipients) == 1 && m.recipients[0] == thread.HumanHandle &&
-		(m.kind == format.KindQuestion || originalKind == format.KindQuestion) &&
+		(m.kind == format.KindQuestion || (m.kind == format.KindAnswer && originalKind == format.KindQuestion)) &&
 		m.targetHost == "" && m.targetProject == "" && m.targetSession == "" &&
 		os.SameFile(m.sourceFS.FileInfo(), m.deliveryFS.FileInfo())
 	if !allowed {

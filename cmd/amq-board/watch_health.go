@@ -11,6 +11,16 @@ func (r *syncRun) setWatcherHealth(health board.NamedResult) {
 	r.health = &health
 }
 
+func (r *syncRun) clearWatcherHealth() bool {
+	r.healthMu.Lock()
+	defer r.healthMu.Unlock()
+	if r.health == nil {
+		return false
+	}
+	r.health = nil
+	return true
+}
+
 func (r *syncRun) withWatcherHealth(results []board.NamedResult) []board.NamedResult {
 	r.healthMu.Lock()
 	defer r.healthMu.Unlock()

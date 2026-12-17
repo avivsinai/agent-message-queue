@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -301,6 +302,7 @@ type eventScheduler struct {
 	mailboxes    map[string]bool
 	ownerInboxes map[string]bool
 	fallbacks    []watchFallback
+	lastFallback time.Time
 	nextPass     time.Time
 	nextFloor    time.Time
 	// refresh is non-nil only when --watch is active. At the end of each
@@ -327,6 +329,7 @@ func (s *eventScheduler) recordFallback(now time.Time, cause string) {
 	}
 	s.fallbacks = append([]watchFallback(nil), s.fallbacks[firstCurrent:]...)
 	s.fallbacks = append(s.fallbacks, watchFallback{at: now, cause: cause})
+	s.lastFallback = now
 	if len(s.fallbacks) < 3 {
 		return
 	}
@@ -456,6 +459,20 @@ func (s *eventScheduler) readAllMailboxFacts() map[string]mailboxFacts {
 	return facts
 }
 
+func (s *eventScheduler) rebuilt(now time.Time) {
+	if s.now == nil || s.lastFallback.IsZero() || now.Sub(s.lastFallback) < time.Hour {
+		return
+	}
+	if s.run.clearWatcherHealth() {
+		s.report("amq-board: directory watch works again\n")
+	}
+	// Publish removal of the retained health fact instead of leaving the last
+	// degraded snapshot served until the ordinary ten-minute source pass.
+	s.nextPass = now
+	s.fallbacks = nil
+	s.lastFallback = time.Time{}
+}
+
 func (s *eventScheduler) rebuild(state board.Snapshot) error {
 	root, err := s.root()
 	if err != nil {
@@ -527,6 +544,9 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 	s.ownerInboxes = dirs.OwnerInboxes
 	s.lastCause = ""
 	s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
+	if s.now != nil {
+		s.rebuilt(s.now())
+	}
 	return nil
 }
 
@@ -755,6 +775,18 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			s.changed(path)
 		case err, ok := <-s.watchErr:
 			stop()
+			if ok && errors.Is(err, fs.ErrNotExist) {
+				// A watched optional directory can disappear during normal use.
+				// Reconcile its membership instead of treating removal as watch failure.
+				if err := s.rebuild(s.run.held); err != nil {
+					s.failCause(err.Error())
+					s.nextPass = s.now().Add(watchRetryGap)
+					s.recordFallback(s.now(), err.Error())
+				} else {
+					s.nextPass = s.now()
+				}
+				continue
+			}
 			if ok && errors.Is(err, dirwatch.ErrOverflow) {
 				// Overflow loses an unknown set of events. Reopen the validated
 				// directory set before reconciliation so changes during the pass

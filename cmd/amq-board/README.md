@@ -1415,8 +1415,9 @@ restart evaluates once again. A skipped local time can fire before its nominal
 wall time. A doubled local time sends once.
 The sent message is the dedupe record: before sending, the watch reads only
 same-day timestamped observer outbox files for the day label and exact
-recipient set. One send-then-crash or restart therefore sends no duplicate. A
-healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
+recipient set. A restart therefore sends no duplicate. The observer outbox copy
+is written after delivery, so a crash after delivery and before that copy is
+written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged
 at most once per day. The digest's own decision line is logged once per day per
 decision; the runner's own error line can still appear on each attempt.
@@ -2208,10 +2209,12 @@ debounce but skips that 60-second gap, so owner mail appears in the next one
 or two debounce passes. Other directories retain the gap.
 New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
 publication directory is inspected by its parent watch. The base queue and
-published named sessions are watched. Overflow or a lost
-watch is logged and uses a sixty-second convergence fallback; it is never
-treated as proof that nothing changed. A slow complete acquisition runs after
-ten quiet minutes. On watch passes, the directory check skips only the history
+published named sessions are watched. Removing a watched directory reconciles
+the directory set immediately. Overflow or another lost watch uses a
+sixty-second convergence fallback; it is never treated as proof that nothing
+changed. After a clean hour, a successful rebuild clears a retained degraded
+watch fact and logs the recovery. A slow complete acquisition runs after ten
+quiet minutes. On watch passes, the directory check skips only the history
 listing. Both the fast path and the ten-minute reconciliation reuse immutable
 envelopes after admission. An in-place edit to an admitted mailbox file is
 therefore not reread. An inbox rename or newly delivered message changes the
