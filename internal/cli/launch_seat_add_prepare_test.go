@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
@@ -73,14 +74,22 @@ func TestLaunchSeatAddDryRunUsesRealPrepare(t *testing.T) {
 	if err != nil {
 		t.Fatalf("real Prepare: %v", err)
 	}
-	if prepared.Outcome != launchapi.PrepareOutcomeActionRequired || len(prepared.RequiredActions) == 0 || prepared.RequiredActions[0].Kind == launchapi.RequiredActionTrustConfirmation {
-		t.Fatalf("Prepare fixture lost its non-trust refusal: %+v", prepared)
+	if prepared.Outcome != launchapi.PrepareOutcomeActionRequired || prepared.Reason != launch.ReasonSeatAddLayoutNotLive || len(prepared.RequiredActions) != 0 {
+		t.Fatalf("Prepare fixture lost its dead-layout refusal: %+v", prepared)
 	}
 	oldPrepare := seatAddPrepare
 	seatAddPrepare = launchapi.Prepare
 	t.Cleanup(func() { seatAddPrepare = oldPrepare })
-	if _, err := prepareLaunchSeatAdd(root, plan, binding, true, os.Stdout); err == nil {
-		t.Fatal("non-trust Prepare action reached dry-run")
+	if _, err := prepareLaunchSeatAdd(root, plan, binding, true, os.Stdout); err == nil || !strings.Contains(err.Error(), "run amq launch first") {
+		t.Fatalf("dead-layout Prepare = %v", err)
+	}
+	seatAddPrepare = func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		prepared.RequiredActions = []launchapi.RequiredActionV1{{Kind: launchapi.RequiredActionRebindConfirmation}}
+		prepared.Reason = "foreign_binding"
+		return prepared, nil
+	}
+	if _, err := prepareLaunchSeatAdd(root, plan, binding, true, os.Stdout); err == nil || !strings.Contains(err.Error(), "rebind_confirmation") {
+		t.Fatalf("non-trust Prepare action reached dry-run: %v", err)
 	}
 }
 

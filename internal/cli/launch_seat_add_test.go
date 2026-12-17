@@ -208,7 +208,7 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		return false, "answer the folder trust prompt in the new seat"
 	}
 	held, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 0, false, os.Stdout)
-	wantRemedy := "amq launch seat add --session demo --model third-model --expect-n 3"
+	wantRemedy := "amq launch seat add --root " + rootPath + " --model third-model --expect-n 3"
 	if err == nil || !strings.Contains(err.Error(), "trust prompt") || !strings.Contains(err.Error(), wantRemedy) || held.Reason != "wake_not_ready" {
 		t.Fatalf("wake hold = %+v, %v", held, err)
 	}

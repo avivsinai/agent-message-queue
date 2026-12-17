@@ -176,6 +176,17 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 		return applyActionResult(current, "launch_lease_unavailable"), nil
 	}
 	defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+	if request.Prepare.CallerContext["amq_operation"] == "seat-add" {
+		current, prepareErr := Prepare(ctx, request.Prepare, dependencies.PrepareDependencies)
+		if prepareErr != nil {
+			return ApplyResult{}, prepareErr
+		}
+		if current.Reason == ReasonSeatAddLayoutNotLive {
+			result := applyActionResult(current, ReasonSeatAddLayoutNotLive)
+			result.FailureDetail = "run amq launch first"
+			return result, nil
+		}
+	}
 	if dependencies.Preflight != nil {
 		if err := dependencies.Preflight(); err != nil {
 			return ApplyResult{}, err

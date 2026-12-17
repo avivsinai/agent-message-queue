@@ -1,5 +1,7 @@
 package launch
 
+import "context"
+
 const (
 	SeatKept    = "kept"
 	SeatCreated = "created"
@@ -117,6 +119,26 @@ func ticketAgentsForCreate(planned []plannedAgent, joinBinding *BindingRecord) [
 		}
 	}
 	return filtered
+}
+
+func prepareSeatAddLayoutNotLive(ctx context.Context, request PrepareRequest, binding *BindingRecord, observation prepareBindingObservation, backend Backend) bool {
+	if request.CallerContext["amq_operation"] != "seat-add" {
+		return false
+	}
+	if binding == nil || !observation.Present || observation.Inspection != string(InspectPresent) {
+		return true
+	}
+	if binding.Backend == LauncherGhostty {
+		ghostty, ok := backend.(*GhosttyBackend)
+		if !ok {
+			return true
+		}
+		live, err := ghostty.run(ctx, "app-generation")
+		if verifyCloseGeneration(closeGeneration(*binding), live, err) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]SeatDisposition, bool, string) {

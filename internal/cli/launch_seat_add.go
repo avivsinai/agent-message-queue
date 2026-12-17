@@ -102,6 +102,8 @@ func seatAddErrorReason(err error, code int) string {
 	}
 	message := err.Error()
 	switch {
+	case strings.Contains(message, "seat_add_layout_not_live"), strings.Contains(message, "run amq launch first"):
+		return "seat_add_layout_not_live"
 	case strings.Contains(message, "seat add supports tmux and Ghostty"), strings.Contains(message, "coder add Prepare"):
 		return "placement_unsupported"
 	case strings.Contains(message, "DefaultSession"):
@@ -244,7 +246,11 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	if !ready {
 		result.Outcome, result.Reason = "action_required", "wake_not_ready"
 		result.ExitCode, result.ActionRequired = 6, true
-		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s; rerun: amq launch seat add --session %s --model %s --expect-n %d", plan.Agent.Handle, reason, session, plan.Model, plan.PositionalN)
+		retryTarget := "--session " + session
+		if explicitRoot != "" {
+			retryTarget = "--root " + explicitRoot
+		}
+		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s; rerun: amq launch seat add %s --model %s --expect-n %d", plan.Agent.Handle, reason, retryTarget, plan.Model, plan.PositionalN)
 	}
 	result.Outcome = "added"
 	if plan.WakeOnly {
@@ -284,6 +290,9 @@ func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, bindi
 	}
 	request.SubjectDigest = prepared.SubjectDigest
 	request.SubjectSchema = prepared.SubjectSchema
+	if prepared.Reason == launch.ReasonSeatAddLayoutNotLive {
+		return request, ActionRequiredError("coder add requires a live layout; run amq launch first")
+	}
 	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired {
 		return request, ActionRequiredError("coder add Prepare refused: %s %s", prepared.Outcome, prepared.Reason)
 	}

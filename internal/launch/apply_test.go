@@ -17,6 +17,38 @@ import (
 
 // Round seven Codex finding: post-mutation plan identity must not accompany
 // the old authorized subject in an action-required result.
+func TestApplySeatAddDeadLayoutSkipsDeclarationPreflight(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	session := filepath.Join(root, "mail", "collab")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(session); err != nil {
+		t.Fatal(err)
+	}
+	request := ApplyRequest{Prepare: PrepareRequest{
+		Target:        PrepareTarget{ProjectRoot: project, SessionRoot: session, Session: "collab"},
+		SubjectSchema: SubjectSchemaV2, Launcher: LauncherCommands, IntentDigest: "sha256:" + strings.Repeat("b", 64),
+		CallerContext: map[string]string{"amq_operation": "seat-add"},
+		Participants:  []PrepareParticipant{{Handle: "operator", Runnable: false}},
+	}}
+	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		Backends: map[string]Backend{LauncherCommands: &prepareTestBackend{}}, AdapterFor: func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
+	}}
+	prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SubjectDigest = prepared.SubjectDigest
+	called := false
+	dependencies.Preflight = func() error { called = true; return nil }
+	result, err := Apply(context.Background(), request, dependencies)
+	if err != nil || result.ReasonCode != ReasonSeatAddLayoutNotLive || called {
+		t.Fatalf("dead seat add Apply = %+v, preflight=%v, %v", result, called, err)
+	}
+}
+
 func TestApplyReconciledResultKeepsAuthorizedIdentity(t *testing.T) {
 	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 	authorized := PrepareResult{SubjectSchema: SubjectSchemaV2, SubjectDigest: digest("a"), PlanDigest: digest("b"), TrustDigest: digest("c"), Backend: "authorized", Profile: "before"}
