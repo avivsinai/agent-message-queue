@@ -12,6 +12,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+const (
+	RebootReasonPresentLayoutSeatRecovery = "present_layout_seat_recovery"
+	RebootReasonSeatRecoveryUnavailable   = "seat_recovery_unavailable"
+	RebootReasonMixedBootStaleSeats       = "mixed_boot_stale_seats"
+)
+
+var ErrRecoveryBindingChanged = errors.New("recovery binding generation changed")
+
 type RebootState struct {
 	Status     string `json:"status"`
 	Reason     string `json:"reason"`
@@ -82,6 +90,23 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		}
 	}
 	inspected, err := backend.Inspect(InspectRequest{Root: root, Binding: b})
+	if boot == BootIDMismatch && b.Backend == LauncherGhostty && err == nil &&
+		(inspected.Status == InspectPresent && !inspected.ActionRequired || inspected.Status == InspectUnknown && len(inspected.MissingSeats) > 0) {
+		offer, reason, handle := previousBootGhosttySeatRecovery(root, b)
+		if reason != "" {
+			state := refuse(reason)
+			switch reason {
+			case RebootReasonMixedBootStaleSeats:
+				state.Remedy = "Seat " + handle + " exited on a different boot than the binding. Running amq session resume " + filepath.Base(root.Base()) + " from its project will restart stale seats from both boots; use it only if that is intended."
+			case RebootReasonSeatRecoveryUnavailable:
+				state.Remedy = "Seat " + handle + " has no usable previous-boot recovery evidence. Retry first if the holder check was transient. Otherwise exit the seats, run amq launch close --session " + filepath.Base(root.Base()) + " from the project, then launch again with recover_exited_seats enabled. The refusal repeats until that relaunch."
+			}
+			return state
+		}
+		if offer {
+			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration()}
+		}
+	}
 	if err == nil && !inspected.ActionRequired && inspected.Status == InspectPresent {
 		return RebootState{Status: "skipped", Reason: "layout_present"}
 	}
@@ -104,7 +129,211 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if boot != BootIDMismatch {
 		return refuse("layout_absent_same_boot")
 	}
+	if b.Backend == LauncherGhostty {
+		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
+			state := refuse(reason)
+			if reason == "current_boot_seat_closed" {
+				state.Remedy = "Seat " + handle + " ran on the current boot after recovering on it. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
+			} else {
+				state.Remedy = "Inspect the execution evidence for seat " + handle + " and repair it before resuming " + filepath.Base(root.Base()) + "."
+			}
+			return state
+		}
+	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
+}
+
+func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) (string, string) {
+	seen := map[string]bool{}
+	for _, resource := range binding.Resources.Resources {
+		handle := resource.Agent
+		if handle == "" || seen[handle] {
+			continue
+		}
+		seen[handle] = true
+		ticket, err := LoadExecutionTicket(root, handle)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return handle, "seat_evidence_unreadable"
+		}
+		if ticket.GhosttySeat == nil {
+			continue
+		}
+		if ticket.GhosttySeat.Holder == nil {
+			if ticket.LaunchNonce != binding.LaunchNonce {
+				return handle, "current_boot_seat_closed"
+			}
+			continue
+		}
+		switch CompareBootID(ticket.GhosttySeat.Holder.BootID, currentBoot) {
+		case BootIDMatch:
+			return handle, "current_boot_seat_closed"
+		case BootIDUnknown:
+			return handle, "boot_identity_uncertain"
+		}
+	}
+	return "", ""
+}
+
+func ghosttyBindingHandles(binding BindingRecord) []string {
+	handles := make([]string, 0, len(binding.Resources.Resources))
+	seen := map[string]bool{}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent != "" && !seen[resource.Agent] {
+			seen[resource.Agent] = true
+			handles = append(handles, resource.Agent)
+		}
+	}
+	slices.Sort(handles)
+	return handles
+}
+
+func recoveredBootHolders(root *fsq.DeliveryRoot, handles []string, currentBoot string) bool {
+	if len(handles) == 0 {
+		return false
+	}
+	for _, handle := range handles {
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+			return false
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, _ := InspectHolder(holder)
+		if state == LeaseUnverified || CompareBootID(holder.BootID, currentBoot) != BootIDMatch {
+			return false
+		}
+	}
+	return true
+}
+
+// NeedsRecoveredBootHeal reports whether an apply can write a recovered boot
+// transition. Read failures return false and preserve InspectReboot's refusal.
+func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) bool {
+	binding, err := LoadBinding(root)
+	if err != nil {
+		return false
+	}
+	current, err := currentHolder()
+	if err != nil || binding.Backend != LauncherGhostty || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch ||
+		CompareBootID(binding.BootID, current.BootID) != BootIDMismatch {
+		return false
+	}
+	if _, present, err := loadOptionalJournal(root); err != nil || present {
+		return false
+	}
+	return recoveredBootHolders(root, ghosttyBindingHandles(binding), current.BootID)
+}
+
+// HealRecoveredBoot advances a recovered Ghostty binding after a crash or
+// cleanup lost the final seat's candidate. Every bound holder must be valid
+// or stale on the current boot; other or unverified evidence leaves it unchanged.
+func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) (healed bool, returned error) {
+	if !NeedsRecoveredBootHeal(root, host) {
+		return false, nil
+	}
+	nonce, err := generateNonce()
+	if err != nil {
+		return false, err
+	}
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		return false, err
+	}
+	defer func() { returned = errors.Join(returned, lease.Release()) }()
+	binding, err := LoadBinding(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
+		return false, ErrRecoveryBindingChanged
+	}
+	handles := ghosttyBindingHandles(binding)
+	if len(handles) == 0 {
+		return false, nil
+	}
+	if err := lease.LockHandles(handles...); err != nil {
+		return false, err
+	}
+	if _, present, err := loadOptionalJournal(root); err != nil || present {
+		return false, err
+	}
+	binding, err = LoadBinding(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
+		return false, ErrRecoveryBindingChanged
+	}
+	current, err := currentHolder()
+	if err != nil {
+		return false, err
+	}
+	if binding.Backend != LauncherGhostty || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch ||
+		CompareBootID(binding.BootID, current.BootID) != BootIDMismatch {
+		return false, nil
+	}
+	if !recoveredBootHolders(root, handles, current.BootID) {
+		return false, nil
+	}
+	binding.BootID = current.BootID
+	if err := WriteBinding(root, lease, binding); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func previousBootRecoverySeatEligible(root *fsq.DeliveryRoot, binding BindingRecord, handle string) bool {
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+		return false
+	}
+	holder := *ticket.GhosttySeat.Holder
+	state, _ := InspectHolder(holder)
+	return state == LeaseStale && CompareBootID(holder.BootID, binding.BootID) == BootIDMatch
+}
+
+// previousBootGhosttySeatRecovery limits present-layout recovery to holders
+// that died with the binding's boot. Mixed stale boots refuse because the
+// ordinary recovery path selects every stale seat, including current-boot ones.
+func previousBootGhosttySeatRecovery(root *fsq.DeliveryRoot, binding BindingRecord) (bool, string, string) {
+	seen := map[string]bool{}
+	previous, mixed := false, ""
+	for _, resource := range binding.Resources.Resources {
+		handle := resource.Agent
+		if handle == "" || seen[handle] {
+			continue
+		}
+		seen[handle] = true
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil || ticket.GhosttySeat.Holder.BootID == "" {
+			return false, RebootReasonSeatRecoveryUnavailable, handle
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, _ := InspectHolder(holder)
+		if state == LeaseUnverified {
+			return false, RebootReasonSeatRecoveryUnavailable, handle
+		}
+		if state != LeaseStale {
+			continue
+		}
+		if CompareBootID(holder.BootID, binding.BootID) != BootIDMatch {
+			mixed = handle
+			continue
+		}
+		previous = true
+	}
+	if previous && mixed != "" {
+		return false, RebootReasonMixedBootStaleSeats, mixed
+	}
+	return previous, "", ""
 }
 
 func (b *TmuxBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {

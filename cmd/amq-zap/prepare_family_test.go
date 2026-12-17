@@ -83,7 +83,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	incoming, _, err := zapstate.Read(bytes.NewReader(rootBytes), nil)
+	incoming, _, err := zapstate.Read(bytes.NewReader(rootBytes), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}

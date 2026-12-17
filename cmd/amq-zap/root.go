@@ -227,7 +227,7 @@ func verifyStageFile(c *fsq.DeliveryRoot, name, hash string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	got, err := zapstate.Verify(f)
+	got, err := zapstate.Verify(f, archiveClassify)
 	if err != nil || got != hash || !fsq.SingleLink(info) || info.Mode().Perm() != 0600 {
 		return false, unsettled(name)
 	}
@@ -267,7 +267,7 @@ func importRoot(c *fsq.DeliveryRoot, m zapgate.Marker, g zapgate.Gate, s *zapgat
 	if err != nil {
 		return "", err
 	}
-	hash, err := zapstate.Verify(f)
+	hash, err := zapstate.Verify(f, archiveClassify)
 	_ = f.Close()
 	if err != nil {
 		return "", err
