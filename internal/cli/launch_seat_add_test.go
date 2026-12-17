@@ -190,7 +190,7 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		return false, "answer the folder trust prompt in the new seat"
 	}
 	held, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout)
-	if err == nil || !strings.Contains(err.Error(), "trust prompt") || held.Reason != "wake_not_ready" {
+	if err == nil || !strings.Contains(err.Error(), "trust prompt") || !strings.Contains(err.Error(), "--expect-n 3") || held.Reason != "wake_not_ready" {
 		t.Fatalf("wake hold = %+v, %v", held, err)
 	}
 	updated, err := team.ReadRecord(base, "demo")

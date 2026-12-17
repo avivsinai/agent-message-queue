@@ -73,24 +73,15 @@ func TestLaunchSeatAddDryRunUsesRealPrepare(t *testing.T) {
 	if err != nil {
 		t.Fatalf("real Prepare: %v", err)
 	}
-	if err := validateSeatAddPrepare(plan, binding, prepared); err != nil {
-		t.Fatalf("real Prepare validation: %v (%+v)", err, prepared.Observations)
+	if prepared.Outcome != launchapi.PrepareOutcomeActionRequired || len(prepared.RequiredActions) == 0 || prepared.RequiredActions[0].Kind == launchapi.RequiredActionTrustConfirmation {
+		t.Fatalf("Prepare fixture lost its non-trust refusal: %+v", prepared)
 	}
 	oldPrepare := seatAddPrepare
 	seatAddPrepare = launchapi.Prepare
 	t.Cleanup(func() { seatAddPrepare = oldPrepare })
 	result, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 2, true, os.Stdout)
-	if err != nil || result.Outcome != "planned" || result.Target.Handle != "demo-2" {
-		t.Fatalf("real dry-run = %+v, %v", result, err)
-	}
-	h := newWakeHoldHarness(t, wakeHoldPolicy{})
-	h.root = rootPath
-	h.cfg = h.newConfig(wakeHoldPolicy{})
-	h.cfg.me = "demo-1"
-	setLiveTestWake(t, h, "ready-add-generation")
-	result, err = executeLaunchSeatAdd("demo", rootPath, "old-model", "", 0, true, os.Stdout)
-	if err != nil || result.Outcome != "planned" || result.Target.Handle != "demo-2" {
-		t.Fatalf("plain add with ready top wake = %+v, %v", result, err)
+	if err == nil || result.Outcome == "planned" {
+		t.Fatalf("non-trust Prepare action reached dry-run: %+v, %v", result, err)
 	}
 }
 
@@ -100,5 +91,10 @@ func TestValidateSeatAddPrepareRefusesSiblingRelaunch(t *testing.T) {
 	prepared := launchapi.PrepareResultV1{Observations: []launchapi.ParticipantObservationV1{{Handle: "demo-lead", Resource: "pane:other"}, {Handle: "demo-2", Resource: "none"}}}
 	if err := validateSeatAddPrepare(plan, binding, prepared); err == nil {
 		t.Fatal("sibling relaunch was accepted")
+	}
+	prepared.Observations[0].Resource = "pane:lead"
+	prepared.Observations[0].ReasonCode = "live_participant_refused"
+	if err := validateSeatAddPrepare(plan, binding, prepared); err == nil {
+		t.Fatal("Prepare refusal reason was accepted")
 	}
 }

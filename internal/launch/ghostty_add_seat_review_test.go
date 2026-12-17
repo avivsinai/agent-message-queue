@@ -46,6 +46,24 @@ func TestGhosttyPublicJoinRequiresSinglePositionalAdd(t *testing.T) {
 	}
 }
 
+func TestGhosttyAddPublishedRequiresExactCreatedBinding(t *testing.T) {
+	binding := BindingRecord{LaunchNonce: "11111111-1111-4111-8111-111111111111", Resources: ResourceIdentitySet{Resources: []ResourceIdentity{{Agent: "demo-2", OpaqueID: "terminal"}}}}
+	journal := LaunchJournal{Phase: JournalCreated, LaunchNonce: binding.LaunchNonce, Binding: &binding, Plan: Plan{Agents: []AgentPlan{{Handle: "demo-2"}}}}
+	if !ghosttyAddPublished(journal, binding) {
+		t.Fatal("exact created binding was not accepted")
+	}
+	journal.Phase = JournalIntent
+	if ghosttyAddPublished(journal, binding) {
+		t.Fatal("pre-created journal was accepted as published")
+	}
+	journal.Phase = JournalCreated
+	other := binding
+	other.Revision = "22222222-2222-4222-8222-222222222222"
+	if ghosttyAddPublished(journal, other) {
+		t.Fatal("different binding was accepted as published")
+	}
+}
+
 func TestGhosttyAddSettlesAfterBindingWritten(t *testing.T) {
 	_, request := seatAddReviewRequest(t)
 	binding, err := LoadBinding(request.Root)

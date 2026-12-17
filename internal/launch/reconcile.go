@@ -1401,7 +1401,6 @@ func finalizeCreatedState(root *fsq.DeliveryRoot, create CreateResult, backendNa
 	if joinBinding != nil {
 		bindingNonce = joinBinding.LaunchNonce
 		created.Revision = nonce
-		created.CallerContext = cloneCallerContext(joinBinding.CallerContext)
 	}
 	if created.Backend != backendName || created.Profile != detect.Profile.Identity() || created.LaunchNonce != bindingNonce ||
 		created.HostIdentity != detect.HostIdentity || created.InstanceIdentity != detect.InstanceIdentity {

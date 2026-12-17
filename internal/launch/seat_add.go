@@ -19,7 +19,6 @@ type SeatAddRequest struct {
 	RecordedCoders                       int
 	Mailboxes, Worktrees, TicketHandles  []string
 	ExpectN                              int
-	WakeRetry                            bool
 }
 
 // SeatAddPlan is the stable declaration for one new or incomplete coder.
@@ -134,7 +133,7 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	selectedN := nextN
 	var wakeRetry *seatAddCandidate
 	if len(incomplete) == 0 && request.HasTeamRecord && request.RecordedCoders > 0 &&
-		(request.ExpectN == request.RecordedCoders || (request.ExpectN == 0 && request.WakeRetry)) {
+		request.ExpectN == request.RecordedCoders {
 		for i := range candidates {
 			candidate := &candidates[i]
 			if candidate.n == request.RecordedCoders && candidate.intact {

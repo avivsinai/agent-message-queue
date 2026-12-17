@@ -6,12 +6,19 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+func TestSeatAddWakeWaitDefaultsToSharedWait(t *testing.T) {
+	if reflect.ValueOf(seatAddWakeWait).Pointer() != reflect.ValueOf(WaitSeatWakeReady).Pointer() {
+		t.Fatal("seat add does not default to the shared wake wait")
+	}
+}
 
 func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
 	root := secureTempDirForTest(t)

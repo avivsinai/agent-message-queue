@@ -155,6 +155,10 @@ esac
 	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
 	launchIsTerminal = func() bool { return true }
 	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	dryRun, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 2, true, io.Discard)
+	if err != nil || dryRun.Outcome != "planned" || dryRun.Target.Handle != "demo-2" {
+		t.Fatalf("real ready dry-run = %+v, %v", dryRun, err)
+	}
 	result, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 2, false, io.Discard)
 	if err != nil || result.Outcome != "added" || result.Target.Handle != "demo-2" {
 		t.Fatalf("real Ghostty add = %+v, %v", result, err)
@@ -223,6 +227,10 @@ esac
 	retry, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 2, false, io.Discard)
 	if err != nil || !applyCalled || retry.Outcome != "wake_ready" {
 		t.Fatalf("journal retry = %+v, applyCalled=%v, %v", retry, applyCalled, err)
+	}
+	plain, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 0, true, io.Discard)
+	if err != nil || plain.Outcome != "planned" || plain.Target.Handle != "demo-3" {
+		t.Fatalf("plain add after completed coder = %+v, %v", plain, err)
 	}
 }
 

@@ -155,11 +155,6 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	if err != nil {
 		return result, err
 	}
-	if expectN == 0 && len(expectedRecord.Coders) > 0 {
-		top := expectedRecord.Coders[len(expectedRecord.Coders)-1].Handle
-		ready, _ := seatWakeReadyContext(ctx, pinned.Base(), top, time.Now())
-		request.WakeRetry = !ready
-	}
 	plan, err := launch.PlanSeatAdd(request)
 	if err != nil {
 		return result, ActionRequiredError("%v", err)
@@ -236,7 +231,7 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	if !ready {
 		result.Outcome, result.Reason = "action_required", "wake_not_ready"
 		result.ExitCode, result.ActionRequired = 6, true
-		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s", plan.Agent.Handle, reason)
+		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s; rerun with --expect-n %d after answering the seat prompt", plan.Agent.Handle, reason, request.ExpectN)
 	}
 	result.Outcome = "added"
 	if plan.WakeOnly {
@@ -276,8 +271,16 @@ func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, bindi
 	}
 	request.SubjectDigest = prepared.SubjectDigest
 	request.SubjectSchema = prepared.SubjectSchema
+	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired {
+		return request, ActionRequiredError("coder add Prepare refused: %s %s", prepared.Outcome, prepared.Reason)
+	}
 	if prepared.Outcome == launchapi.PrepareOutcomeActionRequired && len(prepared.RequiredActions) == 0 {
 		return request, ActionRequiredError("coder add Prepare refused: %s", prepared.Reason)
+	}
+	for _, action := range prepared.RequiredActions {
+		if action.Kind != launchapi.RequiredActionTrustConfirmation {
+			return request, ActionRequiredError("coder add Prepare requires %s: %s", action.Kind, prepared.Reason)
+		}
 	}
 	if err := validateSeatAddPrepare(plan, binding, prepared); err != nil {
 		return request, ActionRequiredError("%v", err)

@@ -40,12 +40,6 @@ func TestPlanSeatAddRetriesHeldWakeBeforeAnotherCoder(t *testing.T) {
 	if err != nil || plan.Agent.Handle != "alpha-4" {
 		t.Fatalf("ordinary next add = %+v, %v", plan.Agent, err)
 	}
-	request.WakeRetry = true
-	plan, err = PlanSeatAdd(request)
-	if err != nil || plan.Agent.Handle != "alpha-3" || !plan.WakeOnly {
-		t.Fatalf("held-wake retry = %+v, %v", plan, err)
-	}
-	request.WakeRetry = false
 	request.ExpectN = 3
 	plan, err = PlanSeatAdd(request)
 	if err != nil || plan.Agent.Handle != "alpha-3" || !plan.WakeOnly {
