@@ -212,16 +212,13 @@ func prepareDelegatedResumeCLI(t *testing.T) (string, *rebootFixtureBackend, str
 	if err := json.Unmarshal(raw, &ticket); err != nil {
 		t.Fatal(err)
 	}
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	holder := launch.LocalHolder(os.Getpid(), "previous process start", oldBoot)
 	ticket["backend"] = launch.LauncherGhostty
 	ticket["recover_exited_seat"] = true
 	delete(ticket, "tmux_pane")
 	delete(ticket, "seat_layout_nonce")
 	delete(ticket, "seat_resource")
-	ticket["ghostty_seat"] = map[string]any{"layout": binding.LaunchNonce, "terminal": terminal, "holder": map[string]any{"pid": os.Getpid(), "process_start": "previous process start", "boot_id": oldBoot, "pid_namespace": holder.PIDNamespace}}
+	ticket["ghostty_seat"] = map[string]any{"layout": binding.LaunchNonce, "terminal": terminal, "holder": holder}
 	raw, err = json.Marshal(ticket)
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +279,7 @@ func TestLaunchResumeAllRejectsFocusOnlyDelegatedRecovery(t *testing.T) {
 		t.Fatalf("apply = %s, %v", out, err)
 	}
 	row := report.Sessions[0]
-	if row.Status != "action_required" || row.Reason != "seat_recovery_unavailable" || backend.focused != 1 || len(row.Seats) != 1 || row.Seats[0].Status != "failed" {
+	if row.Status != "action_required" || row.Reason != "seat_recovery_unavailable" || backend.focused != 0 || len(row.Seats) != 1 || row.Seats[0].Status != "not_attempted" {
 		t.Fatalf("apply row = %+v, focuses = %d", row, backend.focused)
 	}
 }

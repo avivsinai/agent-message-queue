@@ -48,13 +48,18 @@ return `mixed_boot_stale_seats`; `amq session resume NAME` is the explicit
 remedy and also restarts the other stale seat. A holder from the current boot is
 never revived by `launch resume`. A second resume after recovery is a no-op.
 Dry-run returns `recovery_not_previewed` for this path and does not claim
-`would_recover` or `would_attach`.
+`would_recover` or `would_attach`. Apply revalidates the binding generation
+and eligible previous-boot seats under the session and per-seat leases. This
+delegated path is recovery-only: a changed binding, a new current-boot exit,
+or lost eligibility returns `action_required` instead of focusing the window
+or falling through to an ordinary launch.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
-seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake and
-no Startup or delivery hold. Text output marks a failed seat `failed (look at
-the pane)`. Any failed seat makes its session `action_required` and the batch
-exits 6. Dry-run does not wait for wakes.
+seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no
+explicitly unresponsive health report, and no Startup or delivery hold. Each
+health probe is bounded by the remaining batch deadline. Text output marks a
+failed seat `failed (look at the pane)`. Any failed seat makes its session
+`action_required` and the batch exits 6. Dry-run does not wait for wakes.
 
 AMQ reopens a layout only after proving every terminal ID in its old binding
 is absent. Tabs that Ghostty restored under new IDs were never recorded in

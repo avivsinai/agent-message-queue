@@ -130,6 +130,16 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
 }
 
+func previousBootRecoverySeatEligible(root *fsq.DeliveryRoot, binding BindingRecord, handle string) bool {
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+		return false
+	}
+	holder := *ticket.GhosttySeat.Holder
+	state, _ := InspectHolder(holder)
+	return state == LeaseStale && CompareBootID(holder.BootID, binding.BootID) == BootIDMatch
+}
+
 // previousBootGhosttySeatRecovery limits present-layout recovery to holders
 // that died with the binding's boot. Mixed stale boots refuse because the
 // ordinary recovery path selects every stale seat, including current-boot ones.

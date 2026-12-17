@@ -280,6 +280,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return err
 	}
 	if base.LaunchNonce != generation {
+		if r.RecoveryGeneration != "" {
+			result.Reason = "binding_changed"
+		}
 		return errors.New("ghostty window generation changed")
 	}
 	detect, err := b.seatAuthority(r, base)
@@ -292,6 +295,17 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return err
 	} else {
 		base = migrated
+	}
+	if r.RecoveryGeneration != "" {
+		state := InspectReboot(r.Root, r.HostIdentity, r.Backends)
+		if state.Status != "eligible" || state.Generation != r.RecoveryGeneration ||
+			state.Reason != RebootReasonPresentLayoutSeatRecovery || !previousBootRecoverySeatEligible(r.Root, base, handle) {
+			result.Reason, result.Remedy = state.Reason, state.Remedy
+			if result.Reason == "" {
+				result.Reason = "recovery_no_longer_eligible"
+			}
+			return fmt.Errorf("previous-boot recovery eligibility changed for seat %s", handle)
+		}
 	}
 	window, live, err := b.seatInventory(r.Context, base)
 	if err != nil {

@@ -121,7 +121,7 @@ func runLaunchResumeAll(args []string) error {
 			}
 		}
 		if len(targets) > 0 && !*dry {
-			seatRows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(20*time.Second), seatWakeReady)
+			seatRows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(20*time.Second), seatWakeReadyContext)
 			for i, target := range targets {
 				rows[target.Session].Seats = append(rows[target.Session].Seats, seatRows[i])
 			}
@@ -374,6 +374,8 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	reconcile := launch.Reconcile
 	if !delegated {
 		req.RebootGeneration = out.state.Generation
+	} else {
+		req.RecoveryGeneration = out.state.Generation
 	}
 	if dry {
 		reconcile = launch.PreviewReboot

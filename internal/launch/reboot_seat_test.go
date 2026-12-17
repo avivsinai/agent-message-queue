@@ -87,6 +87,63 @@ func TestPreviousBootRecoveryReconcilesOnce(t *testing.T) {
 	}
 }
 
+func TestRecoveryGenerationRejectsCurrentBootExitAtSeatLease(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	current, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	preflights := 0
+	f.request.Preflight = func() error {
+		preflights++
+		if preflights != 2 {
+			return nil
+		}
+		// The outer recovery preview has passed. A current-boot exit appears
+		// while the per-seat lease is being acquired.
+		ticket, err := LoadExecutionTicket(f.request.Root, "first")
+		if err != nil {
+			return err
+		}
+		ticket.GhosttySeat.Holder.BootID = current.BootID
+		ticket.GhosttySeat.Holder.ProcessStart = "current-boot process start"
+		raw, err := json.Marshal(ticket)
+		if err != nil {
+			return err
+		}
+		_, err = f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600)
+		return err
+	}
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "layout_present" {
+		t.Fatalf("raced recovery = %+v, %v; want current-boot refusal", result, err)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("current-boot exit dispatched a restart: %v", f.dispatched)
+	}
+}
+
+func TestRecoveryGenerationRejectsChangedBinding(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = "superseded-generation"
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "binding_changed" {
+		t.Fatalf("stale delegated recovery = %+v, %v; want binding_changed", result, err)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("stale binding dispatched a restart: %v", f.dispatched)
+	}
+}
+
 func TestInspectRebootSkipsHolderFromCurrentBoot(t *testing.T) {
 	current, err := currentHolder()
 	if err != nil {
