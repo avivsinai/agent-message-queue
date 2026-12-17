@@ -91,6 +91,15 @@ func TestLoadConfigRefusals(t *testing.T) {
 				t.Fatalf("page settings = %+v", cfg.Board)
 			}
 		}},
+		{"display title and appearance apply", `{"title":"Team board","appearance":"light"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.DisplayTitle != "Team board" || cfg.Board.Appearance != "light" || len(warnings) != 0 {
+				t.Fatalf("display settings = %+v, warnings = %v", cfg.Board, warnings)
+			}
+		}},
+		{"appearance is validated", `{"liveness_window":"5m","appearance":"blue"}`, oneBadKeyChecks("appearance")},
+		{"title rejects a newline", `{"liveness_window":"5m","title":"a\nb"}`, oneBadKeyChecks("title")},
+		{"title rejects more than 80 characters", `{"liveness_window":"5m","title":"` + strings.Repeat("x", 81) + `"}`, oneBadKeyChecks("title")},
+		{"title rejects display controls", `{"liveness_window":"5m","title":"a\u202eb"}`, oneBadKeyChecks("title")},
 		{"valid provider shape", func() string {
 			b, _ := json.Marshal(map[string]any{"providers": []map[string]any{{"name": "demo", "exec": "/bin/true", "args": []string{"--one"}}}})
 			return string(b)
@@ -124,6 +133,25 @@ func TestLoadConfigRefusals(t *testing.T) {
 			t.Fatalf("owner_question_reminder = %v, warnings = %v; want project override off", cfg.Board.OwnerQuestionReminder, warnings)
 		}
 	})
+}
+
+func TestLoadConfigDisplaySettingsAreUserOwned(t *testing.T) {
+	dir := t.TempDir()
+	user := filepath.Join(dir, "user.json")
+	project := filepath.Join(dir, "project.json")
+	if err := os.WriteFile(user, []byte(`{"title":"User board"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte(`{"title":"Project board","appearance":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(user, project)
+	if cfg.Board.DisplayTitle != "User board" || cfg.Board.Appearance != "" {
+		t.Fatalf("project display settings replaced user values: %+v", cfg.Board)
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "title may be set only in the user file") || !strings.Contains(warnings[1], "appearance may be set only in the user file") {
+		t.Fatalf("project display warnings = %v", warnings)
+	}
 }
 
 func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
