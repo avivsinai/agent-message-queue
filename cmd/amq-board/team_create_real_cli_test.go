@@ -15,7 +15,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func clearTeamOwnerEnvironment(t *testing.T) {
@@ -215,65 +214,6 @@ func TestTeamSessionDiscoveryAcceptsRealCLIOutput(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("session %q: exists=%t, error=%v; want %t", tc.name, got, err, tc.want)
 		}
-	}
-}
-
-func TestTeamSetupDoesNotNestExistingSession(t *testing.T) {
-	f := newTeamRealCLIFixture(t)
-	const session = "setup-check"
-	child := filepath.Join(f.base, session)
-	if out, err := f.env.Run.Run(t.Context(), f.env.Dir, []string{"amq", "session", "create", session, "--root", f.base}); err != nil {
-		t.Fatalf("create session: %v: %s", err, out)
-	}
-	hubBefore, err := os.ReadFile(filepath.Join(f.base, "meta", "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fleet, err := internallaunch.MarshalProjectConfig(internallaunch.ProjectConfig{
-		Schema: internallaunch.ProjectConfigSchema, DefaultSession: session,
-		Agents: []internallaunch.ProjectAgentConfig{{Handle: "worker", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: internallaunch.ResumeFresh}},
-		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fleetPath := filepath.Join(t.TempDir(), "fleet.json")
-	if err := os.WriteFile(fleetPath, fleet, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	plan := teamCreatePlan{
-		Request: board.TeamCreateRequest{Name: session}, SessionRoot: child, FleetPath: fleetPath,
-		Repository: board.TeamRepository{ProjectRoot: f.projects["example"], LauncherPreference: []string{"commands"}},
-	}
-	args := teamSetupArgs(plan)
-	raw, runErr := f.env.Run.Run(t.Context(), plan.Repository.ProjectRoot, append(append([]string(nil), args...), "--preview"))
-	var preview teamSetupResult
-	if err := decodeTeamCommand(raw, runErr, &preview); err != nil {
-		t.Fatal(err)
-	}
-	foundProvision := false
-	for _, change := range preview.Preview.Changes {
-		if change.Action == "ensure queue and roster mailboxes" {
-			foundProvision = true
-			if change.Path != child {
-				t.Fatalf("team provision path = %q, want %q", change.Path, child)
-			}
-		}
-	}
-	if !foundProvision {
-		t.Fatalf("team setup has no provision change: %#v", preview.Preview.Changes)
-	}
-	raw, runErr = f.env.Run.Run(t.Context(), plan.Repository.ProjectRoot, append(append([]string(nil), args...), "--apply", preview.Preview.Digest))
-	var applied teamSetupResult
-	if err := decodeTeamCommand(raw, runErr, &applied); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(child, session)); !os.IsNotExist(err) {
-		t.Fatalf("nested team session exists at %s", filepath.Join(child, session))
-	}
-	hubAfter, err := os.ReadFile(filepath.Join(f.base, "meta", "config.json"))
-	if err != nil || !bytes.Equal(hubBefore, hubAfter) {
-		t.Fatalf("hub roster changed: before %q after %q, err=%v", hubBefore, hubAfter, err)
 	}
 }
 

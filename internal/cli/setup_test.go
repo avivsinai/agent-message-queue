@@ -65,6 +65,11 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupProjectFixture(t, "claude")
+			binDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then\n  printf '%s\\n' '--session-id <uuid>' '--resume [value]'\nelse\n  echo '2.1.310 (Claude Code)'\nfi\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			base := filepath.Join(t.TempDir(), tc.hub)
 			root := base
 			wantSession := filepath.Join(base, "team")
