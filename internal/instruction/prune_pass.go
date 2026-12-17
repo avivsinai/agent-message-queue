@@ -140,30 +140,46 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 }
 
 // RetainedConflictOriginalName returns the original capture filename when name
-// identifies a conflict retained by owner-evidence capture or pruning.
+// identifies a conflict retained by owner-evidence capture or pruning. Repeated
+// pruning can append more than one conflict suffix to the same capture.
 func RetainedConflictOriginalName(name string) (string, bool) {
-	return pruneConflictOriginalName(name)
+	for {
+		if original, ok := pruneConflictOriginalName(name); ok {
+			return original, true
+		}
+		var ok bool
+		if name, ok = trimConflictSuffix(name); !ok {
+			return "", false
+		}
+	}
 }
 
 func pruneConflictOriginalName(name string) (string, bool) {
 	if !strings.HasPrefix(name, pruneStagePrefix) {
 		return "", false
 	}
-	rest := strings.TrimPrefix(name, pruneStagePrefix)
-	marker := strings.LastIndex(rest, ".conflict-")
-	if marker < 0 || len(rest)-marker-len(".conflict-") != 16 {
+	original, ok := trimConflictSuffix(strings.TrimPrefix(name, pruneStagePrefix))
+	if !ok {
 		return "", false
 	}
-	for _, r := range rest[marker+len(".conflict-"):] {
-		if !strings.ContainsRune("0123456789abcdef", r) {
-			return "", false
-		}
-	}
-	original := rest[:marker]
 	if _, ok := pruneOriginalName(pruneStageName(original)); !ok {
 		return "", false
 	}
 	return original, true
+}
+
+// trimConflictSuffix removes one trailing ".conflict-<16 lowercase hex>".
+func trimConflictSuffix(name string) (string, bool) {
+	marker := strings.LastIndex(name, ".conflict-")
+	if marker < 0 || len(name)-marker-len(".conflict-") != 16 {
+		return "", false
+	}
+	for _, r := range name[marker+len(".conflict-"):] {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return "", false
+		}
+	}
+	return name[:marker], true
 }
 
 func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.DeliveryRoot, name, original string, info os.FileInfo) error) error {
