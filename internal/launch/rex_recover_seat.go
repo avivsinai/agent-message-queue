@@ -758,6 +758,10 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			return refuse("pane "+old+" runs a program; launch again", nil)
 		}
 		paneIDs = panes[old].pids
+		if err := refuseUnprovenSeatRecovery(t, r.Session); err != nil {
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+			return refuse(err.Error(), nil)
+		}
 		if t.State != ExecutionAcknowledged {
 			return refuse("previous exec did not acknowledge the saved session", nil)
 		}
@@ -766,12 +770,6 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 		}
 		if state, _ := InspectHolder(*t.RexSeat.Holder); state != LeaseStale || slices.Contains(paneIDs, t.RexSeat.Holder.PID) {
 			return refuse("recorded exec is not proven stale", nil)
-		}
-		if !ResumeProven(t.Provider) {
-			if t.Provider == CodexProvider {
-				result.Remedy = commandLine("", nil, []string{"amq", "launch", "seat", "replace", "--root", r.Root.Base(), "--handle", handle})
-			}
-			return refuse("runtime conversation evidence unavailable for "+t.Provider, nil)
 		}
 		if r.CheckSeatRuntime == nil {
 			return refuse("wake and runtime identity inspection unavailable", nil)
@@ -932,7 +930,7 @@ func rexRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult
 		i := slices.IndexFunc(agents, func(a plannedAgent) bool { return a.plan.Handle == cfg.Handle })
 		if i < 0 || agents[i].write {
 			if handles := staleConversationHandles(staged.Agents); len(handles) > 0 {
-				result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, LauncherRex)
+				result.Remedy = seatReplaceRecoveryRemedies(r.Session, handles)
 			}
 			return target, LaunchJournal{}, seatRefusal(cfg.Handle, "missing bound pane or saved conversation", nil)
 		}
@@ -1093,16 +1091,17 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 }
 
 // bindRexSeat records, in the wrapper, the pane it runs in. A seat of the
-// bound layout records the pane, tab and server generation its binding names
-// for the handle. A replacement runs only in the pane its ticket names, while
-// the seat intent that made that pane is pending.
+// bound layout, launched with it or joined to it, records the pane, tab and
+// server generation its binding names for the handle. A replacement runs only
+// in the pane its ticket names, while the seat intent that made that pane is
+// pending.
 func bindRexSeat(root *fsq.DeliveryRoot, lease *Lease, ticket *ExecutionTicket) error {
 	seat := ticket.RexSeat
 	block, err := parseRexID(strings.TrimSpace(os.Getenv("REX_BLOCK")), "block")
 	if err != nil {
 		return fmt.Errorf("seat %s: REX_BLOCK names no Rex pane", ticket.Handle)
 	}
-	if ticket.LaunchNonce != seat.Layout {
+	if ticket.LaunchNonce != seat.Layout && seat.Block != "" {
 		if block != seat.Block {
 			return fmt.Errorf("seat %s runs in Rex pane %s, not in replacement pane %s", ticket.Handle, block, seat.Block)
 		}

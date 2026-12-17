@@ -56,6 +56,11 @@ func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, int
 	if err != nil {
 		return internallaunch.PrepareRequest{}, internallaunch.PrepareDependencies{}, fmt.Errorf("resolve AMQ executable: %w", err)
 	}
+	// Stored state omits an empty context, so a request with one has none.
+	callerContext := cloneStringMap(request.CallerContext)
+	if len(callerContext) == 0 {
+		callerContext = nil
+	}
 	internalRequest := internallaunch.PrepareRequest{
 		Target: internallaunch.PrepareTarget{
 			ProjectRoot: request.Target.ProjectRoot,
@@ -64,7 +69,7 @@ func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, int
 			Session:     request.Target.Session,
 		},
 		Launcher: request.Launcher, ApprovePi: request.ApprovePi, IntentDigest: intentDigest, SubjectSchema: internallaunch.SubjectSchemaV2,
-		Placement: toInternalPlacement(request.Placement), CallerContext: cloneStringMap(request.CallerContext),
+		Placement: toInternalPlacement(request.Placement), CallerContext: callerContext,
 		AMQExecutable: request.AMQExecutable,
 		Participants:  make([]internallaunch.PrepareParticipant, 0, len(request.Intent.Participants)),
 	}
