@@ -190,8 +190,11 @@ unreadable teams. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
 lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
-the Inbox view. The same nested list works at desktop and phone widths,
-without execution controls or another data read.
+the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
+Drag pans, Control or Command with the wheel zooms, and buttons provide zoom,
+Fit, Canvas, and List. Focus reveals an off-screen card, and page replacement
+restores its frame position. Phone, print, and no-script views retain the list.
+The chart adds no execution controls or another data read.
 
 ## New team
 
@@ -481,6 +484,14 @@ Hiding the page flushes a hold with a typed `allow` effect once with
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+
+Permission-learning cards keep the generic answer action refused. `Keep
+blocked` takes two clicks on the same live card, records board proof, and
+closes the question. Board and terminal write proof has a released reader,
+but the local writer gate keeps Remember-and-write controls hidden and
+refused. When that gate opens, board write uses passkey signoff with a
+separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence

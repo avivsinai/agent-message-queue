@@ -15,6 +15,7 @@ import (
 // these only when positive.
 const (
 	backendCommandTimeout = 5 * time.Second
+	backendTitleTimeout   = time.Second
 	backendCreateTimeout  = 30 * time.Second
 	backendHealthTimeout  = 15 * time.Second
 	backendHealthPoll     = 100 * time.Millisecond

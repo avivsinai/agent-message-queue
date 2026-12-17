@@ -37,7 +37,6 @@ const coopHookBeadTimeout = 2 * time.Second
 
 func runCoopHook(args []string) error {
 	fs := flag.NewFlagSet("coop hook", flag.ContinueOnError)
-	hostPID := fs.Int("host-pid", 0, "PID of the process that ran a seat-status hook ($PPID)")
 	usage := usageWithFlags(fs, "amq coop hook session-start|pre-compact|stop|prompt|seat-status|wait|codex-wait|codex-prompt|codex-stop",
 		"Hook receivers for the co-op hooks; amq coop install-hooks installs them.",
 		"They read AM_ME, AM_ROOT and the session pin from the environment, or the",
@@ -110,7 +109,7 @@ func runCoopHook(args []string) error {
 		return writeCoopPrompt(os.Stdin, os.Stdout)
 	case "seat-status":
 		statusFlags := flag.NewFlagSet("coop hook seat-status", flag.ContinueOnError)
-		statusHostPID := statusFlags.Int("host-pid", *hostPID, "PID of the process that ran the hook ($PPID)")
+		statusHostPID := statusFlags.Int("host-pid", 0, "PID of the process that ran the hook ($PPID)")
 		if handled, err := parseFlags(statusFlags, fs.Args()[1:], usage); err != nil {
 			return err
 		} else if handled {

@@ -204,14 +204,6 @@ func SetHookActivity(root, handle, state, sessionID string, background *bool, re
 	return setHookActivity(root, handle, state, sessionID, background, replaceSession, state == "running" && replaceSession, "", nil)
 }
 
-// SetHookActivityTurnStart reports activity whose turn-start meaning is
-// independent of replacement. Agy uses it because working events must match
-// the relay's existing session fence. The fence is checked before finished
-// is cleared.
-func SetHookActivityTurnStart(root, handle, state, sessionID string, background *bool, replaceSession, turnStart bool) (Presence, error) {
-	return setHookActivity(root, handle, state, sessionID, background, replaceSession, turnStart, "", nil)
-}
-
 // SetHookActivityWithCheck gates activity with check inside the presence
 // lock. A refused check leaves the stored presence unchanged. The opaque
 // sourceGeneration records the authority whose activity was reported.

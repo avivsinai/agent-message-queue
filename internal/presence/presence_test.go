@@ -96,7 +96,7 @@ func TestHookActivityPreservesManualPresence(t *testing.T) {
 	}
 }
 
-func TestHookTurnStartClearsFinishedAfterFenceCheck(t *testing.T) {
+func TestHookRunningReplaceClearsFinished(t *testing.T) {
 	root := t.TempDir()
 	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
 		t.Fatal(err)
@@ -111,17 +111,6 @@ func TestHookTurnStartClearsFinishedAfterFenceCheck(t *testing.T) {
 	got, err := Read(root, "worker")
 	if err != nil || got.Status != "active" || got.Note != "handed off" {
 		t.Fatalf("turn start did not clear only finished: %+v, err=%v", got, err)
-	}
-
-	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := SetHookActivityTurnStart(root, "worker", "running", "session-b", &background, false, true); err != nil {
-		t.Fatal(err)
-	}
-	got, err = Read(root, "worker")
-	if err != nil || got.Status != "finished" || got.HookActivity == nil || got.HookActivity.SessionID != "session-a" {
-		t.Fatalf("mismatched fence cleared finished or replaced activity: %+v, err=%v", got, err)
 	}
 }
 
