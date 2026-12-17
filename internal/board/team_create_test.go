@@ -32,6 +32,7 @@ func TestTeamCreatePayloadIsStrictAndCanonical(t *testing.T) {
 		`{"schema_version":1,"name":"../demo","repository":"example","mission":"Do the work.","coders":[]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[{"model":null}]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[],"seats":[]}`,
+		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[],"launcher":"tmux"}`,
 	} {
 		if _, err := DecodeTeamCreatePayload(raw); err == nil {
 			t.Fatalf("unsafe payload accepted: %s", raw)

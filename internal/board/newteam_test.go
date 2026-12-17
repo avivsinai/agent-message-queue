@@ -18,12 +18,12 @@ func newTeamTestRepositories() []TeamRepository {
 
 func TestTeamRepositoryCatalogCannotInvalidateLegacyRoot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "board.json")
-	raw := []byte(`{"team":{"roots":[{"name":"example","project_root":"/srv/example","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"codex":7}}]}}`)
+	raw := []byte(`{"team":{"roots":[{"name":"example","project_root":"/srv/example","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"codex":7}},{"name":"second","project_root":"/srv/second","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"agy":{"pro":"gemini-3-pro"},"claude":{"x":" bad model "}}}]}}`)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, warnings := LoadConfig(path, "")
-	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].HarnessModels != nil {
+	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 2 || cfg.Board.TeamRoots[0].HarnessModels != nil {
 		t.Fatalf("legacy roots = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
 	}
 }
