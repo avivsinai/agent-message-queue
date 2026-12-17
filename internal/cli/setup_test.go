@@ -209,6 +209,45 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	}
 }
 
+func TestSetupRewritePreservesExplicitRecoveryOptOut(t *testing.T) {
+	project := setupProjectFixture(t, "claude")
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, setupConfigPath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := launch.ParseProjectConfig(path, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RecoverExitedSeats = false
+	raw, err = launch.MarshalProjectConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--agents", "claude", "--external", "observer", "--default-session", "collab", "--launcher-preference", "commands", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err = launch.ParseProjectConfig(path, raw)
+	if err != nil || config.RecoverExitedSeats || !bytes.Contains(raw, []byte(`"recover_exited_seats": false`)) {
+		t.Fatalf("rewritten recovery opt-out = %t, %s, %v", config.RecoverExitedSeats, raw, err)
+	}
+}
+
 func TestSetupNamesAgentApartFromItsAdapter(t *testing.T) {
 	project := setupProjectFixture(t, "claude")
 	if _, err := captureEnvStdout(t, func() error {
@@ -551,7 +590,7 @@ func TestSetupFleetRefusals(t *testing.T) {
 		{
 			name:     "stale apply after only recover_exited_seats changed",
 			fleet:    fleet,
-			stale:    `{"schema":1,"default_session":"saved","recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`,
+			stale:    `{"schema":1,"default_session":"saved","recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`,
 			args:     []string{"--fleet", "fleet.json"},
 			wantExit: ExitActionRequired,
 			want:     []string{"setup approval digest mismatch"},

@@ -128,61 +128,68 @@ func TestPublicLaunchPlanAppliesWithEmptyDecisionsWhenReady(t *testing.T) {
 }
 
 func TestPublicLaunchPlanCarriesDeclarationRecovery(t *testing.T) {
-	project, _ := launchCLIFixture(t, "collab")
-	path := filepath.Join(project, setupConfigPath)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var declaration map[string]any
-	if err := json.Unmarshal(raw, &declaration); err != nil {
-		t.Fatal(err)
-	}
-	declaration["recover_exited_seats"] = true
-	raw, err = json.Marshal(declaration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	intent := launchapi.LaunchIntentV1{
-		IntentVersion: launchapi.IntentVersionV1,
-		Participants:  []launchapi.ParticipantV1{{Handle: "operator", Runnable: false}},
-	}
-	data, err := launchapi.MarshalLaunchIntentV1(intent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intentPath := filepath.Join(t.TempDir(), "intent.json")
-	if err := os.WriteFile(intentPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stdout, _, cliErr := captureEnvOutput(t, func() error {
-		return runLaunch([]string{"--plan", intentPath, "--prepare", "--json"})
-	})
-	if cliErr != nil {
-		t.Fatalf("plain --plan --prepare: %v\n%s", cliErr, stdout)
-	}
-	var result launchapi.PrepareResultV1
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatal(err)
-	}
-	request := launchapi.PrepareRequestV1{
-		RequestVersion: launchapi.RequestVersionV1, Target: result.Preview.Target,
-		Launcher: result.Preview.Backend, Intent: intent, RecoverExitedSeats: true,
-	}
-	withRecovery, err := launchapi.Prepare(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.RecoverExitedSeats = false
-	withoutRecovery, err := launchapi.Prepare(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.SubjectDigest != withRecovery.SubjectDigest || result.SubjectDigest == withoutRecovery.SubjectDigest {
-		t.Fatalf("CLI digest=%s, declaration-enabled=%s, disabled=%s", result.SubjectDigest, withRecovery.SubjectDigest, withoutRecovery.SubjectDigest)
+	for _, tc := range []struct {
+		name  string
+		value bool
+	}{{name: "enabled", value: true}, {name: "explicit opt-out", value: false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			path := filepath.Join(project, setupConfigPath)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var declaration map[string]any
+			if err := json.Unmarshal(raw, &declaration); err != nil {
+				t.Fatal(err)
+			}
+			declaration["recover_exited_seats"] = tc.value
+			raw, err = json.Marshal(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			intent := launchapi.LaunchIntentV1{
+				IntentVersion: launchapi.IntentVersionV1,
+				Participants:  []launchapi.ParticipantV1{{Handle: "operator", Runnable: false}},
+			}
+			data, err := launchapi.MarshalLaunchIntentV1(intent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intentPath := filepath.Join(t.TempDir(), "intent.json")
+			if err := os.WriteFile(intentPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, _, cliErr := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"--plan", intentPath, "--prepare", "--json"})
+			})
+			if cliErr != nil {
+				t.Fatalf("plain --plan --prepare: %v\n%s", cliErr, stdout)
+			}
+			var result launchapi.PrepareResultV1
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatal(err)
+			}
+			request := launchapi.PrepareRequestV1{
+				RequestVersion: launchapi.RequestVersionV1, Target: result.Preview.Target,
+				Launcher: result.Preview.Backend, Intent: intent, RecoverExitedSeats: tc.value,
+			}
+			expected, err := launchapi.Prepare(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.RecoverExitedSeats = !tc.value
+			opposite, err := launchapi.Prepare(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.SubjectDigest != expected.SubjectDigest || result.SubjectDigest == opposite.SubjectDigest {
+				t.Fatalf("CLI digest=%s, declaration value %t=%s, opposite=%s", result.SubjectDigest, tc.value, expected.SubjectDigest, opposite.SubjectDigest)
+			}
+		})
 	}
 }
 

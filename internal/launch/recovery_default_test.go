@@ -4,10 +4,11 @@ package launch
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
-// Recovery-default review B3: a mixed legacy layout recovers proven seats and stops on the first refused seat.
+// A mixed legacy layout recovers proven seats and stops on the first refused seat.
 func TestRecoveryDefaultMixedLegacyLayoutRecoversOnlyProvenSeats(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "second")
 	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
@@ -43,12 +44,13 @@ func TestRecoveryDefaultMixedLegacyLayoutRecoversOnlyProvenSeats(t *testing.T) {
 	}
 }
 
-// Recovery-default review B4: enabling the default must not respawn an unproven Codex conversation.
+// Enabling recovery must not respawn an unproven Codex conversation.
 func TestRecoveryDefaultCodexRefusesBeforeRespawn(t *testing.T) {
 	f := newRetainedFleet(t, []string{"second"}, "")
 	const handle = "second"
+	_, executable := testExecutable(t, CodexProvider)
 	f.req.Config.Agents[1].Adapter = CodexProvider
-	f.req.Config.Agents[1].Command = []string{CodexProvider}
+	f.req.Config.Agents[1].Command = []string{executable}
 	f.req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
 	f.agents[1].adapter = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
 	f.agents[1].plan.AdapterMode = AdapterModeCapture
@@ -72,7 +74,7 @@ func TestRecoveryDefaultCodexRefusesBeforeRespawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket.TargetArgv = []string{CodexProvider, "-c", override}
+	ticket.TargetArgv = []string{executable, "-c", override}
 	ticket.DynamicArgv = nil
 	f.agents[1].plan.Argv = slices.Clone(ticket.TargetArgv)
 	f.agents[1].plan.DynamicArgv = nil
@@ -90,5 +92,8 @@ func TestRecoveryDefaultCodexRefusesBeforeRespawn(t *testing.T) {
 	}
 	if f.result.Outcome != OutcomeActionRequired || len(f.dispatches) != 0 {
 		t.Fatalf("unproven Codex recovery = %+v, respawns=%v; want refusal before respawn", f.result, f.dispatches)
+	}
+	if !strings.Contains(f.result.Reason, "runtime conversation evidence unavailable for codex") {
+		t.Fatalf("Codex refusal reason = %q", f.result.Reason)
 	}
 }

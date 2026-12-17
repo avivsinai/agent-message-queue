@@ -107,7 +107,7 @@ func TestBuildApplyReconcileRequestCarriesPreparedRecovery(t *testing.T) {
 	}
 }
 
-// Recovery-default review B1: board-style Prepare/Apply must produce real holder evidence.
+// Board-style Prepare/Apply must produce real holder evidence.
 func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
