@@ -759,10 +759,12 @@ event as missing only when that release supports it.
 - **Marker creation.** Claude Code and Codex ask whether to trust a new
   directory before the session starts. Enter submits the selected answer.
   Codex can also show its update prompt first, whose default choice runs
-  the upgrade. Startup holds apply only with the guard of that harness
-  on; a plain launch gets no `Startup` marker, runs no Codex probe, and keeps
-  a Codex seat on the daemon. With the guard on, before it execs either
-  harness, `amq coop exec` reads
+  the upgrade. A manual launch without the guard gets no `Startup` marker,
+  runs no Codex probe, and keeps a Codex seat on the daemon. A managed
+  no-hook launch uses the same read-only startup decision and refuses an
+  unclear start before exec, with `managed_startup_unclear` and a remedy;
+  it writes no new marker and starts no harness. With the guard on, before
+  it execs either harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
   `CLAUDE_CONFIG_DIR` or the home directory) for the directory or an
   ancestor inside its Git checkout, and Codex's `config.toml` `[projects]`
@@ -776,29 +778,19 @@ event as missing only when that release supports it.
   update prompt or, on a release that reviews hooks, the hook review is not
   ruled out (see below). Otherwise it removes a
   `Startup` marker an earlier launch left. A Claude Code trust file AMQ
-  cannot read writes no marker. Until coop exec has done this, its wake
+  cannot read writes no marker on a manual launch and refuses a managed
+  no-hook launch. Until coop exec has done this, its wake
   types nothing: coop exec passes the wake a startup-hold pipe and closes it
   afterwards, and exec or exit closes it too.
 
   Claude Code's `SessionStart` hook close removes the marker when the hook
-  is installed. Without a hook close, the wake reads Claude Code's trust
-  file again on each recheck while a trust marker exists and treats the
-  marker as closed only once Claude Code records that it trusts the
-  directory, so the doorbell rings within 2 seconds of acceptance. A Codex
-  `Startup` marker never closes on a record, whatever its kind or Codex
-  version: the trust record is shared by every terminal, and another
-  terminal's answer does not close this terminal's screen. Only the dialog
-  hook's prompt close of the same launch releases it (below). The Claude
-  Code trust record does not prove that the harness accepts input yet, so
-  while the marker stays, a written doorbell does not count as presented: each
-  retry types the full doorbell again, not only Enter, until the agent
-  drains after such a doorbell, which proves that the harness accepts input.
-  A drain before the release, such as one from another terminal, and an
-  inbox file replaced in place prove nothing. A trust file that becomes
-  unreadable keeps the hold. A Codex hold stays until the first-turn close
-  of the Codex dialog hook; past 10 minutes it ages as above (input held,
-  with the held-doorbell notice) while the hook stays installed and trusted.
-  `amq wake check` reports a `Startup` marker that holds input as
+  is installed. No `Startup` marker closes on a trust record: the record is
+  shared by every terminal, and another terminal's answer does not close
+  this terminal's screen. Only launch-specific hook/host evidence, an
+  explicit close after the screen is gone, or a later clear launch releases
+  the hold. Marker age and the current hook installation do not change that
+  rule. A launcher exit proves nothing because its child can still own the
+  screen. `amq wake check` reports a `Startup` marker that holds input as
   `startup_hold`, and `amq doctor --ops` as `codex_trust_hold` for Codex:
   the harness, the directory, how long it has been open, and what releases
   it.
@@ -809,24 +801,21 @@ event as missing only when that release supports it.
   it, because a harness launcher can end while its child still shows the prompt. If the seat will not
   start again, its marker remains and `amq doctor --ops` and the Floor say it may still wait on a
   prompt, not confirmed. Starting the seat again in the same session with `amq coop exec` replaces or
-  removes the marker. An enabled guard never releases a hold because of
-  its age, since Enter on a trust screen can accept trust for the user. After
-  ten minutes the hold and warning persist only with that harness's dialog
-  guard installed and enabled. Without the guard, the seat gets its doorbell.
+  removes the marker. No Startup hold releases because of age or a missing
+  hook, since Enter on a trust screen can accept trust for the user.
 
-  If the terminal is ready, restore the dialog hooks with
-  `amq wake install-dialog-hook --harness claude`, `--harness codex` or
-  `--harness cursor`, as printed by `amq wake check --me SEAT`. In Codex,
-  also trust the installed hooks in `/hooks`. End the old seat and start it
-  in the same session with its original `amq coop exec` command. Keep its
-  conversation resume arguments to continue the same conversation.
-  If the relaunch reports a stale owner-bound wake, the owner can inspect
-  `amq wake check --me SEAT --json` and follow its `next_action` for that claim.
+  After the screen is gone, close a stale hold with
+  `amq wake dialog --me SEAT --harness claude close`, substituting `codex`
+  or `cursor` for `claude` as needed. Or end the old seat and start it in
+  the same session with its original `amq coop exec` command and
+  conversation resume arguments; a clear relaunch removes the marker. If
+  the relaunch reports a stale owner-bound wake, inspect
+  `amq wake check --me SEAT --json` and follow its `next_action`.
   To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
   Pi and agy use their own prompt events and do not create this Startup hold.
 
   Codex's "Not now" on the update prompt records nothing, so an update
-  prompt marker releases only through the dialog hook's first-turn close.
+  prompt marker does not release on a config change or marker age.
   Coop exec and `amq launch` start a Codex seat that carries AMQ's `-c`
   identity overrides with `-c check_for_update_on_startup=false`. Codex shows
   the prompt only when a legacy managed configuration layer or managed/cloud

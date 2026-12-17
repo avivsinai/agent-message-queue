@@ -20,11 +20,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Bead agent-message-queue-vd4.3 (surface audit, codex-cli 0.163.0): a
-// doorbell at Codex's "Trust this folder?" dialog quit Codex. coop exec now
-// writes a Startup marker before exec, and the wake holds until Codex
-// records the decision in config.toml, with no hook installed.
-func TestCodexTrustDialogHoldsTheDoorbellUntilTrustIsRecorded(t *testing.T) {
+// A doorbell at Codex's "Trust this folder?" dialog quit Codex. The wake
+// holds through shared config changes and marker age; only launch-specific
+// readiness or an explicit close can release it.
+func TestCodexTrustDialogDoesNotReleaseOnTrustRecord(t *testing.T) {
 	h, config, real, marker := newCodexProperModeHarness(t)
 	// #1180 review: a directory saved as untrusted still opens on Codex's
 	// restricted trust dialog, so it gets the marker too.
@@ -79,9 +78,8 @@ func TestCodexTrustDialogHoldsTheDoorbellUntilTrustIsRecorded(t *testing.T) {
 		t.Fatalf("Startup marker left after a launch with no dialog: %v", err)
 	}
 
-	// #1180 ruling: a directory that stays untrusted has no readiness
-	// signal without the Codex SessionStart hook; after 10 minutes the
-	// existing aging applies: input still held, attention output instead.
+	// A directory that stays untrusted has no readiness signal without the
+	// Codex SessionStart hook. Marker age never turns Startup into input.
 	writeCodexConfigForTest(t, config, untrusted)
 	syncStartupMarkerForTest(t, h.root, []string{"-c", "check_for_update_on_startup=false"})
 	if err := os.Chtimes(marker, h.now, h.now); err != nil {
@@ -91,8 +89,8 @@ func TestCodexTrustDialogHoldsTheDoorbellUntilTrustIsRecorded(t *testing.T) {
 	h.send("b", format.PriorityUrgent)
 	h.advance(wakeDialogQuietHold)
 	h.scan(h.cfg)
-	if len(h.injected) != rang || h.cfg.dialogHold != wakeDialogUnknown {
-		t.Fatalf("aged untrusted hold: injected %q, dialog state %v; want held with attention", h.injected[rang:], h.cfg.dialogHold)
+	if len(h.injected) != rang || h.cfg.dialogHold != wakeDialogOpen {
+		t.Fatalf("aged untrusted hold: injected %q, dialog state %v; want an open Startup hold", h.injected[rang:], h.cfg.dialogHold)
 	}
 }
 
@@ -410,7 +408,6 @@ func newCodexTrustDialogHarness(t *testing.T) (h *wakeHoldHarness, config, real,
 	}
 	t.Cleanup(func() { _ = agentDir.Close() })
 	h.cfg.dialogSource = wakeDialogSourceInDir(agentDir, "codex")
-	h.cfg.startupTrustRelease = wakeStartupTrustReleaseInDir(agentDir)
 	return h, filepath.Join(codexHome, "config.toml"), real, filepath.Join(fsq.AgentBase(h.root, "codex"), wakeDialogFileName)
 }
 
@@ -1004,7 +1001,8 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		}
 		hold := result.StartupHold
 		if hold == nil || hold.OpenedAt != start.Format(time.RFC3339) ||
-			!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness cursor") ||
+			!strings.Contains(hold.Remedy, "amq wake dialog --me bob --harness cursor close") ||
+			strings.Contains(hold.Remedy, "install-dialog-hook") ||
 			!strings.Contains(hold.Remedy, "amq drain --me bob --for-turn") {
 			t.Fatalf("owner startup diagnostic = %+v", hold)
 		}

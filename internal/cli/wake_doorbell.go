@@ -624,19 +624,6 @@ func wakeCohortExpanded(
 	return false
 }
 
-// wakeCohortDrained reports whether a cohort member's name left the inbox.
-func wakeCohortDrained(
-	cohort map[string]*wakeFileIdentity,
-	current map[string]os.FileInfo,
-) bool {
-	for name := range cohort {
-		if _, ok := current[name]; !ok {
-			return true
-		}
-	}
-	return false
-}
-
 // wakeCohortReplacedInPlace reports whether a cohort member's name now refers
 // to a provably different physical file. Unknown identities on either side
 // stay conservative and report no replacement.

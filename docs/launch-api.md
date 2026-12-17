@@ -804,6 +804,22 @@ the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
 Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
+## Managed startup gate
+
+A managed launch without the harness's dialog guard must prove its startup
+state clear before provider exec. An unclear state returns action required
+with `managed_startup_unclear`, prints a remedy, writes no new Startup
+marker, and does not start the provider. This includes an unreadable or
+missing Claude trust config, an untrusted Claude folder, and a Codex trust,
+hook-review, update, or resume-directory state AMQ cannot rule out. Manual
+`amq coop exec` keeps its existing attended behavior.
+
+An existing Startup marker holds at any age, with or without a hook. A
+shared trust record or launcher exit does not release it. After the screen
+is gone, the owner can close it with
+`amq wake dialog --me <seat> --harness <harness> close`; a later clear
+launch also removes it.
+
 ## Claude launch plan trust and preview placeholder
 
 When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.

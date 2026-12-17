@@ -1098,6 +1098,8 @@ func (c *coopExecRun) execAgent() error {
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
 			case agyRelay:
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
+			case c.managedLaunchNonce != "":
+				return syncManagedStartupDialogMarker(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded)
 			}
 			return syncStartupDialogMarker(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded)
 		}

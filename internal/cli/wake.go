@@ -103,9 +103,6 @@ type wakeConfig struct {
 	dialogHoldReason          func(time.Time) wakeDialogHoldCause              // why the marker holds input; nil = a generic dialog
 	dialogHoldDetail          func(now time.Time) string                       // the marker's event, kind, harness, tool and age for the wake log; nil = none
 	desktopNotify             func(title, body string) error                   // the held-doorbell desktop notice; nil = none (direct loop tests)
-	startupTrustRelease       func() bool                                      // a Startup marker closed only by the harness's trust record; nil = never
-	startupReleaseAttempted   bool                                             // input reached the terminal after a trust release
-	startupInputProven        bool                                             // a drain followed a post-release attempt, so the harness accepts input
 	// set by each inbox scan alongside cohortIDs; no message body is read
 	cohortUrgentIDs               []string
 	piBridgeUrgentHoldOnce        bool
@@ -838,9 +835,6 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 			cfg.doorbell.recoveryPending = false
 			return nil
 		}
-		if cfg.startupReleaseAttempted && wakeCohortDrained(cfg.doorbell.cohort, physicalPending) {
-			cfg.startupInputProven = true
-		}
 		if cfg.inputDelivery.acceptanceUncertain || cfg.inputDelivery.oneSubmit || !cfg.inputDelivery.pending() {
 			cfg.doorbell.reset()
 			persistWakeDoorbellStatusBestEffort(cfg)
@@ -1361,9 +1355,6 @@ func deliverNewMessageNotification(
 	now := cfg.wakeDoorbellNow()
 	previousCohort := cfg.doorbell.cohort
 	plan := cfg.doorbell.planHeld(now, currentPending, cfg.holds)
-	if plan.progress && cfg.startupReleaseAttempted && wakeCohortDrained(previousCohort, pending.physical) {
-		cfg.startupInputProven = true
-	}
 	persistWakeDoorbellStatusBestEffort(cfg)
 	// The attended check comes before the dialog hold and the native
 	// branch: a held-notice ladder and a native doorbell frame both reach
@@ -1476,14 +1467,6 @@ func deliverNewMessageNotification(
 	}
 	forceFullLine := bridge.fullLine || cfg.doorbell.reRingPending()
 	guardedReminder := reminder && cfg.guardedInputEnabled() && !cfg.inputGuard.lastOwnRead.IsZero()
-	// A harness released from its trust dialog by its trust record alone
-	// may not accept input yet, so a write then does not confirm the
-	// doorbell: the retry ladder types the full doorbell again, not a bare
-	// Enter, until a drain that follows such an attempt proves the harness
-	// accepts input. A drain before the release, such as one from another
-	// terminal, or an inbox file replaced in place proves nothing.
-	startupUnconfirmed := cfg.injectMode != wakeInjectModeNone && !cfg.startupInputProven &&
-		cfg.startupTrustRelease != nil && cfg.startupTrustRelease()
 	if err := cfg.checkPeerDispatch(); err != nil {
 		return err
 	}
@@ -1532,10 +1515,7 @@ func deliverNewMessageNotification(
 			// Only input that reached the terminal can make a later drain
 			// a readiness proof; a deferral or attention fallback types
 			// nothing.
-			if startupUnconfirmed && wakeInputAttemptConfirmed(cfg, deliveryErr) {
-				cfg.startupReleaseAttempted = true
-			}
-			if !plan.submitOnly && !startupUnconfirmed &&
+			if !plan.submitOnly &&
 				(!plan.contentChange || !retainedInputPending) &&
 				wakeInputAttemptConfirmed(cfg, deliveryErr) {
 				cfg.doorbell.confirmPresentation()

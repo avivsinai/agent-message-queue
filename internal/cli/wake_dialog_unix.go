@@ -61,9 +61,8 @@ type wakeDialogHookInput struct {
 }
 
 // wakeDialogMarker is the .wake.dialog content. The wake uses the file's
-// presence and mtime, and for a Startup marker its harness and cwd
-// (startupDialogClosed); tool_use_id scopes a PostToolUse close and the
-// transcript proof, and the rest is for diagnosis.
+// presence and, for non-Startup markers, its mtime; tool_use_id scopes a
+// PostToolUse close and the transcript proof, and the rest is for diagnosis.
 type wakeDialogMarker struct {
 	Schema    int    `json:"schema"`
 	Event     string `json:"event,omitempty"`
@@ -95,21 +94,19 @@ type wakeDialogMarker struct {
 }
 
 // wakeDialogSourceInDir is the running wake of harnessName's dialog source.
-// It reads only through the canonical agent directory. A Claude Code
-// Startup marker reads as closed once Claude Code has recorded its trust
-// decision (a Codex one never does), so the doorbell rings without a
-// SessionStart hook. A Claude Code marker whose session transcript proves
-// its dialog gone (claudeDialogAnswered: a result for its tool call, or for
-// a permission marker a new assistant message of its own chain) is removed; a missing or
-// unreadable transcript, a busy lock or a changed marker keeps the hold
-// until the next recheck.
+// It reads only through the canonical agent directory. A Startup marker
+// holds at any age, with or without a hook, until launch-specific hook/host
+// evidence or a later clear launch closes it. A shared trust record and a
+// launcher exit prove nothing. For other Claude Code markers, a result for
+// the tool call or a new assistant message of its own chain can prove the
+// dialog gone; a missing or unreadable transcript, busy lock, or changed
+// marker keeps the hold until the next recheck.
 //
-// A marker that proves no open dialog (older than wakeDialogQuietHold,
-// dated in the future, unreadable, or behind a detached directory) reads as
-// unknown, and so holds input, only while the dialog guard of the harness
-// that wrote it (else harnessName) is on (dialogGuardEnabled). Without the
-// guard it reads as closed: the default wake is a plain doorbell that never
-// stays held by a marker nothing will close.
+// A non-Startup marker that proves no open dialog (older than
+// wakeDialogQuietHold, dated in the future, unreadable, or behind a detached
+// directory) reads as unknown, and so holds input, only while the dialog
+// guard of the harness that wrote it (else harnessName) is on. Without the
+// guard it reads as closed.
 func wakeDialogSourceInDir(agentDir *wakeAgentDir, harnessName string) func(time.Time) (wakeDialogState, error) {
 	return wakeDialogSourceLoggingInDir(agentDir, harnessName, func(format string, args ...any) {
 		_ = writeWakeLogLine(format, args...)
@@ -122,7 +119,6 @@ func wakeDialogSourceInDir(agentDir *wakeAgentDir, harnessName string) func(time
 type wakeDialogEvidence struct {
 	view    wakeHoldView
 	harness string
-	startup startupDialogCache
 	proofs  map[string]*claudeDialogProof
 	guard   dialogGuardCache
 }
@@ -156,11 +152,16 @@ func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, er
 
 func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, read claudeTranscriptReader, retire func(host int) bool) (wakeDialogState, error) {
 	raw, info, readErr := entry.raw, entry.info, entry.readErr
-	if e.view != senderHoldView && readErr == nil && startupDialogClosed(raw, &e.startup) {
-		return wakeDialogClosed, nil
-	}
 	if host, gone := wakeDialogHostGone(raw); gone && retire(host) {
 		return wakeDialogClosed, nil
+	}
+	if readErr == nil {
+		var marker wakeDialogMarker
+		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent {
+			// Startup has no shared-record, launcher-exit, age, or hook-installation
+			// release. Only the hook/host evidence above or a later launch can close it.
+			return wakeDialogOpen, nil
+		}
 	}
 	proof := e.proofs[entry.name]
 	if proof == nil {
@@ -218,28 +219,6 @@ func wakeDialogSourceLoggingInDir(agentDir *wakeAgentDir, harnessName string, lo
 			}
 		}
 		return state, stateErr
-	}
-}
-
-// wakeStartupTrustReleaseInDir reports whether the agent's Startup marker
-// is still present and reads closed only because the harness recorded its
-// trust decision. That record proves the trust dialog is gone, not that
-// the harness accepts input yet: the harness's SessionStart hook removes
-// the marker once the session is ready. Any doubt reads as a trust
-// release.
-func wakeStartupTrustReleaseInDir(agentDir *wakeAgentDir) func() bool {
-	var startup startupDialogCache
-	return func() bool {
-		entries, err := readWakeDialogEntriesInDir(agentDir)
-		if err != nil {
-			return true
-		}
-		for _, entry := range entries {
-			if entry.readErr != nil || startupDialogClosed(entry.raw, &startup) {
-				return true
-			}
-		}
-		return false
 	}
 }
 
