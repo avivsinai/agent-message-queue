@@ -212,7 +212,14 @@ Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
 Each root entry has `name`, absolute `project_root`, optional `base`,
 `harness`, a `models` map of display alias to full model ID, optional
-`default_coders`, and `launcher_preference`. The Claude lead model is
+`default_coders`, optional `harness_models`, and `launcher_preference`.
+`harness_models` maps additional schema-2 harness names to their own alias and
+full-model maps. An invalid catalog prints one warning and is ignored without
+dropping the root. Agy roots are available only to the schema-2 reader and
+saved-action recovery; the legacy roots helper and schema-1 browser creation
+refuse agy. A schema-2 launcher choice must already be in the root's
+`launcher_preference`; the choice moves first and the remaining configured
+order stays as fallback. The Claude lead model is
 `claude-opus-5-5`. Each coder receives a board-derived, project-relative
 `.worktrees/<team>-coder-N` declaration. Creation is detached at the prepared
 commit. Reuse preserves registered work, branches, and uncommitted files. The

@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,14 +18,33 @@ func newTeamTestRepositories() []TeamRepository {
 }
 
 func TestTeamRepositoryCatalogCannotInvalidateLegacyRoot(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "board.json")
-	raw := []byte(`{"team":{"roots":[{"name":"example","project_root":"/srv/example","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"codex":7}},{"name":"second","project_root":"/srv/second","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"agy":{"pro":"gemini-3-pro"},"claude":{"x":" bad model "}}}]}}`)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name      string
+		catalog   string
+		wantValid bool
+	}{
+		{name: "malformed", catalog: `{"codex":7}`},
+		{name: "unknown_harness", catalog: `{"unknown":{"opus":"model"}}`},
+		{name: "invalid_alias", catalog: `{"codex":{" bad ":"model"}}`},
+		{name: "invalid_model", catalog: `{"codex":{"opus":" bad "}}`},
+		{name: "valid", catalog: `{"codex":{"opus":"gpt-5.5"}}`, wantValid: true},
 	}
-	cfg, warnings := LoadConfig(path, "")
-	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 2 || cfg.Board.TeamRoots[0].HarnessModels != nil {
-		t.Fatalf("legacy roots = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			raw := []byte(fmt.Sprintf(`{"team":{"roots":[{"name":"example","project_root":"/srv/example","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":%s}]}}`, test.catalog))
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(path, "")
+			if len(cfg.Board.TeamRoots) != 1 {
+				t.Fatalf("legacy root was dropped: %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
+			}
+			valid := cfg.Board.TeamRoots[0].HarnessModels != nil
+			if valid != test.wantValid || (!test.wantValid && len(warnings) != 1) || (test.wantValid && len(warnings) != 0) {
+				t.Fatalf("catalog valid = %t, want %t; warnings = %v", valid, test.wantValid, warnings)
+			}
+		})
 	}
 }
 

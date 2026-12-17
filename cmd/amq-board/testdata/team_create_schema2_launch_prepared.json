@@ -68,15 +68,15 @@
     "declaration_files": [
       {
         "path": ".amqrc",
-        "sha256": "bdde3ea4161413b8400d28a79c81668e9eb5d42d80e75d76851ae7e282b494f0"
+        "existing": true
       },
       {
         "path": ".amq/launch.json",
-        "sha256": "b147cae66a4158677033bee63983c2b5d8e495eccfc5ecdb3be26fa8e15b22c8"
+        "existing": true
       },
       {
         "path": ".amq/launch.local.json",
-        "sha256": "203b4720ea3ac888021abfeba26e4687a0bfeb9b64ef80ec1680079648c9e1d9"
+        "existing": true
       }
     ],
     "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",

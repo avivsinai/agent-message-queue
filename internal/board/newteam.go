@@ -39,7 +39,10 @@ type TeamRepository struct {
 // TeamRootFile is the lenient board.json projection. TeamRepository itself
 // stays strict inside saved plans; only this file-facing type tolerates a bad
 // new catalog without dropping an otherwise valid legacy root.
-type TeamRootFile TeamRepository
+type TeamRootFile struct {
+	TeamRepository
+	catalogInvalid bool
+}
 
 func (r *TeamRootFile) UnmarshalJSON(data []byte) error {
 	var wire struct {
@@ -55,11 +58,14 @@ func (r *TeamRootFile) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*r = TeamRootFile{Name: wire.Name, ProjectRoot: wire.ProjectRoot, Base: wire.Base, Harness: wire.Harness,
+	r.TeamRepository = TeamRepository{Name: wire.Name, ProjectRoot: wire.ProjectRoot, Base: wire.Base, Harness: wire.Harness,
 		Models: wire.Models, DefaultCoders: wire.DefaultCoders, LauncherPreference: wire.LauncherPreference}
+	r.catalogInvalid = false
 	if len(wire.HarnessModels) != 0 {
 		var catalogs map[string]map[string]string
-		if err := json.Unmarshal(wire.HarnessModels, &catalogs); err == nil {
+		if err := json.Unmarshal(wire.HarnessModels, &catalogs); err != nil {
+			r.catalogInvalid = true
+		} else {
 			r.HarnessModels = catalogs
 		}
 	}
@@ -123,8 +129,18 @@ type newTeamModel struct {
 	ID    string `json:"id"`
 }
 
-// ValidateTeamRepository applies the New team configuration contract.
+// ValidateTeamRepository applies the legacy New team configuration contract.
 func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
+	return validateTeamRepository(raw, false)
+}
+
+// ValidateSchema2TeamRepository applies the per-seat reader contract. Agy is
+// valid here only; legacy configuration writes and schema-1 creation reject it.
+func ValidateSchema2TeamRepository(raw TeamRepository) (TeamRepository, error) {
+	return validateTeamRepository(raw, true)
+}
+
+func validateTeamRepository(raw TeamRepository, allowAgy bool) (TeamRepository, error) {
 	root := raw
 	root.ProjectRoot = filepath.Clean(raw.ProjectRoot)
 	if !newTeamAliasPattern.MatchString(raw.Name) {
@@ -133,7 +149,11 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 	if !filepath.IsAbs(root.ProjectRoot) || !newTeamModelPath(raw.ProjectRoot) {
 		return root, fmt.Errorf("project_root must be absolute")
 	}
-	if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider, launch.AgyProvider}, raw.Harness) {
+	harnesses := []string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider}
+	if allowAgy {
+		harnesses = append(harnesses, launch.AgyProvider)
+	}
+	if !slices.Contains(harnesses, raw.Harness) {
 		return root, fmt.Errorf("harness %q is not supported", raw.Harness)
 	}
 	if len(raw.Models) == 0 {
@@ -155,6 +175,9 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 			return root, fmt.Errorf("default coder model %q is not configured", alias)
 		}
 	}
+	if err := validateTeamHarnessModels(raw.HarnessModels); err != nil {
+		return root, err
+	}
 	if raw.HarnessModels != nil {
 		root.HarnessModels = make(map[string]map[string]string, len(raw.HarnessModels))
 		for harness, catalog := range raw.HarnessModels {
@@ -175,6 +198,20 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 		return root, fmt.Errorf("base is not a safe ref expression")
 	}
 	return root, nil
+}
+
+func validateTeamHarnessModels(catalogs map[string]map[string]string) error {
+	for harness, catalog := range catalogs {
+		if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider, launch.AgyProvider}, harness) {
+			return fmt.Errorf("harness_models harness %q is not supported", harness)
+		}
+		for alias, model := range catalog {
+			if !newTeamAliasPattern.MatchString(alias) || !newTeamModelPattern.MatchString(model) {
+				return fmt.Errorf("harness_models model alias or full model id is invalid")
+			}
+		}
+	}
+	return nil
 }
 
 func newTeamModelPath(path string) bool {

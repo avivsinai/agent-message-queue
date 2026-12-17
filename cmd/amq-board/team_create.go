@@ -253,7 +253,12 @@ func teamSchema2ActionRepository(request board.TeamCreateRequest, repository boa
 	resolved.DefaultCoders = nil
 	resolved.Models = map[string]string{}
 	resolved.HarnessModels = map[string]map[string]string{}
-	resolved.LauncherPreference = []string{request.Launcher, internallaunch.LauncherCommands}
+	resolved.LauncherPreference = []string{request.Launcher}
+	for _, launcher := range repository.LauncherPreference {
+		if launcher != request.Launcher {
+			resolved.LauncherPreference = append(resolved.LauncherPreference, launcher)
+		}
+	}
 	for _, seat := range request.Seats {
 		source := repository.HarnessModels[seat.Harness]
 		destination := resolved.Models
@@ -279,6 +284,17 @@ func teamSchema2ActionRepository(request board.TeamCreateRequest, repository boa
 }
 
 func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRepository, store board.Store, now time.Time) (teamCreatePlan, error) {
+	validate := board.ValidateTeamRepository
+	if request.SchemaVersion == 2 {
+		if !slices.Contains(repository.LauncherPreference, request.Launcher) {
+			return teamCreatePlan{}, errors.New("launcher is not in repository launcher_preference")
+		}
+		validate = board.ValidateSchema2TeamRepository
+	}
+	repository, err := validate(repository)
+	if err != nil {
+		return teamCreatePlan{}, err
+	}
 	repository = teamActionRepository(request, repository)
 	fleet, data, err := teamFleet(request, repository)
 	if err != nil {
@@ -339,6 +355,14 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	if plan.Version != request.SchemaVersion || !reflect.DeepEqual(plan.Request, expected) || plan.SessionRoot != filepath.Join(store.BaseRoot, request.Name) || plan.Repository.Name != request.Repository ||
 		len(plan.HubConfigSHA256) != sha256.Size*2 || plan.FleetPath != filepath.Join(plan.SessionRoot, "extensions", "teams", "fleet.json") {
 		return plan, errors.New("team progress record does not match its request")
+	}
+	validate := board.ValidateTeamRepository
+	if request.SchemaVersion == 2 {
+		validate = board.ValidateSchema2TeamRepository
+	}
+	validated, err := validate(plan.Repository)
+	if err != nil || !reflect.DeepEqual(validated, plan.Repository) {
+		return plan, errors.New("team progress repository is invalid")
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
 	if err != nil || !bytes.Equal(data, plan.FleetData) {

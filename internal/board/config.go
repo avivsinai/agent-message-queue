@@ -277,10 +277,20 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		cfg.Board.TeamRoots = nil
 		seen := map[string]bool{}
 		for _, rawRoot := range raw.Team.Roots {
-			root, err := ValidateTeamRepository(TeamRepository(rawRoot))
+			repository := rawRoot.TeamRepository
+			catalog := repository.HarnessModels
+			repository.HarnessModels = nil
+			root, err := ValidateSchema2TeamRepository(repository)
 			if err != nil {
 				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
 				continue
+			}
+			if rawRoot.catalogInvalid {
+				warn("%s: team.roots entry %q: harness_models is invalid; ignored", path, rawRoot.Name)
+			} else if err := validateTeamHarnessModels(catalog); err != nil {
+				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
+			} else {
+				root.HarnessModels = catalog
 			}
 			if seen[root.Name] {
 				warn("%s: team.roots entry %q is listed twice; the first entry wins", path, root.Name)

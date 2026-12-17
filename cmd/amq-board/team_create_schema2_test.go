@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -33,28 +32,6 @@ func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	request, err := board.DecodeTeamCreatePayload(golden.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var expanded teamCreatePlan
-	if err := json.Unmarshal(golden.Plan, &expanded); err != nil {
-		t.Fatal(err)
-	}
-	fleet, _, err := teamFleet(request, expanded.Repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expanded.Fleet = fleet
-	declarations, err := teamDeclarationBytes(expanded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, file := range expanded.DeclarationFiles {
-		if !file.Existing {
-			expanded.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(declarations[file.Path]))
-		}
-	}
-	golden.Plan, err = json.Marshal(expanded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +73,34 @@ func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 		if stored[0].Coders[i].Program != want {
 			t.Fatalf("coder %d program = %q, want %q", i, stored[0].Coders[i].Program, want)
 		}
+	}
+}
+
+func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Harness: "agy", Models: map[string]string{"pro": "gemini-3-pro"}, LauncherPreference: []string{"tmux", "commands"}}
+	rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), rawConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request := fixture.request
+	request.Coders = []board.TeamCreateCoder{{Model: "pro"}}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := fixture.answer
+	query.Payload = string(payload)
+	applyCalls := 0
+	result := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, newTeamTestOperations(t, fixture.base, false, &applyCalls), func(context.Context) bool { return true })
+	if result.Reason != `harness "agy" is not supported` {
+		t.Fatalf("schema-1 agy result = %+v", result)
+	}
+	if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
+		t.Fatalf("schema-1 agy action reserved: found=%t err=%v", found, err)
 	}
 }
 
@@ -212,6 +217,16 @@ func TestTeamFleetSchemaTwoAgySeats(t *testing.T) {
 }
 
 func TestTeamFleetSchemaTwoUsesSeatHarnessAndLauncher(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "mixed", Repository: "demo", Mission: "Read.", Launcher: "ghostty",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}}
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}}
+	if _, err := makeTeamCreatePlan(request, repository, fixture.store, fixture.env.Now()); err == nil || !strings.Contains(err.Error(), "launcher") {
+		t.Fatalf("untrusted launcher error = %v", err)
+	}
+}
+
+func TestTeamFleetSchemaTwoUsesTrustedLauncherAndConfiguredFallback(t *testing.T) {
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "mixed", Repository: "demo", Mission: "Read.", Launcher: "ghostty",
 		Seats: []board.TeamCreateSeat{
 			{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
@@ -219,7 +234,7 @@ func TestTeamFleetSchemaTwoUsesSeatHarnessAndLauncher(t *testing.T) {
 			{Type: "coder", Harness: "codex", Model: "gpt-5.4"},
 		}}
 	repository := board.TeamRepository{Name: "demo", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"},
-		HarnessModels: map[string]map[string]string{"codex": {"gpt": "gpt-5.5", "older": "gpt-5.4"}}, LauncherPreference: []string{"tmux", "commands"}}
+		HarnessModels: map[string]map[string]string{"codex": {"gpt": "gpt-5.5", "older": "gpt-5.4"}}, LauncherPreference: []string{"tmux", "ghostty", "commands"}}
 	resolved := teamActionRepository(request, repository)
 	fleet, _, err := teamFleet(request, resolved)
 	if err != nil {
@@ -228,7 +243,7 @@ func TestTeamFleetSchemaTwoUsesSeatHarnessAndLauncher(t *testing.T) {
 	if len(fleet.Agents) != 3 || fleet.Agents[0].Command[0] != "claude" || fleet.Agents[1].Command[0] != "codex" || fleet.Agents[1].Command[2] != "gpt-5.5" || fleet.Agents[2].Command[2] != "gpt-5.4" {
 		t.Fatalf("schema-2 agents = %+v", fleet.Agents)
 	}
-	if len(resolved.LauncherPreference) != 2 || resolved.LauncherPreference[0] != "ghostty" {
+	if strings.Join(resolved.LauncherPreference, ",") != "ghostty,tmux,commands" {
 		t.Fatalf("schema-2 launcher preference = %v", resolved.LauncherPreference)
 	}
 }
