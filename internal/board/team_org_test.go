@@ -572,6 +572,20 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	compact := string(css)
+	teamCSS, err := os.ReadFile("web/team.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitSelector := ".team-org-node.station-waits .team-org-state"
+	selectorAt := strings.Index(string(teamCSS), waitSelector)
+	if selectorAt < 0 {
+		t.Fatal("Team wait pill selector is absent")
+	}
+	waitPillRule := string(teamCSS)[selectorAt:]
+	waitPillRule = waitPillRule[:strings.Index(waitPillRule, "}")]
+	if !strings.Contains(waitPillRule, "color: #fff") || !strings.Contains(waitPillRule, "background: var(--wait)") {
+		t.Fatal("Team wait pill lost its readable white-on-wait rule")
+	}
 	media := strings.Index(compact, "@media (max-width: 600px)")
 	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||
 		!strings.Contains(compact[media:], ".team-org-leads, .team-org-consultants { flex: 0 0 auto;") ||
