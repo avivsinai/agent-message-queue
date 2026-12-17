@@ -62,11 +62,14 @@ func TestRecordlessRosterWithoutLaunchTicketStaysOffTeam(t *testing.T) {
 		agents     []RosterAgent
 		ticket     string
 		badMode    bool
+		badRoot    bool
 		closeState *LaunchCloseState
 		emptyPage  bool
 	}{
 		{name: "missing ticket", agents: []RosterAgent{lead}},
 		{name: "unreadable ticket", agents: []RosterAgent{lead}, ticket: "ordinary-lead", badMode: true},
+		{name: "unreadable root", agents: []RosterAgent{lead}, badRoot: true},
+		{name: "role-less unreadable ticket", agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "ordinary", Handle: "ordinary-other"}}}, ticket: "ordinary-other", badMode: true},
 		{name: "human ticket only", agents: []RosterAgent{lead, {RosterEntry: RosterEntry{Session: "ordinary", Handle: "user", Human: true}}}, ticket: "user"},
 		{name: "ticket outside roster", agents: []RosterAgent{lead}, ticket: "outside-roster"},
 		{name: "closed launch", agents: []RosterAgent{lead}, ticket: "ordinary-lead", closeState: &LaunchCloseState{Outcome: "already_closed"}},
@@ -97,6 +100,14 @@ func TestRecordlessRosterWithoutLaunchTicketStaysOffTeam(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if test.badRoot {
+				if err := os.RemoveAll(session); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(session, []byte("not a queue root"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			model := Model{Roster: []RosterSession{{Session: "ordinary", Agents: test.agents}}}
 			if test.closeState != nil {
 				model.LaunchSessions = []SessionInfo{{Name: "ordinary", Close: test.closeState}}
@@ -119,6 +130,14 @@ func TestRecordlessRosterWithoutLaunchTicketStaysOffTeam(t *testing.T) {
 			}
 			if len(model.TeamPage.Sessions) != 1 {
 				t.Fatalf("recordless roster left the Team page: %+v", model.TeamPage)
+			}
+			errors := model.TeamPage.Sessions[0].ThreadErrors
+			if test.badMode || test.badRoot {
+				if len(errors) != 1 || errors[0] != "launch ticket for ordinary could not be read" {
+					t.Fatalf("unreadable launch evidence note = %q", errors)
+				}
+			} else if len(errors) != 0 {
+				t.Fatalf("readable launch evidence produced a note: %q", errors)
 			}
 			teams, ok := teamViewFields(model)["teams"].([]TeamSessionPage)
 			if !ok || len(teams) != 1 {

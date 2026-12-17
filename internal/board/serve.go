@@ -286,8 +286,11 @@ func (l *Live) teamRecordsReady() bool {
 		}
 	}
 	expected := teamRecordSessions(roster, records)
-	launched := launchTicketSessions(baseRoot, roster)
+	launched, unreadable := launchTicketSessions(baseRoot, roster)
 	for session := range launched {
+		expected[session] = true
+	}
+	for session := range unreadable {
 		expected[session] = true
 	}
 	for session := range expected {
@@ -310,7 +313,7 @@ func (l *Live) teamRecordsReady() bool {
 				return false
 			}
 		}
-		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
+		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.launchUnreadable != (unreadable[session.Session] && !recorded) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
 			return false
 		}
 	}

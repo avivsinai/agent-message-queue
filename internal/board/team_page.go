@@ -59,6 +59,7 @@ type TeamSessionPage struct {
 
 	closed            bool
 	rosterOnly        bool
+	launchUnreadable  bool
 	recordReadNote    string
 	sessionLaunchView `json:"-"`
 }

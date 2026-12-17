@@ -1,6 +1,7 @@
 package board
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,8 +26,9 @@ func teamRecordSessions(roster []RosterSession, records map[string]teamRecordFac
 	return sessions
 }
 
-func launchTicketSessions(baseRoot string, roster []RosterSession) map[string]bool {
+func launchTicketSessions(baseRoot string, roster []RosterSession) (map[string]bool, map[string]bool) {
 	sessions := make(map[string]bool)
+	unreadable := make(map[string]bool)
 	for _, group := range roster {
 		if group.Session == "" || fsq.ValidateHandle(group.Session) != nil {
 			continue
@@ -43,21 +45,36 @@ func launchTicketSessions(baseRoot string, roster []RosterSession) map[string]bo
 		rootPath := filepath.Join(baseRoot, group.Session)
 		identity, err := fsq.SnapshotDeliveryRoot(rootPath)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				unreadable[group.Session] = true
+			}
 			continue
 		}
 		root, err := fsq.OpenDeliveryRoot(rootPath, identity)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				unreadable[group.Session] = true
+			}
 			continue
 		}
+		valid, failed := false, false
 		for handle := range handles {
-			if _, err := launch.LoadExecutionTicket(root, handle); err == nil {
-				sessions[group.Session] = true
-				break
+			_, err := launch.LoadExecutionTicket(root, handle)
+			switch {
+			case err == nil:
+				valid = true
+			case !errors.Is(err, os.ErrNotExist):
+				failed = true
 			}
 		}
 		_ = root.Close()
+		if failed {
+			unreadable[group.Session] = true
+		} else if valid {
+			sessions[group.Session] = true
+		}
 	}
-	return sessions
+	return sessions, unreadable
 }
 
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
@@ -67,8 +84,11 @@ func (s Snapshot) fillTeam(m *Model) {
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
 	candidates := teamRecordSessions(m.Roster, records)
-	launched := launchTicketSessions(s.BaseRoot, m.Roster)
+	launched, launchUnreadable := launchTicketSessions(s.BaseRoot, m.Roster)
 	for session := range launched {
+		candidates[session] = true
+	}
+	for session := range launchUnreadable {
 		candidates[session] = true
 	}
 	rosterSeats := make(map[usage.RosterKey]bool)
@@ -205,12 +225,18 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			closed: closed, rosterOnly: !hasRecord && !launched[group.Session], sessionLaunchView: launchView,
+			closed: closed, rosterOnly: !hasRecord && !launched[group.Session], launchUnreadable: launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote
 		}
-		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
+		sources := m.Sources
+		if page.launchUnreadable {
+			sources = slices.Clone(m.Sources)
+			sources = append(sources, SourceView{Name: "amq-history", Status: StatusDegraded,
+				Detail: "launch ticket for " + group.Session + " could not be read"})
+		}
+		fillTeamReadErrors(&page, sources, conversation.BodyReadError, s.BaseRoot, home)
 		if !closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {

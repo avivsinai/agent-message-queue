@@ -276,6 +276,33 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	if builds != start+1 || !l.teamRecordsReady() {
 		t.Fatalf("ticket removal caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
 	}
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: []RosterSession{roster[2]}})
+	if err := os.Chmod(launch.ExecutionTicketPath(filepath.Join(root, "roster"), "roster-lead"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if l.teamRecordsReady() {
+		t.Fatal("unreadable ticket left the stale roster-only cache ready")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+2 || !l.teamRecordsReady() {
+		t.Fatalf("unreadable ticket caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
+	}
+	foundNote := false
+	for _, session := range l.model.TeamPage.Sessions {
+		if session.Session == "roster" && len(session.ThreadErrors) == 1 && session.ThreadErrors[0] == "launch ticket for roster could not be read" {
+			foundNote = true
+		}
+	}
+	if !foundNote {
+		t.Fatalf("unreadable ticket note missing after refresh: %+v", l.model.TeamPage.Sessions)
+	}
+	start = builds
+	for range 5 {
+		l.Refresh(context.Background(), false)
+	}
+	if builds != start {
+		t.Fatalf("unchanged unreadable ticket caused %d rebuilds", builds-start)
+	}
 }
 
 func TestAnUnreadableTeamRecordIsScopedToItsSession(t *testing.T) {
