@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -40,9 +39,11 @@ func decodeImportEvidence(message thread.Entry) (*ImportEvidence, error) {
 	if err := decoder.Decode(&evidence); err != nil {
 		return nil, fmt.Errorf("%w: invalid owner_import: %v", ErrInvalidProof, err)
 	}
+	if _, err := importOwnerNumber(evidence.Record); err != nil {
+		return nil, fmt.Errorf("%w: imported identity or stored facts do not match", ErrInvalidProof)
+	}
 	if evidence.Role != importRoleRecord || evidence.Record.Kind != ImportKindOwnerRecord ||
-		!importSourcePattern.MatchString(evidence.Source) || evidence.Record.Number < 1 ||
-		evidence.Record.LegacyID != "OR-"+strconv.Itoa(evidence.Record.Number) || !json.Valid([]byte(evidence.Record.SourceRecord)) ||
+		!importSourcePattern.MatchString(evidence.Source) || !json.Valid([]byte(evidence.Record.SourceRecord)) ||
 		evidence.Record.SourceRecordSHA256 != Digest(evidence.Record.SourceRecord) ||
 		!validImportState(evidence.Record.RecordKind, evidence.Record.State) || evidence.Record.Words != message.Body ||
 		evidence.Record.CreatedAt != message.Created || CanonicalImportID(evidence.Source, evidence.Record, evidence.Role, message.Created) != message.ID ||

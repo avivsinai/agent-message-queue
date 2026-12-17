@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -32,10 +33,9 @@ const (
 )
 
 var (
-	ErrImportConflict    = errors.New("owner history import conflict")
-	ErrUnsupportedProof  = errors.New("unsupported owner proof")
-	importSourcePattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	importOwnerIDPattern = regexp.MustCompile(`^OR-([0-9]+)$`)
+	ErrImportConflict   = errors.New("owner history import conflict")
+	ErrUnsupportedProof = errors.New("unsupported owner proof")
+	importSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 // ImportSource identifies one immutable external snapshot. System, not the
@@ -195,7 +195,11 @@ func CanonicalImportID(system string, record ImportRecord, role, createdAt strin
 	if err != nil {
 		return ""
 	}
-	identity, _ := json.Marshal([]string{importIdentityNamespace, system, record.Kind, record.LegacyID, role})
+	number, err := importOwnerNumber(record)
+	if err != nil {
+		return ""
+	}
+	identity, _ := json.Marshal([]string{importIdentityNamespace, system, record.Kind, strconv.FormatUint(number, 10), role})
 	digest := sha256.Sum256(identity)
 	return created.UTC().Format(fsq.IDStampLayout) + "_import_" + hex.EncodeToString(digest[:8])
 }
@@ -272,19 +276,19 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 	if len(bundle.Records) == 0 || len(bundle.Records) > maxImportRecords {
 		return fmt.Errorf("import record count must be between 1 and %d", maxImportRecords)
 	}
-	seen := map[string]bool{}
+	seen := map[uint64]bool{}
 	for _, record := range bundle.Records {
 		if record.Kind != ImportKindOwnerRecord {
 			return fmt.Errorf("import kind %q is not available in the OR writer", record.Kind)
 		}
-		match := importOwnerIDPattern.FindStringSubmatch(record.LegacyID)
-		if match == nil || record.Number < 1 || record.LegacyID != "OR-"+strconv.Itoa(record.Number) {
-			return fmt.Errorf("legacy ID %q and number %d disagree", record.LegacyID, record.Number)
+		number, err := importOwnerNumber(record)
+		if err != nil {
+			return err
 		}
-		if seen[record.LegacyID] {
-			return fmt.Errorf("duplicate legacy ID %q", record.LegacyID)
+		if seen[number] {
+			return fmt.Errorf("duplicate owner-record number %d", number)
 		}
-		seen[record.LegacyID] = true
+		seen[number] = true
 		createdAt, err := importTime(record.CreatedAt)
 		if err != nil || createdAt.After(exportedAt) {
 			return fmt.Errorf("%s: created_at must be at or before exported_at", record.LegacyID)
@@ -323,6 +327,14 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+func importOwnerNumber(record ImportRecord) (uint64, error) {
+	kind, number, _, err := displayid.Parse(record.LegacyID)
+	if err != nil || kind != displayid.KindOwnerRecord || record.Number < 1 || number != uint64(record.Number) {
+		return 0, fmt.Errorf("legacy ID %q and number %d disagree", record.LegacyID, record.Number)
+	}
+	return number, nil
 }
 
 func validImportState(kind, state string) bool {
@@ -408,6 +420,9 @@ func newImportMessage(source ImportSource, record ImportRecord, importedAt time.
 		return format.Message{}, nil, err
 	}
 	id := CanonicalImportID(source.System, record, importRoleRecord, record.CreatedAt)
+	if id == "" {
+		return format.Message{}, nil, fmt.Errorf("%s: invalid imported identity", record.LegacyID)
+	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{thread.HumanHandle},
 		Thread: CaptureThread, Created: record.CreatedAt, Notify: format.NotifyPassive,
@@ -467,6 +482,11 @@ func importFacts(message format.Message) format.Message {
 	delete(evidence, "imported_at")
 	delete(evidence, "snapshot")
 	delete(evidence, "exported_at")
+	if record, ok := evidence["record"].(map[string]any); ok {
+		record = maps.Clone(record)
+		delete(record, "legacy_id")
+		evidence["record"] = record
+	}
 	message.Header.Context[ImportContext] = evidence
 	return message
 }

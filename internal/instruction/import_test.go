@@ -321,13 +321,48 @@ func TestImportORRejectsInboxOnlyEvidence(t *testing.T) {
 	}
 }
 
-func TestImportORRejectsNonCanonicalIdentity(t *testing.T) {
+func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	fixture := newImportFixture(t)
-	leadingZero := testImportBundle(t)
-	leadingZero.Records = leadingZero.Records[:1]
-	leadingZero.Records[0].LegacyID = "OR-0" + strconv.Itoa(9001)
-	if _, err := PlanImport(fixture.root, leadingZero); err == nil || !strings.Contains(err.Error(), "disagree") {
-		t.Fatalf("leading-zero identity error = %v", err)
+	padded := testImportBundle(t)
+	padded.Records = padded.Records[:1]
+	padded.Records[0].LegacyID = "OR-0" + strconv.Itoa(9001)
+	plan, err := PlanImport(fixture.root, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, plan); err != nil {
+		t.Fatal(err)
+	}
+	open, err := ProjectOpen(fixture.root)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("padded alias broke open rows: rows=%d err=%v", len(open), err)
+	}
+	short := padded
+	short.Records = append([]ImportRecord(nil), padded.Records...)
+	short.Records[0].LegacyID = testImportLegacyID(9001)
+	replay, err := PlanImport(fixture.root, short)
+	if err != nil || replay.Created != 0 || replay.Skipped != 1 {
+		t.Fatalf("short-alias replay = %#v, %v", replay, err)
+	}
+	stored, err := Lookup(fixture.root, fixture.root.Base(), plan.records[0].message.Header.ID)
+	if err != nil || stored.Import.Record.LegacyID != padded.Records[0].LegacyID {
+		t.Fatalf("replay replaced the first alias spelling: %#v, %v", stored.Import, err)
+	}
+	duplicate := padded
+	duplicate.Records = []ImportRecord{padded.Records[0], padded.Records[0]}
+	duplicate.Records[1].LegacyID = testImportLegacyID(9001)
+	if _, err := PlanImport(fixture.root, duplicate); err == nil || !strings.Contains(err.Error(), "duplicate owner-record number") {
+		t.Fatalf("alias-spelling duplicate error = %v", err)
+	}
+}
+
+func TestImportORRejectsMismatchedAliasNumber(t *testing.T) {
+	fixture := newImportFixture(t)
+	mismatch := testImportBundle(t)
+	mismatch.Records = mismatch.Records[:1]
+	mismatch.Records[0].LegacyID = testImportLegacyID(9002)
+	if _, err := PlanImport(fixture.root, mismatch); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("mismatched alias number error = %v", err)
 	}
 	selfSuccessor := testImportBundle(t)
 	selfSuccessor.Records = selfSuccessor.Records[:1]
