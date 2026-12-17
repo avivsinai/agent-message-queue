@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -377,6 +378,87 @@ func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 		res2.PreviousGeneration != res.Generation || res2.Generation == res.Generation ||
 		res2.Target.PreviousResource != "tmux:v1:pane:%31" || res2.Target.Resource != "tmux:v1:pane:%32" {
 		t.Fatalf("second Path B apply = %+v", res2)
+	}
+}
+
+func TestReplaceSeatPathBTitleTimeoutDoesNotBlockReplacement(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	original := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "automatic-rename") {
+			f.mu.Lock()
+			paneID := f.created[len(f.created)-1]
+			generationStamped := f.panes[paneID].generation != ""
+			f.mu.Unlock()
+			if !generationStamped {
+				t.Error("title update ran before replacement generation stamping")
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return original(ctx, args...)
+	}
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 0 || res.Outcome != "replaced" || res.Target.Resource != "tmux:v1:pane:%31" {
+		t.Fatalf("replacement with title timeout = %+v", res)
+	}
+	binding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resource, count := findBoundResource(binding, "coder"); count != 1 || resource.OpaqueID != "tmux:v1:pane:%31" {
+		t.Fatalf("replacement binding = %+v, count %d", resource, count)
+	}
+}
+
+func TestReplaceSeatPathBTitleHonorsCallerCancellation(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.req.Context = ctx
+	original := f.backend.run
+	titleStarted := make(chan struct{})
+	titleReturned := make(chan struct{})
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "automatic-rename") {
+			close(titleStarted)
+			<-ctx.Done()
+			close(titleReturned)
+			return "", ctx.Err()
+		}
+		return original(ctx, args...)
+	}
+	resultCh := make(chan SeatReplaceResult, 1)
+	go func() { resultCh <- ReplaceSeat(f.req) }()
+	select {
+	case <-titleStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("title update did not start")
+	}
+	binding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resource, count := findBoundResource(binding, "coder"); count != 1 || resource.OpaqueID != "tmux:v1:pane:%31" {
+		t.Errorf("binding was not published before title update: %+v, count %d", resource, count)
+	}
+	cancel()
+	select {
+	case <-titleReturned:
+	case <-time.After(500 * time.Millisecond):
+		<-resultCh
+		t.Fatal("title update ignored caller cancellation")
+	}
+	select {
+	case res := <-resultCh:
+		if res.ExitCode != 0 || res.Outcome != "replaced" || res.Target.Resource != "tmux:v1:pane:%31" {
+			t.Fatalf("replacement after cancellation = %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement did not finish after title cancellation")
 	}
 }
 
