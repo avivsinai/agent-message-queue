@@ -18,5 +18,6 @@ func platformCompatibilityFeaturesV1() []string {
 		FeatureExecutableIdentity,
 		FeatureWrapper,
 		FeatureAMQExecutable,
+		FeatureAgyAdapter,
 	}
 }

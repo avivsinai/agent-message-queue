@@ -9,7 +9,7 @@ import (
 
 func TestCompatibilityAndNegotiateV1(t *testing.T) {
 	compatibility := Compatibility()
-	if compatibility.ContractSemver != "0.61.1" ||
+	if compatibility.ContractSemver != "0.62.0" ||
 		!reflect.DeepEqual(compatibility.IntentVersions, []int{1}) ||
 		!reflect.DeepEqual(compatibility.ResultVersions, []int{1}) {
 		t.Fatalf("Compatibility() = %#v", compatibility)
@@ -21,7 +21,7 @@ func TestCompatibilityAndNegotiateV1(t *testing.T) {
 	if slices.Contains(Compatibility().Features, "prepare_apply_v1") {
 		for _, feature := range []string{
 			FeaturePlacement, FeatureInitialInput, FeatureBaseRoot, FeatureOnLive,
-			FeatureCallerContext, FeatureExecutableIdentity, FeatureWrapper, FeatureAMQExecutable,
+			FeatureCallerContext, FeatureExecutableIdentity, FeatureWrapper, FeatureAMQExecutable, FeatureAgyAdapter,
 		} {
 			if !slices.Contains(Compatibility().Features, feature) {
 				t.Fatalf("Compatibility omitted advertised %s", feature)
@@ -30,7 +30,7 @@ func TestCompatibilityAndNegotiateV1(t *testing.T) {
 	}
 
 	requirement := RequirementV1{
-		ContractSemver: ">=0.61.0 <0.62.0",
+		ContractSemver: ">=0.61.0 <0.63.0",
 		IntentVersion:  1,
 		ResultVersion:  1,
 		Features:       []string{"managed_tmux_v1", "launch_intent_v1"},
@@ -47,7 +47,7 @@ func TestCompatibilityAndNegotiateV1(t *testing.T) {
 		t.Fatalf("unsupported managed_tmux negotiation = %v", err)
 	}
 	placed, err := Negotiate(RequirementV1{
-		ContractSemver: "0.61.1", IntentVersion: 1, ResultVersion: 1, Features: []string{FeaturePlacement},
+		ContractSemver: "0.62.0", IntentVersion: 1, ResultVersion: 1, Features: []string{FeaturePlacement},
 	})
 	if slices.Contains(Compatibility().Features, FeaturePlacement) {
 		if err != nil {
@@ -63,7 +63,7 @@ func TestCompatibilityAndNegotiateV1(t *testing.T) {
 	if _, err := Negotiate(RequirementV1{ContractSemver: ">=0.61.0", IntentVersion: 1, ResultVersion: 1}); err != nil {
 		t.Fatalf(">=0.61.0 must include the current contract: %v", err)
 	}
-	if _, err := Negotiate(RequirementV1{ContractSemver: "<=0.61.1", IntentVersion: 1, ResultVersion: 1}); err != nil {
-		t.Fatalf("<=0.61.1 must include the current contract: %v", err)
+	if _, err := Negotiate(RequirementV1{ContractSemver: "<=0.62.0", IntentVersion: 1, ResultVersion: 1}); err != nil {
+		t.Fatalf("<=0.62.0 must include the current contract: %v", err)
 	}
 }

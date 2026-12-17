@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const ContractSemverV1 = "0.61.1"
+const ContractSemverV1 = "0.62.0"
 
 var compatibilityFeaturesV1 = platformCompatibilityFeaturesV1()
 

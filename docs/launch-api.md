@@ -12,7 +12,7 @@ and features before it depends on them:
 
 ```go
 negotiated, err := launchapi.Negotiate(launchapi.RequirementV1{
-	ContractSemver: ">=0.61.0 <0.62.0", // a 0.61 contract
+	ContractSemver: ">=0.62.0 <0.63.0", // a 0.62 contract
 	IntentVersion:  launchapi.IntentVersionV1,
 	ResultVersion:  launchapi.ResultVersionV1,
 	Features:       []string{"prepare_apply_v1"},
@@ -23,7 +23,7 @@ if err != nil {
 _ = negotiated
 ```
 
-`ContractSemver` is either one exact version (`0.61.1`) or space-separated
+`ContractSemver` is either one exact version (`0.62.0`) or space-separated
 terms, each an operator (`>=`, `<=`, `>`, `<`, `=`) followed by a full
 `major.minor.patch` version. Negotiation fails when the build's
 `ContractSemverV1` is outside the range.
@@ -36,11 +36,13 @@ implementation that the build can call:
 
 | Build platform | Advertised launch features |
 | --- | --- |
-| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, and `amq_executable`. |
+| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, and `agy_adapter_v1`. |
 | Native Windows | `launch_intent_v1` and `plan_only_commands_v1` only. Negotiation rejects `prepare_apply_v1` and `managed_tmux_v1`. |
 
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
-a feature that is not in the current build's advertised set.
+a feature that is not in the current build's advertised set. Require
+`agy_adapter_v1` before preparing an agy participant; older builds refuse that
+participant because they have no board Prepare adapter for it.
 
 ## Decoding
 

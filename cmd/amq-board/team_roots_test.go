@@ -126,7 +126,6 @@ func TestTeamRootsAddRefusesInvalidInputWithoutWrites(t *testing.T) {
 		edit func([]string) []string
 	}{
 		{name: "harness required", edit: func(args []string) []string { return removeTeamRootFlag(args, "--harness") }},
-		{name: "agy not in legacy slice", edit: func(args []string) []string { return replaceTeamRootFlag(args, "--harness", "agy") }},
 		{name: "models required", edit: func(args []string) []string { return removeTeamRootFlag(args, "--model") }},
 		{name: "unknown default model", edit: func(args []string) []string { return replaceTeamRootFlag(args, "--default-coder", "other") }},
 		{name: "managed launcher required", edit: func(args []string) []string { return replaceTeamRootFlag(args, "--launcher", "commands") }},
@@ -381,6 +380,17 @@ func TestTeamRootsAddPrintsCodexLeadModel(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "Lead model: model-a") {
 		t.Fatalf("codex lead output = %q", stdout)
+	}
+}
+
+func TestTeamRootsAddPrintsAgyLeadModel(t *testing.T) {
+	_, repo := teamRootsFixture(t)
+	args := replaceTeamRootFlag(validTeamRootsArgs(repo), "--harness", "agy")
+	args = replaceTeamRootFlag(args, "--model", "pro=gemini-3-pro")
+	args = replaceTeamRootFlag(args, "--default-coder", "pro")
+	code, stdout, stderr := runTeamRootsCommand(t, args...)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "Lead model: gemini-3-pro") {
+		t.Fatalf("agy roots add exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 
