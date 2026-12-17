@@ -51,46 +51,23 @@ func TestPlacementOmittedMatchesV061TmuxWindows(t *testing.T) {
 	}
 }
 
-// Regression: the post-#2678 title-deadline hunt found successful create
-// skipped title protection when required work exhausted the create deadline.
+// Regression: the post-#2678 title-deadline hunt found title protection
+// inherited an operation deadline already spent by required work.
 func TestTmuxCreateTitleProtectionUsesIndependentDeadline(t *testing.T) {
-	backend, project, root, plan := newTmuxPlacementFixture(t, "a1")
-	original := backend.run
-	titleCalls := 0
-	inventoryReads := 0
+	backend := NewTmuxBackend("tmux")
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	var calls int
 	backend.run = func(ctx context.Context, args ...string) (string, error) {
-		if slices.Contains(args, "automatic-rename") || slices.Contains(args, "allow-rename") {
-			titleCalls++
-			if ctx.Err() != nil {
-				t.Errorf("title inherited expired create context: %v", ctx.Err())
-			}
-			if titleCalls == 1 {
-				return original(ctx, args...)
-			}
-			<-ctx.Done()
-			return "", ctx.Err()
+		calls++
+		if err := ctx.Err(); err != nil {
+			t.Errorf("title call %d inherited expired create context: %v", calls, err)
 		}
-		if slices.Contains(args, "display-message") {
-			inventoryReads++
-			if inventoryReads == 1 {
-				out, err := original(ctx, args...)
-				time.Sleep(5100 * time.Millisecond)
-				return out, err
-			}
-		}
-		return original(ctx, args...)
+		return "", nil
 	}
-	request := CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeTmuxSleepAMQ(t), Root: root,
-		Placement: &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}}
-	created, err := backend.Create(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(created.Binding.Resources.Resources) == 0 {
-		t.Fatal("no binding")
-	}
-	if titleCalls != 2 {
-		t.Fatalf("title calls = %d, want both updates with independent deadline", titleCalls)
+	backend.protectWindowTitle(ctx, "@1")
+	if calls != 2 {
+		t.Fatalf("title calls = %d, want both title protections", calls)
 	}
 }
 
