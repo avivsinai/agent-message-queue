@@ -344,13 +344,13 @@ func TestGhosttySeatIntentBootTransitionValidation(t *testing.T) {
 		mutate func(*BindingRecord)
 	}{
 		{name: "other seat terminal", mutate: func(candidate *BindingRecord) {
-			candidate.Resources.Resources[0].OpaqueID = candidate.Resources.Resources[1].OpaqueID
+			candidate.Resources.Resources[2].OpaqueID = "ghostty:v1:terminal:019C5A10-75D8-7EEF-8DB7-000000000099"
 		}},
 		{name: "non-current boot", mutate: func(candidate *BindingRecord) {
-			candidate.BootID = "not-the-current-boot"
+			candidate.BootID = "00000000-0000-0000-0000-000000000001"
 		}},
 		{name: "changed revision", mutate: func(candidate *BindingRecord) {
-			candidate.Revision += "-changed"
+			candidate.Revision = "019c5a10-75d8-7eef-8db7-000000000099"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
