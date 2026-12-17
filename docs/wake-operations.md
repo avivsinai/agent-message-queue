@@ -808,7 +808,7 @@ event as missing only when that release supports it.
 
   After the screen is gone, close the exact stale hold with the command
   printed by the launch or hold remedy: `amq wake dialog --me SEAT --root
-  ROOT close-startup --opened-at OPENED_AT --kind=KIND`. It reads no stdin
+  ROOT --opened-at OPENED_AT --kind=KIND close-startup`. It reads no stdin
   and matches the event, opening timestamp, and kind, so it cannot close a
   newer launch's hold or a permission/turn marker. Or end the old seat and start it in
   the same session with its original `amq coop exec` command and

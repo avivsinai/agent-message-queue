@@ -828,8 +828,8 @@ The launch prints the provider start and the exact operator-close command.
 An existing Startup marker holds at any age, with or without a hook. A
 shared trust record or launcher exit does not release it. After answering
 any screen and starting the first turn, the owner can close the exact hold
-with `amq wake dialog --me <seat> --root <root> close-startup --opened-at
-<opened-at> --kind=<kind>`. Use the values printed by the launch or hold
+with `amq wake dialog --me SEAT --root ROOT --opened-at OPENED_AT
+--kind=KIND close-startup`. Use the values printed by the launch or hold
 remedy. The command reads no stdin and cannot close a different launch's
 marker. A later clear launch also removes it.
 

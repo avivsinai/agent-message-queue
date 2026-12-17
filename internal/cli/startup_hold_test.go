@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,6 +99,28 @@ func TestManagedClaudeUnknownTrustStartsWithHold(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "close-startup") || !strings.Contains(stderr, held.OpenedAt) || !strings.Contains(stderr, "--root") {
 		t.Fatalf("managed startup remedy = %q, marker = %#v", stderr, held)
+	}
+}
+
+func TestManagedCodexUnknownTrustStartsWithHold(t *testing.T) {
+	h, config, _, marker := newCodexTrustDialogHarness(t)
+	bin := fakeCodexForTest(t, filepath.Dir(config), "0.163.0", nil, `{"id":3,"result":{"requirements":null}}`, "")
+	cache := fmt.Sprintf(`{"latest_version":"0.163.0","last_checked_at":%q,"dismissed_version":null}`, time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(config), codexVersionFile), []byte(cache), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("invalid = [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", bin, []string{"-c", "check_for_update_on_startup=false"}, false)
+	})
+	if err != nil {
+		t.Fatalf("managed Codex unknown-trust start: %v", err)
+	}
+	held := readStartupMarkerForTest(t, marker)
+	if held.Harness != "codex" {
+		t.Fatalf("Codex unknown-trust Startup marker = %#v", held)
 	}
 }
 
