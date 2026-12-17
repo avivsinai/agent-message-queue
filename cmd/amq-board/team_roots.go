@@ -104,6 +104,9 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	if strings.ContainsFunc(positionals[0], unicode.IsControl) {
 		return exitcode.UsageError("repository path contains a control character")
 	}
+	if strings.TrimSpace(positionals[0]) != positionals[0] || strings.TrimSpace(positionals[0]) == "" {
+		return exitcode.UsageError("repository path is blank or padded with whitespace")
+	}
 	if *name == "" || *harness == "" {
 		return exitcode.UsageError("--name and --harness are required")
 	}
@@ -213,7 +216,7 @@ func readTeamRootsConfig(path string) ([]byte, os.FileMode, error) {
 }
 
 func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd string) ([]byte, error) {
-	if len(original) == 0 {
+	if original == nil {
 		original = []byte("{}")
 	}
 	if err := format.RejectDuplicateJSONKeysFold(original, "$"); err != nil {
@@ -237,17 +240,16 @@ func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd strin
 		}
 	}
 	for _, raw := range roots {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
+		var existing board.TeamRepository
+		if json.Unmarshal(raw, &existing) != nil {
 			continue
 		}
-		var name, root string
-		if json.Unmarshal(fields["name"], &name) == nil && name == repository.Name {
-			return nil, exitcode.UsageError("team repository name %q already exists", name)
+		if existing.Name == repository.Name {
+			return nil, exitcode.UsageError("team repository name %q already exists", existing.Name)
 		}
-		if json.Unmarshal(fields["project_root"], &root) == nil {
-			canonical, resolveErr := launch.ResolveProjectRoot(root, cwd)
-			if filepath.Clean(root) == repository.ProjectRoot || resolveErr == nil && canonical == repository.ProjectRoot {
+		if existing.ProjectRoot != "" {
+			canonical, resolveErr := launch.ResolveProjectRoot(existing.ProjectRoot, cwd)
+			if filepath.Clean(existing.ProjectRoot) == repository.ProjectRoot || resolveErr == nil && canonical == repository.ProjectRoot {
 				return nil, exitcode.UsageError("team repository root %q already exists", repository.ProjectRoot)
 			}
 		}

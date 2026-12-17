@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -171,6 +172,8 @@ func TestTeamRootsAddRefusesWrongTypesDuplicateKeysAndDuplicates(t *testing.T) {
 		body string
 	}{
 		{name: "invalid JSON", body: `{"team":`},
+		{name: "existing empty file", body: ""},
+		{name: "existing whitespace-only file", body: " \n"},
 		{name: "duplicate JSON key", body: `{"team":{"roots":[],"roots":[]}}`},
 		{name: "wrong team type", body: `{"team":[]}`},
 		{name: "wrong roots type", body: `{"team":{"roots":{}}}`},
@@ -231,6 +234,71 @@ func TestTeamRootsAddRefusesWrongTypesDuplicateKeysAndDuplicates(t *testing.T) {
 			t.Fatalf("duplicate-root write changed config: %s, %v", data, err)
 		}
 	})
+}
+
+func TestTeamRootsAddRefusesBlankAndPaddedPathsWithoutWrites(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, board.ConfigFile)
+	original := []byte(`{"team":{"roots":[]}}`)
+	for _, candidate := range []string{"", " ", repo + " ", " " + repo} {
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := validTeamRootsArgs(repo)
+		args[3] = candidate
+		code, _, stderr := runTeamRootsCommand(t, args...)
+		if code == 0 {
+			t.Errorf("path %q was accepted", candidate)
+		}
+		if !strings.Contains(stderr, "blank or padded") {
+			t.Errorf("path %q refusal has the wrong reason: %q", candidate, stderr)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(data, original) {
+			t.Fatalf("path %q changed config: %q, %v", candidate, data, err)
+		}
+	}
+}
+
+func TestTeamRootsAddAcceptsExplicitCurrentDirectory(t *testing.T) {
+	_, repo := teamRootsFixture(t)
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+	if code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(".")...); code != 0 {
+		t.Fatalf("explicit current directory refused: %d %s", code, stderr)
+	}
+}
+
+func TestTeamRootsAddRefusesCaseVariantDuplicateRoot(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, board.ConfigFile)
+	body := `{"team":{"roots":[{"name":"old","Project_Root":` + strconv.Quote(repo) + `,"harness":"claude","models":{"opus":"claude-opus-5-5"},"launcher_preference":["tmux","commands"]}]}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := replaceTeamRootFlag(validTeamRootsArgs(repo), "--name", "new")
+	code, _, _ := runTeamRootsCommand(t, args...)
+	if code == 0 {
+		t.Fatal("case-variant duplicate root accepted")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != body {
+		t.Fatalf("duplicate refusal changed config: %s, %v", data, err)
+	}
 }
 
 func TestTeamRootsAddRefusesSymlinkAndSubdirectory(t *testing.T) {
