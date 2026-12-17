@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 	}{
 		{name: "missing question", omitQuestion: true},
 		{name: "wrong sender", mutateQuestion: func(message *format.Message) { message.Header.From = "other" }},
-		{name: "wrong recipient", mutateQuestion: func(message *format.Message) { message.Header.To = []string{"lead"} }},
+		{name: "wrong recipient", mutateQuestion: func(message *format.Message) { message.Header.To = []string{"other"} }},
 		{name: "wrong task", mutateQuestion: func(message *format.Message) { message.Header.Context[format.TaskRefKey] = "other" }},
 		{name: "wrong options", mutateQuestion: func(message *format.Message) {
 			message.Header.Context[format.DecisionKey] = map[string]any{"options": []any{map[string]any{"label": "GO"}, map[string]any{"label": "LATER"}}}
@@ -181,6 +182,9 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 			if tt.name != "valid" {
 				if !errors.Is(err, ErrConflict) {
 					t.Fatalf("invalid escalation = %v", err)
+				}
+				if tt.name == "wrong recipient" && !strings.Contains(err.Error(), "must be from the assignee to the owner") {
+					t.Fatalf("wrong-recipient refusal = %v", err)
 				}
 				path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", third.MessageID+".md")
 				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
