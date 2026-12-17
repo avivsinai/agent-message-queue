@@ -19,6 +19,12 @@ import (
 
 func TestLaunchSeatAddDryRunUsesRealPrepare(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
+	bin := t.TempDir()
+	provider := "#!/bin/sh\ncase \"$1\" in --version) echo '1.0.0 (Claude Code)';; --help) echo '--session-id <uuid> --resume [value]';; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(provider), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if output, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, output)
 	}
