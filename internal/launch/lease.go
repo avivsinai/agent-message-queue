@@ -333,12 +333,6 @@ func (l *Lease) unlockHandles() {
 	l.handleIDs = nil
 }
 
-// LeaseHeldBy reports whether a live process holds the session lease for nonce.
-func LeaseHeldBy(root *fsq.DeliveryRoot, nonce string) bool {
-	state, err := inspectLeaseLocked(root)
-	return err == nil && state.State == LeaseValid && state.Nonce == nonce
-}
-
 func inspectLeaseLocked(root *fsq.DeliveryRoot) (LeaseInspection, error) {
 	file, info, err := root.OpenRegularNoFollow(filepath.Join(bindingDirectory, leaseFilename))
 	if err != nil {

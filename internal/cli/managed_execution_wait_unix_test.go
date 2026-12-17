@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -33,7 +34,6 @@ func TestManagedExecutionGuardWaitsForTicketUnderItsLaunchLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = lease.Release() }()
 	if err := lease.LockHandles("claude"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestManagedExecutionGuardWaitsForTicketUnderItsLaunchLease(t *testing.T) {
 	written := make(chan error, 1)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		written <- launch.WriteExecutionTicket(pinned, lease, ticket)
+		written <- errors.Join(launch.WriteExecutionTicket(pinned, lease, ticket), lease.Release())
 	}()
 	guard, err := acquireManagedExecutionGuard(root, "claude", nonce, nil)
 	if writeErr := <-written; writeErr != nil {
