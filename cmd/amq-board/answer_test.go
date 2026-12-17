@@ -30,6 +30,7 @@ import (
 const actionHost = "127.0.0.1:4321"
 
 type answerFixture struct {
+	t           *testing.T
 	handler     http.Handler
 	home        string
 	model       board.Model
@@ -113,7 +114,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	env := newEnv(dir, runner)
 	ctx := t.Context()
-	f := &answerFixture{home: home}
+	f := &answerFixture{home: home, t: t}
 	f.run = func(args ...string) []byte {
 		t.Helper()
 		if args[0] == "send" {

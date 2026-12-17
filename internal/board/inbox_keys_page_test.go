@@ -232,6 +232,7 @@ const context = {document, window, Map, WeakMap, Number, console, Event:function
     const payload = JSON.parse(request.body);
     const sent = {label:payload.option, keepalive:request.keepalive === true};
     if (payload.text !== undefined) sent.text = payload.text;
+    if (payload.action !== "answer") sent.action = payload.action;
     sends.push(sent);
     const response = () => {
       const uncertain = deferredOutcome === "unconfirmed";
@@ -470,6 +471,29 @@ assert.strictEqual(editableDigit.defaultPrevented, undefined, "editable digit wa
 assert.strictEqual(row.dataset.armedOption, undefined, "editable digit armed an option");
 key("Enter", editable); tick(15000);
 assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyboard answer");
+
+// Permission Deny needs two clicks on the same live card.
+{
+  context.confirmedAt = Date.now();
+  newRow("");
+  row.dataset.permlearn = "true";
+  optionButtons[1].dataset.option = "Keep blocked";
+  optionButtons[1].dataset.effect = "";
+  const beforeDeny = sends.length;
+  optionButtons[1].click();
+  assert.strictEqual(sends.length, beforeDeny, "first Deny click posted a decision");
+  assert.strictEqual(row.dataset.permlearnConfirm, "Keep blocked", "first Deny click did not arm confirmation");
+
+  newRow("");
+  row.dataset.permlearn = "true";
+  optionButtons[1].dataset.option = "Keep blocked";
+  optionButtons[1].dataset.effect = "";
+  optionButtons[1].click(); tick(15000);
+  assert.strictEqual(sends.length, beforeDeny, "a refreshed card accepted the previous first click");
+  optionButtons[1].click(); tick(15000);
+  assert.strictEqual(sends.length, beforeDeny + 1, "two clicks on one live card did not record Deny");
+  assert.strictEqual(sends[sends.length - 1].action, "permlearn.block", "Deny used the generic answer action");
+}
 
 (async function(){
   context.confirmedAt = Date.now();

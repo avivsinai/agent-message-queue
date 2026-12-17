@@ -33,17 +33,20 @@ publishes the released four answers: `Allow (remember only)`,
 `Keep blocked`. Hard and unknown classes publish no question. These answers
 remain record-only.
 
-The board does not answer permission-learning questions. An ordinary board reply
-would suppress the phone question without recording a choice. The card offers no
-options or free text and directs the owner to the phone, or to
-`amq permissions decide <key> block` from the project to keep the pattern blocked.
-The board POST handler refuses the same answers.
+The board offers only `Keep blocked` for a record-only question. Two clicks on
+the same live card record board proof and close the question through the
+ordinary settled-through marker. If close fails, retrying the same choice only
+retries the close; it does not record another decision. An ordinary board reply remains refused
+because it would suppress the phone question without recording a choice.
+Board and terminal write readers accept their question-bound proof shape, but
+the local writer gate keeps those write controls hidden and refused in this
+release. Remember-only choices stay on the phone or in the terminal question
+flow.
 
 The new three-answer shape adds `Remember and write user rule` with the exact
-rule and final settings path in its signed option text. That shape and its
-write kind and proof stay off until deployed answer and state readers accept
-them and their longer summaries. The write option is also absent when the
-approved action has no faithful bounded shape. Records still carry
+rule and final settings path in its signed option text. The phone shape and
+its write kind and proof stay off until the separate phone consent gate opens.
+The write option is also absent when the approved action has no faithful bounded shape. Records still carry
 `project_root` and `action_exact` while the gate is closed so events recorded
 by this release retain their project and exact-action eligibility when the
 later gate opens. Those fields do not authorize a write. An older v0.274.0
@@ -51,7 +54,27 @@ rewrite drops both fields, and repeating the same event does not restore them.
 This fails closed; the gate-opening change must handle it.
 Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
 `<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
-through their normal renderers.
+through their normal renderers. `amq permissions decide <key> write` remains
+hidden and refused while the local writer gate is closed.
+
+A phone write answer starts a 15-second Undo window from the machine agent's
+receipt time. It records no learning decision and writes no settings during
+that window. Commit runs after a further five-second delivery grace. `Undo`
+before commit replaces the choice with signed Remember-only proof and writes
+no settings. The answer can reply to the original question or its hold notice,
+including after the question moves to done. If no decision is recorded yet,
+a late process resume, laptop sleep, or forward clock jump starts a fresh
+15-second window and repeats the notice. A recorded write finishes instead of
+re-arming; Undo then names the recorded write and the `amq permissions forget`
+command. A relay slow enough to exceed the sleep threshold keeps re-arming the
+window instead of committing; restore timely delivery to finish the write. A
+write recorded without a hold is never auto-applied after upgrade; restart the
+machine agent before using the write choice.
+
+Phone Deny requires two distinct signed events. The first arms confirmation
+only in memory; the second must reply to the confirmation notice. A restart or
+a one-minute expiry clears the arm. The same event delivered twice cannot
+confirm Deny.
 
 ## Auto-mode allow rules
 
@@ -155,6 +178,13 @@ emits an `effect` key or an option summary over 200 codepoints yet. This
 includes `amq send` and `amq reply` decision files. The decision reader still
 accepts that field and longer consent summaries for compatibility. A later
 change can enable them after deployed readers accept them.
+
+Board and terminal write proof carries the channel, question ID, question
+digest, and write label, with no answer or event ID. Readers require the exact
+question rule and a published decision at or after publication. Released
+readers that do not know this shape fail closed on the whole learning store;
+a reset on such an older binary can move that store aside, so apply local
+writes only after every local reader upgrades.
 
 Publication commits the question ID, thread, creation time, actor, content
 digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes

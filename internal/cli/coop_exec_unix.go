@@ -287,7 +287,7 @@ func runCoopExec(args []string) error {
 		readyPath, cleanupReady, readyErr := newWakeReadyFile()
 		if readyErr != nil {
 			inspection := inspectWakeLock(c.root, c.agentHandle)
-			if err := handleCoopWakeSetupFailure(*c.requireWakeFlag, inspection, "create wake readiness file", readyErr); err != nil {
+			if err := handleCoopWakeSetupFailure(*c.requireWakeFlag, inspection, "create wake readiness file", c.agentHandle, readyErr); err != nil {
 				return err
 			}
 		} else {
@@ -872,6 +872,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 			*c.requireWakeFlag,
 			inspection,
 			"prepare exact-owner amq wake supervision",
+			c.agentHandle,
 			err,
 		); setupErr != nil {
 			return setupErr
@@ -889,7 +890,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 			)
 		}
 		inspection := inspectWakeLock(c.root, c.agentHandle)
-		if err := handleCoopWakeSetupFailure(*c.requireWakeFlag, inspection, "start exact-owner amq wake helper", err); err != nil {
+		if err := handleCoopWakeSetupFailure(*c.requireWakeFlag, inspection, "start exact-owner amq wake helper", c.agentHandle, err); err != nil {
 			return err
 		}
 	} else {
@@ -933,7 +934,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 			if otherWake || *c.requireWakeFlag {
 				return startupErr
 			}
-			_ = writeStderr("warning: failed to prepare amq wake: %v\n", readyErr)
+			warnOptionalWakeLateReady(c.agentHandle, readyErr)
 			c.wakeProc = nil
 			c.wakeWaiter = nil
 			c.wakeChildCapability = nil
@@ -1464,11 +1465,15 @@ func confirmedLiveWake(inspection wakeLockInspection) bool {
 		inspection.Process.Running
 }
 
-func handleCoopWakeSetupFailure(requireWake bool, inspection wakeLockInspection, action string, cause error) error {
+func warnOptionalWakeLateReady(handle string, cause error) {
+	_ = writeStderr("warning: failed to prepare amq wake: %v; %s\n", cause, managedDoorbellRemedyFor(handle))
+}
+
+func handleCoopWakeSetupFailure(requireWake bool, inspection wakeLockInspection, action, handle string, cause error) error {
 	if requireWake || confirmedLiveWake(inspection) {
 		return fmt.Errorf("%s: %w", action, cause)
 	}
-	_ = writeStderr("warning: %s: %v\n", action, cause)
+	_ = writeStderr("warning: %s: %v; %s\n", action, cause, managedDoorbellRemedyFor(handle))
 	return nil
 }
 
