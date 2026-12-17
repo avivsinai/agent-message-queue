@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -900,7 +901,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		titles, err := titlesForPlanned(request.Session, planned)
 		if err != nil {
-			return result, err
+			log.Printf("seat title construction failed; using handle-only titles: %v", err)
+			titles = nil
 		}
 		outcomeReported = true
 		createPlacement := request.Placement

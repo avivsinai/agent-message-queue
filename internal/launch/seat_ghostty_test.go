@@ -261,7 +261,7 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 					enters++
 				case "name-overrides":
 					names++
-					want := []string{"name-overrides", "", "collab", strings.TrimPrefix(res.Target.Resource, ghosttyTerminalPrefix), "collab/coder"}
+					want := []string{"name-overrides", "", "", "collab", strings.TrimPrefix(res.Target.Resource, ghosttyTerminalPrefix), "collab/coder"}
 					if !reflect.DeepEqual(op, want) {
 						t.Fatalf("replacement name override = %v, want %v", op, want)
 					}

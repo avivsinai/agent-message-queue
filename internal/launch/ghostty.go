@@ -277,7 +277,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
 		}
 	}
-	if err := b.nameCreatedTerminals(tabID, req, terminalIDs); err != nil {
+	if err := b.nameCreatedTerminals(windowID, tabID, req, terminalIDs); err != nil {
 		b.warnGhosttyTitle(err)
 	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
@@ -316,11 +316,11 @@ func (b *GhosttyBackend) warnGhosttyTitle(err error) {
 	logf("ghostty name override failed; launch continues without AMQ titles: %v", err)
 }
 
-func (b *GhosttyBackend) nameCreatedTerminals(tabID string, req CreateRequest, terminalIDs []string) error {
+func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req CreateRequest, terminalIDs []string) error {
 	if len(req.Titles) == 0 {
 		return nil
 	}
-	args := []string{"name-overrides", tabID, safeSessionTitle(req.Session, boundedTitlePart(req.Plan.Agents[0].Handle))}
+	args := []string{"name-overrides", windowID, tabID, safeSessionTitle(req.Session, boundedTitlePart(req.Plan.Agents[0].Handle))}
 	for i, agent := range req.Plan.Agents {
 		title := req.Titles[agent.Handle]
 		if !validSeatTitle(title) {
@@ -328,7 +328,7 @@ func (b *GhosttyBackend) nameCreatedTerminals(tabID string, req CreateRequest, t
 		}
 		args = append(args, terminalIDs[i], title)
 	}
-	if len(args) == 3 {
+	if len(args) == 4 {
 		return nil
 	}
 	ctx, cancel := b.inspectCallContext()
@@ -344,7 +344,7 @@ func (b *GhosttyBackend) nameReplacementTerminal(session string, seat plannedAge
 		return
 	}
 	req := CreateRequest{Session: session, Plan: Plan{Agents: []AgentPlan{seat.plan}}, Titles: map[string]string{seat.plan.Handle: title}}
-	if err := b.nameCreatedTerminals("", req, []string{terminalID}); err != nil {
+	if err := b.nameCreatedTerminals("", "", req, []string{terminalID}); err != nil {
 		b.warnGhosttyTitle(err)
 	}
 }
@@ -1005,23 +1005,18 @@ end run
 	case "name-overrides":
 		return `
 on run argv
-	set tabID to item 1 of argv
-	set tabTitle to item 2 of argv
+	set winID to item 1 of argv
+	set tabID to item 2 of argv
+	set tabTitle to item 3 of argv
 	tell application "Ghostty"
 		if tabID is not "" then
-			set targetTab to missing value
-			repeat with w in windows
-				repeat with t in tabs of w
-					if id of t is tabID then
-						if targetTab is not missing value then error "ghostty tab not unique"
-						set targetTab to t
-					end if
-				end repeat
-			end repeat
-			if targetTab is missing value then error "ghostty tab not unique"
-			set name override of targetTab to tabTitle
+			set wins to windows whose id is winID
+			if (count of wins) is not 1 then error "ghostty window not unique"
+			set found to tabs of (item 1 of wins) whose id is tabID
+			if (count of found) is not 1 then error "ghostty tab not unique"
+			set name override of (item 1 of found) to tabTitle
 		end if
-		set i to 3
+		set i to 4
 		repeat while i < (count of argv)
 			set matches to terminals whose id is (item i of argv)
 			if (count of matches) is not 1 then error "ghostty terminal not unique"

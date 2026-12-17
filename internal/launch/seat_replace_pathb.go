@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"strconv"
 	"strings"
@@ -520,8 +521,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 
 	replacementTitle, titleErr := titleForPlanned(req.Session, targetPlanned)
 	if titleErr != nil {
-		r.refuse("seat_replace_refused", titleErr.Error())
-		return r
+		log.Printf("seat title construction failed; using handle-only title: %v", titleErr)
+		replacementTitle = boundedTitlePart(targetPlanned.plan.Handle)
 	}
 
 	// Mark dispatch in the intent journal BEFORE invoking tmux new-window so a

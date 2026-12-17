@@ -77,6 +77,21 @@ func TestReconcileCarriesSeatTitles(t *testing.T) {
 	}
 }
 
+func TestGhosttyNameOverridesScriptTargetsIDs(t *testing.T) {
+	script, err := ghosttyScript("name-overrides")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"windows whose id is winID", "whose id is tabID"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("name-overrides script lacks %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "set targetTab to t") {
+		t.Fatal("name-overrides keeps a positional tab reference")
+	}
+}
+
 func TestGhosttyCreateSkipsUnsafeTitles(t *testing.T) {
 	backend, fake := newFakeGhosttyBackend(t)
 	project := t.TempDir()
@@ -130,7 +145,7 @@ func TestGhosttyCreateNamesOnlyCreatedResources(t *testing.T) {
 			if nameIndex < lastEnter {
 				t.Fatalf("titles set before agent input: %v", calls)
 			}
-			want := []string{"name-overrides", fake.windows[0].tabID, "collab",
+			want := []string{"name-overrides", fake.windows[0].id, fake.windows[0].tabID, "collab",
 				fake.windows[0].terminals[0], "collab/lead-claude",
 				fake.windows[0].terminals[1], "collab/codex"}
 			if !reflect.DeepEqual(calls[nameIndex], want) {
