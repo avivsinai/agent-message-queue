@@ -153,10 +153,7 @@ func TestRunningImageRemedyUsesPublisherRefreshEvidence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				state := struct {
-					Schema   int                   `json:"schema"`
-					Attempts []selfupgrade.Attempt `json:"attempts"`
-				}{Schema: 1, Attempts: []selfupgrade.Attempt{selfupgrade.NewAttempt(candidate, time.Now())}}
+				state := map[string]any{"schema": 1, "attempts": []selfupgrade.Attempt{selfupgrade.NewAttempt(candidate, time.Now())}}
 				raw, err := json.Marshal(state)
 				if err != nil {
 					t.Fatal(err)
