@@ -469,7 +469,11 @@ func TestGhosttyRecoveryRefusesUnprovenProviderBeforeSplit(t *testing.T) {
 	f.request.Config.Agents[0].Adapter = GrokProvider
 	f.request.Config.Agents[0].Command = []string{GrokProvider}
 	f.request.Adapters[GrokProvider] = reconcileAdapter{name: GrokProvider, mode: AdapterModeMint, available: true}
-	editGhosttyTicket(t, f.request.Root, "first", func(ticket *ExecutionTicket) { ticket.Provider = GrokProvider })
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Provider = GrokProvider
 	record, err := LoadConversation(f.request.Root, "first")
 	if err != nil {
 		t.Fatal(err)
@@ -480,6 +484,9 @@ func TestGhosttyRecoveryRefusesUnprovenProviderBeforeSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := lease.LockHandles("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteConversation(f.request.Root, lease, record); err != nil {
