@@ -51,10 +51,26 @@ func (intent ghosttySeatIntent) validate(j LaunchJournal) error {
 		return err
 	}
 	_, newID, err := ghosttySeatIndex(candidate, intent.Handle)
-	if err != nil || old == newID || slices.Contains(ghosttyBoundTerminals(base), newID) {
+	if err != nil {
 		return errors.New("invalid replacement Ghostty terminal")
 	}
+	if candidate.BootID != base.BootID {
+		current, err := currentHolder()
+		if err != nil || CompareBootID(candidate.BootID, current.BootID) != BootIDMatch {
+			return errors.New("invalid Ghostty recovery boot transition")
+		}
+	}
 	expected := base
+	expected.BootID = candidate.BootID
+	if old == newID {
+		if reflect.DeepEqual(expected, candidate) {
+			return nil
+		}
+		return errors.New("invalid replacement Ghostty terminal")
+	}
+	if slices.Contains(ghosttyBoundTerminals(base), newID) {
+		return errors.New("invalid replacement Ghostty terminal")
+	}
 	expected.Resources.Resources = slices.Clone(base.Resources.Resources)
 	expected.Resources.Resources[index].OpaqueID = ghosttyTerminalPrefix + newID
 	if !reflect.DeepEqual(expected, candidate) {
@@ -244,6 +260,37 @@ func (b *GhosttyBackend) recoverSeats(r ReconcileRequest, outer *Lease, generati
 		}
 	}
 	return nil
+}
+
+func ghosttyRecoveredBoot(r ReconcileRequest, base BindingRecord, handle string) (string, error) {
+	if r.RecoveryGeneration == "" {
+		return "", nil
+	}
+	for _, resource := range base.Resources.Resources {
+		if resource.Agent == "" || resource.Agent == handle {
+			continue
+		}
+		ticket, err := LoadExecutionTicket(r.Root, resource.Agent)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+			return "", fmt.Errorf("recovery boot transition cannot inspect seat %s", resource.Agent)
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, detail := InspectHolder(holder)
+		switch state {
+		case LeaseStale:
+			if CompareBootID(holder.BootID, base.BootID) == BootIDMatch {
+				return "", nil
+			}
+			return "", fmt.Errorf("recovery boot transition found mixed stale seat %s", resource.Agent)
+		case LeaseUnverified:
+			return "", fmt.Errorf("recovery boot transition cannot verify seat %s: %s", resource.Agent, detail)
+		}
+	}
+	current, err := currentHolder()
+	if err != nil {
+		return "", err
+	}
+	return current.BootID, nil
 }
 
 func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation string, result *ReconcileResult) (returned error) {
@@ -445,6 +492,13 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		}
 		candidate.Resources.Resources[idx].OpaqueID = ghosttyTerminalPrefix + newID
 	}
+	transitionBoot, err := ghosttyRecoveredBoot(r, base, handle)
+	if err != nil {
+		return err
+	}
+	if transitionBoot != "" {
+		candidate.BootID = transitionBoot
+	}
 	j.CandidateBinding = &candidate
 	expected := slices.Clone(before)
 	if !inPane {
@@ -546,7 +600,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err = verifyWindow(); err != nil {
 		return err
 	}
-	if !inPane {
+	if !inPane || candidate.BootID != base.BootID {
 		if err = WriteBinding(r.Root, publish, candidate); err != nil {
 			return err
 		}

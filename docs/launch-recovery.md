@@ -52,12 +52,18 @@ Dry-run returns `recovery_not_previewed` for this path and does not claim
 and eligible previous-boot seats under the session and per-seat leases. This
 delegated path is recovery-only: a changed binding, a new current-boot exit,
 or lost eligibility returns `action_required` instead of focusing the window
-or falling through to an ordinary launch.
+or falling through to an ordinary launch. A partial recovery keeps the
+binding's previous boot so the remaining seats can retry. Recovering the last
+previous-boot seat advances the binding to the recovery boot under the
+publication lease. A later same-boot close therefore cannot authorize a new
+layout, and holders that exit on the recovery boot remain eligible on the
+next boot.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no
 explicitly unresponsive health report, and no Startup or delivery hold. Each
-health probe is bounded by the remaining batch deadline. Text output marks a
+health probe is bounded by the remaining batch deadline, including connect
+and I/O, and no new probe starts after expiry. Text output marks a
 failed seat `failed (look at the pane)`. Any failed seat makes its session
 `action_required` and the batch exits 6. Dry-run does not wait for wakes.
 

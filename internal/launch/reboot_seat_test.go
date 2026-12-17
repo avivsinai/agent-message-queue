@@ -2,6 +2,7 @@ package launch
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -113,6 +114,91 @@ func TestRecoveryGenerationReconcilesEligibleLayout(t *testing.T) {
 				t.Fatalf("delegated recovery = %+v, %v; dispatched=%v", result, err, f.dispatched)
 			}
 		})
+	}
+}
+
+func TestRecoveryGenerationRecordsBootAfterPartialRetry(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first", "second")
+	for _, handle := range []string{"first", "second"} {
+		setGhosttyRebootHolderForSeat(t, f, handle, &previous, "previous process start")
+	}
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	current, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := f.request.CheckSeatRuntime
+	failSecond := true
+	f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if failSecond && ticket.Handle == "second" && state == SeatExited {
+			return "", errors.New("second seat is not ready for recovery")
+		}
+		return original(ticket, state)
+	}
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || !slices.Equal(f.dispatched, []string{"first"}) {
+		t.Fatalf("partial delegated recovery = %+v, %v; dispatched=%v", result, err, f.dispatched)
+	}
+	if got := f.binding(t).BootID; got != previous {
+		t.Fatalf("partial recovery advanced binding boot to %q, want %q", got, previous)
+	}
+
+	failSecond = false
+	result, err = Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeRecovered || !slices.Equal(f.dispatched, []string{"first", "second"}) {
+		t.Fatalf("retried delegated recovery = %+v, %v; dispatched=%v", result, err, f.dispatched)
+	}
+	binding := f.binding(t)
+	if binding.BootID != current.BootID {
+		t.Errorf("completed recovery binding boot = %q, want recovery boot %q", binding.BootID, current.BootID)
+	}
+
+	// A holder that later exits on recovery boot B must remain eligible on the
+	// next boot. Before the transition, the binding still names boot A and skips it.
+	ticket, err := LoadExecutionTicket(f.request.Root, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder.BootID = current.BootID
+	ticket.GhosttySeat.Holder.ProcessStart = "exited on recovery boot"
+	lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.LockHandles("second"); err != nil {
+		t.Fatal(err)
+	}
+	if err = WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if offer, reason, _ := previousBootGhosttySeatRecovery(f.request.Root, binding); !offer || reason != "" {
+		t.Errorf("recovery-boot holder eligibility = %v, %q; want eligible on the next boot", offer, reason)
+	}
+
+	// Closing the recovered layout on boot B is not a previous-boot absence and
+	// must not authorize an ordinary create.
+	f.closeSeatTerminal(t, "first")
+	f.closeSeatTerminal(t, "second")
+	if state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends); state.Status != "action_required" || state.Reason != "layout_absent_same_boot" {
+		t.Errorf("same-boot close inspection = %+v, want layout_absent_same_boot", state)
+		return
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = binding.LaunchNonce
+	f.dispatched = nil
+	windows := f.fake.windowCount()
+	result, err = Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired {
+		t.Errorf("same-boot close reconcile = %+v, %v; want refusal", result, err)
+	}
+	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+		t.Errorf("same-boot close recreated a layout: windows=%d dispatched=%v", f.fake.windowCount(), f.dispatched)
 	}
 }
 
