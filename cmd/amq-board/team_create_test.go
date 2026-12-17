@@ -50,6 +50,91 @@ func TestTeamFleetEnablesRecovery(t *testing.T) {
 	}
 }
 
+// Recovery-default review: v0.279.0 non-terminal actions must survive the new declaration default.
+func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	raw, err := os.ReadFile(filepath.Join("testdata", "legacy_team_v0.279.0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		State   string          `json:"state"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 13 {
+		t.Fatalf("legacy goldens = %d rows, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		t.Run(row.State, func(t *testing.T) {
+			var saved teamCreatePlan
+			if err := json.Unmarshal(row.Payload, &saved); err != nil {
+				t.Fatal(err)
+			}
+			saved.SessionRoot, saved.FleetPath = f.plan.SessionRoot, f.plan.FleetPath
+			saved.SessionRootID = f.plan.SessionRootID
+			saved.Repository.ProjectRoot = f.plan.Repository.ProjectRoot
+			normalized, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := decodeTeamCreatePlan(normalized, f.request, f.store)
+			if err != nil {
+				t.Fatalf("decode v0.279.0 %s action: %v", row.State, err)
+			}
+			if !plan.LegacyRecovery || plan.Fleet.RecoverExitedSeats || !bytes.Equal(plan.FleetData, saved.FleetData) {
+				t.Fatalf("legacy recovery or fleet bytes changed: %+v", plan.Fleet)
+			}
+			if plan.SetupDigest != "sha256:"+strings.Repeat("a", 64) || plan.SubjectDigest != "sha256:"+strings.Repeat("4", 64) {
+				t.Fatalf("legacy authorization digests changed: %+v", plan)
+			}
+		})
+	}
+}
+
+func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	fleet, data, err := legacyTeamFleet(f.request, f.plan.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.plan.Fleet, f.plan.FleetData, f.plan.LegacyRecovery = fleet, data, true
+	f.plan.Launcher = "tmux"
+	plan, _, err := createTeamSession(t.Context(), f.store, f.env, f.plan, teamCreateOperations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.SetupDigest = "sha256:" + strings.Repeat("a", 64)
+	plan.SubjectDigest = "sha256:" + strings.Repeat("4", 64)
+	if _, found, err := f.store.ReserveOwnerAction(f.answer, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve legacy action = %v, %t", err, found)
+	}
+	result := board.AnswerResult{ActionID: f.answer.ActionID}
+	if err := teamSaveProgress(f.store, f.answer, board.OwnerActionPending, teamSetupPreview, result, plan); err != nil {
+		t.Fatal(err)
+	}
+	ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, false)
+	resumed := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if resumed.Indeterminate || resumed.Reason != "" || resumed.ID != "message-one" || f.applyCall != 1 {
+		t.Fatalf("legacy resume = %+v, applies=%d", resumed, f.applyCall)
+	}
+	saved, found, err := f.store.LookupOwnerAction(f.answer)
+	if err != nil || !found || saved.State != teamComplete {
+		t.Fatalf("legacy resumed state = %+v, %t, %v", saved, found, err)
+	}
+	continued, err := decodeTeamCreatePlan(saved.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !continued.LegacyRecovery || continued.Fleet.RecoverExitedSeats || !bytes.Equal(continued.FleetData, data) ||
+		continued.SetupDigest != plan.SetupDigest || continued.SubjectDigest != plan.SubjectDigest {
+		t.Fatalf("legacy resumed plan = %+v", continued)
+	}
+	childFleet, err := os.ReadFile(plan.FleetPath)
+	if err != nil || !bytes.Contains(childFleet, []byte(`"recover_exited_seats": false`)) {
+		t.Fatalf("current setup fleet = %s, %v", childFleet, err)
+	}
+}
+
 func TestTeamCreateFakeCommand(t *testing.T) {
 	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
 		return
@@ -328,6 +413,11 @@ func provisionTeamTestRoster(sessionRoot string, handles []string) ([]string, er
 
 func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
 	t.Helper()
+	return newTeamTestOperationsForRecovery(t, base, capability, applyCall, true)
+}
+
+func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool, applyCall *int, expectedRecovery bool) teamCreateOperations {
+	t.Helper()
 	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
 		ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}
 	if capability {
@@ -344,8 +434,8 @@ func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall
 			if request.Target.SessionRoot != filepath.Join(base, request.Target.Session) || request.Target.BaseRoot != base || request.Launcher != "tmux" {
 				return launchapi.PrepareResultV1{}, errors.New("wrong authenticated team target")
 			}
-			if !request.RecoverExitedSeats {
-				return launchapi.PrepareResultV1{}, errors.New("team launch dropped recovery evidence")
+			if request.RecoverExitedSeats != expectedRecovery {
+				return launchapi.PrepareResultV1{}, errors.New("team launch changed the approved recovery value")
 			}
 			actions := []launchapi.RequiredActionV1{action}
 			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,

@@ -233,7 +233,8 @@ and creates no child session. The server then creates the session, previews and
 applies its own fleet through
 `amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
 prepared request both enable `recover_exited_seats`, so new board seats record
-holder and conversation evidence for later in-place recovery. An existing
+holder and conversation evidence for later in-place recovery. A saved team
+action keeps its original recovery choice when it resumes. An existing
 declaration for another team is preserved and refused. A different prepared
 subject also stops the existing choice before Apply. Only a real stale,
 rebind, capability, or other native launch decision adds a second

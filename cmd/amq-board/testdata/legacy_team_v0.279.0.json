@@ -1,0 +1,574 @@
+[
+  {
+    "state": "applied",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "compensating",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "launch-aborting",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "launch-apply",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "launch-prepared",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "mission-sending",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "mission-sent",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "pending",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "session-create",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "session-created",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "setup-applied",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "setup-apply",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  },
+  {
+    "state": "setup-preview",
+    "payload": {
+      "version": 1,
+      "request": {
+        "schema_version": 1,
+        "name": "alpha",
+        "repository": "demo",
+        "mission": "",
+        "coders": [
+          {
+            "model": "standard"
+          }
+        ]
+      },
+      "repository": {
+        "name": "demo",
+        "project_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/003",
+        "base": "HEAD",
+        "harness": "claude",
+        "models": {
+          "standard": "model-coder"
+        },
+        "launcher_preference": [
+          "tmux",
+          "commands"
+        ]
+      },
+      "coordinator": {
+        "session": "",
+        "handle": ""
+      },
+      "session_root": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha",
+      "session_root_id": "",
+      "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+      "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMSIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+      "fleet_path": "/private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/.amq-t-3076936590/tmp/TestZZWriteLegacyTeamGoldens1210704449/002/.agent-mail/alpha/extensions/teams/fleet.json",
+      "launcher": "",
+      "created": "2026-12-09T16:45:00Z",
+      "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "mission": {}
+    }
+  }
+]
