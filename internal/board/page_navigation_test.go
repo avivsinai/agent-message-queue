@@ -3,6 +3,7 @@ package board
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,8 +17,16 @@ func TestPageAlwaysUsesSidebarWithoutSavedChoice(t *testing.T) {
 	if strings.Contains(string(source), "amq-board-navigation") || strings.Contains(string(source), `getElementById("navigation")`) {
 		t.Fatal("page still reads or changes the saved navigation choice")
 	}
+	configPath := filepath.Join(t.TempDir(), "board.json")
+	if err := os.WriteFile(configPath, []byte(`{"nav_layout":"top"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(configPath, "")
+	if len(warnings) != 0 {
+		t.Fatalf("old nav_layout config warned: %v", warnings)
+	}
 	var out strings.Builder
-	if err := WriteHTML(&out, Model{Config: Config{NavLayout: "top"}}, ""); err != nil {
+	if err := WriteHTML(&out, Model{Config: cfg.Board}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `data-navigation="sidebar"`) || strings.Contains(out.String(), `id="navigation"`) {
