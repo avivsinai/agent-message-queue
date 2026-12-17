@@ -49,6 +49,23 @@ type TeamCreateRequest struct {
 	Launcher      string            `json:"launcher,omitempty"`
 }
 
+// MarshalJSON keeps schema 2 free of the legacy coders key. Schema 1 uses the
+// original wire shape, including an explicit empty coder list.
+func (r TeamCreateRequest) MarshalJSON() ([]byte, error) {
+	if r.SchemaVersion != teamCreateSchemaVersionTwo {
+		type schemaOne TeamCreateRequest
+		return json.Marshal(schemaOne(r))
+	}
+	return json.Marshal(struct {
+		SchemaVersion int              `json:"schema_version"`
+		Name          string           `json:"name"`
+		Repository    string           `json:"repository"`
+		Mission       string           `json:"mission"`
+		Seats         []TeamCreateSeat `json:"seats"`
+		Launcher      string           `json:"launcher"`
+	}{r.SchemaVersion, r.Name, r.Repository, r.Mission, r.Seats, r.Launcher})
+}
+
 // TeamCreateChoice is a real launch decision, never a generic confirmation.
 type TeamCreateChoice struct {
 	ActionID         string   `json:"action_id"`
@@ -92,7 +109,7 @@ func DecodeTeamCreatePayload(payload string) (TeamCreateRequest, error) {
 		if _, launcher := fields["launcher"]; launcher {
 			return TeamCreateRequest{}, errors.New("schema-1 team request cannot carry a launcher")
 		}
-	} else if raw, present := fields["coders"]; present && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	} else if _, present := fields["coders"]; present {
 		return TeamCreateRequest{}, errors.New("schema-2 team request cannot carry coders")
 	}
 	rawCoders, present := fields["coders"]

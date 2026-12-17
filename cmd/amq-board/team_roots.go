@@ -240,7 +240,7 @@ func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd strin
 		}
 	}
 	for _, raw := range roots {
-		var existing board.TeamRepository
+		var existing board.TeamRootFile
 		if json.Unmarshal(raw, &existing) != nil {
 			continue
 		}

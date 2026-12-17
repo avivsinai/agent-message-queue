@@ -131,7 +131,7 @@ type rawGitHub struct {
 }
 
 type rawTeam struct {
-	Roots []TeamRepository `json:"roots"`
+	Roots []TeamRootFile `json:"roots"`
 }
 
 type rawProvider struct {
@@ -277,7 +277,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		cfg.Board.TeamRoots = nil
 		seen := map[string]bool{}
 		for _, rawRoot := range raw.Team.Roots {
-			root, err := ValidateTeamRepository(rawRoot)
+			root, err := ValidateTeamRepository(TeamRepository(rawRoot))
 			if err != nil {
 				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
 				continue

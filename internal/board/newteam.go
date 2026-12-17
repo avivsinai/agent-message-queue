@@ -36,10 +36,12 @@ type TeamRepository struct {
 	LauncherPreference []string                     `json:"launcher_preference,omitempty"`
 }
 
-// UnmarshalJSON keeps the new catalog out of the released legacy reader's
-// failure domain. A malformed catalog is left for team new to refuse; it must
-// not discard an otherwise valid legacy root or emit a LoadConfig warning.
-func (r *TeamRepository) UnmarshalJSON(data []byte) error {
+// TeamRootFile is the lenient board.json projection. TeamRepository itself
+// stays strict inside saved plans; only this file-facing type tolerates a bad
+// new catalog without dropping an otherwise valid legacy root.
+type TeamRootFile TeamRepository
+
+func (r *TeamRootFile) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		Name               string            `json:"name"`
 		ProjectRoot        string            `json:"project_root"`
@@ -53,7 +55,7 @@ func (r *TeamRepository) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*r = TeamRepository{Name: wire.Name, ProjectRoot: wire.ProjectRoot, Base: wire.Base, Harness: wire.Harness,
+	*r = TeamRootFile{Name: wire.Name, ProjectRoot: wire.ProjectRoot, Base: wire.Base, Harness: wire.Harness,
 		Models: wire.Models, DefaultCoders: wire.DefaultCoders, LauncherPreference: wire.LauncherPreference}
 	if len(wire.HarnessModels) != 0 {
 		var catalogs map[string]map[string]string

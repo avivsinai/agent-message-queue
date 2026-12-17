@@ -226,6 +226,7 @@ func teamActionRepository(request board.TeamCreateRequest, repository board.Team
 	}
 	resolved := repository
 	resolved.DefaultCoders = nil
+	resolved.HarnessModels = nil
 	resolved.Models = map[string]string{}
 	leadModel := repository.LeadModel()
 	aliases := make([]string, 0, len(repository.Models))
@@ -255,11 +256,11 @@ func teamSchema2ActionRepository(request board.TeamCreateRequest, repository boa
 	resolved.LauncherPreference = []string{request.Launcher, internallaunch.LauncherCommands}
 	for _, seat := range request.Seats {
 		source := repository.HarnessModels[seat.Harness]
-		destination := map[string]string{}
+		destination := resolved.Models
 		if seat.Harness == repository.Harness {
 			source = repository.Models
-			destination = resolved.Models
-		} else {
+		} else if destination = resolved.HarnessModels[seat.Harness]; destination == nil {
+			destination = map[string]string{}
 			resolved.HarnessModels[seat.Harness] = destination
 		}
 		aliases := make([]string, 0, len(source))
