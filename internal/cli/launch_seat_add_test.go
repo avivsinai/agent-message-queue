@@ -195,6 +195,22 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	if err != nil || len(updated.Coders) != 3 || updated.Coders[2].Handle != "demo-3" {
 		t.Fatalf("wake hold lost the team record: %+v, %v", updated, err)
 	}
+	binding.Resources.Resources = append(binding.Resources.Resources, launch.ResourceIdentity{Agent: "demo-3", OpaqueID: "pane:3"})
+	lease, err = launch.AcquireLease(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	writeSeatAddCLIExecutionTicket(t, root, "demo-3", project)
+	seatAddApply = func(context.Context, launchapi.ApplyRequestV1, func() error) (launchapi.ApplyResultV1, error) {
+		t.Fatal("intact wake-only retry ran Apply")
+		return launchapi.ApplyResultV1{}, nil
+	}
 	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
 	result, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout)
 	if err != nil || result.Target.WakeState != "running" {
