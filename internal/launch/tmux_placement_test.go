@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,67 @@ func TestPlacementOmittedMatchesV061TmuxWindows(t *testing.T) {
 		if agentErr != nil || nonceErr != nil || strings.TrimSpace(agent) == "" || strings.TrimSpace(nonce) != created.Binding.LaunchNonce {
 			t.Fatalf("omitted pane %s markers agent=%q nonce=%q err=%v %v", pane, agent, nonce, agentErr, nonceErr)
 		}
+	}
+}
+
+func TestTmuxCreateTitleStallsDoNotConsumeCreateBudget(t *testing.T) {
+	backend, project, root, plan := newTmuxPlacementFixture(t, "a1", "a2", "a3", "a4", "a5")
+	original := backend.run
+	titleCalls := 0
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "automatic-rename") || slices.Contains(args, "allow-rename") {
+			titleCalls++
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return original(ctx, args...)
+	}
+	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeTmuxSleepAMQ(t), Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range plan.Agents {
+		if resource := tmuxResourceForAgent(created.Binding.Resources.Resources, agent.Handle); resource == nil {
+			t.Fatalf("seat %s missing from binding: %#v", agent.Handle, created.Binding.Resources.Resources)
+		}
+	}
+	if titleCalls != 2*len(plan.Agents) {
+		t.Fatalf("title calls = %d, want %d", titleCalls, 2*len(plan.Agents))
+	}
+}
+
+func TestTmuxJoinTitleStallsDoNotConsumeJoinBudget(t *testing.T) {
+	backend, project, root, allPlan := newTmuxPlacementFixture(t, "a1", "a2", "a3", "a4", "a5", "a6")
+	initialPlan := Plan{Version: PlanVersion, Agents: []AgentPlan{allPlan.Agents[0]}}
+	initial, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: initialPlan, AMQPath: writeTmuxSleepAMQ(t), Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := backend.run
+	titleCalls := 0
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "automatic-rename") || slices.Contains(args, "allow-rename") {
+			titleCalls++
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return original(ctx, args...)
+	}
+	joinPlan := Plan{Version: PlanVersion, Agents: allPlan.Agents[1:]}
+	joined, err := backend.Create(CreateRequest{
+		ProjectRoot: project, Session: "collab", Plan: joinPlan, AMQPath: writeTmuxSleepAMQ(t), Root: root,
+		JoinBinding: &initial.Binding,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range allPlan.Agents {
+		if resource := tmuxResourceForAgent(joined.Binding.Resources.Resources, agent.Handle); resource == nil {
+			t.Fatalf("seat %s missing from joined binding: %#v", agent.Handle, joined.Binding.Resources.Resources)
+		}
+	}
+	if titleCalls != 2*len(joinPlan.Agents) {
+		t.Fatalf("title calls = %d, want %d", titleCalls, 2*len(joinPlan.Agents))
 	}
 }
 

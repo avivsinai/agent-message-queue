@@ -24,11 +24,18 @@ func TestLearningWriteChoiceWaitsForConsentGate(t *testing.T) {
 		t.Fatalf("closed-gate apply state = %+v", state)
 	}
 	record := learningRecord(t, root, event)
-	if record.Decision == nil || record.Decision.Applied || record.Decision.RuleWritePending {
+	if record.Decision != nil {
 		t.Fatalf("closed-gate decision = %+v", record.Decision)
 	}
 	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
 		t.Fatalf("closed gate wrote settings: %v", err)
+	}
+	f.s.askTick(state.LearningAfter.Add(learningWriteGrace))
+	if len(f.s.asks.holdNotices) != 0 {
+		t.Fatal("closed gate armed a hold notice")
+	}
+	if record := learningRecord(t, root, event); record.Decision != nil {
+		t.Fatalf("closed gate recorded a decision: %+v", record.Decision)
 	}
 }
 
