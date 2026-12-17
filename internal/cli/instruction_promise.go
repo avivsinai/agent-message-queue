@@ -25,7 +25,7 @@ func runInstructionPromise(args []string) error {
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
 Add, re-date and close require the assignee and the exact --expected action ID.
-From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
+From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID. Its options are exactly GO and NO GO; indeterminate question history is refused.
 `)
 		return err
 	}
@@ -136,7 +136,8 @@ func runInstructionPromiseWrite(operation string, args []string) error {
 	ignorePin := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction promise "+operation+" <instruction-id> [number] --expected <current-id> [options] --json",
 		"Record a doer promise mutation on an open promoted instruction.",
-		"From the third re-date, --escalation names the doer's unanswered, unsettled question to the owner with context.task_ref equal to the instruction ID.")
+		"From the third re-date, --escalation names the doer's unanswered, unsettled question to the owner with context.task_ref equal to the instruction ID.",
+		"The question offers exactly GO and NO GO. Indeterminate question history is refused.")
 	positionals, handled, err := parseInstructionPromiseArgs(fs, args, usage)
 	if err != nil || handled {
 		return err

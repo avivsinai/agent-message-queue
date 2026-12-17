@@ -114,40 +114,42 @@ func TestPromiseActionConflictsWriteNothing(t *testing.T) {
 }
 
 func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
-	for _, tt := range []struct {
+	root, input, _, promoted := promotedFixture(t, "lead", "lead")
+	current := promoted.CurrentID
+	var lastCreated time.Time
+	for step, operation := range []string{ActionPromiseAdd, ActionPromiseRedate, ActionPromiseRedate} {
+		action := promiseTestAction(operation, "lead", input.EventID, current, 1)
+		action.MessageID = "zz-promise-step-" + string(rune('0'+step))
+		action.Created = action.Created.Add(time.Duration(step) * time.Minute)
+		action.Due = "2026-12-17T18:00:00Z"
+		action.Reason = "deliver or move"
+		_, lifecycle, err := Apply(root, action)
+		if err != nil {
+			t.Fatalf("setup %s: %v", operation, err)
+		}
+		current, lastCreated = lifecycle.CurrentID, action.Created
+	}
+	for index, tt := range []struct {
 		name           string
 		omitQuestion   bool
 		mutateQuestion func(*format.Message)
 		closeWith      string
 	}{
-		{name: "valid"},
 		{name: "missing question", omitQuestion: true},
 		{name: "wrong sender", mutateQuestion: func(message *format.Message) { message.Header.From = "other" }},
+		{name: "wrong recipient", mutateQuestion: func(message *format.Message) { message.Header.To = []string{"lead"} }},
 		{name: "wrong task", mutateQuestion: func(message *format.Message) { message.Header.Context[format.TaskRefKey] = "other" }},
 		{name: "wrong options", mutateQuestion: func(message *format.Message) {
 			message.Header.Context[format.DecisionKey] = map[string]any{"options": []any{map[string]any{"label": "GO"}, map[string]any{"label": "LATER"}}}
 		}},
 		{name: "answered", closeWith: "answer"},
 		{name: "settled", closeWith: "settled"},
+		{name: "valid"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			root, input, _, promoted := promotedFixture(t, "lead", "lead")
-			current := promoted.CurrentID
-			var lastCreated time.Time
-			for step, operation := range []string{ActionPromiseAdd, ActionPromiseRedate, ActionPromiseRedate} {
-				action := promiseTestAction(operation, "lead", input.EventID, current, 1)
-				action.MessageID = "zz-promise-step-" + string(rune('0'+step))
-				action.Created = action.Created.Add(time.Duration(step) * time.Minute)
-				action.Due = "2026-12-17T18:00:00Z"
-				action.Reason = "deliver or move"
-				_, lifecycle, err := Apply(root, action)
-				if err != nil {
-					t.Fatalf("setup %s: %v", operation, err)
-				}
-				current, lastCreated = lifecycle.CurrentID, action.Created
-			}
-			question := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "zz-promise-question",
-				From: "lead", To: []string{thread.HumanHandle}, Thread: "p2p/lead__user", Kind: format.KindQuestion,
+			suffix := string(rune('0' + index))
+			question := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "zz-promise-question-" + suffix,
+				From: "lead", To: []string{thread.HumanHandle}, Thread: "promise-escalation/" + suffix, Kind: format.KindQuestion,
 				Created: lastCreated.Add(30 * time.Second).UTC().Format(time.RFC3339Nano),
 				Context: map[string]any{format.TaskRefKey: input.EventID, format.DecisionKey: map[string]any{
 					"options": []any{map[string]any{"label": "GO"}, map[string]any{"label": "NO GO"}},
@@ -159,7 +161,7 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 				writePromiseThreadMessage(t, root, question)
 			}
 			if tt.closeWith != "" {
-				closing := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "zz-promise-question-close",
+				closing := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "zz-promise-question-close-" + suffix,
 					From: thread.HumanHandle, To: []string{"lead"}, Thread: question.Header.Thread, Kind: format.KindAnswer,
 					Created: lastCreated.Add(time.Minute).UTC().Format(time.RFC3339Nano), Refs: []string{question.Header.ID}}}
 				if tt.closeWith == "settled" {
@@ -170,7 +172,7 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 				writePromiseThreadMessage(t, root, closing)
 			}
 			third := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, current, 1)
-			third.MessageID = "zz-promise-third"
+			third.MessageID = "zz-promise-third-" + suffix
 			third.Created = lastCreated.Add(2 * time.Minute)
 			third.Due = "2026-12-18T18:00:00Z"
 			third.Reason = "the dependency moved again"
@@ -213,6 +215,44 @@ func writePromiseThreadMessage(t *testing.T, root *fsq.DeliveryRoot, message for
 		if _, err := fsq.DeliverToInbox(root, recipient, message.Header.ID+".md", data); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestPromiseWritesRejectOutOfOrder(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		created   func(time.Time) time.Time
+		messageID string
+	}{
+		{name: "backdated", created: func(created time.Time) time.Time { return created.Add(-time.Second) }, messageID: "zz-order-redate"},
+		{name: "same time smaller ID", created: func(created time.Time) time.Time { return created }, messageID: "aa-order-redate"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root, input, _, promoted := promotedFixture(t, "lead", "lead")
+			add := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
+			add.MessageID = "zz-order-add"
+			add.Due = "2026-12-16T18:00:00Z"
+			add.Reason = "deliver"
+			if _, _, err := Apply(root, add); err != nil {
+				t.Fatal(err)
+			}
+			redate := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, add.MessageID, 1)
+			redate.MessageID = tt.messageID
+			redate.Created = tt.created(add.Created)
+			redate.Due = "2026-12-17T18:00:00Z"
+			redate.Reason = "clock moved"
+			if _, _, err := Apply(root, redate); !errors.Is(err, ErrConflict) {
+				t.Fatalf("out-of-order re-date = %v", err)
+			}
+			path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", redate.MessageID+".md")
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("out-of-order re-date wrote %s: %v", path, err)
+			}
+			_, lifecycle, err := Project(root, root.Base(), input.EventID)
+			if err != nil || lifecycle.CurrentID != add.MessageID {
+				t.Fatalf("project after refusal = %#v, %v", lifecycle, err)
+			}
+		})
 	}
 }
 

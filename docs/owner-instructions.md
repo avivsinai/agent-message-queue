@@ -297,8 +297,9 @@ question because its state can change after the re-date.
 
 Before writing a third or later re-date, the writer checks that the question is
 from the same doer to `user`, is unanswered and unsettled, and carries
-`context.task_ref` exactly equal to the instruction message ID. Missing,
-answered, settled, unrelated, or wrong-sender questions refuse that write.
+`context.task_ref` exactly equal to the instruction message ID. Its options are
+exactly `GO` and `NO GO`. Missing, answered, settled, unrelated, wrong-sender,
+wrong-recipient, or indeterminate questions refuse that write.
 
 An open promise is overdue when the current time reaches its due time. The
 `promise_overdue` floor problem starts with `PROMISE OVERDUE` and shows only the
