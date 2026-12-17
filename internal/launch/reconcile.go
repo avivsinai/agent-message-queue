@@ -782,9 +782,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					recordRexSeatRefusal(&result, err)
 					return result, nil
 				}
-				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
-					joinBinding = nil
-				}
+				markExitedGhosttySeats(request, binding, &result)
 			}
 		}
 		attachSafe := true
@@ -834,6 +832,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		joinJournal = joinBinding != nil && backendName == LauncherTMux
 	case *RexBackend:
 		joinJournal = joinBinding != nil && backendName == LauncherRex
+	case *GhosttyBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherGhostty
 	}
 	persistCandidate := func(candidate BindingRecord) error {
 		candidate.BootID = journal.BootID
@@ -890,7 +890,24 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, err
 			}
 		}
-		ticketAgents := agentsForCreate(planned, joinBinding)
+		createAgents := agentsForCreate(planned, joinBinding)
+		ticketAgents := createAgents
+		if backendName == LauncherGhostty && hasJournal {
+			ticketAgents = nil
+			for _, agent := range createAgents {
+				acknowledged := false
+				if slices.ContainsFunc(journal.JoinDeltas, func(delta JoinDelta) bool { return delta.Handle == agent.plan.Handle }) {
+					ticket, err := LoadExecutionTicket(request.Root, agent.plan.Handle)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						return result, err
+					}
+					acknowledged = err == nil && ticket.State == ExecutionAcknowledged && ticket.LaunchNonce == agent.plan.LaunchNonce
+				}
+				if !acknowledged {
+					ticketAgents = append(ticketAgents, agent)
+				}
+			}
+		}
 		ticketRequest := request
 		if joinBinding != nil {
 			ticketRequest.joinLayout = joinBinding.LaunchNonce
@@ -901,7 +918,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		createPlan := plan
 		if joinBinding != nil {
 			createPlan = Plan{RecoverExitedSeats: plan.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0)}
-			for _, agent := range ticketAgents {
+			for _, agent := range createAgents {
 				createPlan.Agents = append(createPlan.Agents, agent.plan)
 			}
 		}

@@ -1,0 +1,186 @@
+package launch
+
+import (
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+func seedGhosttyJoinRequest(t *testing.T) (*fakeGhostty, ReconcileRequest, BindingRecord) {
+	t.Helper()
+	_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+	writeGhosttyMissingSeatBinding(t, request, binding)
+	if err := fsq.EnsureAgentDirs(request.Root.Base(), "demo-2"); err != nil {
+		t.Fatal(err)
+	}
+	request.Config.Agents = []ProjectAgentConfig{
+		{Handle: "claude", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled},
+		{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled},
+		{Handle: "demo-2", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled},
+	}
+	request.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep, "demo-2": OnLiveKeep}
+	return fake, request, binding
+}
+
+func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
+	fake, request, binding := seedGhosttyJoinRequest(t)
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("Ghostty join = %+v, %v", result, err)
+	}
+	updated, err := LoadBinding(request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Resources.Resources) != len(binding.Resources.Resources)+1 || updated.LaunchNonce != binding.LaunchNonce || updated.Revision == "" {
+		t.Fatalf("updated binding = %+v", updated)
+	}
+	if _, err := LoadJournal(request.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("join journal remains: %v", err)
+	}
+	splits := 0
+	for _, call := range fake.ops() {
+		if call[0] == "split" {
+			splits++
+		}
+	}
+	if splits != 2 {
+		t.Fatalf("initial layout plus join splits = %d, want 2", splits)
+	}
+}
+
+func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
+	_, request, binding := seedGhosttyJoinRequest(t)
+	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "demo-3", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+	participants := make([]PrepareParticipant, 0, len(request.Config.Agents))
+	for _, agent := range request.Config.Agents {
+		participants = append(participants, PrepareParticipant{Handle: agent.Handle, Runnable: true, OnLive: OnLiveKeep})
+	}
+	seats, join, reason := decideLiveSeats(participants, binding, InspectPresent, binding.Profile, false, nil, nil)
+	if join || reason != PlacementUnsupportedReason {
+		t.Fatalf("multi-seat join = %t, %q", join, reason)
+	}
+	refused := 0
+	for _, seat := range seats {
+		if seat.Handle == "demo-2" || seat.Handle == "demo-3" {
+			if seat.Decision != SeatRefused || seat.ReasonCode != PlacementUnsupportedReason {
+				t.Fatalf("created seat was not marked refused: %+v", seat)
+			}
+			refused++
+		}
+	}
+	if refused != 2 {
+		t.Fatalf("refused created seats = %d, want 2: %+v", refused, seats)
+	}
+}
+
+func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
+	for _, acknowledged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unacknowledged", true: "acknowledged"}[acknowledged], func(t *testing.T) {
+			fake, request, _ := seedGhosttyJoinRequest(t)
+			request.CrashHook = func(stage string) error {
+				if stage == "join_delta_written:demo-2" {
+					return errors.New("injected crash after join delta")
+				}
+				return nil
+			}
+			if _, err := Reconcile(request); err == nil {
+				t.Fatal("join did not stop at the durable delta")
+			}
+			request.CrashHook = nil
+			if acknowledged {
+				acknowledgeGhosttyJoinTicket(t, request.Root, "demo-2")
+			}
+			result, err := Reconcile(request)
+			splits, inputs := 0, 0
+			for _, call := range fake.ops() {
+				if call[0] == "split" {
+					splits++
+				}
+				if call[0] == "input-text" && len(call) > 2 && strings.Contains(call[2], "demo-2") {
+					inputs++
+				}
+			}
+			if splits != 2 || inputs > 1 {
+				t.Fatalf("retry splits=%d new-seat inputs=%d", splits, inputs)
+			}
+			if acknowledged {
+				if err != nil || result.AggregateCode != 0 {
+					t.Fatalf("acknowledged retry = %+v, %v", result, err)
+				}
+			} else if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "close Ghostty terminal") {
+				t.Fatalf("unacknowledged retry = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+func acknowledgeGhosttyJoinTicket(t *testing.T, root *fsq.DeliveryRoot, handle string) {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(root, lease, ConversationRecord{Version: ConversationVersion, Handle: handle, State: CapturePending, LaunchNonce: ticket.LaunchNonce}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGhosttyInspectOnlyProvenGenerationChangeIsAbsent(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		probeError     bool
+		missingToken   bool
+		changed        bool
+		want           InspectStatus
+		actionRequired bool
+	}{
+		{name: "probe error", probeError: true, want: InspectUnknown, actionRequired: true},
+		{name: "missing generation token", missingToken: true, want: InspectUnknown, actionRequired: true},
+		{name: "proven generation change", changed: true, want: InspectAbsent},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend, fake := newFakeGhosttyBackend(t)
+			project := t.TempDir()
+			root := tmuxTestRoot(t, "claude", "codex")
+			created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "demo", Plan: ghosttyTestPlan(project, "019c5a10-75d8-7eef-8db7-5ee77f70e7a5"), AMQPath: writeGhosttySleepAMQ(t), Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := created.Binding
+			if test.missingToken {
+				binding.Resources.Resources = slices.DeleteFunc(binding.Resources.Resources, func(resource ResourceIdentity) bool {
+					return strings.HasPrefix(resource.OpaqueID, closeGenerationPrefix)
+				})
+			}
+			if test.probeError {
+				fake.fail = "app-generation"
+			}
+			if test.changed {
+				fake.generation = "732:1700000001.125"
+			}
+			inspected, err := backend.inspect(t.Context(), binding)
+			if err != nil || inspected.Status != test.want || inspected.ActionRequired != test.actionRequired {
+				t.Fatalf("inspect = %+v, %v; want status %s action %t", inspected, err, test.want, test.actionRequired)
+			}
+		})
+	}
+}

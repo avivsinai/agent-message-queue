@@ -100,11 +100,11 @@ func classifyOneLiveSeat(facts SeatFacts) SeatDisposition {
 }
 
 // joinPlacementSupported reports whether new seats can join the bound layout
-// as requested: anywhere in a tmux session, and in the bound tab of Rex while
-// the request does not ask for another target or layout.
+// as requested: anywhere in a tmux session or Ghostty window, and in the bound
+// tab of Rex while the request does not ask for another target or layout.
 func joinPlacementSupported(binding BindingRecord, placement *Placement) bool {
 	if placement == nil {
-		return binding.Backend == LauncherTMux || binding.Backend == LauncherRex
+		return binding.Backend == LauncherTMux || binding.Backend == LauncherRex || binding.Backend == LauncherGhostty
 	}
 	if binding.Backend != LauncherRex {
 		return false
@@ -276,6 +276,8 @@ func decideLiveSeats(participants []PrepareParticipant, binding BindingRecord, i
 		return seats, false, ""
 	}
 	switch {
+	case binding.Backend == LauncherGhostty && created != 1:
+		reason = PlacementUnsupportedReason
 	case !joinPlacementSupported(binding, placement):
 		reason = PlacementUnsupportedReason
 	case binding.Backend == LauncherRex && !reflect.DeepEqual(callerContext, binding.CallerContext):
