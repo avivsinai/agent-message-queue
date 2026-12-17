@@ -18,6 +18,39 @@ type SeatLocation struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+// AgentTerminal names the pane that holds a seat after a launch.
+type AgentTerminal struct {
+	Backend string `json:"backend"`
+	Tab     string `json:"tab"`
+	Pane    string `json:"pane"`
+}
+
+// addAgentTerminals reads the pane of each seat from the binding that this
+// launch published or attached to. A seat without one bound pane gets none.
+func addAgentTerminals(root *fsq.DeliveryRoot, result *ReconcileResult) {
+	switch result.Outcome {
+	case OutcomeCreated, OutcomeAttached, OutcomeRecovered:
+	default:
+		return
+	}
+	binding, present, err := loadOptionalBinding(root)
+	if err != nil || !present || binding.Backend != LauncherRex {
+		return
+	}
+	window, _, err := parseRexWindowResource(binding)
+	if err != nil {
+		return
+	}
+	for i := range result.Agents {
+		resource, count := findBoundResource(binding, result.Agents[i].Handle)
+		block, ok := parseRexBlockResource(resource.OpaqueID)
+		if count != 1 || !ok {
+			continue
+		}
+		result.Agents[i].Terminal = &AgentTerminal{Backend: LauncherRex, Tab: "window:" + window, Pane: "block:" + block}
+	}
+}
+
 // LocateSeat checks one live Rex inventory against the same binding publication
 // before and after the read. A handle alone does not identify a terminal.
 func LocateSeat(root *fsq.DeliveryRoot, handle string, backends map[string]Backend) SeatLocation {

@@ -153,6 +153,8 @@ type AgentReconcileResult struct {
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
 	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
+	// Terminal is set only on a returned result, never on a journaled row.
+	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
 
 const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
@@ -205,7 +207,11 @@ func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
 func Reconcile(request ReconcileRequest) (ReconcileResult, error) {
-	return reconcile(request, false)
+	result, err := reconcile(request, false)
+	if err == nil && !request.DryRun {
+		addAgentTerminals(request.Root, &result)
+	}
+	return result, err
 }
 
 // PreviewReboot checks the same resume plan and existing trust as an apply.
