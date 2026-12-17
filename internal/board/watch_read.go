@@ -96,6 +96,8 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 		return Snapshot{}, err
 	}
 	if reused {
+		held.Input.Results = append([]NamedResult(nil), held.Input.Results...)
+		s.attachOwnerInstructions(&held)
 		return held, nil
 	}
 	state, err := s.replayWatchState(ctx, base, journal, doc, held)
@@ -105,6 +107,9 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 			// public label key. Keep it so a later ProjectCheckWith derives the
 			// same public names as a full read instead of panicking.
 			state.labelKey = s.labelKey
+			// Owner-only rows live beside the shared snapshot. Compact reads need
+			// the same generation and revision checks as full reads.
+			s.attachOwnerInstructions(&state)
 		}
 		return state, err
 	}
