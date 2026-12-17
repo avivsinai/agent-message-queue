@@ -48,7 +48,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 			return CreateResult{}, &DefinitePreCreateError{Err: err}
 		}
 		createdWindow, createErr := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-			"-t", sessionID, "-n", agent.Handle, agentCommand(req, agent))...)
+			"-t", sessionID, "-n", tmuxWindowTitle(req, agent, false), agentCommand(req, agent))...)
 		if createErr != nil {
 			return CreateResult{}, fmt.Errorf("join tmux window for %s: %w", agent.Handle, createErr)
 		}

@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 )
@@ -61,7 +62,16 @@ func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) e
 	if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, "@amq_agent", handle)...); err != nil {
 		return fmt.Errorf("mark tmux window for %s: %w", handle, err)
 	}
+	b.protectWindowTitle(ctx, windowID)
 	return nil
+}
+
+func (b *TmuxBackend) protectWindowTitle(ctx context.Context, windowID string) {
+	for _, option := range []string{"automatic-rename", "allow-rename"} {
+		if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, option, "off")...); err != nil {
+			log.Printf("tmux %s off failed for new window %s; title may change: %v", option, windowID, err)
+		}
+	}
 }
 
 func (b *TmuxBackend) markOwnedWindow(ctx context.Context, windowID, nonce string) error {
