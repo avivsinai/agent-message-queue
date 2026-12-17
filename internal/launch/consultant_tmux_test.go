@@ -112,6 +112,17 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 					if call[0] == "select-layout" || call[0] == "set-window-option" {
 						t.Errorf("consultant ratio was overwritten by native layout command: %#v", call)
 					}
+					if call[0] == "new-session" || call[0] == "new-window" {
+						title := ""
+						for i := 0; i+1 < len(call); i++ {
+							if call[i] == "-n" {
+								title = call[i+1]
+							}
+						}
+						if title != "collab" {
+							t.Errorf("multi-seat window title = %q, want session name", title)
+						}
+					}
 				}
 				wantResizes := 0
 				if coderCount > 1 {
@@ -145,7 +156,13 @@ func TestTmuxSessionWithoutConsultantsDoesNotForceCallerSize(t *testing.T) {
 	backend.getenv = func(string) string { return "" }
 	backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
 	var newSession []string
+	titleOptions := map[string]bool{}
 	backend.run = func(_ context.Context, args ...string) (string, error) {
+		for i, arg := range args {
+			if (arg == "automatic-rename" || arg == "allow-rename") && i+1 < len(args) {
+				titleOptions[arg] = args[i+1] == "off"
+			}
+		}
 		switch args[0] {
 		case "has-session":
 			return "", tmuxTestExitError(1)
@@ -160,13 +177,20 @@ func TestTmuxSessionWithoutConsultantsDoesNotForceCallerSize(t *testing.T) {
 	}
 	agents := []AgentPlan{{Handle: "collab-lead", Argv: []string{"/bin/sleep", "60"}, Cwd: root.Base(), LaunchNonce: "nonce"}}
 	placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
-	request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents}, AMQPath: "amq", Root: root, Placement: &placement}
+	request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents}, Titles: map[string]string{"collab-lead": "collab/lead-collab-lead"}, AMQPath: "amq", Root: root, Placement: &placement}
 	detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
 	if _, err := backend.createSessionLayout(request, detect, PlacementPreview{Effective: placement, Supported: true}); err != nil {
 		t.Fatal(err)
 	}
-	if joined := strings.Join(newSession, " "); strings.Contains(joined, " -x ") || strings.Contains(joined, " -y ") {
+	joined := strings.Join(newSession, " ")
+	if strings.Contains(joined, " -x ") || strings.Contains(joined, " -y ") {
 		t.Fatalf("ordinary new-session inherited caller size: %q", joined)
+	}
+	if !strings.Contains(joined, " -n collab/lead-collab-lead ") {
+		t.Fatalf("one-seat window title missing: %q", joined)
+	}
+	if !titleOptions["automatic-rename"] || !titleOptions["allow-rename"] {
+		t.Fatalf("title overwrite protection = %v", titleOptions)
 	}
 }
 

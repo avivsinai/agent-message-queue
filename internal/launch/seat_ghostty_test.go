@@ -194,9 +194,11 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		paneAbsent bool
+		titleFails bool
 	}{
 		{name: "retained_idle_pane", paneAbsent: false},
 		{name: "globally_absent_pane", paneAbsent: true},
+		{name: "new_pane_title_failure_is_not_fatal", paneAbsent: true, titleFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", tc.paneAbsent)
@@ -222,6 +224,9 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 				t.Fatalf("dry-run mutated binding: %+v", b)
 			}
 
+			if tc.titleFails {
+				f.base.fake.fail = "name-overrides"
+			}
 			beforeOps := len(f.base.fake.ops())
 			res := ReplaceSeat(f.replace)
 			if res.ExitCode != 0 || res.Outcome != "replaced" || res.Reason != "replaced" ||
@@ -243,7 +248,7 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 				}
 			}
 
-			var splits, ctrlCs, inputs, enters int
+			var splits, ctrlCs, inputs, enters, names int
 			for _, op := range f.base.fake.ops()[beforeOps:] {
 				switch op[0] {
 				case "split":
@@ -254,7 +259,20 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 					inputs++
 				case "send-key-enter":
 					enters++
+				case "name-overrides":
+					names++
+					want := []string{"name-overrides", "", "", "collab", strings.TrimPrefix(res.Target.Resource, ghosttyTerminalPrefix), "collab/coder"}
+					if !reflect.DeepEqual(op, want) {
+						t.Fatalf("replacement name override = %v, want %v", op, want)
+					}
 				}
+			}
+			wantNames := 0
+			if tc.paneAbsent {
+				wantNames = 1
+			}
+			if names != wantNames {
+				t.Fatalf("name-overrides=%d, want %d", names, wantNames)
 			}
 			if tc.paneAbsent && (splits != 1 || ctrlCs != 0 || inputs != 1 || enters != 1) {
 				t.Fatalf("absent-pane ops: splits=%d ctrlC=%d inputs=%d enters=%d", splits, ctrlCs, inputs, enters)

@@ -702,6 +702,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty failed to submit command in terminal %s: %v", newTermID, err))
 			return r
 		}
+		ghosttyBackend.nameReplacementTerminal(req.Session, targetPlanned, newTermID)
 	}
 
 	// Release lease so amq __launch-exec inside newTermID can acquire its

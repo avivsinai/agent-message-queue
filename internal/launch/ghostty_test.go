@@ -107,7 +107,7 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 			}
 		}
 		return strconv.Itoa(count), nil
-	case "input-text", "send-key-enter", "send-control-c", "focus-terminal", "main-layout":
+	case "input-text", "send-key-enter", "send-control-c", "focus-terminal", "main-layout", "name-overrides":
 		return "ok", nil
 	case "close-window":
 		kept := f.windows[:0]

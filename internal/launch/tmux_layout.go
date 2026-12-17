@@ -263,7 +263,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	}
 	first := req.Plan.Agents[0]
 	args := []string{"new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
-		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
+		"-s", name, "-n", tmuxWindowTitle(req, first, len(req.Plan.Agents) > 1), "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
 	if req.Placement.ConsultantCount() > 0 {
 		if width, height, ok := b.detachedSessionSize(); ok {
 			args = append(args, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
@@ -296,6 +296,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
 	sessionID, windowID, paneID = fields[0], fields[1], fields[2]
+	b.protectWindowTitle(ctx, windowID)
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
@@ -355,7 +356,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	}
 	first := req.Plan.Agents[0]
 	out, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-		"-t", sessionID, "-n", first.Handle, agentCommand(req, first))...)
+		"-t", sessionID, "-n", tmuxWindowTitle(req, first, len(req.Plan.Agents) > 1), agentCommand(req, first))...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux window: %w", err)
 	}
@@ -384,6 +385,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid window identities %q", strings.TrimSpace(out))
 	}
 	paneID := fields[1]
+	b.protectWindowTitle(ctx, windowID)
 	if err := b.markOwnedWindow(ctx, windowID, first.LaunchNonce); err != nil {
 		return CreateResult{}, err
 	}
