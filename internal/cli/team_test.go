@@ -112,7 +112,7 @@ func TestTeamListWarnsOnlyOnPinnedBaseMismatch(t *testing.T) {
 	}
 
 	stdout, stderr, err = captureEnvOutput(t, func() error {
-		return runTeamList([]string{"--json"})
+		return Run([]string{"--no-update-check", "team", "list", "--root", pinnedRoot, "--json"}, "test")
 	})
 	if err != nil {
 		t.Fatalf("team list in the pinned seat failed: %v", err)

@@ -125,16 +125,45 @@ func TestLiveReloadsPageSelectionAndKeepsLastGood(t *testing.T) {
 		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	}
 	write(`{"pages":["home"],"landing_view":"home","nav_layout":"top"}`)
-	if got := live.ReloadConfig().Board; got.LandingView != "home" || got.NavLayout != "top" || strings.Join(got.Pages, ",") != "home" {
+	if got := live.ReloadConfig().Board; got.LandingView != "home" || strings.Join(got.Pages, ",") != "home" {
 		t.Fatalf("initial page selection = %+v", got)
 	}
 	write(`{"pages":["decisions","inbox"],"landing_view":"inbox","nav_layout":"sidebar"}`)
-	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || got.NavLayout != "sidebar" || strings.Join(got.Pages, ",") != "decisions,inbox" {
+	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || strings.Join(got.Pages, ",") != "decisions,inbox" {
 		t.Fatalf("valid live page selection = %+v", got)
 	}
 	write(`{"pages":["home"],"landing_view":"mystery","nav_layout":"top"}`)
-	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || got.NavLayout != "sidebar" || strings.Join(got.Pages, ",") != "decisions,inbox" {
+	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || strings.Join(got.Pages, ",") != "decisions,inbox" {
 		t.Fatalf("refused live page selection = %+v, want last good", got)
+	}
+}
+
+func TestBareRootExplainsHowToOpenBoard(t *testing.T) {
+	const token, host = "read-only-test-token", "example.test"
+	h := (&Live{page: []byte("private board page"), paneJSON: []byte("{}")}).Handler(token, host)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil))
+	body := response.Body.String()
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200: %q", response.Code, body)
+	}
+	for _, want := range []string{"~/.amq/board/serve.json", "amq-board serve", "&lt;url&gt;/&lt;token&gt;/", "private"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET / help does not contain %q: %q", want, body)
+		}
+	}
+	if strings.Contains(body, token) || strings.Contains(body, "private board page") {
+		t.Fatalf("GET / exposed private content: %q", body)
+	}
+	if strings.Contains(fmt.Sprint(response.Header()), token) || response.Header().Get("Location") != "" {
+		t.Fatalf("GET / exposed a token or redirect in headers: %v", response.Header())
+	}
+	if got := response.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	const wantCSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	if got := response.Header().Get("Content-Security-Policy"); got != wantCSP {
+		t.Errorf("Content-Security-Policy = %q, want %q", got, wantCSP)
 	}
 }
 
@@ -148,6 +177,9 @@ func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
 	}
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut} {
 		for _, path := range paths {
+			if method == http.MethodGet && path == "/" {
+				continue
+			}
 			t.Run(method+path, func(t *testing.T) {
 				response := httptest.NewRecorder()
 				h.ServeHTTP(response, httptest.NewRequest(method, "http://"+host+path, nil))
@@ -159,8 +191,8 @@ func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
 	}
 }
 
-// Design 8 route contract (finding 15): every route needs the token; without
-// it model.json and refresh are 404 and a refresh is never started.
+// Design 8 route contract (finding 15): board data routes need the token;
+// without it model.json and refresh are 404 and a refresh is never started.
 func TestDialogOnlyResolverKeepsActionsRouteOpen(t *testing.T) {
 	const host = "127.0.0.1:4100"
 	calls := 0

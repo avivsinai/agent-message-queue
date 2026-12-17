@@ -115,7 +115,6 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	m := Model{Config: Config{
 		Pages:       []string{"decisions", "home", "flow", "inbox", "requests", "orders"},
 		LandingView: "home",
-		NavLayout:   "sidebar",
 	}}
 	m.Inbox.Items = make([]OwnerItem, 2)
 	m.Decisions.Total = 3
@@ -273,7 +272,7 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 }
 
 func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"home"}, LandingView: "home", NavLayout: "sidebar"}}
+	m := Model{Config: Config{Pages: []string{"home"}, LandingView: "home"}}
 	var out strings.Builder
 	if err := WriteLiveHTML(&out, m); err != nil {
 		t.Fatal(err)
@@ -281,6 +280,24 @@ func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
 	for _, id := range []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age"} {
 		if got := strings.Count(out.String(), `id="`+id+`"`); got != 1 {
 			t.Errorf("live control %s appears %d times", id, got)
+		}
+	}
+}
+
+func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
+	m := Model{Project: "demo", Dir: "/work/demo", Config: Config{DisplayTitle: "Team board", Appearance: "light"}}
+	page := buildPage(m, "")
+	if page.Project != "Team board" || page.Model.Dir != "demo" || m.Project != "demo" {
+		t.Fatalf("display title changed project identity: page=%q model=%q source=%q", page.Project, page.Model.Dir, m.Project)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	for _, want := range []string{`<title>Team board · AMQ</title>`, `<span class="project">Team board</span>`, `data-appearance="light"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("configured display page lacks %q", want)
 		}
 	}
 }

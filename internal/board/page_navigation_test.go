@@ -3,31 +3,56 @@ package board
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// Page-selection review: the configured default must apply in JavaScript,
-// while a person's saved navigation choice still wins.
-func TestPageScriptNavigationDefault(t *testing.T) {
-	block := pageScriptBlock(t, `  var placement = document.body.dataset.navigation || "top";`, "\n\n  function manualCopy")
+func TestPageAlwaysUsesSidebarWithoutSavedChoice(t *testing.T) {
+	source, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(source), "amq-board-navigation") || strings.Contains(string(source), `getElementById("navigation")`) {
+		t.Fatal("page still reads or changes the saved navigation choice")
+	}
+	configPath := filepath.Join(t.TempDir(), "board.json")
+	if err := os.WriteFile(configPath, []byte(`{"nav_layout":"top"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(configPath, "")
+	if len(warnings) != 0 {
+		t.Fatalf("old nav_layout config warned: %v", warnings)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, Model{Config: cfg.Board}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `data-navigation="sidebar"`) || strings.Contains(out.String(), `id="navigation"`) {
+		t.Fatal("page does not force the sidebar without a Navigation control")
+	}
+}
+
+func TestPageScriptAppearanceDefault(t *testing.T) {
+	block := pageScriptBlock(t, `  var theme = document.body.dataset.appearance || "system";`, "\n  function manualCopy")
 	harness := `
 const vm = require("vm");
 function run(configured, saved) {
-  const navigation = {value:"", addEventListener(){}};
+  const appearance = {value:""};
+  const root = {attributes:{}, setAttribute(name,value){this.attributes[name]=value;}, removeAttribute(name){delete this.attributes[name];}};
   const context = {
-    document:{body:{dataset:{navigation:configured}}, getElementById(){return navigation;}, addEventListener(){}},
-    window:{localStorage:{getItem(){return saved;}}},
-    placeSecondary(){}
+    root,
+    document:{body:{dataset:{appearance:configured}}, getElementById(){return appearance;}, addEventListener(){}},
+    window:{localStorage:{getItem(){return saved;}}}
   };
   vm.createContext(context);
   vm.runInContext(SOURCE, context);
-  return documentMode(context);
-  function documentMode(c) { return c.document.body.dataset.navigation + ":" + navigation.value; }
+  return (root.attributes["data-theme"] || "system") + ":" + appearance.value;
 }
-if (run("sidebar", null) !== "sidebar:sidebar") throw new Error("configured sidebar default was not applied");
-if (run("sidebar", "top") !== "top:top") throw new Error("saved navigation choice did not win");
+if (run("light", null) !== "light:light") throw new Error("configured light default was not applied");
+if (run("light", "dark") !== "dark:dark") throw new Error("saved appearance choice did not win");
+if (run("", null) !== "system:system") throw new Error("empty configuration did not preserve system appearance");
 `
 	runPageScript(t, harness, block)
 }
