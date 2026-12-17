@@ -155,7 +155,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			continue
 		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
-		agents := teamAgentFaces(teamSeats)
+		agents := teamAgentFaces(teamSeats, m.GeneratedAt, FreshnessWindow(m.Config))
 		for i := range agents {
 			agents[i].Waiting = conversation.waitingFor(group.Session, agents[i].Handle)
 		}

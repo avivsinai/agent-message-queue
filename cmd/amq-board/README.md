@@ -194,8 +194,10 @@ incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
 lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
 the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
-Drag pans, Control or Command with the wheel zooms, and buttons provide zoom,
-Fit, Canvas, and List. Focus reveals an off-screen card, and page replacement
+Drag pans, and arrow keys pan when the frame itself has focus. Control or
+Command with the wheel and two-touch pinch zoom. Plus and minus zoom and zero
+fits on the focused frame. Buttons provide the same zoom and Fit actions plus
+Canvas and List. Focus reveals an off-screen card, and page replacement
 restores its frame position. Phone, print, and no-script views retain the list.
 The chart adds no execution controls or another data read.
 
@@ -682,11 +684,13 @@ it has at least one declared non-coordinator role. Other observed seats stay
 under `Not on a team`. Every non-human declared role except `lead` and
 `coordinator` is coder-class. A roleless member displays `Unknown`. The session
 need not have a lead. The coordinator is routing evidence, not a member card.
-Each page retains launch facts, Floor state, opt-in hook activity, and seven-day
-seat usage. Home prefixes are replaced with `~`; an absolute path outside the
-known home contributes only its folder name. Harness and handle never supply a
-missing model or role. Cost stays unpriced when the usage record cannot price
-it, and hook activity does not change the Floor state.
+Each page retains launch facts, Floor state, and seven-day seat usage. Team and
+Coders show opt-in hook activity only inside `liveness_window`, as Floor does.
+Status and Floor JSON retain the raw activity record, including `observed_at`,
+for older-observation notes. Home prefixes are replaced with `~`; an absolute
+path outside the known home contributes only its folder name. Harness and
+handle never supply a missing model or role. Cost stays unpriced when the
+usage record cannot price it, and hook activity does not change the Floor state.
 
 The session's unique declared `lead` is its team lead. No declared lead displays
 `no team lead declared`; more than one displays `ambiguous team lead`. Exactly

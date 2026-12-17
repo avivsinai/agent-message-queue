@@ -105,9 +105,10 @@ func teamRoleLabel(role string) string {
 	}
 }
 
-func teamAgentFaces(seats []TeamSeat) []teamAgentFace {
+func teamAgentFaces(seats []TeamSeat, now time.Time, freshFor time.Duration) []teamAgentFace {
 	faces := make([]teamAgentFace, 0, len(seats))
 	for _, seat := range seats {
+		seat.Activity = currentHookActivity(seat.Activity, now, freshFor)
 		glyph := seat.State.Glyph()
 		if seat.State == StationQuiet {
 			glyph = "●"

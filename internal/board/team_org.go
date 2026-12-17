@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // TeamOrgPage is the read-only chart projection of the already joined Team
@@ -48,6 +49,8 @@ type teamOrgIndex struct {
 	inboxLinks   map[string]string
 	floor        bool
 	inboxView    bool
+	now          time.Time
+	freshFor     time.Duration
 }
 
 func teamOrgViewEnabled(cfg Config, id string) bool {
@@ -68,6 +71,8 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
 		floor:        teamOrgViewEnabled(m.Config, "floor"),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
+		now:          m.GeneratedAt,
+		freshFor:     FreshnessWindow(m.Config),
 	}
 	for _, station := range m.Stations {
 		index.stations[teamOrgSeatKey{session: station.Session, handle: station.Handle}] = station
@@ -190,7 +195,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 	if ok {
 		seat.Activity = station.HookActivity
 	}
-	faces := teamAgentFaces([]TeamSeat{seat})
+	faces := teamAgentFaces([]TeamSeat{seat}, index.now, index.freshFor)
 	if len(faces) != 1 {
 		return nil
 	}
