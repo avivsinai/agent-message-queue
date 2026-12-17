@@ -25,8 +25,6 @@ var teamPageFuncs = template.FuncMap{
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
 }
 
-type teamNavigationLink struct{ ID, Name string }
-
 // TeamViewPage presents declared session facts. Its machine face keeps raw
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.

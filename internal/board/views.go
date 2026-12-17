@@ -355,14 +355,6 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			continue
 		}
 		section := viewSection{pageData: &p, ID: v.ID, Title: v.Title, Data: v.page(&p, m)}
-		if v.ID == "team" {
-			page, _ := section.Data.(TeamViewPage)
-			p.TeamLinks = make([]teamNavigationLink, 0, len(page.Sessions))
-			for _, session := range page.Sessions {
-				p.TeamLinks = append(p.TeamLinks, teamNavigationLink{ID: session.ID, Name: session.Name})
-			}
-			p.TeamsHook = len(p.TeamLinks) > 0
-		}
 		sections = append(sections, section)
 	}
 	// Templates emit many small fragments per card. Buffer them once so a

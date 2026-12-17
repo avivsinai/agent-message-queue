@@ -65,7 +65,7 @@
     }
     if (empty) {
       empty.hidden = !!selected;
-      empty.textContent = !valid ? "This is not a team name. Pick a team in the sidebar." : "No open team has this name. A closed team leaves the sidebar and the Org view.";
+      empty.textContent = !valid ? "This is not a team name. Pick a team in the index." : "No team has this name. Closed resumable teams remain in the index.";
     }
     bind(view);
     return selected;
