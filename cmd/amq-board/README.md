@@ -172,9 +172,9 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML starts with one navigation bar and a closed More menu. The
-`Navigation` control beside Appearance opts into a desktop sidebar at 960 px
-and above, retaining the same navigation DOM and a browser-local choice.
+The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
+Narrow screens keep the compact bar and dismissible More menu. There is no
+Navigation control, and an old browser-local navigation choice has no effect.
 Every face keeps the Floor and Cost names. Teams sits in the main navigation;
 Floor sits under More. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
 page. No tokenless path redirects to a token-bearing address. Print removes
@@ -624,7 +624,9 @@ note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
 Project names come from the configured project, then the root folder name.
-An exact home directory is `Home`; a native-ID folder uses its opaque reference.
+The user-only `title` display setting can replace that visible page name; it
+does not change project identity, labels, hashes, or routing. An exact home
+directory is `Home`; a native-ID folder uses its opaque reference.
 The raw `Model.Dir` remains private routing evidence and is absent from model
 JSON. The pane JSON `dir` field keeps its name but carries this project label,
 not a filesystem path. Public bead aliases and source facts use the project
@@ -1969,13 +1971,19 @@ unset), `answer_hold` (default `15s`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
-The optional `pages`, `landing_view`, and `nav_layout` keys control the view
-registry. For example,
-`{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`
+The user-only `title` and `appearance` keys control the visible page name and
+default theme. For example, `{"title":"Team board","appearance":"light"}`
+shows that title and uses light mode when the browser has no saved Appearance
+choice. `appearance` accepts `light`, `dark`, or `system`; a saved browser
+choice still wins. The title changes no project identity or route.
+
+The optional `pages` and `landing_view` keys control the view registry. For example,
+`{"pages":["home","decisions","inbox"],"landing_view":"home"}`
 renders only those three HTML pages, in that flat navigation order, and
 lands on Home. Every listed HTML page is primary, even when it normally sits
-under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
-`top` and `sidebar`; the browser's saved Navigation choice takes precedence.
+under More. `landing_view` must name a listed HTML view. The old `nav_layout`
+key remains valid but is deprecated and has no effect: desktop always uses the
+sidebar, while narrow screens keep the compact layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,
@@ -2008,13 +2016,13 @@ raw list ID or Codex alias with a raw goal namespace reports `task not found`
 from `--task`. A retired unsalted public alias reports the exact `amq-board
 catalogue` command for finding its current keyed form. Use the
 `task-...` card ID or the new public alias printed by the board. Without these keys, the
-registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+registry and Inbox landing stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
-Appearance and Navigation controls sit in a collapsed Settings item below
-the page list. Desktop configured sidebars use a sticky full-height tinted
-column. The page list scrolls without moving the static Owner footer. The
-project name is the main sidebar title and wraps instead of truncating; AMQ
+Appearance control sits in a collapsed Settings item below the page list.
+Desktop sidebars use a sticky full-height tinted column. The page list
+scrolls without moving the static Owner footer. The display title or project
+name is the main sidebar title and wraps instead of truncating; AMQ
 is its small product label. Snapshot status sits inside the column, Settings stays above Owner, and
 rows have end-aligned counts. The stale banner stays full width above both
 columns, and the sidebar uses the remaining viewport height.

@@ -47,8 +47,12 @@ type Config struct {
 	Pages []string
 	// LandingView is the initial HTML view. Empty selects the first primary view.
 	LandingView string
-	// NavLayout is "top" or "sidebar". Empty selects "top".
-	NavLayout    string
+	// NavLayout is retained for old configuration. HTML always uses a sidebar.
+	NavLayout string
+	// DisplayTitle changes only the visible page name, not project identity.
+	DisplayTitle string `json:"-"`
+	// Appearance is light, dark, or system. Empty selects system.
+	Appearance   string            `json:"-"`
 	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string

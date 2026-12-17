@@ -303,16 +303,17 @@
     filter(olderGroup.closest(".view"));
     save();
   });
-  // More is persistent content only for the selected desktop sidebar. The
-  // default and every narrower viewport keep a dismissible top-bar menu.
-  function sidebarActive() { return wide.matches && document.body.dataset.navigation === "sidebar"; }
-  function placeSecondary(fromNavigationControl) {
+  // Desktop keeps secondary navigation persistent. Narrow screens keep a
+  // dismissible compact menu.
+  function sidebarActive() { return wide.matches; }
+  function placeSecondary() {
     if (!secondary) { return; }
-    var inside = fromNavigationControl === true || secondary.contains(document.activeElement);
+    var inside = secondary.contains(document.activeElement);
     secondary.open = secondary.classList.contains("settings-nav") ? secondary.open : sidebarActive();
     if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
   }
   wide.addEventListener("change", placeSecondary);
+  placeSecondary();
   function closeMenu(focus) {
     if (sidebarActive() || !secondary || !secondary.open) { return false; }
     secondary.open = false;
@@ -346,8 +347,8 @@
     }
   });
 
-  var theme = "system";
-  try { theme = window.localStorage.getItem("amq-board-appearance") || theme; } catch (e) { /* use the system theme */ }
+  var theme = document.body.dataset.appearance || "system";
+  try { theme = window.localStorage.getItem("amq-board-appearance") || theme; } catch (e) { /* use the configured theme */ }
   function applyTheme(value) {
     if (value === "light" || value === "dark") { root.setAttribute("data-theme", value); }
     else { value = "system"; root.removeAttribute("data-theme"); }
@@ -359,21 +360,6 @@
     if (!event.target.matches("#appearance")) { return; }
     applyTheme(event.target.value);
     try { window.localStorage.setItem("amq-board-appearance", event.target.value); } catch (e) { /* theme still applies to this view */ }
-  });
-  var placement = document.body.dataset.navigation || "top";
-  try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
-  function applyNavigation(value, fromControl) {
-    if (value !== "sidebar") { value = "top"; }
-    document.body.dataset.navigation = value;
-    var navigation = document.getElementById("navigation");
-    if (navigation) { navigation.value = value; }
-    placeSecondary(fromControl);
-  }
-  applyNavigation(placement, false);
-  document.addEventListener("change", function (event) {
-    if (!event.target.matches("#navigation")) { return; }
-    applyNavigation(event.target.value, true);
-    try { window.localStorage.setItem("amq-board-navigation", event.target.value); } catch (e) { /* the choice still applies to this view */ }
   });
 
   function manualCopy(button, command) {
