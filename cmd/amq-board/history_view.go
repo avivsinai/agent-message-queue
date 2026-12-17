@@ -265,16 +265,21 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		}
 	} else {
 		// Only a hash-verified previous view can supply unchanged buckets.
+		var prepareErr error
 		if verifiedOnDisk && p.merger != nil {
 			decodePrevious(viewBytes)
 			if previous != nil && previousErr == nil {
-				_, _, mergeErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
+				_, _, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
 			}
 		}
 		if p.merger == nil {
 			p.merger = boardusage.NewHistoryMerger(store)
 		}
-		merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
+		if prepareErr == nil {
+			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
+		} else {
+			mergeErr = prepareErr
+		}
 		// When the on-disk view is hash-verified against our last published
 		// view and the new merge succeeded at a different revision, the old
 		// view cannot be corrupt or unchanged, so skip decoding it.
