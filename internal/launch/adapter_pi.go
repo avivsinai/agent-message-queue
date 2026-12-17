@@ -96,7 +96,7 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	if err != nil {
 		return AgentPlan{}, err
 	}
-	if request.ApprovePi {
+	if request.ApprovePi && !piUserTrustOverride(request.BypassArgs) {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
 	argv = append(argv, request.BypassArgs...)
@@ -139,7 +139,7 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 	if err != nil {
 		return AgentPlan{}, err
 	}
-	if request.ApprovePi {
+	if request.ApprovePi && !piUserTrustOverride(request.BypassArgs) {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
 	argv = append(argv, request.BypassArgs...)

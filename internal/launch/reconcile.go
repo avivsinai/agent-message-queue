@@ -1152,7 +1152,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
-		if journal.ApprovePi && adapter.Name() == PiProvider {
+		if journal.ApprovePi && adapter.Name() == PiProvider && !piUserTrustOverride(cfg.Command[1:]) {
 			pi, ok := adapter.(*PiAdapter)
 			if !ok {
 				return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)

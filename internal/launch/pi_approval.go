@@ -28,6 +28,9 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 	if !request.ApprovePi {
 		return argv, piApprovalDecision{}, nil
 	}
+	if piUserTrustOverride(request.BypassArgs) {
+		return argv, piApprovalDecision{}, nil
+	}
 	decision, err := evaluatePiApproval(request.Cwd, request.EnvOverlay)
 	if err != nil {
 		return nil, piApprovalDecision{}, err
@@ -41,6 +44,10 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 
 // revalidateJournaledPiApproval can only remove approval on replay. It never
 // adds approval to a journal whose original plan omitted it.
+func piUserTrustOverride(args []string) bool {
+	return slices.Contains(args, "--approve") || slices.Contains(args, "--no-approve")
+}
+
 func (adapter *PiAdapter) revalidateJournaledPiApproval(plan AgentPlan, logDecision bool) (AgentPlan, error) {
 	decision, err := evaluatePiApproval(plan.Cwd, plan.EnvOverlay)
 	if err != nil {
