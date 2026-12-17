@@ -1415,8 +1415,9 @@ restart evaluates once again. A skipped local time can fire before its nominal
 wall time. A doubled local time sends once.
 The sent message is the dedupe record: before sending, the watch reads only
 same-day timestamped observer outbox files for the day label and exact
-recipient set. One send-then-crash or restart therefore sends no duplicate. A
-healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
+recipient set. A restart therefore sends no duplicate. The observer outbox copy
+is written after delivery, so a crash after delivery and before that copy is
+written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged
 at most once per day. The digest's own decision line is logged once per day per
 decision; the runner's own error line can still appear on each attempt.
