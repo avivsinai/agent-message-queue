@@ -234,6 +234,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			Handle: observation.Handle, Mailbox: observation.Mailbox, Runnable: observation.Runnable,
 			Conversation: observation.Conversation, Execution: observation.Execution,
 			Resource: observation.Resource, ReasonCode: observation.ReasonCode,
+			Disposition: observation.Disposition, StartMode: observation.StartMode,
 		})
 	}
 	seenProviders := make(map[string]struct{})
