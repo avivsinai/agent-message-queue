@@ -41,6 +41,7 @@ func TestObservedModelIsBoardEvidenceOnly(t *testing.T) {
 	}
 
 	model := Model{GeneratedAt: at, Roster: []RosterSession{{Session: seat.Session, Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: seat.Session, Handle: seat.Handle, Role: "coder", StartedAt: started}}}}}}
+	writeLaunchedTeamTicketsForModel(t, state.BaseRoot, model)
 	state.prepareCoders(&model)
 	if model.Coders == nil || len(model.Coders.Rows) != 1 {
 		t.Fatalf("coders = %+v", model.Coders)

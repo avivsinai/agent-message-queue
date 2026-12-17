@@ -156,6 +156,7 @@ func TestModelChangeRequestVisibilityAndJournalFailure(t *testing.T) {
 	root := t.TempDir()
 	snapshot := Snapshot{BaseRoot: root, Messages: messages}
 	snapshot.prepareCoders(&model)
+	writeLaunchedTeamTicketsForModel(t, root, model)
 	snapshot.fillTeam(&model)
 	var authenticated strings.Builder
 	if err := writeLiveHTML(&authenticated, model, "fixture-authority", ""); err != nil {

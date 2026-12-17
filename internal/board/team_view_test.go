@@ -168,6 +168,10 @@ func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
 	if !strings.Contains(facts, "no team lead declared") || strings.Contains(facts, "general lead") {
 		t.Fatalf("header facts = %q", facts)
 	}
+	org := buildTeamOrg(model)
+	if org == nil || len(org.Teams) != 1 || org.Teams[0].LeadNote != "no lead recorded" {
+		t.Fatalf("launched team without a lead = %+v", org)
+	}
 }
 
 func TestTeamKeepsAnExistingStationWithNoReadingUnknown(t *testing.T) {
