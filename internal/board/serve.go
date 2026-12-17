@@ -77,6 +77,8 @@ type Live struct {
 	// read face. Dialog resolves writes through the same fresh projection.
 	Dialogs func(context.Context, *Model, time.Time) error
 	Dialog  SubmitDialogAnswer
+	// PermlearnDigest binds a permission write to typed, fresh learning state.
+	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
