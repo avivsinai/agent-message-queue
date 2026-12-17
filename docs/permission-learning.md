@@ -38,9 +38,12 @@ the same live card record board proof and close the question through the
 ordinary settled-through marker. If close fails, retrying the same choice only
 retries the close; it does not record another decision. An ordinary board reply remains refused
 because it would suppress the phone question without recording a choice.
-Board write proof has a question-bound reader, but the board-only writer gate
-keeps that control hidden and refused until one release after its reader.
-Terminal decisions accept Block only. `amq permissions decide <key> write`
+The #2670 change added the board write proof reader. The board-only writer
+gate opens only in a release after the first release containing #2670
+(v0.280.0 refuses board KindWrite), and only with or after
+`learningConsentWireEnabled`, which alone publishes rule-bearing questions
+and registers `amq permissions forget`. Terminal decisions accept Block only.
+`amq permissions decide <key> write`
 refuses before reading the store and names the phone question and board
 passkey as the available write paths. Remember-only choices stay on the phone.
 

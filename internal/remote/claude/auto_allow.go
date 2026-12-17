@@ -84,6 +84,12 @@ func SetAutoAllowAfterUnlockForTest(fn func()) (restore func()) {
 	return func() { autoAllowAfterUnlockForTest = previous }
 }
 
+// VerifyAutoAllowConsentTarget checks the consented final path and accepts
+// only AMQ-recorded atomic identity replacements, including sibling writes.
+func VerifyAutoAllowConsentTarget(path, via string, identity *permlearn.AutoAllowFileIdentity) error {
+	return verifyAutoModeSettingsIdentity(path, via, identity, false)
+}
+
 func verifyAutoModeSettingsIdentity(path, via string, identity *permlearn.AutoAllowFileIdentity, allowCreated bool) error {
 	if !permlearn.ValidAutoAllowQuestionSettings(path, via) {
 		return fmt.Errorf("invalid auto-mode settings identity")

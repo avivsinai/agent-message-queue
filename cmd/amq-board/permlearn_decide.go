@@ -139,12 +139,7 @@ func submitPermlearnDecisionWithConsent(ctx context.Context, store board.Store, 
 		if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
 			return refuse("permission-learning consent changed after passkey confirmation")
 		}
-		expectedIdentity := record.Question.SettingsIdentity
-		if record.Decision != nil && record.Decision.SettingsIdentity != nil {
-			expectedIdentity = record.Decision.SettingsIdentity
-		}
-		identity, err := permlearn.AutoAllowSettingsIdentity(record.Question.SettingsPath)
-		if err != nil || identity.Digest() != expectedIdentity.Digest() {
+		if err := claude.VerifyAutoAllowConsentTarget(record.Question.SettingsPath, record.Question.SettingsVia, record.Question.SettingsIdentity); err != nil {
 			return refuse("auto-mode settings file identity changed after consent")
 		}
 		decision.Kind = permlearn.KindWrite

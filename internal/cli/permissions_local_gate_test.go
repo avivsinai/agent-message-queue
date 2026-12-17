@@ -7,15 +7,11 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
-	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
-func TestPermissionsWriteGateOffWritesNothing(t *testing.T) {
+func TestPermissionsWriteRefusedWritesNothing(t *testing.T) {
 	home := permissionTestHome(t)
-	if permlearn.BoardAutoAllowConsentEnabled() {
-		t.Fatal("local permission writer is enabled in the reader release")
-	}
 	key := strings.Repeat("a", 64)
 	if err := runPermissions([]string{"decide", key, "write"}); err == nil ||
 		!strings.Contains(err.Error(), "phone") || !strings.Contains(err.Error(), "board passkey") {
