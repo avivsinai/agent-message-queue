@@ -291,10 +291,14 @@ launch, `coop exec` prints which harness the alias selects. `amq who --json`
 shows the observed harness and its original basename in `identity.user_alias`.
 
 Provider arguments follow `--`. The command comes first:
-`amq coop exec [options] <command> [-- <command-flags>]`. Permission-bypass
-arguments are operator-only and are rejected from committed
-`.amq/launch.json`; use the committed safe provider settings or consult
-`amq coop exec --help` before using a bypass.
+`amq coop exec [options] <command> [-- <command-flags>]`. An exact
+adapter-listed permission-bypass flag in committed `.amq/launch.json` is
+admitted only through trust confirmation of the exact launch subject: an
+interactive terminal answer or a `trust_exact_subject` Apply decision. Any
+change to the bypass set changes the trust digest and asks again. Resume and
+seat replacement never confirm trust on their own. Unknown or suffixed bypass
+forms fail the adapter grammar. Use the committed safe provider settings or
+consult `amq coop exec --help` before using a bypass.
 
 Seat naming of the Cursor CLI creates the chat first: `coop exec` runs
 `create-chat` and starts the CLI with `--resume <id>`, so the name is set on
