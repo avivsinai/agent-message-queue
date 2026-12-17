@@ -233,7 +233,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 		public.Observations = append(public.Observations, ParticipantObservationV1{
 			Handle: observation.Handle, Mailbox: observation.Mailbox, Runnable: observation.Runnable,
 			Conversation: observation.Conversation, Execution: observation.Execution,
-			Resource: observation.Resource, ReasonCode: observation.ReasonCode,
+			Resource: observation.Resource, ReasonCode: observation.ReasonCode, Disposition: observation.Disposition,
 		})
 	}
 	seenProviders := make(map[string]struct{})

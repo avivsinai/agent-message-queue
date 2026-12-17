@@ -139,24 +139,3 @@ func (p *SeatAddPlan) WriteDeclarationLocked() error {
 		return nil
 	})
 }
-
-// RollbackDeclarationLocked restores only the unchanged candidate edit written by this plan.
-func (p *SeatAddPlan) RollbackDeclarationLocked() error {
-	if !p.DeclarationWritten {
-		return errors.New("no declaration write belongs to this add attempt")
-	}
-	return withSeatAddDeclarationLock(p.DeclarationPath, func() error {
-		current, _, _, err := readModelDeclaration(p.DeclarationPath)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, p.DeclarationUpdated) {
-			return errors.New("launch declaration changed after coder add; preserve it")
-		}
-		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(p.DeclarationPath), filepath.Base(p.DeclarationPath), p.DeclarationOriginal, p.DeclarationMode.Perm()); err != nil {
-			return fmt.Errorf("restore coder declaration: %w", err)
-		}
-		p.DeclarationWritten = false
-		return nil
-	})
-}

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,24 @@ func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
 	ready, reason := seatWakeReady(root, "claude", time.Now())
 	if ready || !strings.Contains(reason, "wake is not live") {
 		t.Fatalf("seatWakeReady() = (%t, %q), want dead wake", ready, reason)
+	}
+}
+
+func TestWaitSeatWakeReadyChecksHeldSeatAtPastDeadline(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	installHeldSeatClaudeHooks(t)
+	setLiveTestWake(t, h, "held-add-generation")
+	path := filepath.Join(fsq.AgentBase(h.root, h.cfg.me), wakeDialogFileName)
+	if err := os.WriteFile(path, []byte(`{"schema":1,"event":"Startup","harness":"claude"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Now().Add(-12 * time.Minute)
+	if err := os.Chtimes(path, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+	ready, reason := WaitSeatWakeReady(context.Background(), h.root, h.cfg.me, time.Now().Add(-time.Second))
+	if ready || !strings.Contains(reason, "started") {
+		t.Fatalf("held wake = %v %q", ready, reason)
 	}
 }
 

@@ -127,6 +127,9 @@ type ReconcileRequest struct {
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive        map[string]string
 	CallerContext map[string]string
+	// SeatAdd authorizes the one-participant live-join path without persisting
+	// operation scope in the journal or binding.
+	SeatAdd bool
 	// GateWarningOutput receives launch warnings for ungated seats when the
 	// session policy does not require the gate. Nil discards the warnings.
 	GateWarningOutput io.Writer
@@ -229,6 +232,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if request.Context == nil {
 		request.Context = context.Background()
 	}
+	if request.CallerContext["amq_operation"] == "seat-add" {
+		request.SeatAdd = true
+		request.CallerContext = cloneCallerContext(request.CallerContext)
+		delete(request.CallerContext, "amq_operation")
+		if len(request.CallerContext) == 0 {
+			request.CallerContext = nil
+		}
+	}
 	if request.Root == nil {
 		return result, fmt.Errorf("missing pinned session root")
 	}
@@ -311,8 +322,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var nonce string
 	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
 	boundLauncher := ""
+	boundLaunchNonce := ""
 	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
 		boundLauncher = boundary.Backend
+		boundLaunchNonce = boundary.LaunchNonce
 		candidates := ghosttyPresentSeatCandidates(request, boundary, nil)
 		if len(candidates) > 0 && request.CheckSeatRuntime != nil {
 			originalSeatRuntime = request.CheckSeatRuntime
@@ -389,6 +402,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	} else {
 		if request.HeldLease != nil {
 			nonce = request.HeldLease.LaunchNonce()
+		} else if request.SeatAdd && boundLaunchNonce != "" {
+			nonce = boundLaunchNonce
 		} else {
 			nonce, err = generateNonce()
 		}
@@ -710,7 +725,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, nil
 				}
 			}
-			if isGhosttyAddJournal(journal, binding, request.Config) {
+			addJournal := isGhosttyAddJournal(journal, binding, request.Config, request)
+			if addJournal && !ghosttyAddPublished(journal, binding) {
 				copied := binding
 				joinBinding = &copied
 			} else if hasBinding && journalMatchesBinding(journal, binding) {
@@ -885,7 +901,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		ticketAgents := ticketAgentsForCreate(planned, joinBinding)
-		if hasJournal && isGhosttyAddJournal(journal, binding, request.Config) {
+		if hasJournal && isGhosttyAddJournal(journal, binding, request.Config, request) {
 			_, err := LoadExecutionTicket(request.Root, journal.Plan.Agents[0].Handle)
 			if err == nil {
 				ticketAgents = nil
@@ -921,7 +937,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		candidateHook := persistCandidate
 		if !journalActive {
 			candidateHook = nil
-		} else if isGhosttyAddJournal(journal, binding, request.Config) && journal.Phase == JournalCreated {
+		} else if isGhosttyAddJournal(journal, binding, request.Config, request) && journal.Phase == JournalCreated {
 			candidateHook = func(candidate BindingRecord) error {
 				if journal.Binding == nil || !reflect.DeepEqual(candidate, *journal.Binding) {
 					return errors.New("ghostty add candidate differs from the created journal")
@@ -943,7 +959,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			joinRevision = ghosttyAddRevision(journal.PlanDigest, joinBinding.EffectiveGeneration(), journal.CreatedAt)
 		}
 		joinCandidate := journal.CandidateBinding
-		if isGhosttyAddJournal(journal, binding, request.Config) && journal.Phase == JournalCreated {
+		if isGhosttyAddJournal(journal, binding, request.Config, request) && journal.Phase == JournalCreated {
 			joinCandidate = journal.Binding
 		}
 		create, err = backend.Create(CreateRequest{
@@ -964,7 +980,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			var definite *DefinitePreCreateError
 			if errors.As(err, &definite) {
 				outcomeReported = false
-				if clearErr := removeExecutionTickets(request.Root, lease, ticketAgents); clearErr != nil {
+				cleanupTickets := ticketAgents
+				if isGhosttyAddJournal(journal, binding, request.Config, request) {
+					cleanupTickets = planned
+				}
+				if clearErr := removeExecutionTickets(request.Root, lease, cleanupTickets); clearErr != nil {
 					return result, errors.Join(err, clearErr)
 				}
 				if journalActive && !foreignJournal {
@@ -1279,7 +1299,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		hasBinding = false
 	}
 	if hasBinding {
-		if isGhosttyAddJournal(journal, binding, request.Config) {
+		if isGhosttyAddJournal(journal, binding, request.Config, request) {
 			return journal.Backend, backend, detect, CreateResult{}, false, nil
 		}
 		if !journalMatchesBinding(journal, binding) {

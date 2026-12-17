@@ -15,7 +15,7 @@ func TestPrepareSeatAddDeclarationPreservesExistingEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	original = bytes.ReplaceAll(original, []byte("old-model"), []byte("old<model>"))
-	plan, err := PlanSeatAdd(SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1), Binding: seatAddBinding("alpha", 1), HasTeamRecord: true, RecordedCoders: 1, TicketHandles: []string{"alpha-lead", "alpha-1"}})
+	plan, err := PlanSeatAdd(SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1), Binding: seatAddBinding("alpha", 1), HasTeamRecord: true, RecordedCoders: 1, TicketHandles: []string{"alpha-lead", "alpha-1"}, ExpectN: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestSeatAddDeclarationRaceCannotRollbackWinner(t *testing.T) {
 	newPlan := func() SeatAddPlan {
 		plan, err := PlanSeatAdd(SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1),
 			Binding: seatAddBinding("alpha", 1), HasTeamRecord: true, RecordedCoders: 1,
-			TicketHandles: []string{"alpha-lead", "alpha-1"}})
+			TicketHandles: []string{"alpha-lead", "alpha-1"}, ExpectN: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,9 +62,6 @@ func TestSeatAddDeclarationRaceCannotRollbackWinner(t *testing.T) {
 	}
 	if err := second.WriteDeclarationLocked(); err == nil {
 		t.Fatal("stale writer replaced the winner")
-	}
-	if err := second.RollbackDeclarationLocked(); err == nil {
-		t.Fatal("stale writer rolled back the winner")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

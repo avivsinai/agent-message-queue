@@ -29,6 +29,24 @@ func seatAddBinding(session string, coderNs ...int) BindingRecord {
 	return binding
 }
 
+func TestPlanSeatAddRetriesHeldWakeBeforeAnotherCoder(t *testing.T) {
+	request := SeatAddRequest{
+		Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1, 2, 3),
+		Binding: seatAddBinding("alpha", 1, 2, 3), HasTeamRecord: true, RecordedCoders: 3,
+		TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2", "alpha-3"},
+	}
+	request.Config.Agents[3].Command = []string{"pi", "--model", "new-model"}
+	plan, err := PlanSeatAdd(request)
+	if err != nil || plan.Agent.Handle != "alpha-3" {
+		t.Fatalf("wake retry = %+v, %v", plan.Agent, err)
+	}
+	request.ExpectN = 4
+	plan, err = PlanSeatAdd(request)
+	if err != nil || plan.Agent.Handle != "alpha-4" {
+		t.Fatalf("deliberate next add = %+v, %v", plan.Agent, err)
+	}
+}
+
 func TestPlanSeatAddContinuesIncompleteCoder(t *testing.T) {
 	cfg := seatAddConfig("alpha", 1, 2, 3)
 	cfg.Agents[3].Command = []string{"pi", "--model", "new-model"}
@@ -107,7 +125,7 @@ func TestPlanSeatAddMixedProvidersRequireProgram(t *testing.T) {
 	cfg.Agents[2].Adapter = "codex"
 	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: cfg,
 		Binding: seatAddBinding("alpha", 1, 2), HasTeamRecord: true, RecordedCoders: 2,
-		TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2"}}
+		TicketHandles: []string{"alpha-lead", "alpha-1", "alpha-2"}, ExpectN: 3}
 	if _, err := PlanSeatAdd(request); err == nil || !strings.Contains(err.Error(), "--program") {
 		t.Fatalf("mixed providers = %v", err)
 	}
@@ -116,7 +134,7 @@ func TestPlanSeatAddMixedProvidersRequireProgram(t *testing.T) {
 func TestPlanSeatAddRefusesUsedPositionalNumber(t *testing.T) {
 	request := SeatAddRequest{Session: "alpha", Model: "new-model", Config: seatAddConfig("alpha", 1),
 		Binding: seatAddBinding("alpha", 1), HasTeamRecord: true, RecordedCoders: 1,
-		TicketHandles: []string{"alpha-lead", "alpha-1"}, Mailboxes: []string{"alpha-2"}}
+		TicketHandles: []string{"alpha-lead", "alpha-1"}, Mailboxes: []string{"alpha-2"}, ExpectN: 2}
 	if _, err := PlanSeatAdd(request); err == nil {
 		t.Fatal("used positional coder number was skipped")
 	}

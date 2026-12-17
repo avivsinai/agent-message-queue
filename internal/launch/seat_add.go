@@ -130,6 +130,18 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 		return SeatAddPlan{}, fmt.Errorf("multiple incomplete coders require inspection before add: %s", strings.Join(handles, ", "))
 	}
 	selectedN := nextN
+	var wakeRetry *seatAddCandidate
+	if len(incomplete) == 0 && request.HasTeamRecord && request.RecordedCoders > 0 &&
+		(request.ExpectN == 0 || request.ExpectN == request.RecordedCoders) {
+		for i := range candidates {
+			candidate := &candidates[i]
+			if candidate.n == request.RecordedCoders && candidate.intact {
+				wakeRetry = candidate
+				selectedN = candidate.n
+				break
+			}
+		}
+	}
 	if len(incomplete) == 1 {
 		selectedN = incomplete[0].n
 		if request.HasTeamRecord && selectedN != request.RecordedCoders && selectedN != request.RecordedCoders+1 {
@@ -145,10 +157,18 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	if request.ExpectN != 0 && request.ExpectN != selectedN {
 		return SeatAddPlan{}, fmt.Errorf("--expect-n %d does not match selected coder number %d", request.ExpectN, selectedN)
 	}
-	if len(incomplete) == 1 {
-		agent := incomplete[0].agent
+	if len(incomplete) == 1 || wakeRetry != nil {
+		var agent ProjectAgentConfig
+		label := "recorded coder"
+		if wakeRetry != nil {
+			agent = wakeRetry.agent
+		}
+		if len(incomplete) == 1 {
+			agent = incomplete[0].agent
+			label = "incomplete coder"
+		}
 		if err := validateSeatAddModel(agent, request.Program, request.Model); err != nil {
-			return SeatAddPlan{}, fmt.Errorf("incomplete coder %s: %w", agent.Handle, err)
+			return SeatAddPlan{}, fmt.Errorf("%s %s: %w", label, agent.Handle, err)
 		}
 		return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: request.Config}, nil
 	}

@@ -590,7 +590,7 @@ func (record LaunchJournal) ValidateRequest(request ReconcileRequest) error {
 	}
 	if len(request.ExecutionOptions) > len(seenExecution) {
 		binding, bindingErr := LoadBinding(request.Root)
-		addJournal := bindingErr == nil && isGhosttyAddJournal(record, binding, request.Config)
+		addJournal := bindingErr == nil && isGhosttyAddJournal(record, binding, request.Config, request)
 		for handle := range request.ExecutionOptions {
 			if _, ok := seenExecution[handle]; ok {
 				continue
@@ -758,10 +758,6 @@ func journalPlacementMatches(record LaunchJournal, request ReconcileRequest) err
 
 func journalMatchesBinding(journal LaunchJournal, binding BindingRecord) bool {
 	launchNonce := journal.LaunchNonce
-	if journal.Backend == LauncherGhostty && journal.JoinBinding == nil && journal.seatIntent() == nil &&
-		len(journal.Plan.Agents) == 1 && binding.LaunchNonce != journal.LaunchNonce && binding.Revision != "" {
-		launchNonce = binding.LaunchNonce
-	}
 	if journal.JoinBinding != nil {
 		launchNonce = journal.JoinBinding.LaunchNonce
 	}

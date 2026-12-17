@@ -62,8 +62,15 @@ func TestAddCoderRefusesClosedAndChangedDigestRetry(t *testing.T) {
 	}
 	closed := stored
 	closed.State = "closed"
-	if _, err := AddCoder(root, closed, Seat{Handle: "alpha-2", Program: "pi", Worktree: filepath.Join(record.Repo, ".worktrees", "alpha-coder-2")}, closed.SubjectDigest, time.Now()); err == nil {
-		t.Fatal("closed team accepted a coder")
+	closedData, err := json.Marshal(closed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "extensions", "amq-team", "teams", "alpha.json"), closedData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddCoder(root, closed, Seat{Handle: "alpha-2", Program: "pi", Worktree: filepath.Join(record.Repo, ".worktrees", "alpha-coder-2")}, closed.SubjectDigest, time.Now()); err == nil || !strings.Contains(err.Error(), "open launched") {
+		t.Fatalf("closed team add = %v", err)
 	}
 }
 

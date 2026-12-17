@@ -163,6 +163,8 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	}
 	if _, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout); err == nil {
 		t.Fatal("definite Apply failure succeeded")
+	} else if !strings.Contains(err.Error(), "definite_pre_create") {
+		t.Fatalf("definite Apply failure = %v", err)
 	}
 	data, err = os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
 	if err != nil {
@@ -185,8 +187,9 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) {
 		return false, "answer the folder trust prompt in the new seat"
 	}
-	if _, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout); err == nil || !strings.Contains(err.Error(), "trust prompt") {
-		t.Fatalf("wake hold = %v", err)
+	held, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout)
+	if err == nil || !strings.Contains(err.Error(), "trust prompt") || held.Reason != "wake_not_ready" {
+		t.Fatalf("wake hold = %+v, %v", held, err)
 	}
 	updated, err := team.ReadRecord(base, "demo")
 	if err != nil || len(updated.Coders) != 3 || updated.Coders[2].Handle != "demo-3" {

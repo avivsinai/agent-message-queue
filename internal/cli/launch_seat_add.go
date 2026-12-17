@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -181,8 +182,17 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 	defer zap.Release()
 	apply := launchapi.ApplyResultV1{Outcome: launch.ApplyOutcomeApplied, SubjectDigest: applyRequest.SubjectDigest}
 	_, ticketErr := launch.LoadExecutionTicket(pinned, plan.Agent.Handle)
-	alreadyApplied := request.HasTeamRecord && seatResource(pinned, plan.Agent.Handle) != "" && ticketErr == nil
-	if !alreadyApplied {
+	seatApplied := seatResource(pinned, plan.Agent.Handle) != "" && ticketErr == nil
+	coderRecorded := false
+	for _, coder := range expectedRecord.Coders {
+		coderRecorded = coderRecorded || coder.Handle == plan.Agent.Handle
+	}
+	_, journalErr := launch.LoadJournal(pinned)
+	journalPresent := journalErr == nil
+	if journalErr != nil && !errors.Is(journalErr, os.ErrNotExist) {
+		return result, journalErr
+	}
+	if !seatApplied || journalPresent {
 		apply, err = seatAddApply(context.Background(), applyRequest, func() error {
 			return plan.WriteDeclarationLocked()
 		})
@@ -190,10 +200,10 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 			if err != nil {
 				return result, err
 			}
-			return result, ActionRequiredError("coder add was not applied: %s", apply.ReasonCode)
+			return result, ActionRequiredError("coder add was not applied: %s; rerun the same coder add to finish %s, or remove that declaration before ordinary launch or recovery", apply.ReasonCode, plan.Agent.Handle)
 		}
 	}
-	if request.HasTeamRecord {
+	if request.HasTeamRecord && !coderRecorded {
 		worktree := ""
 		if plan.Agent.Worktree != nil {
 			worktree = plan.Agent.Worktree.Path
@@ -210,6 +220,8 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 	defer cancelWake()
 	ready, reason := seatAddWakeWait(wakeCtx, pinned.Base(), plan.Agent.Handle, time.Now().Add(seatAddWakeTimeout))
 	if !ready {
+		result.Outcome, result.Reason = "action_required", "wake_not_ready"
+		result.ExitCode, result.ActionRequired = 6, true
 		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s", plan.Agent.Handle, reason)
 	}
 	result.Outcome = "added"
@@ -246,6 +258,9 @@ func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, bindi
 		return request, err
 	}
 	request.SubjectDigest = prepared.SubjectDigest
+	if prepared.Outcome == launchapi.PrepareOutcomeActionRequired && len(prepared.RequiredActions) == 0 {
+		return request, ActionRequiredError("coder add Prepare refused: %s", prepared.Reason)
+	}
 	if err := validateSeatAddPrepare(plan, binding, prepared); err != nil {
 		return request, ActionRequiredError("%v", err)
 	}

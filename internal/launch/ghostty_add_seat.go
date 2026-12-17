@@ -17,9 +17,11 @@ func ghosttyAddRevision(planDigest, baselineGeneration string, createdAt time.Ti
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
-func isGhosttyAddJournal(journal LaunchJournal, binding BindingRecord, config ProjectConfig) bool {
+func isGhosttyAddJournal(journal LaunchJournal, binding BindingRecord, config ProjectConfig, request ReconcileRequest) bool {
 	if journal.Backend != LauncherGhostty || journal.JoinBinding != nil || journal.seatIntent() != nil ||
 		binding.Backend != LauncherGhostty ||
+		(journal.LaunchNonce != binding.LaunchNonce &&
+			(request.HeldLease == nil || request.HeldLease.LaunchNonce() != journal.LaunchNonce)) ||
 		len(journal.Plan.Agents) != 1 || len(journal.Agents) != 1 || len(journal.Conversations) != 1 || len(config.Agents) < 2 {
 		return false
 	}
@@ -35,11 +37,21 @@ func isGhosttyAddJournal(journal LaunchJournal, binding BindingRecord, config Pr
 		return false
 	}
 	for _, resource := range binding.Resources.Resources {
-		if resource.Agent == handle {
+		if resource.Agent == handle && journal.LaunchNonce != binding.LaunchNonce {
 			return false
 		}
 	}
 	return true
+}
+
+func ghosttyAddPublished(journal LaunchJournal, binding BindingRecord) bool {
+	if journal.LaunchNonce != binding.LaunchNonce || len(journal.Plan.Agents) != 1 {
+		return false
+	}
+	handle := journal.Plan.Agents[0].Handle
+	return slices.ContainsFunc(binding.Resources.Resources, func(resource ResourceIdentity) bool {
+		return resource.Agent == handle
+	})
 }
 
 func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingRecord) (CreateResult, error) {
@@ -106,7 +118,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 			return CreateResult{}, err
 		}
 		if ticket.State != ExecutionAcknowledged || ticket.LaunchNonce != agent.LaunchNonce {
-			return CreateResult{}, errors.New("ghostty add split has no matching dispatch acknowledgement; close the recorded split, clean up the launch journal, and retry")
+			return CreateResult{}, errors.New("ghostty add split is awaiting dispatch acknowledgement; keep the split, wait for the child acknowledgement, and rerun the same coder add")
 		}
 	} else {
 		if len(bound) == 0 {

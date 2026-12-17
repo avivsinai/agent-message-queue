@@ -177,7 +177,7 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	}
 	if kept > 0 && created > 0 {
 		if binding.Backend == LauncherGhostty {
-			if created != 1 || request.CallerContext["amq_operation"] != "seat-add" {
+			if created != 1 || !request.SeatAdd {
 				return seats, false, PlacementUnsupportedReason
 			}
 			recoveryRequest := request
