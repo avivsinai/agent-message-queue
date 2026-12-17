@@ -9,6 +9,18 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
+func validateSeatAddLiveLayout(root *fsq.DeliveryRoot, binding launch.BindingRecord) error {
+	backend := launchBackends()[binding.Backend]
+	if backend == nil {
+		return ActionRequiredError("coder add requires a live %s layout; run amq launch first", binding.Backend)
+	}
+	inspection, err := backend.Inspect(launch.InspectRequest{Binding: binding, Root: root})
+	if err != nil || inspection.Status != launch.InspectPresent {
+		return ActionRequiredError("coder add requires a live layout (inspect=%s, error=%v); run amq launch first", inspection.Status, err)
+	}
+	return nil
+}
+
 func validateSeatAddPrepare(plan launch.SeatAddPlan, binding launch.BindingRecord, prepared launchapi.PrepareResultV1) error {
 	observations := make(map[string]launchapi.ParticipantObservationV1, len(prepared.Observations))
 	for _, observation := range prepared.Observations {

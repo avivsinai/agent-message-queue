@@ -79,9 +79,8 @@ func TestLaunchSeatAddDryRunUsesRealPrepare(t *testing.T) {
 	oldPrepare := seatAddPrepare
 	seatAddPrepare = launchapi.Prepare
 	t.Cleanup(func() { seatAddPrepare = oldPrepare })
-	result, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 2, true, os.Stdout)
-	if err == nil || result.Outcome == "planned" {
-		t.Fatalf("non-trust Prepare action reached dry-run: %+v, %v", result, err)
+	if _, err := prepareLaunchSeatAdd(root, plan, binding, true, os.Stdout); err == nil {
+		t.Fatal("non-trust Prepare action reached dry-run")
 	}
 }
 

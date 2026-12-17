@@ -23,6 +23,9 @@ import (
 
 func TestLaunchSeatAddRealPrepareApplyGhostty(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
+	oldBackends := launchBackends
+	launchBackends = launch.DefaultBackends
+	t.Cleanup(func() { launchBackends = oldBackends })
 	for _, args := range [][]string{{"init"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}, {"commit", "--allow-empty", "-m", "initial"}} {
 		if output, err := exec.Command("git", append([]string{"-C", project}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, output)

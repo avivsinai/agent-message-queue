@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -17,6 +18,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
+
+type seatAddInspectBackend struct {
+	launch.Backend
+	status launch.InspectStatus
+}
+
+func (backend seatAddInspectBackend) Inspect(launch.InspectRequest) (launch.InspectResult, error) {
+	return launch.InspectResult{Status: backend.status}, nil
+}
 
 func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
@@ -52,7 +62,14 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		writeSeatAddCLIExecutionTicket(t, root, handle, project)
 	}
 	oldPrepare, oldApply, oldWakeWait := seatAddPrepare, seatAddApply, seatAddWakeWait
-	t.Cleanup(func() { seatAddPrepare, seatAddApply, seatAddWakeWait = oldPrepare, oldApply, oldWakeWait })
+	oldBackends := launchBackends
+	t.Cleanup(func() {
+		seatAddPrepare, seatAddApply, seatAddWakeWait = oldPrepare, oldApply, oldWakeWait
+		launchBackends = oldBackends
+	})
+	launchBackends = func() map[string]launch.Backend {
+		return map[string]launch.Backend{launch.LauncherTMux: seatAddInspectBackend{Backend: launch.NewTmuxBackend("tmux"), status: launch.InspectPresent}}
+	}
 	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
 	const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
 	var participants int
@@ -240,6 +257,33 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	held, err = executeLaunchSeatAddContext(wakeCtx, "demo", rootPath, "third-model", "", 3, false, os.Stdout)
 	if err == nil || held.Reason != "wake_not_ready" || !strings.Contains(err.Error(), "started") {
 		t.Fatalf("real wake wait = %+v, %v", held, err)
+	}
+
+	launchBackends = func() map[string]launch.Backend {
+		return map[string]launch.Backend{launch.LauncherTMux: seatAddInspectBackend{Backend: launch.NewTmuxBackend("tmux"), status: launch.InspectAbsent}}
+	}
+	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
+	beforeDeclaration, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeRecord, err := team.ReadRecord(base, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout); err == nil || !strings.Contains(err.Error(), "run amq launch first") {
+		t.Fatalf("dead layout add = %v", err)
+	}
+	afterDeclaration, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeDeclaration, afterDeclaration) {
+		t.Fatal("dead layout changed the declaration")
+	}
+	afterRecord, err := team.ReadRecord(base, "demo")
+	if err != nil || len(afterRecord.Coders) != len(beforeRecord.Coders) {
+		t.Fatal("dead layout changed the team record")
 	}
 }
 

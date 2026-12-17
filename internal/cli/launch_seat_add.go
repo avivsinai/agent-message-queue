@@ -163,6 +163,9 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	if err != nil {
 		return result, ActionRequiredError("%v", err)
 	}
+	if err := validateSeatAddLiveLayout(pinned, binding); err != nil {
+		return result, err
+	}
 	plan, err = launch.PrepareSeatAddDeclaration(declarationPath, plan)
 	if err != nil {
 		return result, err
