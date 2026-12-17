@@ -495,7 +495,7 @@ const assert = require("assert");
 // A replacement must not turn an indeterminate dispatch into a new action ID.
 // Only a form for the same action, item, session, and expected assignment is kept.
 func TestPageScriptReplacementRetainsExactDispatchAttempt(t *testing.T) {
-	block := pageScriptBlock(t, "  function applyFreshPage(page) {", "  function updateSnapshot(model)")
+	block := pageScriptBlock(t, "  function applyFreshPage(page) {", "  function captureSnapshotScrollAnchor()")
 	harness := `
 const vm = require("vm");
 const assert = require("assert");
@@ -523,8 +523,9 @@ const context = {
     },
     getElementById(id){return id === "content" ? currentContent : {replaceWith(){}};}
   },
-  window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
+  window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}, setTimeout(fn){fn();}},
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
+  captureSnapshotScrollAnchor(){return {x:12,y:240,id:""};}, restoreSnapshotScrollAnchor(){},
   save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
@@ -541,6 +542,210 @@ nextForm.replacement = null;
 nextForm.dataset.expect = "changed-assignment";
 context.applyFreshPage({document:nextDocument, model:{generation:3, catalogue:[]}, views:[nextView]});
 assert.strictEqual(nextForm.replacement, null, "a changed assignment retained an obsolete retry form");
+`
+	runPageScript(t, harness, block)
+}
+
+func TestPageScriptSnapshotUpdateInteractionGuard(t *testing.T) {
+	block := pageScriptBlock(t, "  function snapshotOwnerActionPending() {", "  function scheduleSnapshotResume()")
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+let rows = [], fields = [], opened = null, held = false;
+let hidden = false, selection = {isCollapsed:true}, now = 10000;
+const control = {closest(selector){return selector.includes("button") ? this : null;}};
+const document = {
+  get hidden(){return hidden;}, activeElement:null,
+  querySelector(selector){return selector === "dialog[open], .card-sheet[open]" ? opened : null;},
+  querySelectorAll(selector){
+    if (selector.includes("[data-question]")) return rows;
+    if (selector === "input, textarea, select") return fields;
+    return [];
+  }
+};
+const context = {
+  document,
+  window:{amqInboxKeys:{pending(){return held;}}, getSelection(){return selection;}},
+  Date:{now(){return now;}},
+  lastSnapshotInteraction:0, snapshotPointerActive:false
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+function idle() {
+  rows = []; fields = []; opened = null; held = false;
+  hidden = false; selection = {isCollapsed:true};
+  document.activeElement = null;
+  context.lastSnapshotInteraction = 0; context.snapshotPointerActive = false;
+}
+idle();
+assert.strictEqual(context.snapshotUpdateBlocked(), false, "an idle page was blocked");
+const cases = [
+  ["hidden tab", () => {hidden = true;}],
+  ["armed answer", () => {rows = [{dataset:{armedOption:"1"}}];}],
+  ["held answer", () => {held = true;}],
+  ["in-flight answer", () => {rows = [{dataset:{delivery:"sending"}}];}],
+  ["focused control", () => {document.activeElement = control;}],
+  ["open dialog", () => {opened = {};}],
+  ["dirty text", () => {fields = [{type:"text", value:"changed", defaultValue:""}];}],
+  ["dirty checkbox", () => {fields = [{type:"checkbox", checked:true, defaultChecked:false}];}],
+  ["selected text", () => {selection = {isCollapsed:false};}],
+  ["recent keyboard activity", () => {context.lastSnapshotInteraction = now - 500;}],
+  ["active pointer gesture", () => {context.snapshotPointerActive = true;}]
+];
+for (const [name, arrange] of cases) {
+  idle(); arrange();
+  assert.strictEqual(context.snapshotUpdateBlocked(), true, name + " did not defer replacement");
+}
+idle();
+context.noteSnapshotInteraction({type:"wheel"});
+assert.strictEqual(context.lastSnapshotInteraction, now, "wheel activity did not start the quiet window");
+context.noteSnapshotInteraction({type:"keydown"});
+assert.strictEqual(context.snapshotUpdateBlocked(), true, "keyboard activity did not defer replacement");
+idle();
+context.noteSnapshotInteraction({type:"pointerdown"});
+assert.strictEqual(context.snapshotPointerActive, true);
+context.noteSnapshotInteraction({type:"pointerup"});
+assert.strictEqual(context.snapshotPointerActive, false, "pointer release left a gesture active");
+idle();
+fields = [{id:"appearance", tagName:"SELECT", options:[{selected:true, defaultSelected:false}]}];
+assert.strictEqual(context.snapshotUpdateBlocked(), false, "a saved appearance choice looked like a draft");
+fields = [{readOnly:true, value:"generated command", defaultValue:""}];
+assert.strictEqual(context.snapshotUpdateBlocked(), false, "a readonly copy command looked like a draft");
+`
+	runPageScript(t, harness, block)
+}
+
+func TestPageScriptDeferredSnapshotWaitsForIdle(t *testing.T) {
+	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  refreshButtons.forEach(function (button) { button.addEventListener")
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+let generation = 1, hidden = false, rows = [], fields = [], onPage = null, holdPage = null;
+let now = 10000;
+const applied = [], fetches = [], announcements = [];
+const refresh = {textContent:"Refresh"};
+const ownerSection = {textContent:""};
+function model(n) {
+  return {generation:n, generated_at:"2026-12-17T08:00:0" + n + "Z", published_at:"2026-12-17T08:00:0" + n + "Z", confirmed_at:null,
+    overlay_revision:"overlay-1", answer_hold_ms:15000, stale:false, published_age_seconds:0, sources:[]};
+}
+const document = {
+  get hidden(){return hidden;}, title:"demo", activeElement:null, body:{dataset:{answerHoldMs:"15000"}},
+  querySelector(){return null;},
+  querySelectorAll(selector){
+    if (selector.includes("[data-question]")) return rows;
+    if (selector === "input, textarea, select") return fields;
+    return [];
+  },
+  getElementById(id){return id === "view-instructions" ? ownerSection : null;}
+};
+const context = {
+  document,
+  window:{amqInboxKeys:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
+  Date:{now(){return now;}}, Promise, JSON, Number, Error,
+  snapshot:model(0), refreshButtons:[refresh], stateError(){}, stateText(){},
+  snapshotVisibleContentChanged(){return true;}, say(text){announcements.push(text);},
+  fetch(url){
+    assert.strictEqual(url, "pane.json"); fetches.push(url);
+    return Promise.resolve({ok:true, json(){return Promise.resolve(model(generation));}});
+  },
+  freshPage(pageModel){
+    fetches.push("");
+    if (onPage) {onPage(); onPage = null;}
+    if (holdPage) return holdPage;
+    return Promise.resolve({model:pageModel, document:{title:"generation " + pageModel.generation}, views:[]});
+  },
+  applyFreshPage(page){applied.push(page.model.generation); context.snapshot = page.model; document.title = page.document.title;}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+(async function(){
+  hidden = true; generation = 2;
+  await context.check(true);
+  assert.deepStrictEqual(applied, [], "a hidden tab applied a snapshot");
+  assert.deepStrictEqual(fetches, ["pane.json"], "a deferred update fetched the HTML page");
+  assert.strictEqual(refresh.textContent, "Update");
+  generation = 3;
+  await context.check(true);
+  hidden = false;
+  await context.resumeSnapshotUpdate();
+  assert.deepStrictEqual(applied, [3], "visibility did not apply only the newest snapshot");
+  assert.strictEqual(refresh.textContent, "Refresh");
+
+  generation = 4;
+  fields = [{type:"text", value:"typed draft", defaultValue:""}];
+  await context.check(true);
+  assert.deepStrictEqual(applied, [3], "typed input was replaced");
+  fields = [];
+  await context.resumeSnapshotUpdate();
+  assert.deepStrictEqual(applied, [3, 4], "a clean form did not resume the update");
+
+  generation = 5;
+  onPage = () => {rows = [{dataset:{delivery:"sending"}}];};
+  await context.check(true);
+  assert.deepStrictEqual(applied, [3, 4], "an action started during the HTML read was replaced");
+  rows = [];
+  await context.resumeSnapshotUpdate();
+  assert.deepStrictEqual(applied, [3, 4, 5], "the completed action did not resume the update");
+
+  generation = 6;
+  let releasePage;
+  holdPage = new Promise(resolve => {releasePage = resolve;});
+  const oldCheck = context.check(true);
+  await tick();
+  generation = 7;
+  await context.check(true);
+  holdPage = null;
+  releasePage({model:model(6), document:{title:"generation 6"}, views:[]});
+  await oldCheck; await tick(); await tick();
+  assert.deepStrictEqual(applied, [3, 4, 5, 7], "an older in-flight page was applied after a newer check");
+
+  generation = 8; now = 20000;
+  await context.check(true);
+  assert.strictEqual(announcements.length, 1, "visible updates announced more than once per minute");
+  generation = 9; now = 70000;
+  await context.check(true);
+  assert.strictEqual(announcements.length, 2, "a visible update was not announced after the quiet minute");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
+`
+	runPageScript(t, harness, block)
+}
+
+func TestPageScriptSnapshotScrollAnchor(t *testing.T) {
+	block := pageScriptBlock(t, "  function captureSnapshotScrollAnchor() {", "  var ownerOverlayCleared = false;")
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+const oldAnchor = {id:"stable-row", offsetTop:220, getBoundingClientRect(){return {top:-20};}};
+const newAnchor = {id:"stable-row", offsetTop:270, getBoundingClientRect(){return {top:30};}};
+const visible = {dataset:{view:"inbox"}, innerHTML:"current"};
+let currentAnchor = oldAnchor;
+const scrolls = [];
+const context = {
+  document:{
+    title:"demo",
+    querySelector(selector){return selector === ".view:not([hidden])" ? visible : null;},
+    querySelectorAll(selector){return selector === ".view:not([hidden]) [id]" ? [currentAnchor] : [];},
+    getElementById(id){return id === currentAnchor.id ? currentAnchor : null;}
+  },
+  window:{scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
+    scrollTo(x, y){scrolls.push([x, y]); this.scrollY = y;}},
+  setTimeout(fn){fn();}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+const anchor = context.captureSnapshotScrollAnchor();
+assert.strictEqual(anchor.id, "stable-row");
+assert.strictEqual(anchor.offsetTop, 220);
+currentAnchor = newAnchor;
+context.restoreSnapshotScrollAnchor(anchor);
+assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 290], "the stable row moved relative to the viewport");
+const sameVisible = {dataset:{view:"inbox"}, innerHTML:"current"};
+const changedVisible = {dataset:{view:"inbox"}, innerHTML:"new"};
+const hiddenChanged = {dataset:{view:"cost"}, innerHTML:"new hidden content"};
+assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[sameVisible, hiddenChanged]}), false, "a hidden-only change would announce");
+assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[changedVisible]}), true, "a visible change would not announce");
 `
 	runPageScript(t, harness, block)
 }

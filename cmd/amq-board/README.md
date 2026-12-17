@@ -2044,10 +2044,17 @@ to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
-15 seconds, switches the button to Update when a newer publication or
-confirmed read-clock projection exists, and reloads only when Update is
-clicked. Update also drops a source request in the watch's store; a failed
-poll keeps the waiting update with a visible source error.
+15 seconds and applies a newer publication or confirmed read-clock
+projection in place when the page is idle. It keeps the current view,
+drafts, delivery state, focus and scroll position. Replacement waits for
+armed or held answers, running actions, focused controls, open dialogs,
+dirty inputs, selections and recent pointer, wheel or keyboard activity.
+A deferred publication leaves an Update button and applies after the
+interaction ends. A hidden tab keeps only the newest publication and
+applies it when visible. Visible changes use at most one polite
+announcement per minute. Refresh drops a source request in the watch's store; automatic
+updates add no source reads. A failed poll keeps the existing snapshot
+with a visible source error.
 
 Every page is one `ViewSpec`: a model projection, a named
 `web/views/<id>.html` template, a text writer, and JSON fields. Home shares
