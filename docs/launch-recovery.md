@@ -246,6 +246,12 @@ roll back, and Rex Close closes only the panes the binding owns, never the
 tab. A close or focus that meets a changed generation returns
 `action_required`, and an interrupted close names the panes it closed.
 
+A `current_window` layout shares its tab with panes of the user. The binding
+owns its panes, never that tab: every check, seat change, and close looks only
+at the bound panes, and recovery finds them by their recorded ids, whatever the
+tab's name. When Rex does not confirm a `seat replace` there, the next run
+treats it as unchanged only if every other pane of the tab was there before.
+
 A managed Rex agent starts with an empty `OSC7577_TOKEN`, so programs in that
 environment send no authenticated program resume report. Rex session restore
 needs both a valid report and a matching rule, so it does not resume such a
@@ -469,6 +475,28 @@ Prepare authorizes the selected native or embedded identity contract. A daemon
 or sign-in change that changes that selection before Apply requires a new
 Prepare; Apply does not execute a different plan under the earlier authorization.
 
+## Add a seat to a running layout
+
+Declare the seat in `.amq/launch.json`, create its mailbox, and run:
+
+```bash
+amq launch --session NAME --on-live keep
+```
+
+The launch keeps every live seat and opens the declared seats that the layout
+lacks. Without the flag it refuses with
+`binding_present_without_resumable_conversation`. If one live seat cannot be
+kept, no seat is opened. `--dry-run` does not accept the flag. With a launch
+intent file, `amq launch --plan FILE --on-live keep --prepare --json` shows each
+seat as `kept`, `created`, or `refused` without launching.
+
+`amq setup` creates the mailbox in the default session; give it the declared
+`--layout`, because it writes `columns` without one. For another session, run
+`amq coop exec --session NAME --me HANDLE --no-wake true`.
+
+tmux without an explicit placement supports this; other layouts refuse with
+`placement_unsupported`.
+
 ## Recover an exited tmux seat
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
@@ -688,7 +716,8 @@ ends every program, and leaves a login shell at its prompt in each pane. With
 `recover_exited_seats` on, an explicit `amq launch` (not `--rebind`, not the
 launch API) adopts such a layout when all of these hold, in this order:
 
-1. The bound tab, under its launch's name, holds exactly the bound panes on
+1. The bound tab, under its launch's name, holds exactly the bound panes (a
+   shared tab keeps its own name and may hold others) on
    the server whose host id the binding records, and each seat's ticket
    records its exec in its pane on the generation the binding names. A layout
    bound before AMQ recorded the host id is never adopted.

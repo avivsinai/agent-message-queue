@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,6 +32,36 @@ func TestCoopExecHonorsDeclaredDefaultSessionSelectorFree(t *testing.T) {
 	requireDeprecationWarningCount(t, stderr, 1)
 	if _, statErr := os.Stat(filepath.Join(wantRoot, "agents", "alice", "inbox", "new")); statErr != nil {
 		t.Fatalf("declared session was not created: %v", statErr)
+	}
+}
+
+func TestCoopExecNoWakeReplacesInheritedSeatHostOwner(t *testing.T) {
+	initCoopProjectForTest(t, "alice")
+	clearCoopSessionPinForTest(t)
+	t.Setenv(envSeatHostOwner, "bogus-inherited-owner")
+	env, _, err := captureCoopExecStderr(t, []string{"--no-wake", "--me", "alice", "sh"})
+	if err != nil {
+		t.Fatalf("coop exec: %v", err)
+	}
+	var encoded []string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, envSeatHostOwner+"=") {
+			encoded = append(encoded, strings.TrimPrefix(entry, envSeatHostOwner+"="))
+		}
+	}
+	if len(encoded) != 1 {
+		t.Fatalf("owner entries = %d, env=%v", len(encoded), env)
+	}
+	var record seatHostOwner
+	if err := json.Unmarshal([]byte(encoded[0]), &record); err != nil {
+		t.Fatal(err)
+	}
+	wantHolder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Handle != "alice" || !sameTreeIdentity(record.Root, envValue(env, envRoot)) || record.Holder != wantHolder {
+		t.Fatalf("owner record = %+v, AM_ROOT=%q, want holder=%+v", record, envValue(env, envRoot), wantHolder)
 	}
 }
 

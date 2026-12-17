@@ -33,6 +33,9 @@ func TestTeamOrgCanvasInputAndPublication(t *testing.T) {
 	if strings.Contains(string(template), "style=") || !strings.Contains(string(template), `id="team-org-canvas"`) {
 		t.Fatal("chart canvas mount lost its stable id or gained inline style")
 	}
+	if !strings.Contains(string(template), `<div class="team-org-controls" role="group" aria-label="Team chart controls">`) {
+		t.Fatal("chart controls lost their named group role")
+	}
 	harness := `
 const vm = require("vm");
 function style() {

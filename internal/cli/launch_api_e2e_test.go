@@ -200,6 +200,25 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		if readback.Outcome != launchapi.PrepareOutcomeReady || len(readback.Observations) != 2 {
 			t.Fatalf("tmux readback = %#v", readback)
 		}
+
+		// The preview of a plan with one more seat says what happens to each.
+		reviewer := intent.Participants[0]
+		reviewer.Handle = "reviewer"
+		intent.Participants = append(intent.Participants, reviewer)
+		stdout, stderr, exit = runRealAMQWithExit(t, amqBinary, fixture.project, env,
+			"launch", "--plan", writeLaunchIntentE2E(t, intent), "--on-live", "keep", "--prepare", "--json", "--launcher", "tmux")
+		if exit != ExitActionRequired {
+			t.Fatalf("on-live Prepare exit=%d stderr=%s stdout=%s", exit, stderr, stdout)
+		}
+		var preview launchapi.PrepareResultV1
+		decodeRealLaunchJSON(t, stdout, &preview)
+		seats := map[string]string{}
+		for _, observation := range preview.Observations {
+			seats[observation.Handle] = observation.Disposition
+		}
+		if seats["claude"] != launch.SeatKept || seats["reviewer"] != launch.SeatCreated {
+			t.Fatalf("on-live preview = %v", seats)
+		}
 	})
 }
 
