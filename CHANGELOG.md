@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.280.0](https://github.com/avivsinai/agent-message-queue/compare/v0.279.0...v0.280.0) (2026-12-17)
+
+
+### Features
+
+* **launch:** name new tmux windows and Ghostty terminals after their seat ([#2663](https://github.com/avivsinai/agent-message-queue/issues/2663)) ([410359f](https://github.com/avivsinai/agent-message-queue/commit/410359fa8d001cb7414a72090bc3a7ab5793e525))
+* **launch:** report the Rex tab and pane of each seat ([#2655](https://github.com/avivsinai/agent-message-queue/issues/2655)) ([10516ea](https://github.com/avivsinai/agent-message-queue/commit/10516eac8da07862f0caa595d509b2a94deea1bc))
+
+
+### Bug Fixes
+
+* **board:** apply reloaded display settings ([#2660](https://github.com/avivsinai/agent-message-queue/issues/2660)) ([c9d6f88](https://github.com/avivsinai/agent-message-queue/commit/c9d6f883bc20c5562ce7bf3061ed777c535b70d7))
+* **board:** give compact watch reads the owner-instruction rows so overdue alerts fire ([#2657](https://github.com/avivsinai/agent-message-queue/issues/2657)) ([cb37657](https://github.com/avivsinai/agent-message-queue/commit/cb37657718a7a4ab23af14316ab9ccfa95dd3231))
+* **team:** keep matching child root silent ([#2659](https://github.com/avivsinai/agent-message-queue/issues/2659)) ([c8fec8e](https://github.com/avivsinai/agent-message-queue/commit/c8fec8e9997720ec8f42f660680ebfea7c33a582))
+
 ## [0.279.0](https://github.com/avivsinai/agent-message-queue/compare/v0.278.1...v0.279.0) (2026-12-17)
 
 
