@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -145,6 +146,9 @@ func TestRecoveryGenerationRecordsBootAfterPartialRetry(t *testing.T) {
 	if got := f.binding(t).BootID; got != previous {
 		t.Fatalf("partial recovery advanced binding boot to %q, want %q", got, previous)
 	}
+	if healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity); err != nil || healed {
+		t.Fatalf("heal with previous-boot stale seat = %v, %v; want no transition", healed, err)
+	}
 
 	failSecond = false
 	result, err = Reconcile(f.request)
@@ -199,6 +203,165 @@ func TestRecoveryGenerationRecordsBootAfterPartialRetry(t *testing.T) {
 	}
 	if f.fake.windowCount() != windows || len(f.dispatched) != 0 {
 		t.Errorf("same-boot close recreated a layout: windows=%d dispatched=%v", f.fake.windowCount(), f.dispatched)
+	}
+}
+
+func TestHealRecoveredBootAfterFinalSeatFailure(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	current, err := currentHolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	f.atSubmit = func(j LaunchJournal) {
+		f.acknowledge(t, j.GhosttySeat.Handle)
+		record, err := LoadConversation(f.request.Root, "first")
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Identity.ID, err = generateNonce()
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.ExecutionEvidence.ConversationID = record.Identity.ID
+		lease, err := AcquireLease(f.request.Root, record.LaunchNonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = lease.LockHandles("first"); err != nil {
+			t.Fatal(err)
+		}
+		if err = WriteConversation(f.request.Root, lease, record); err != nil {
+			t.Fatal(err)
+		}
+		if err = lease.Release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Reconcile(f.request)
+	if result.Outcome != OutcomeActionRequired || len(f.dispatched) != 1 {
+		t.Fatalf("final-seat publication failure = %+v, %v", result, err)
+	}
+	journal, raw, present, err := loadOptionalJournalWithBytes(f.request.Root)
+	if err != nil || !present {
+		t.Fatalf("failed publication journal = present %v, %v", present, err)
+	}
+	lease, err := AcquireLease(f.request.Root, journal.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ClearJournalRaw(f.request.Root, lease, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.binding(t).BootID; got != previous {
+		t.Fatalf("failed publication advanced boot to %q", got)
+	}
+	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity)
+	if err != nil || !healed {
+		t.Fatalf("heal after cleanup = %v, %v; want transition", healed, err)
+	}
+	if got := f.binding(t).BootID; got != current.BootID {
+		t.Fatalf("healed binding boot = %q, want %q", got, current.BootID)
+	}
+	f.closeSeatTerminal(t, "first")
+	if state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends); state.Status != "action_required" || state.Reason != "layout_absent_same_boot" {
+		t.Fatalf("same-boot close after heal = %+v, want layout_absent_same_boot", state)
+	}
+}
+
+func TestRecoveryBootTransitionDoesNotBlockNextSeat(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first", "second")
+	for _, handle := range []string{"first", "second"} {
+		setGhosttyRebootHolderForSeat(t, f, handle, &previous, "previous process start")
+	}
+	f.closeSeatTerminal(t, "second")
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	originalRun := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "split" {
+			ticket, err := LoadExecutionTicket(f.request.Root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket.GhosttySeat.Holder.ProcessStart = "exited again on the recovery boot"
+			raw, err := json.Marshal(ticket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return originalRun(ctx, args...)
+	}
+	result, err := Reconcile(f.request)
+	current, currentErr := currentHolder()
+	if err != nil || currentErr != nil || result.Outcome != OutcomeRecovered || !slices.Equal(f.dispatched, []string{"first", "second"}) {
+		t.Fatalf("recovery after earlier seat exit = %+v, %v; dispatched=%v", result, err, f.dispatched)
+	}
+	if got := f.binding(t).BootID; got != current.BootID {
+		t.Fatalf("binding boot after current-boot exit = %q, want %q", got, current.BootID)
+	}
+	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+		t.Fatalf("recovery left a journal: present %v, %v", present, err)
+	}
+}
+
+func TestGhosttySeatIntentBootTransitionValidation(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first", "second")
+	for _, handle := range []string{"first", "second"} {
+		setGhosttyRebootHolderForSeat(t, f, handle, &previous, "previous process start")
+	}
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	var saved LaunchJournal
+	f.atSubmit = func(j LaunchJournal) {
+		if j.GhosttySeat.Handle == "second" {
+			saved = j
+		}
+		f.acknowledge(t, j.GhosttySeat.Handle)
+	}
+	if result, err := Reconcile(f.request); err != nil || result.Outcome != OutcomeRecovered {
+		t.Fatalf("prepare boot-only journal = %+v, %v", result, err)
+	}
+	if err := saved.GhosttySeat.validate(saved); err != nil {
+		t.Fatalf("BootID-only candidate rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*BindingRecord)
+	}{
+		{name: "other seat terminal", mutate: func(candidate *BindingRecord) {
+			candidate.Resources.Resources[0].OpaqueID = candidate.Resources.Resources[1].OpaqueID
+		}},
+		{name: "non-current boot", mutate: func(candidate *BindingRecord) {
+			candidate.BootID = "not-the-current-boot"
+		}},
+		{name: "changed revision", mutate: func(candidate *BindingRecord) {
+			candidate.Revision += "-changed"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forged := saved
+			candidate := *saved.CandidateBinding
+			tc.mutate(&candidate)
+			forged.CandidateBinding = &candidate
+			if err := forged.GhosttySeat.validate(forged); err == nil {
+				t.Fatal("forged BootID candidate accepted")
+			}
+		})
 	}
 }
 

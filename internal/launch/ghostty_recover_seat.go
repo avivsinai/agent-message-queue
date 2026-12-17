@@ -262,9 +262,9 @@ func (b *GhosttyBackend) recoverSeats(r ReconcileRequest, outer *Lease, generati
 	return nil
 }
 
-func ghosttyRecoveredBoot(r ReconcileRequest, base BindingRecord, handle string) (string, error) {
+func ghosttyRecoveredBoot(r ReconcileRequest, base BindingRecord, handle string) string {
 	if r.RecoveryGeneration == "" {
-		return "", nil
+		return ""
 	}
 	for _, resource := range base.Resources.Resources {
 		if resource.Agent == "" || resource.Agent == handle {
@@ -272,25 +272,22 @@ func ghosttyRecoveredBoot(r ReconcileRequest, base BindingRecord, handle string)
 		}
 		ticket, err := LoadExecutionTicket(r.Root, resource.Agent)
 		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
-			return "", fmt.Errorf("recovery boot transition cannot inspect seat %s", resource.Agent)
+			return ""
 		}
 		holder := *ticket.GhosttySeat.Holder
-		state, detail := InspectHolder(holder)
-		switch state {
-		case LeaseStale:
-			if CompareBootID(holder.BootID, base.BootID) == BootIDMatch {
-				return "", nil
-			}
-			return "", fmt.Errorf("recovery boot transition found mixed stale seat %s", resource.Agent)
-		case LeaseUnverified:
-			return "", fmt.Errorf("recovery boot transition cannot verify seat %s: %s", resource.Agent, detail)
+		state, _ := InspectHolder(holder)
+		if state == LeaseUnverified {
+			return ""
+		}
+		if state == LeaseStale && CompareBootID(holder.BootID, base.BootID) == BootIDMatch {
+			return ""
 		}
 	}
 	current, err := currentHolder()
 	if err != nil {
-		return "", err
+		return ""
 	}
-	return current.BootID, nil
+	return current.BootID
 }
 
 func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation string, result *ReconcileResult) (returned error) {
@@ -463,6 +460,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err = r.Context.Err(); err != nil {
 		return err
 	}
+	transitionBoot := ghosttyRecoveredBoot(r, base, handle)
 	if err = WriteJournal(r.Root, lease, j); err != nil {
 		return err
 	}
@@ -491,10 +489,6 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 			return errors.New("ghostty did not return a distinct replacement terminal")
 		}
 		candidate.Resources.Resources[idx].OpaqueID = ghosttyTerminalPrefix + newID
-	}
-	transitionBoot, err := ghosttyRecoveredBoot(r, base, handle)
-	if err != nil {
-		return err
 	}
 	if transitionBoot != "" {
 		candidate.BootID = transitionBoot

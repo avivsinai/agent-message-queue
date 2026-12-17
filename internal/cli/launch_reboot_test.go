@@ -284,6 +284,59 @@ func TestLaunchResumeAllRejectsFocusOnlyDelegatedRecovery(t *testing.T) {
 	}
 }
 
+func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
+	_, backend, rootPath := prepareDelegatedResumeCLI(t)
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder = &holder
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err = launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunchResumeAll([]string{"--all", "--dry-run", "--json"}) })
+	if GetExitCode(err) != 0 {
+		t.Fatalf("dry-run = %s, %v", out, err)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("dry-run healed binding boot to %q", got.BootID)
+	}
+	out, _, err = captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	if GetExitCode(err) != 0 || backend.focused != 0 {
+		t.Fatalf("apply = %s, %v; focuses=%d", out, err, backend.focused)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != holder.BootID {
+		t.Fatalf("apply binding boot = %q, want %q", got.BootID, holder.BootID)
+	}
+}
+
 func TestLaunchResumeAllUnsupportedSeatFailsOtherwiseHealthySession(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	bin := t.TempDir()

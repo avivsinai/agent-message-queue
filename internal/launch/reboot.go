@@ -130,6 +130,85 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
 }
 
+// HealRecoveredBoot advances a recovered Ghostty binding after a crash or
+// cleanup lost the final seat's candidate. Every bound holder must be live on
+// the current boot; stale or unverified evidence leaves the binding unchanged.
+func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, returned error) {
+	binding, err := LoadBinding(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	current, err := currentHolder()
+	if err != nil {
+		return false, err
+	}
+	if binding.Backend != LauncherGhostty || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch ||
+		CompareBootID(binding.BootID, current.BootID) != BootIDMismatch {
+		return false, nil
+	}
+	if _, present, err := loadOptionalJournal(root); err != nil || present {
+		return false, err
+	}
+	nonce, err := generateNonce()
+	if err != nil {
+		return false, err
+	}
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		return false, err
+	}
+	defer func() { returned = errors.Join(returned, lease.Release()) }()
+	handles := make([]string, 0, len(binding.Resources.Resources))
+	seen := map[string]bool{}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent != "" && !seen[resource.Agent] {
+			seen[resource.Agent] = true
+			handles = append(handles, resource.Agent)
+		}
+	}
+	slices.Sort(handles)
+	if err := lease.LockHandles(handles...); err != nil {
+		return false, err
+	}
+	if _, present, err := loadOptionalJournal(root); err != nil || present {
+		return false, err
+	}
+	binding, err = LoadBinding(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	current, err = currentHolder()
+	if err != nil {
+		return false, err
+	}
+	if binding.Backend != LauncherGhostty || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch ||
+		CompareBootID(binding.BootID, current.BootID) != BootIDMismatch {
+		return false, nil
+	}
+	for _, handle := range handles {
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+			return false, nil
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, _ := InspectHolder(holder)
+		if state != LeaseValid || CompareBootID(holder.BootID, current.BootID) != BootIDMatch {
+			return false, nil
+		}
+	}
+	binding.BootID = current.BootID
+	if err := WriteBinding(root, lease, binding); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func previousBootRecoverySeatEligible(root *fsq.DeliveryRoot, binding BindingRecord, handle string) bool {
 	ticket, err := LoadExecutionTicket(root, handle)
 	if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {

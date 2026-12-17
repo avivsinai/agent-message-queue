@@ -324,6 +324,15 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	host, _ := launchHostname()
 	out.state = launch.InspectReboot(root, host, backends)
+	if !dry {
+		healed, err := launch.HealRecoveredBoot(root, host)
+		if err != nil {
+			return out, err
+		}
+		if healed {
+			out.state = launch.InspectReboot(root, host, backends)
+		}
+	}
 	if out.state.Status != "eligible" {
 		return out, nil
 	}
