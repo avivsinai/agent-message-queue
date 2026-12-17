@@ -990,6 +990,14 @@ The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
 nonempty backend; partially empty identity is invalid.
 
+## Pane of each seat
+
+For the Rex backend, each agent in the JSON result of `amq launch` that was
+created, attached, or recovered has a `terminal` object with `backend`, `tab`
+(`window:<id>`), and `pane` (`block:<id>`). The `rex` CLI accepts both ids.
+The ids come from the binding that this launch published or attached to.
+Other backends and dry runs omit it.
+
 ## Seat replacement conversation retention
 
 `amq launch seat replace --keep-conversation` resumes an exited seat's
