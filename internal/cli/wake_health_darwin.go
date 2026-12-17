@@ -14,6 +14,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func probeWakeHealthPlatform(root, me string, inspection wakeLockInspection) wakeHealthDecision {
+	return probeWakeHealthPlatformContext(context.Background(), root, me, inspection)
+}
+
 func probeWakeHealthPlatformContext(ctx context.Context, root, me string, inspection wakeLockInspection) wakeHealthDecision {
 	unknown := func(detail string) wakeHealthDecision {
 		return wakeHealthDecision{Status: wakeHealthUnknown, Detail: detail}
