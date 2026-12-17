@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,10 @@ func newImportFixture(t *testing.T) importFixture {
 	return importFixture{root: root}
 }
 
+func testImportLegacyID(number int) string {
+	return "OR-" + strconv.Itoa(number)
+}
+
 func opaqueImportJSON(t *testing.T, value string) (string, string) {
 	t.Helper()
 	return value, Digest(value)
@@ -53,7 +58,7 @@ func testImportBundle(t *testing.T) ImportBundle {
 		Source: ImportSource{System: "example", Snapshot: "source-1", ExportedAt: "2026-01-02T03:04:05Z"},
 		Records: []ImportRecord{
 			{
-				Kind: ImportKindOwnerRecord, LegacyID: "OR-9001", Number: 9001,
+				Kind: ImportKindOwnerRecord, LegacyID: testImportLegacyID(9001), Number: 9001,
 				CreatedAt: "2026-01-01T00:00:00Z", RecordKind: TypeInstruction, State: StateOpen,
 				Words: "first line\r\nsecond line with trailing space \n",
 				Promises: []ImportPromise{{
@@ -63,7 +68,7 @@ func testImportBundle(t *testing.T) ImportBundle {
 				SourceRecord: raw, SourceRecordSHA256: rawDigest,
 			},
 			{
-				Kind: ImportKindOwnerRecord, LegacyID: "OR-9002", Number: 9002,
+				Kind: ImportKindOwnerRecord, LegacyID: testImportLegacyID(9002), Number: 9002,
 				CreatedAt: "2026-01-01T02:00:00Z", RecordKind: "ack", State: "answered",
 				Words: "understood", ClosedAt: "2026-01-01T03:00:00Z",
 				SourceRecord: answerRaw, SourceRecordSHA256: answerDigest,
@@ -185,7 +190,7 @@ func TestImportORValidationAndDryRunWriteNothing(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
 	bundle.Records[0].State = StateSuperseded
-	bundle.Records[0].SuccessorLegacyID = "OR-9999"
+	bundle.Records[0].SuccessorLegacyID = testImportLegacyID(9999)
 	if _, err := PlanImport(fixture.root, bundle); err == nil || !strings.Contains(err.Error(), "same bundle") {
 		t.Fatalf("external successor error = %v", err)
 	}
@@ -236,7 +241,7 @@ func TestImportORRejectsNonCanonicalIdentity(t *testing.T) {
 	fixture := newImportFixture(t)
 	leadingZero := testImportBundle(t)
 	leadingZero.Records = leadingZero.Records[:1]
-	leadingZero.Records[0].LegacyID = "OR-09001"
+	leadingZero.Records[0].LegacyID = "OR-0" + strconv.Itoa(9001)
 	if _, err := PlanImport(fixture.root, leadingZero); err == nil || !strings.Contains(err.Error(), "disagree") {
 		t.Fatalf("leading-zero identity error = %v", err)
 	}

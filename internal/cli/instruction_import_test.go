@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,6 +13,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func cliImportLegacyID(number int) string {
+	return "OR-" + strconv.Itoa(number)
+}
+
 func writeCLIImportBundle(t *testing.T) (string, string) {
 	t.Helper()
 	raw := `{"source":true}`
@@ -19,7 +24,7 @@ func writeCLIImportBundle(t *testing.T) (string, string) {
 		Schema: instruction.ImportSchemaV2,
 		Source: instruction.ImportSource{System: "example", Snapshot: "source-1", ExportedAt: "2026-01-02T03:04:05Z"},
 		Records: []instruction.ImportRecord{{
-			Kind: instruction.ImportKindOwnerRecord, LegacyID: "OR-9001", Number: 9001,
+			Kind: instruction.ImportKindOwnerRecord, LegacyID: cliImportLegacyID(9001), Number: 9001,
 			CreatedAt: "2026-01-01T00:00:00Z", RecordKind: instruction.TypeInstruction, State: instruction.StateOpen,
 			Words: "exact imported words", SourceRecord: raw, SourceRecordSHA256: instruction.Digest(raw),
 		}},
@@ -72,7 +77,7 @@ func TestInstructionImportDryRunIsOwnerVisibleAndWritesNothing(t *testing.T) {
 		t.Fatalf("dry-run JSON = %q: %v", stdout, err)
 	}
 	if result.Counts["created"] != 1 || result.NativeSideEffects != 0 || len(result.Records) != 1 ||
-		result.Records[0].LegacyID != "OR-9001" || result.Records[0].Words != "exact imported words" || !strings.Contains(result.Records[0].CanonicalID, "_import_") {
+		result.Records[0].LegacyID != cliImportLegacyID(9001) || result.Records[0].Words != "exact imported words" || !strings.Contains(result.Records[0].CanonicalID, "_import_") {
 		t.Fatalf("dry-run result = %#v", result)
 	}
 	if after := cliImportFileList(t, root); after != before {
@@ -111,7 +116,7 @@ func TestInstructionImportCleanupKeepsPinnedHistory(t *testing.T) {
 		Schema: instruction.ImportSchemaV2,
 		Source: instruction.ImportSource{System: "example", Snapshot: "source-1", ExportedAt: "2026-01-02T03:04:05Z"},
 		Records: []instruction.ImportRecord{{
-			Kind: instruction.ImportKindOwnerRecord, LegacyID: "OR-9001", Number: 9001,
+			Kind: instruction.ImportKindOwnerRecord, LegacyID: cliImportLegacyID(9001), Number: 9001,
 			CreatedAt: "2026-01-01T00:00:00Z", RecordKind: instruction.TypeInstruction, State: instruction.StateOpen,
 			Words: "keep this history", SourceRecord: `{"source":true}`, SourceRecordSHA256: instruction.Digest(`{"source":true}`),
 		}},
