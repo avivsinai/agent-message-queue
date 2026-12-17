@@ -130,6 +130,7 @@
   var canvasModeLoaded = false, canvasInitialized = false, canvasLayout = null, anchorFrame = null;
   var boundCanvasContainer = null, boundCanvasFrame = null, boundCanvasParts = null;
   var canvasDrag = null, suppressCanvasClick = false, canvasWheel = null;
+  var canvasPinch = null, canvasTouches = {};
   function canvasParts(view) {
     return {container:view.querySelector(".team-org"), tree:view.querySelector("[data-team-org-tree]"),
       frame:view.querySelector("[data-team-org-frame]"), stage:view.querySelector("[data-team-org-stage]"),
@@ -326,6 +327,8 @@
   }
   function cancelCanvasGesture() {
     canvasDrag = null;
+    canvasPinch = null;
+    canvasTouches = {};
     if (canvasWheel && canvasWheel.id) { window.cancelAnimationFrame(canvasWheel.id); }
     canvasWheel = null;
     if (boundCanvasParts) {
@@ -359,6 +362,35 @@
     else if (bottom > parts.frame.clientHeight - 16) { canvasState.dy -= bottom - parts.frame.clientHeight + 16; }
     applyCanvasTransform(parts, true);
   }
+  function startCanvasPinch(parts) {
+    var ids = Object.keys(canvasTouches);
+    if (ids.length !== 2) { return; }
+    var a = canvasTouches[ids[0]], b = canvasTouches[ids[1]];
+    var rect = parts.frame.getBoundingClientRect();
+    var x = (a.x + b.x) / 2 - rect.left, y = (a.y + b.y) / 2 - rect.top;
+    if (canvasWheel && canvasWheel.id) { window.cancelAnimationFrame(canvasWheel.id); }
+    canvasWheel = null;
+    canvasDrag = null;
+    canvasPinch = {ids:ids, k:canvasState.k, distance:Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      worldX:(x - canvasState.dx) / canvasState.k, worldY:(y - canvasState.dy) / canvasState.k};
+    ids.forEach(function (id) { parts.frame.setPointerCapture(Number(id)); });
+    suppressCanvasClick = true;
+    parts.frame.classList.add("is-dragging");
+    parts.stage.style.willChange = "transform";
+  }
+  function moveCanvasPinch(parts, event) {
+    if (!canvasPinch || !canvasTouches[event.pointerId]) { return false; }
+    canvasTouches[event.pointerId] = {x:event.clientX, y:event.clientY};
+    var a = canvasTouches[canvasPinch.ids[0]], b = canvasTouches[canvasPinch.ids[1]];
+    var rect = parts.frame.getBoundingClientRect();
+    var x = (a.x + b.x) / 2 - rect.left, y = (a.y + b.y) / 2 - rect.top;
+    event.preventDefault();
+    canvasState.k = clamp(canvasPinch.k * Math.hypot(a.x - b.x, a.y - b.y) / canvasPinch.distance, 0.5, 2);
+    canvasState.dx = x - canvasPinch.worldX * canvasState.k;
+    canvasState.dy = y - canvasPinch.worldY * canvasState.k;
+    applyCanvasTransform(parts, true);
+    return true;
+  }
   function bindCanvas(parts, model) {
     boundCanvasParts = parts;
     if (boundCanvasContainer !== parts.container) {
@@ -382,6 +414,37 @@
       var card = event.target.closest("[data-team-org-node]");
       if (card) { revealCanvasFocus(parts, card); }
     });
+    parts.frame.addEventListener("keydown", function (event) {
+      suppressCanvasClick = false;
+      if (event.target !== parts.frame || !canvasActive(parts) || event.altKey || event.ctrlKey || event.metaKey) { return; }
+      var rect = parts.frame.getBoundingClientRect();
+      if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomCanvas(parts, 1.25, rect.width / 2, rect.height / 2); }
+      else if (event.key === "-" || event.key === "_") { event.preventDefault(); zoomCanvas(parts, 0.8, rect.width / 2, rect.height / 2); }
+      else if (event.key === "0") { event.preventDefault(); fitCanvas(parts, false); }
+      else if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        canvasState.dx += event.key === "ArrowLeft" ? 48 : event.key === "ArrowRight" ? -48 : 0;
+        canvasState.dy += event.key === "ArrowUp" ? 48 : event.key === "ArrowDown" ? -48 : 0;
+        applyCanvasTransform(parts, true);
+      }
+    });
+    // WebKit reports trackpad pinch as gesture events, not Control-wheel.
+    var gestureK = 1;
+    parts.frame.addEventListener("gesturestart", function (event) {
+      if (!canvasActive(parts)) { return; }
+      event.preventDefault();
+      gestureK = canvasState.k;
+    });
+    parts.frame.addEventListener("gesturechange", function (event) {
+      if (!canvasActive(parts)) { return; }
+      event.preventDefault();
+      if (canvasPinch) { return; }
+      var rect = parts.frame.getBoundingClientRect();
+      var x = Number.isFinite(event.clientX) ? event.clientX - rect.left : rect.width / 2;
+      var y = Number.isFinite(event.clientY) ? event.clientY - rect.top : rect.height / 2;
+      zoomCanvas(parts, gestureK * event.scale / canvasState.k, x, y);
+    });
+    parts.frame.addEventListener("gestureend", function (event) { if (canvasActive(parts)) { event.preventDefault(); } });
     parts.frame.addEventListener("wheel", function (event) {
       if (!canvasActive(parts) || (!event.ctrlKey && !event.metaKey)) { return; }
       event.preventDefault();
@@ -403,12 +466,20 @@
       }
     }, {passive:false});
     parts.frame.addEventListener("pointerdown", function (event) {
+      if (canvasPinch) { event.preventDefault(); return; }
       suppressCanvasClick = false;
       if (!canvasActive(parts) || event.button !== 0 || event.target.closest("button")) { return; }
+      if (event.pointerType === "touch") {
+        canvasTouches[event.pointerId] = {x:event.clientX, y:event.clientY};
+        if (Object.keys(canvasTouches).length === 2) { startCanvasPinch(parts); return; }
+      }
       cancelCanvasGesture();
+      if (event.pointerType === "touch") { canvasTouches[event.pointerId] = {x:event.clientX, y:event.clientY}; }
       canvasDrag = {id:event.pointerId, x:event.clientX, y:event.clientY, lastX:event.clientX, lastY:event.clientY, moved:false};
     });
     parts.frame.addEventListener("pointermove", function (event) {
+      if (moveCanvasPinch(parts, event)) { return; }
+      if (event.pointerType === "touch" && canvasTouches[event.pointerId]) { canvasTouches[event.pointerId] = {x:event.clientX, y:event.clientY}; }
       if (!canvasDrag || canvasDrag.id !== event.pointerId) { return; }
       var distance = Math.abs(event.clientX - canvasDrag.x) + Math.abs(event.clientY - canvasDrag.y);
       if (!canvasDrag.moved && distance > 4) {
@@ -426,6 +497,13 @@
       applyCanvasTransform(parts, true);
     });
     function endCanvasDrag(event) {
+      if (event.type === "lostpointercapture" && event.target !== parts.frame) { return; }
+      if (event.pointerType === "touch" && canvasPinch && canvasTouches[event.pointerId]) {
+        suppressCanvasClick = true;
+        cancelCanvasGesture();
+        return;
+      }
+      if (event.pointerType === "touch") { delete canvasTouches[event.pointerId]; }
       if (!canvasDrag || canvasDrag.id !== event.pointerId) { return; }
       if (canvasDrag.moved && event.type === "pointerup") { suppressCanvasClick = true; }
       cancelCanvasGesture();

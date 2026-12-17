@@ -110,6 +110,10 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	if *name == "" || *harness == "" {
 		return exitcode.UsageError("--name and --harness are required")
 	}
+	// SHORTCUT: allow agy here one release after the reader that accepts agy roots ships.
+	if *harness == launch.AgyProvider {
+		return exitcode.UsageError("agy roots are not writable with roots add in this release")
+	}
 	if len(launchers) == 0 {
 		return exitcode.UsageError("at least one managed --launcher is required")
 	}
@@ -240,7 +244,7 @@ func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd strin
 		}
 	}
 	for _, raw := range roots {
-		var existing board.TeamRepository
+		var existing board.TeamRootFile
 		if json.Unmarshal(raw, &existing) != nil {
 			continue
 		}

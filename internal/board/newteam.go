@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -25,13 +26,50 @@ var (
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
 // by the server and is deliberately absent from the three New team faces.
 type TeamRepository struct {
-	Name               string            `json:"name"`
-	ProjectRoot        string            `json:"project_root"`
-	Base               string            `json:"base,omitempty"`
-	Harness            string            `json:"harness"`
-	Models             map[string]string `json:"models"`
-	DefaultCoders      []string          `json:"default_coders,omitempty"`
-	LauncherPreference []string          `json:"launcher_preference,omitempty"`
+	Name               string                       `json:"name"`
+	ProjectRoot        string                       `json:"project_root"`
+	Base               string                       `json:"base,omitempty"`
+	Harness            string                       `json:"harness"`
+	Models             map[string]string            `json:"models"`
+	DefaultCoders      []string                     `json:"default_coders,omitempty"`
+	HarnessModels      map[string]map[string]string `json:"harness_models,omitempty"`
+	LauncherPreference []string                     `json:"launcher_preference,omitempty"`
+}
+
+// TeamRootFile is the lenient board.json projection. TeamRepository itself
+// stays strict inside saved plans; only this file-facing type tolerates a bad
+// new catalog without dropping an otherwise valid legacy root.
+type TeamRootFile struct {
+	TeamRepository
+	catalogInvalid bool
+}
+
+func (r *TeamRootFile) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Name               string            `json:"name"`
+		ProjectRoot        string            `json:"project_root"`
+		Base               string            `json:"base,omitempty"`
+		Harness            string            `json:"harness"`
+		Models             map[string]string `json:"models"`
+		DefaultCoders      []string          `json:"default_coders,omitempty"`
+		HarnessModels      json.RawMessage   `json:"harness_models,omitempty"`
+		LauncherPreference []string          `json:"launcher_preference,omitempty"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	r.TeamRepository = TeamRepository{Name: wire.Name, ProjectRoot: wire.ProjectRoot, Base: wire.Base, Harness: wire.Harness,
+		Models: wire.Models, DefaultCoders: wire.DefaultCoders, LauncherPreference: wire.LauncherPreference}
+	r.catalogInvalid = false
+	if len(wire.HarnessModels) != 0 {
+		var catalogs map[string]map[string]string
+		if err := json.Unmarshal(wire.HarnessModels, &catalogs); err != nil {
+			r.catalogInvalid = true
+		} else {
+			r.HarnessModels = catalogs
+		}
+	}
+	return nil
 }
 
 // LeadModel returns the same model to the page and to the server-built launch.
@@ -91,8 +129,27 @@ type newTeamModel struct {
 	ID    string `json:"id"`
 }
 
-// ValidateTeamRepository applies the New team configuration contract.
+// ValidateTeamRepository applies the legacy New team configuration contract.
 func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
+	return validateTeamRepository(raw, false, true)
+}
+
+// ValidateSchema2TeamRepository applies the per-seat reader contract. Agy is
+// valid here only; legacy configuration writes and schema-1 creation reject it.
+func ValidateSchema2TeamRepository(raw TeamRepository) (TeamRepository, error) {
+	return validateTeamRepository(raw, true, true)
+}
+
+// ValidateSavedTeamRepository checks a projected plan repository. Planning
+// removes unused aliases, so a valid saved plan can have no root-harness models.
+func ValidateSavedTeamRepository(raw TeamRepository, schemaVersion int) (TeamRepository, error) {
+	if schemaVersion != 1 && schemaVersion != 2 {
+		return raw, fmt.Errorf("team request schema is not supported")
+	}
+	return validateTeamRepository(raw, schemaVersion == 2, false)
+}
+
+func validateTeamRepository(raw TeamRepository, allowAgy, requireModels bool) (TeamRepository, error) {
 	root := raw
 	root.ProjectRoot = filepath.Clean(raw.ProjectRoot)
 	if !newTeamAliasPattern.MatchString(raw.Name) {
@@ -101,10 +158,14 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 	if !filepath.IsAbs(root.ProjectRoot) || !newTeamModelPath(raw.ProjectRoot) {
 		return root, fmt.Errorf("project_root must be absolute")
 	}
-	if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider}, raw.Harness) {
+	harnesses := []string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider}
+	if allowAgy {
+		harnesses = append(harnesses, launch.AgyProvider)
+	}
+	if !slices.Contains(harnesses, raw.Harness) {
 		return root, fmt.Errorf("harness %q is not supported", raw.Harness)
 	}
-	if len(raw.Models) == 0 {
+	if requireModels && len(raw.Models) == 0 {
 		return root, fmt.Errorf("models are empty")
 	}
 	root.Models = make(map[string]string, len(raw.Models))
@@ -123,6 +184,18 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 			return root, fmt.Errorf("default coder model %q is not configured", alias)
 		}
 	}
+	if err := validateTeamHarnessModels(raw.HarnessModels); err != nil {
+		return root, err
+	}
+	if raw.HarnessModels != nil {
+		root.HarnessModels = make(map[string]map[string]string, len(raw.HarnessModels))
+		for harness, catalog := range raw.HarnessModels {
+			root.HarnessModels[harness] = make(map[string]string, len(catalog))
+			for alias, model := range catalog {
+				root.HarnessModels[harness][alias] = model
+			}
+		}
+	}
 	root.LauncherPreference = slices.Clone(raw.LauncherPreference)
 	if len(root.LauncherPreference) > 0 {
 		cfg := launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: slices.Clone(root.LauncherPreference)}
@@ -134,6 +207,20 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 		return root, fmt.Errorf("base is not a safe ref expression")
 	}
 	return root, nil
+}
+
+func validateTeamHarnessModels(catalogs map[string]map[string]string) error {
+	for harness, catalog := range catalogs {
+		if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider, launch.AgyProvider}, harness) {
+			return fmt.Errorf("harness_models harness %q is not supported", harness)
+		}
+		for alias, model := range catalog {
+			if !newTeamAliasPattern.MatchString(alias) || !newTeamModelPattern.MatchString(model) {
+				return fmt.Errorf("harness_models model alias or full model id is invalid")
+			}
+		}
+	}
+	return nil
 }
 
 func newTeamModelPath(path string) bool {
@@ -158,6 +245,11 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 }
 
 func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView {
+	// The schema-1 faces cannot create an agy team. Keep those roots in Config
+	// for schema-2 planning, but never offer a choice that always refuses.
+	repositories = slices.DeleteFunc(slices.Clone(repositories), func(repository TeamRepository) bool {
+		return repository.Harness == launch.AgyProvider
+	})
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,

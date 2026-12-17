@@ -25,8 +25,6 @@ var teamPageFuncs = template.FuncMap{
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
 }
 
-type teamNavigationLink struct{ ID, Name string }
-
 // TeamViewPage presents declared session facts. Its machine face keeps raw
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.
@@ -57,7 +55,9 @@ type TeamSessionPage struct {
 	OwnerSendSession string `json:"owner_send_session,omitempty"`
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
-	closed            bool
+	Closed            bool `json:"closed,omitempty"`
+	rosterOnly        bool
+	launchUnreadable  bool
 	recordReadNote    string
 	sessionLaunchView `json:"-"`
 }
@@ -107,9 +107,10 @@ func teamRoleLabel(role string) string {
 	}
 }
 
-func teamAgentFaces(seats []TeamSeat) []teamAgentFace {
+func teamAgentFaces(seats []TeamSeat, now time.Time, freshFor time.Duration) []teamAgentFace {
 	faces := make([]teamAgentFace, 0, len(seats))
 	for _, seat := range seats {
+		seat.Activity = currentHookActivity(seat.Activity, now, freshFor)
 		glyph := seat.State.Glyph()
 		if seat.State == StationQuiet {
 			glyph = "●"
@@ -143,7 +144,7 @@ func teamSessionFacts(session TeamSessionPage) string {
 		facts = append(facts, "ambiguous team lead")
 	}
 	facts = append(facts, teamCountLabel(teamCoderCount(session.Agents), "coder"))
-	if created != "" && !session.RecordReadError && !session.closed {
+	if created != "" && !session.RecordReadError && !session.Closed {
 		facts = append(facts, "open since "+created)
 	}
 	return strings.Join(facts, " · ")
