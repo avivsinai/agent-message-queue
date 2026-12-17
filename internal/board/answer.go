@@ -34,6 +34,8 @@ const (
 	ActionDispatchFinish = "dispatch.finish"
 	ActionGateDeny       = "gate.deny"
 	ActionDialogAnswer   = "dialog.answer"
+	ActionPermlearnBlock = "permlearn.block"
+	ActionPermlearnWrite = "permlearn.write"
 	ActionStartAway      = "away.start"
 	ActionReturnAway     = "away.return"
 
@@ -558,6 +560,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, q.Payload == "" && validDispatchShape(q)
+	case ActionPermlearnBlock, ActionPermlearnWrite:
+		return q, q.Item != "" && q.Option != "" && q.Text == "" && standardFieldsEmpty && len(q.Context) == 0
 	case ActionDialogAnswer:
 		if len(fields) != 4 || q.Item == "" || !validDialogRequestDigest(q.Expect) || (q.Option != "") == (q.Text != "") {
 			return AnswerRequest{}, false
