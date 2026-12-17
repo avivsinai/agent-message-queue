@@ -161,6 +161,7 @@ type pageData struct {
 	DefaultView              string
 	BrandView                string
 	Navigation               string
+	Appearance               string
 	PageSet                  bool
 	NewTeamHook, TeamsHook   bool
 	TeamLinks                []teamNavigationLink
@@ -456,6 +457,10 @@ func buildPage(m Model, regenerate string) pageData {
 		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
 	project := projectLabel(m.Project, m.Dir)
+	displayTitle := clean(project)
+	if m.Config.DisplayTitle != "" {
+		displayTitle = clean(m.Config.DisplayTitle)
+	}
 	p := pageData{
 		AnswerLimit:       answerTextLimit(),
 		AnswerHoldMS:      int64(m.Config.AnswerHold / time.Millisecond),
@@ -469,7 +474,7 @@ func buildPage(m Model, regenerate string) pageData {
 		CSS:             template.CSS(boardPageCSS),
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
-		Project:         clean(project),
+		Project:         displayTitle,
 		Health:          HealthLine(m, now),
 		PasskeyText:     passkeyText(m),
 		Generated:       generated,
@@ -480,6 +485,7 @@ func buildPage(m Model, regenerate string) pageData {
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
 		Dir:             project,
+		Appearance:      m.Config.Appearance,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.

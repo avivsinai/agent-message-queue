@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -193,10 +194,18 @@ func inspectSeatLocation(root, handle string, routed bool) launch.SeatLocation {
 }
 
 func inspectWakeCheckDecision(root, me string) wakeCheckDecision {
-	return inspectWakeCheckSnapshot(root, me).Decision
+	return inspectWakeCheckDecisionContext(context.Background(), root, me)
+}
+
+func inspectWakeCheckDecisionContext(ctx context.Context, root, me string) wakeCheckDecision {
+	return inspectWakeCheckSnapshotContext(ctx, root, me).Decision
 }
 
 func inspectWakeCheckSnapshot(root, me string) wakeCheckSnapshot {
+	return inspectWakeCheckSnapshotContext(context.Background(), root, me)
+}
+
+func inspectWakeCheckSnapshotContext(ctx context.Context, root, me string) wakeCheckSnapshot {
 	root = canonicalWakeRoot(root)
 	first, firstErr := observeWakeCheck(root, me)
 	if firstErr != nil {
@@ -218,7 +227,7 @@ func inspectWakeCheckSnapshot(root, me string) wakeCheckSnapshot {
 		snapshot.Decision.Wake.InputGuard = second.InputGuard
 		snapshot.Decision.Wake.Attended = second.Attended
 		snapshot.Decision.Wake.Doorbell = second.Doorbell
-		applyWakeCheckHealth(&snapshot.Decision, probeWakeHealthPlatform(root, me, second.Inspection))
+		applyWakeCheckHealth(&snapshot.Decision, probeWakeHealthPlatformContext(ctx, root, me, second.Inspection))
 	}
 	// Image and loop probing can take time. Re-observe afterwards so a PID
 	// reuse or lock generation change cannot inherit either conclusion.

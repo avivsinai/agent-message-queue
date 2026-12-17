@@ -4,15 +4,21 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func probeWakeHealthPlatform(root, me string, inspection wakeLockInspection) wakeHealthDecision {
+	return probeWakeHealthPlatformContext(context.Background(), root, me, inspection)
+}
+
+func probeWakeHealthPlatformContext(ctx context.Context, root, me string, inspection wakeLockInspection) wakeHealthDecision {
 	unknown := func(detail string) wakeHealthDecision {
 		return wakeHealthDecision{Status: wakeHealthUnknown, Detail: detail}
 	}
@@ -42,7 +48,17 @@ func probeWakeHealthPlatform(root, me string, inspection wakeLockInspection) wak
 	if err != nil {
 		return unresponsive("wake health endpoint is unavailable")
 	}
-	conn, err := dialDarwinUnixAt(agentDir, name, wakeControlHealthTimeout)
+	timeout := wakeControlHealthTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return unresponsive("wake health probe exceeded its deadline")
+		}
+		if remaining < timeout {
+			timeout = remaining
+		}
+	}
+	conn, err := dialDarwinUnixAt(agentDir, name, timeout)
 	if err != nil {
 		return unresponsive("wake health endpoint is unresponsive")
 	}

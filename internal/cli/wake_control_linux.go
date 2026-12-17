@@ -2,7 +2,10 @@
 
 package cli
 
-import "os"
+import (
+	"context"
+	"os"
+)
 
 func darwinControlSocketBasenameForCleanup(*wakeAgentDir, string) (string, error) {
 	return "", nil
@@ -28,6 +31,6 @@ func startWakeControlListenerInDirWithRestart(
 	return startWakeControlListenerInDir(agentDir, root, me, lock)
 }
 
-func probeWakeHealthPlatform(string, string, wakeLockInspection) wakeHealthDecision {
+func probeWakeHealthPlatformContext(context.Context, string, string, wakeLockInspection) wakeHealthDecision {
 	return wakeHealthDecision{Status: wakeHealthUnknown, Detail: "wake health protocol is unsupported on Linux"}
 }

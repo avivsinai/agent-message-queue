@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -17,6 +19,14 @@ type resumeRow struct {
 	Root    string `json:"root"`
 	Session string `json:"session"`
 	launch.RebootState
+	Seats []resumeSeatRow `json:"seats,omitempty"`
+
+	targets []resumeSeatTarget
+}
+
+type registeredResume struct {
+	state   launch.RebootState
+	targets []resumeSeatTarget
 }
 
 func runLaunchResumeAll(args []string) error {
@@ -26,7 +36,7 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Reopen sessions whose saved terminals are all absent after a proven host reboot.", "Unindexed pre-upgrade roots outside the current project are undiscoverable.")
+	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
@@ -81,11 +91,12 @@ func runLaunchResumeAll(args []string) error {
 	}
 	slices.SortFunc(hints, func(a, b launch.LaunchRoot) int { return strings.Compare(a.Root, b.Root) })
 	rows := []resumeRow{}
-	failed := false
 	contextMismatch := false
+	backends := launchBackends()
 	for _, h := range hints {
 		row := resumeRow{Root: h.Root, Session: h.Session}
-		state, err := resumeRegistered(h, *dry, strings.TrimSpace(*generation))
+		resumed, err := resumeRegistered(h, *dry, strings.TrimSpace(*generation), backends)
+		state := resumed.state
 		if err != nil {
 			state = launch.RebootState{Status: "action_required", Reason: "resume_failed", Remedy: err.Error()}
 		}
@@ -97,15 +108,31 @@ func runLaunchResumeAll(args []string) error {
 			}
 		}
 		row.RebootState = state
+		row.targets = resumed.targets
 		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
-		failed = failed || row.Status == "action_required"
+	}
+	if *all {
+		var targets []resumeSeatTarget
+		for i := range rows {
+			for _, target := range rows[i].targets {
+				target.Session = i
+				targets = append(targets, target)
+			}
+		}
+		if len(targets) > 0 && !*dry {
+			seatRows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(20*time.Second), seatWakeReadyContext)
+			for i, target := range targets {
+				rows[target.Session].Seats = append(rows[target.Session].Seats, seatRows[i])
+			}
+		}
+		mergeResumeSeatRows(rows)
 	}
 	if *asJSON {
 		if err := writeJSON(os.Stdout, struct {
 			DryRun   bool        `json:"dry_run"`
 			Sessions []resumeRow `json:"sessions"`
-		}{*dry, rows}); err != nil {
+		}{DryRun: *dry, Sessions: rows}); err != nil {
 			return err
 		}
 	} else if len(rows) == 0 {
@@ -115,12 +142,21 @@ func runLaunchResumeAll(args []string) error {
 			if err := writeStdout("%s  %s  %s  %s\n", r.Root, r.Status, r.Reason, r.Remedy); err != nil {
 				return err
 			}
+			for _, seat := range r.Seats {
+				status := seat.Status
+				if status == "failed" {
+					status = "failed (look at the pane)"
+				}
+				if err := writeStdout("  seat %s  %s  %s\n", seat.Handle, status, seat.Reason); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if contextMismatch {
 		return ContextMismatchError("one or more sessions are outside the pinned context")
 	}
-	if failed {
+	if resumeSessionsFailed(rows) {
 		return ActionRequiredError("one or more sessions require attention")
 	}
 	return nil
@@ -202,26 +238,27 @@ func selectLaunchResumeRoot(hints []launch.LaunchRoot, session string) (launch.L
 	return selected, nil
 }
 
-func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) (launch.RebootState, error) {
-	var empty launch.RebootState
+func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, backends map[string]launch.Backend) (registeredResume, error) {
+	var out registeredResume
 	if h.Problem != "" {
-		return empty, errors.New(h.Problem)
+		return out, errors.New(h.Problem)
 	}
-	skip := func(reason string) (launch.RebootState, error) {
-		return launch.RebootState{Status: "skipped", Reason: reason}, nil
+	skip := func(reason string) (registeredResume, error) {
+		out.state = launch.RebootState{Status: "skipped", Reason: reason}
+		return out, nil
 	}
 	name := h.Session
 	if err := validateSessionName(name); err != nil {
-		return empty, err
+		return out, err
 	}
 	pin, err := loadSessionPin()
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	if pin.Present {
 		mismatch, err := sessionPinMismatchWithPin(h.Root, pin)
 		if err != nil {
-			return empty, err
+			return out, err
 		}
 		if mismatch != nil || pin.Session != name {
 			return skip("outside_session_pin")
@@ -230,7 +267,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 	if ambient := strings.TrimSpace(os.Getenv(envRoot)); ambient != "" {
 		root, err := filepath.EvalSymlinks(absPath(resolveRoot(ambient)))
 		if err != nil {
-			return empty, err
+			return out, err
 		}
 		if root != h.Root && root != filepath.Dir(h.Root) {
 			return skip("outside_selected_root")
@@ -242,7 +279,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 			return skip("root_missing")
 		}
 		if e != nil {
-			return empty, e
+			return out, e
 		}
 		if canonical != p.path {
 			return skip("root_changed")
@@ -250,7 +287,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 		if p.id != "" {
 			current, e := fsq.StableTreeIdentity(canonical)
 			if e != nil {
-				return empty, e
+				return out, e
 			}
 			if !fsq.SamePersistedTreeIdentity(p.id, current) {
 				return skip("root_changed")
@@ -259,80 +296,140 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 	}
 	base, err := rebootProjectBase(h.Project)
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	if h.Root != filepath.Join(base, name) {
-		return empty, fmt.Errorf("session %s is outside the configured queue for %s", name, h.Project)
+		return out, fmt.Errorf("session %s is outside the configured queue for %s", name, h.Project)
 	}
 	if err := guardDeclaredTeamLaunch(base, name); err != nil {
-		return empty, err
+		return out, err
 	}
 	id, err := snapshotMailboxDeliveryRoot(h.Root, false, false)
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	root, err := fsq.OpenDeliveryRoot(h.Root, id)
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	defer func() { _ = root.Close() }()
 	if h.RootIdentity != "" {
 		live, err := fsq.StableTreeIdentityInfo(root.FileInfo())
 		if err != nil {
-			return empty, err
+			return out, err
 		}
 		if !fsq.SamePersistedTreeIdentity(h.RootIdentity, live) {
 			return skip("root_changed")
 		}
 	}
 	host, _ := launchHostname()
-	state := launch.InspectReboot(root, host, launchBackends())
-	if state.Status != "eligible" {
-		return state, nil
+	out.state = launch.InspectReboot(root, host, backends)
+	needsHeal := false
+	if !dry {
+		needsHeal = launch.NeedsRecoveredBootHeal(root, host)
 	}
-	if expectedGeneration != "" && state.Generation != expectedGeneration {
-		return launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: state.Generation,
-			Remedy: "Run amq session list --json and retry with the current eligible generation."}, nil
+	if !dry && (out.state.Status == "eligible" || needsHeal) {
+		admission, err := admitZapGate(root.Base())
+		if err != nil {
+			return out, err
+		}
+		defer admission.Release()
 	}
+	if !dry && needsHeal {
+		healed, err := launch.HealRecoveredBoot(root, host, expectedGeneration)
+		if errors.Is(err, launch.ErrRecoveryBindingChanged) {
+			out.state = launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: out.state.Generation,
+				Remedy: "Run amq session list --json and retry with the current eligible generation."}
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		if healed {
+			out.state = launch.InspectReboot(root, host, backends)
+		}
+	}
+	if out.state.Status != "eligible" {
+		return out, nil
+	}
+	if expectedGeneration != "" && out.state.Generation != expectedGeneration {
+		out.state = launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: out.state.Generation,
+			Remedy: "Run amq session list --json and retry with the current eligible generation."}
+		return out, nil
+	}
+	delegated := out.state.Reason == launch.RebootReasonPresentLayoutSeatRecovery
 	declaration := filepath.Join(h.Project, ".amq", "launch.json")
 	data, exists, err := readOptionalRegular(declaration)
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	if !exists {
-		return empty, fmt.Errorf("launch declaration missing at %s", declaration)
+		return out, fmt.Errorf("launch declaration missing at %s", declaration)
 	}
 	cfg, err := launch.ParseProjectConfig(declaration, data)
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	for _, agent := range cfg.Agents {
 		if err := requireMailbox(h.Root, agent.Handle); err != nil {
-			return empty, err
+			return out, err
 		}
 	}
 	req, err := sessionLaunchRequest(h.Project, name, root, cfg)
 	if err != nil {
-		return empty, err
+		return out, err
 	}
 	req.ResumeOnly = true
 	req.Launcher = launch.LauncherAuto
-	req.RebootGeneration = state.Generation
+	if delegated && dry {
+		req.RebootGeneration = out.state.Generation
+		result, err := launch.PreviewReboot(req)
+		if err != nil {
+			return out, err
+		}
+		if result.AggregateCode != 0 {
+			out.state.Status = "action_required"
+			out.state.Reason = result.Reason
+			out.state.Remedy = result.Remedy
+			return out, nil
+		}
+		out.state = launch.RebootState{Status: "eligible", Reason: "recovery_not_previewed", Generation: out.state.Generation}
+		return out, nil
+	}
 	reconcile := launch.Reconcile
-	expected := launch.OutcomeCreated
+	if !delegated {
+		req.RebootGeneration = out.state.Generation
+	} else {
+		req.RecoveryGeneration = out.state.Generation
+	}
 	if dry {
 		reconcile = launch.PreviewReboot
-		expected = launch.OutcomeWouldCreate
-	} else {
-		admission, err := admitZapGate(root.Base())
-		if err != nil {
-			return empty, err
-		}
-		defer admission.Release()
 	}
-	result, err := reconcile(req)
-	if err != nil {
-		return empty, err
+	result, reconcileErr := reconcile(req)
+	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
+	if reconcileErr != nil {
+		return out, reconcileErr
+	}
+	return out, nil
+}
+
+func resumeReconcileOutcome(state launch.RebootState, root string, delegated, dry bool, result launch.ReconcileResult) (launch.RebootState, []resumeSeatTarget) {
+	targets := reconcileSeatTargets(root, result.Agents)
+	if delegated && result.Outcome == launch.OutcomeAttached {
+		for i := range targets {
+			if targets[i].Result.Code == 0 {
+				targets[i].Result.Code = 6
+				targets[i].Result.ConversationDisposition = launch.DispositionActionRequired
+				targets[i].Result.Reason = launch.RebootReasonSeatRecoveryUnavailable
+			}
+		}
+	}
+	expected := launch.OutcomeCreated
+	if delegated {
+		expected = launch.OutcomeRecovered
+	}
+	if dry {
+		expected = launch.OutcomeWouldCreate
 	}
 	if result.AggregateCode != 0 || result.Outcome != expected {
 		state.Status = "action_required"
@@ -340,13 +437,47 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 		if state.Reason == "" {
 			state.Reason = string(result.Outcome)
 		}
+		if delegated && result.Outcome == launch.OutcomeAttached {
+			state.Reason = launch.RebootReasonSeatRecoveryUnavailable
+		}
 		state.Remedy = result.Remedy
-		return state, nil
+		return state, targets
 	}
 	if !dry {
 		state.Status = "started"
 	}
-	return state, nil
+	return state, targets
+}
+
+func mergeResumeSeatRows(rows []resumeRow) {
+	for i := range rows {
+		reason, bad := resumeSeatFailure(rows[i].Seats)
+		if !bad {
+			continue
+		}
+		if rows[i].Status != "action_required" {
+			rows[i].Status = "action_required"
+			rows[i].Reason = "seat_not_ready"
+			rows[i].Remedy = reason
+		}
+	}
+}
+
+func resumeSessionsFailed(rows []resumeRow) bool {
+	for _, row := range rows {
+		if row.Status == "action_required" {
+			return true
+		}
+	}
+	return false
+}
+
+func reconcileSeatTargets(root string, agents []launch.AgentReconcileResult) []resumeSeatTarget {
+	targets := make([]resumeSeatTarget, 0, len(agents))
+	for _, agent := range agents {
+		targets = append(targets, resumeSeatTarget{Root: root, Handle: agent.Handle, Result: agent})
+	}
+	return targets
 }
 
 func sessionRebootStatus(path, host string, backends map[string]launch.Backend) launch.RebootState {
