@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -21,6 +22,8 @@ import (
 // ConfigFile is the board configuration's name, under ~/.amq for the user
 // file and under <project>/.amq for project overrides.
 const ConfigFile = "board.json"
+
+const displayTitleLimit = 80
 
 // Provider is an external provider the owner registered in the user file.
 // Only the user file may define its executable and arguments.
@@ -219,10 +222,11 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
-		if !validProjectText(*raw.Title) {
-			warn("%s: key %q: title must be nonempty text without controls; this key ignored", path, "title")
+		title := strings.TrimSpace(*raw.Title)
+		if !validProjectText(title) || utf8.RuneCountInString(title) > displayTitleLimit || hasDisplayControl(title) {
+			warn("%s: key %q: title must be 1-%d characters with no control or formatting characters; this key ignored", path, "title", displayTitleLimit)
 		} else {
-			cfg.Board.DisplayTitle = strings.TrimSpace(*raw.Title)
+			cfg.Board.DisplayTitle = title
 		}
 	}
 	if raw.Appearance != nil {

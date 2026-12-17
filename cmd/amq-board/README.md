@@ -1972,7 +1972,7 @@ the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
 The user-only `title` and `appearance` keys control the visible page name and
-default theme. For example, `{"title":"AMQ Headquarters","appearance":"light"}`
+default theme. For example, `{"title":"Team board","appearance":"light"}`
 shows that title and uses light mode when the browser has no saved Appearance
 choice. `appearance` accepts `light`, `dark`, or `system`; a saved browser
 choice still wins. The title changes no project identity or route.

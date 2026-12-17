@@ -286,9 +286,9 @@ func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
 }
 
 func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
-	m := Model{Project: "hq", Dir: "/work/hq", Config: Config{DisplayTitle: "AMQ Headquarters", Appearance: "light"}}
+	m := Model{Project: "demo", Dir: "/work/demo", Config: Config{DisplayTitle: "Team board", Appearance: "light"}}
 	page := buildPage(m, "")
-	if page.Project != "AMQ Headquarters" || page.Model.Dir != "hq" || m.Project != "hq" {
+	if page.Project != "Team board" || page.Model.Dir != "demo" || m.Project != "demo" {
 		t.Fatalf("display title changed project identity: page=%q model=%q source=%q", page.Project, page.Model.Dir, m.Project)
 	}
 	var out strings.Builder
@@ -296,7 +296,7 @@ func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	for _, want := range []string{`<title>AMQ Headquarters · AMQ</title>`, `<span class="project">AMQ Headquarters</span>`, `data-appearance="light"`} {
+	for _, want := range []string{`<title>Team board · AMQ</title>`, `<span class="project">Team board</span>`, `data-appearance="light"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("configured display page lacks %q", want)
 		}

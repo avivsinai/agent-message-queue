@@ -391,8 +391,8 @@ func TestHTMLAlwaysUsesSidebarWithoutNavigationChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if !strings.Contains(html, `data-default-view="inbox" data-navigation="sidebar"`) {
-		t.Error("the static page does not use the sidebar")
+	if !strings.Contains(html, `data-default-view="inbox" data-navigation="sidebar" data-appearance=""`) {
+		t.Error("the static page does not use the sidebar with system appearance")
 	}
 	if strings.Count(html, "<nav ") != 1 || !strings.Contains(html, `aria-label="Board views"`) {
 		t.Error("the navigation choice must keep one navigation landmark")
@@ -400,7 +400,7 @@ func TestHTMLAlwaysUsesSidebarWithoutNavigationChoice(t *testing.T) {
 	if strings.Contains(html, `id="navigation"`) {
 		t.Error("the Navigation control must be removed")
 	}
-	if strings.Contains(html, `<summary>Settings</summary>`) || strings.Contains(html, `class="sidebar-owner"`) {
+	if strings.Contains(html, `<summary>Settings</summary>`) || strings.Contains(html, `class="sidebar-owner"`) || strings.Contains(html, `class="sidebar-brand"`) {
 		t.Error("default navigation gained configured-page chrome")
 	}
 	brand := html[strings.Index(html, `<header class="mast-band">`):strings.Index(html, `</header>`)]
