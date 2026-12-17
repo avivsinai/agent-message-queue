@@ -47,6 +47,7 @@ vm.createContext(context);
 ` + "vm.runInContext(" + strconv.Quote(block) + ", context);\n" + `
 (async function(){
   if (startButton.hidden || !startField.value || !untilField.value) throw new Error("away defaults were not revealed");
+  if (startField.defaultValue !== startField.value || untilField.defaultValue !== untilField.value) throw new Error("script-filled away fields looked edited");
   context.restoreAway();
   if (startButton.listeners.click === undefined) throw new Error("away click was not bound");
   startButton.listeners.click();

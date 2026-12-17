@@ -86,6 +86,15 @@ func sample(t *testing.T) (string, string) {
 
 // Defect hunt #2606: owner evidence parked by a capture conflict blocked export.
 func TestOfflineExportRetainsParkedOwnerCaptureConflict(t *testing.T) {
+	t.Run("single", func(t *testing.T) {
+		testOfflineExportRetainsParkedOwnerCaptureConflict(t, false)
+	})
+	t.Run("repeated", func(t *testing.T) {
+		testOfflineExportRetainsParkedOwnerCaptureConflict(t, true)
+	})
+}
+
+func testOfflineExportRetainsParkedOwnerCaptureConflict(t *testing.T, repeated bool) {
 	var parkedPath string
 	base, _ := slot(t, func(base string) {
 		identity, err := fsq.SnapshotDeliveryRoot(base)
@@ -132,6 +141,12 @@ func TestOfflineExportRetainsParkedOwnerCaptureConflict(t *testing.T) {
 			if strings.Contains(entry.Name(), ".conflict-") {
 				parkedPath = "agents/user/outbox/sent/" + entry.Name()
 			}
+		}
+		if repeated {
+			// The retention recovery conflict rename appends another suffix.
+			nestedPath := parkedPath + ".conflict-0123456789abcdef"
+			mustOK(t, root.RenameNoReplace(parkedPath, nestedPath))
+			parkedPath = nestedPath
 		}
 	})
 	archive := filepath.Join(t.TempDir(), "snapshot.tar")

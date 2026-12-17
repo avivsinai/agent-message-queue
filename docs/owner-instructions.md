@@ -286,9 +286,8 @@ and writes nothing. Closing a promise does not resolve the instruction.
 
 Use `amq instruction promise list --json` at the owner terminal to inspect open
 promises; `--all` includes closed promises and `--instruction` selects one
-instruction. This reader release refuses add, re-date, and close with exit 6
-and zero new lifecycle entries. The writer remains closed until a later
-release; the reader learns the record shape first.
+instruction. Add, re-date, and close require the instruction's assignee and
+the exact `--expected` action ID.
 
 Each re-date requires a reason and appends the previous due time to history.
 From the third re-date onward, the reader requires a non-empty escalation ID
@@ -296,10 +295,11 @@ and stores it as given. A missing ID makes only that instruction a history
 error; other instructions still project. The reader does not look up the
 question because its state can change after the re-date.
 
-Before writing a third or later re-date, the writer release must check that the
-question is from the same doer to `user`, is unanswered and unsettled, and
-carries `context.task_ref` exactly equal to the instruction message ID. Missing,
-answered, settled, unrelated, or wrong-sender questions refuse that write.
+Before writing a third or later re-date, the writer checks that the question is
+from the same doer to `user`, is unanswered and unsettled, and carries
+`context.task_ref` exactly equal to the instruction message ID. Its options are
+exactly `GO` and `NO GO`. Missing, answered, settled, unrelated, wrong-sender,
+wrong-recipient, or indeterminate questions refuse that write.
 
 An open promise is overdue when the current time reaches its due time. The
 `promise_overdue` floor problem starts with `PROMISE OVERDUE` and shows only the
@@ -385,11 +385,10 @@ reassignment command. Receipts and ordinary status replies do not resolve an
 instruction. The owner instructions page's Done button uses this existing
 `resolve --state done` operation.
 
-This release reads `resolve --state withdrawn` history. The Drop writer turns
-on in a later release after deployed readers understand that state. Until
-then the CLI and board action refuse with `instruction drop turns on in a
-later release; nothing was written`, before writing lifecycle or journal data.
-Only the unpinned owner terminal can drop an instruction.
+`resolve --state withdrawn` records an owner-only withdrawal. The owner
+instructions page's Drop button uses this operation and its durable
+owner-action journal. Only the unpinned owner terminal can drop an open
+instruction; stale IDs and agent channels are refused before writing.
 
 Ask again reuses ordinary delivery instead of adding a lifecycle operation.
 It sends the exact current words to the current assignee as a todo referencing
@@ -403,13 +402,7 @@ The instruction stays open and its current ID does not change. The message
 format appends a final newline when the captured words do not end with one;
 no other text is added.
 
-This release reads acceptance history. Accepting turns on in a later release,
-after deployed readers understand the operation and journal fields. Until then
-the CLI and board action refuse with `instruction acceptance turns on in a
-later release; nothing was written`, before writing lifecycle or journal data.
-
-When enabled, the owner can accept the exact current deviation without erasing
-its reason:
+The owner can accept the exact current deviation without erasing its reason:
 
 ```sh
 amq instruction accept <event-id> --me user --root <root> --expected <deviation-id> --json
@@ -423,8 +416,7 @@ state `deviated` and retains `resolution_id` and `reason`. It grants no
 execution permission. The Owner instructions board retains deviated rows,
 shows their acceptance, and offers the action only while `accepted_id` is
 empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
-and durable owner-action journal as other board mutations once the writer is
-enabled.
+and durable owner-action journal as other board mutations.
 
 The board retains the newest 128 deviated rows within the sidecar room left
 by current open and error rows, including promise text, and reports how many

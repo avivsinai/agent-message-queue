@@ -137,6 +137,11 @@ func TestStationStates(t *testing.T) {
 		{"quiet, measured, wake live", quietMeasured, false, StationQuiet, 0},
 		{"off, measured, no wake", quietNoWake, true, StationOff, 0},
 		{"dormant", seat(40*24*time.Hour, 2, 3*time.Hour), false, stationDormant, 0},
+		{"no doorbell remains on the floor", func() RosterAgent {
+			a := seat(40*24*time.Hour, 0, 3*time.Hour)
+			a.Doorbell = &SeatDoorbell{State: "no_wake"}
+			return a
+		}(), false, StationOff, 0},
 		// Doctor's real object is non-nil for every assessed seat, so only
 		// a dialog whose state is open or unconfirmed keeps a seat on the
 		// Floor: a dormant seat with stale mail and a none or not_assessed
