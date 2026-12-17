@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -61,6 +62,7 @@ type OwnerItem struct {
 	Notes []Action `json:"notes,omitempty"`
 
 	signoffUnavailable bool
+	permissionLearning bool
 }
 
 // OwnerOption is one option of a decision.
@@ -213,7 +215,8 @@ type Inbox struct {
 // nothing, so it never counts as waiting. Answered questions are likewise
 // closed history, not another obligation.
 // PermissionLearningAnswerRefusal keeps ordinary board replies from
-// suppressing a phone question without recording its owner decision.
+// suppressing a phone question. The separate permlearn.block action records
+// board proof instead; write has its own passkey action and release gate.
 func PermissionLearningAnswerRefusal(message Message) string {
 	if slices.Contains(message.Labels, "permlearn") {
 		return "Answer on the phone, or run `amq permissions decide <key> block` from the project to keep it blocked."
@@ -268,8 +271,16 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 		it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
 	}
 	if refusal := PermissionLearningAnswerRefusal(message); refusal != "" {
-		it.Options = nil
-		it.NoAnswer = refusal
+		it.permissionLearning = true
+		it.Options = slices.DeleteFunc(it.Options, func(option OwnerOption) bool {
+			if option.Label == permlearn.WriteDecisionLabel() {
+				return !permlearn.LocalAutoAllowConsentEnabled()
+			}
+			return option.Label != permlearn.LabelBlock && option.Label != permlearn.DenyDecisionLabel()
+		})
+		if len(it.Options) == 0 {
+			it.NoAnswer = refusal
+		}
 	}
 	notValid := it.NoAnswer != ""
 	if a.answer != nil {
@@ -292,6 +303,9 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 		// owner reads the thread and answers there.
 		if !notValid {
 			it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
+			if it.permissionLearning {
+				it.Answer = nil
+			}
 			if a.Owner.Project != "" {
 				it.question = nil
 			}

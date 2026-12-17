@@ -153,10 +153,10 @@ func TestCoopWakeOwnerMetadataFailureNeverStartsOwnerlessWake(t *testing.T) {
 				t.Fatalf("owner supervision failure published a wake lock: %#v", inspection)
 			}
 
-			if err := handleCoopWakeSetupFailure(false, wakeLockInspection{}, "start coop-owned wake", childErr); err != nil {
+			if err := handleCoopWakeSetupFailure(false, wakeLockInspection{}, "start coop-owned wake", "codex", childErr); err != nil {
 				t.Fatalf("optional wake should continue with no wake, got %v", err)
 			}
-			if err := handleCoopWakeSetupFailure(true, wakeLockInspection{}, "start coop-owned wake", childErr); err == nil {
+			if err := handleCoopWakeSetupFailure(true, wakeLockInspection{}, "start coop-owned wake", "codex", childErr); err == nil {
 				t.Fatal("--require-wake accepted an unavailable exact owner observer")
 			}
 		})

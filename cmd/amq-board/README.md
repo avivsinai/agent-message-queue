@@ -146,7 +146,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop reads withdrawn resolutions but its writer turns on in a later release; until then it refuses before lifecycle or journal writes. Deviations retain their reason and acceptance. This release reads acceptance history; accepting turns on in a later release after deployed readers understand the new records. The live board and CLI acceptance writers refuse before writing lifecycle or journal data. When enabled, stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -481,6 +481,14 @@ Hiding the page flushes a hold with a typed `allow` effect once with
 cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+
+Permission-learning cards keep the generic answer action refused. `Keep
+blocked` takes two clicks on the same live card, records board proof, and
+closes the question. Board and terminal write proof has a released reader,
+but the local writer gate keeps Remember-and-write controls hidden and
+refused. When that gate opens, board write uses passkey signoff with a
+separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
@@ -2064,10 +2072,17 @@ to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
-15 seconds, switches the button to Update when a newer publication or
-confirmed read-clock projection exists, and reloads only when Update is
-clicked. Update also drops a source request in the watch's store; a failed
-poll keeps the waiting update with a visible source error.
+15 seconds and applies a newer publication or confirmed read-clock
+projection in place when the page is idle. It keeps the current view,
+drafts, delivery state, focus and scroll position. Replacement waits for
+armed or held answers, running actions, focused controls, open dialogs,
+dirty inputs, selections and recent pointer, wheel or keyboard activity.
+A deferred publication leaves an Update button and applies after the
+interaction ends. A hidden tab keeps only the newest publication and
+applies it when visible. Visible changes use at most one polite
+announcement per minute. Refresh drops a source request in the watch's store; automatic
+updates add no source reads. A failed poll keeps the existing snapshot
+with a visible source error.
 
 Every page is one `ViewSpec`: a model projection, a named
 `web/views/<id>.html` template, a text writer, and JSON fields. Home shares
