@@ -472,24 +472,37 @@ func TestLifecycleReadsWithdrawnResolution(t *testing.T) {
 	}
 }
 
-// Drop remains a no-write refusal until its gated writer is explicitly enabled.
-func TestLifecycleWithdrawnResolutionWriterGate(t *testing.T) {
-	root, input, _, promoted := promotedFixture(t, "lead", "coder")
-	action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
-	action.State = StateWithdrawn
-	action.ExpectedID = promoted.CurrentID
-	if _, _, err := Apply(root, action); err == nil || err.Error() != WithdrawnResolveWritesDisabledMessage {
-		t.Fatalf("gated withdrawn apply error = %v", err)
-	}
-	_, unchanged, err := Project(root, "", input.EventID)
-	if err != nil || unchanged.State != StateOpen || unchanged.CurrentID != promoted.CurrentID {
-		t.Fatalf("gated withdrawn apply changed lifecycle = %#v, %v", unchanged, err)
-	}
-	writeActionHistory(t, root, action)
-	_, withdrawn, err := Project(root, "", input.EventID)
-	if err != nil || withdrawn.State != StateWithdrawn || withdrawn.ResolutionID != action.MessageID || withdrawn.Actor != thread.HumanHandle {
-		t.Fatalf("owner-written withdrawn history = %#v, %v", withdrawn, err)
-	}
+func TestLifecycleWithdrawnResolutionWrites(t *testing.T) {
+	t.Run("current", func(t *testing.T) {
+		root, input, _, promoted := promotedFixture(t, "lead", "coder")
+		action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
+		action.State = StateWithdrawn
+		action.ExpectedID = promoted.CurrentID
+		if _, _, err := Apply(root, action); err != nil {
+			t.Fatalf("withdrawn apply error = %v", err)
+		}
+		_, withdrawn, err := Project(root, "", input.EventID)
+		if err != nil || withdrawn.State != StateWithdrawn || withdrawn.ResolutionID != action.MessageID || withdrawn.Actor != thread.HumanHandle {
+			t.Fatalf("owner-written withdrawn history = %#v, %v", withdrawn, err)
+		}
+	})
+	t.Run("back-dated refused", func(t *testing.T) {
+		root, input, promotion, promoted := promotedFixture(t, "lead", "coder")
+		action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
+		action.State = StateWithdrawn
+		action.ExpectedID = promoted.CurrentID
+		action.Created = promotion.Created.Add(-time.Second)
+		if _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
+			t.Fatalf("back-dated withdrawn apply error = %v", err)
+		}
+		if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("back-dated withdrawal was written: %v", err)
+		}
+		_, unchanged, err := Project(root, "", input.EventID)
+		if err != nil || unchanged.State != StateOpen || unchanged.CurrentID != promoted.CurrentID {
+			t.Fatalf("back-dated refusal changed lifecycle = %#v, %v", unchanged, err)
+		}
+	})
 }
 
 // Reader validation refuses an agent-written withdrawal even if a caller bypasses the CLI.
@@ -678,8 +691,7 @@ func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	}
 }
 
-// Released readers must understand acceptance while its writer remains disabled.
-func TestLifecycleReadsAcceptWithWriterDisabled(t *testing.T) {
+func TestLifecycleReadsAccept(t *testing.T) {
 	action := newTestAction(ActionAccept, thread.HumanHandle, "capture-1")
 	action.ExpectedID = "deviation-1"
 	message, err := actionMessage(action)
@@ -745,12 +757,27 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 			t.Fatalf("stale acceptance error = %v", err)
 		}
 	})
+	t.Run("back-dated refused", func(t *testing.T) {
+		root, input, resolution, deviated := deviatedFixture(t)
+		accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+		accept.ExpectedID = deviated.CurrentID
+		accept.Created = resolution.Created.Add(-time.Second)
+		if _, _, err := Apply(root, accept); !errors.Is(err, ErrConflict) {
+			t.Fatalf("back-dated acceptance error = %v", err)
+		}
+		if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", accept.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("back-dated acceptance was written: %v", err)
+		}
+		_, unchanged, err := Project(root, "", input.EventID)
+		if err != nil || unchanged.State != StateDeviated || unchanged.AcceptedID != "" || unchanged.CurrentID != deviated.CurrentID {
+			t.Fatalf("back-dated refusal changed lifecycle = %#v, %v", unchanged, err)
+		}
+	})
 	t.Run("accepted and retained", func(t *testing.T) {
 		root, input, resolution, deviated := deviatedFixture(t)
 		accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
 		accept.ExpectedID = deviated.CurrentID
-		writeActionHistory(t, root, accept)
-		_, accepted, err := Project(root, "", input.EventID)
+		_, accepted, err := Apply(root, accept)
 		if err != nil || accepted.State != StateDeviated || accepted.AcceptedID != accept.MessageID ||
 			accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason || accepted.Actor != "coder" {
 			t.Fatalf("accepted deviation = %#v, %v", accepted, err)

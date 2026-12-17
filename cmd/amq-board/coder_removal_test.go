@@ -60,6 +60,97 @@ func coderRemovalRequest(id string) board.AnswerRequest {
 	return board.AnswerRequest{Action: board.ActionRemoveCoder, ActionID: id, Session: "source", Handle: "source-1", Kind: "question"}
 }
 
+func TestTeamCreateJournalDoesNotBlockCoderRemoval(t *testing.T) {
+	store := board.Store{Dir: t.TempDir()}
+	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: modelChangeTestID("123456789abc"),
+		Payload: `{"schema_version":1,"name":"demo","repository":"example","mission":"Refine the handoff.","coders":[]}`}
+	if _, replay, err := store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve team create: replay=%v err=%v", replay, err)
+	}
+	request, err := board.DecodeTeamCreatePayload(q.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, board.AnswerResult{ActionID: q.ActionID},
+		teamCreatePlan{Version: 1, Request: request}); err != nil {
+		t.Fatal(err)
+	}
+	scope := board.OwnerModelChange{Session: "demo", Handle: "worker", Lead: "coordinator",
+		IdentityObservedAt: "2026-01-01T00:00:00Z", RecordCreatedUTC: "2026-01-01T00:00:00Z"}
+	if _, found, err := store.FindOwnerCoderRemoval(scope); err != nil || found {
+		t.Fatalf("team create blocked coder-removal lookup: found=%v err=%v", found, err)
+	}
+	removal := coderRemovalRequest(modelChangeTestID("abcdef123456"))
+	removal.Session, removal.Handle = scope.Session, scope.Handle
+	if _, replay, err := store.ReserveOwnerCoderRemoval(removal, scope); err != nil || replay {
+		t.Fatalf("team create blocked coder-removal reservation: replay=%v err=%v", replay, err)
+	}
+}
+
+func TestCoderRemovalLookupRefusesInvalidPayloads(t *testing.T) {
+	scope := board.OwnerModelChange{Session: "demo", Handle: "worker", Lead: "coordinator",
+		IdentityObservedAt: "2026-01-01T00:00:00Z", RecordCreatedUTC: "2026-01-01T00:00:00Z"}
+	t.Run("unknown removal field", func(t *testing.T) {
+		store := board.Store{Dir: t.TempDir()}
+		q := coderRemovalRequest(modelChangeTestID("abcdef123456"))
+		q.Session, q.Handle = scope.Session, scope.Handle
+		record, replay, err := store.ReserveOwnerCoderRemoval(q, scope)
+		if err != nil || replay {
+			t.Fatalf("reserve removal: replay=%v err=%v", replay, err)
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(record.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["unknown"] = json.RawMessage(`true`)
+		record.Payload, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeCoderRemovalTestJournal(t, store, record)
+		if _, _, err := store.FindOwnerCoderRemoval(scope); err == nil {
+			t.Fatal("removal payload with an unknown field was accepted")
+		}
+	})
+	t.Run("team progress fingerprint", func(t *testing.T) {
+		store := board.Store{Dir: t.TempDir()}
+		q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: modelChangeTestID("123456789abc"),
+			Payload: `{"schema_version":1,"name":"demo","repository":"example","mission":"Refine the handoff.","coders":[]}`}
+		if _, replay, err := store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || replay {
+			t.Fatalf("reserve team create: replay=%v err=%v", replay, err)
+		}
+		request, err := board.DecodeTeamCreatePayload(q.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating,
+			board.AnswerResult{ActionID: q.ActionID}, teamCreatePlan{Version: 1, Request: request}); err != nil {
+			t.Fatal(err)
+		}
+		record, found, err := store.LookupOwnerAction(q)
+		if err != nil || !found {
+			t.Fatalf("read team progress: found=%v err=%v", found, err)
+		}
+		record.Fingerprint = strings.Repeat("0", 64)
+		writeCoderRemovalTestJournal(t, store, record)
+		if _, _, err := store.FindOwnerCoderRemoval(scope); err == nil {
+			t.Fatal("team progress with a bad fingerprint was skipped")
+		}
+	})
+}
+
+func writeCoderRemovalTestJournal(t *testing.T, store board.Store, record board.OwnerActionRecord) {
+	t.Helper()
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Dir, "owner-actions", record.ActionID+".json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func currentCoderRemovalScope(t *testing.T, f *answerFixture) board.OwnerModelChange {
 	t.Helper()
 	identity, err := agentidentity.Read(f.rootDir, "source-1")

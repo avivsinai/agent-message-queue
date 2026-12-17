@@ -31,31 +31,35 @@ func TestOwnerInstructionAgainRefusesOwnerAssignee(t *testing.T) {
 	}
 }
 
-// The owner buttons reuse real resolve/send writes, while gated Drop creates no journal or lifecycle record.
+// The owner buttons reuse the real resolve/send writes.
 func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	fixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "")
 	root := fixture.store.BaseRoot
 	const id = "capture-owner-actions-e2e"
 	words := "Implement the owner request and report the result."
 	created := time.Now().UTC()
-	proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created.Format(time.RFC3339Nano),
-		BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal,
-			Harness: "pi", NativeSession: "session-1", Seat: "lead", RootNamespace: root,
-			TargetID: "pi:lead", Instance: "instance-1", EventID: id, Method: "input.interactive"}}
-	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
-		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
-		Created: created.Format(time.RFC3339Nano), Kind: format.KindEvent,
-		Context: map[string]any{instruction.CaptureContext: proof}}, Body: words}
-	data, err := message.MarshalPreserveBody()
-	if err != nil {
-		t.Fatal(err)
+	writeCapture := func(id string) {
+		t.Helper()
+		proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created.Format(time.RFC3339Nano),
+			BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal,
+				Harness: "pi", NativeSession: "session-1", Seat: "lead", RootNamespace: root,
+				TargetID: "pi:lead", Instance: "instance-1", EventID: id, Method: "input.interactive"}}
+		message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
+			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
+			Created: created.Format(time.RFC3339Nano), Kind: format.KindEvent,
+			Context: map[string]any{instruction.CaptureContext: proof}}, Body: words}
+		data, err := message.MarshalPreserveBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCapture(id)
 	promotedRaw := fixture.run("instruction", "promote", id, "--root", root, "--me", "lead", "--assignee", "worker", "--json")
 	promoted, err := instructionLifecycleJSON(promotedRaw)
 	if err != nil || promoted.State != instruction.StateOpen {
@@ -86,13 +90,25 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	if _, found, err := fixture.store.LookupOwnerAction(stale); err != nil || found {
 		t.Fatalf("stale done wrote owner action: found=%v err=%v", found, err)
 	}
-	drop := board.AnswerRequest{Action: board.ActionInstructionDrop, ActionID: ownerSendTestID("A-181818181818"), Item: id, Expect: promoted.CurrentID}
-	dropped := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, drop, matches)
-	if dropped.OK || dropped.Indeterminate || dropped.Reason != instruction.WithdrawnResolveWritesDisabledMessage {
-		t.Fatalf("gated board drop = %+v", dropped)
+	const dropID = "capture-owner-drop-e2e"
+	writeCapture(dropID)
+	dropPromotedRaw := fixture.run("instruction", "promote", dropID, "--root", root, "--me", "lead", "--assignee", "worker", "--json")
+	dropPromoted, err := instructionLifecycleJSON(dropPromotedRaw)
+	if err != nil {
+		t.Fatalf("drop promotion = %v", err)
 	}
-	if _, found, err := fixture.store.LookupOwnerAction(drop); err != nil || found {
-		t.Fatalf("gated drop wrote owner action: found=%v err=%v", found, err)
+	drop := board.AnswerRequest{Action: board.ActionInstructionDrop, ActionID: ownerSendTestID("A-181818181818"), Item: dropID, Expect: dropPromoted.CurrentID}
+	dropState := instructionAcceptState(t, fixture, board.OwnerInstruction{ID: dropID, State: instruction.StateOpen, CurrentID: dropPromoted.CurrentID})
+	dropped := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, dropState, drop, matches)
+	if !dropped.OK || dropped.Indeterminate || dropped.ID == "" {
+		t.Fatalf("board drop = %+v", dropped)
+	}
+	if _, found, err := fixture.store.LookupOwnerAction(drop); err != nil || !found {
+		t.Fatalf("drop owner action: found=%v err=%v", found, err)
+	}
+	dropShown, err := instructionLifecycleJSON(fixture.run("instruction", "show", dropID, "--root", root, "--me", "user", "--json"))
+	if err != nil || dropShown.State != instruction.StateWithdrawn || dropShown.ResolutionID != dropped.ID {
+		t.Fatalf("drop show = %#v, %v", dropShown, err)
 	}
 
 	again := board.AnswerRequest{Action: board.ActionInstructionAgain, ActionID: ownerSendTestID("A-191919191919"), Item: id, Expect: promoted.CurrentID}
@@ -197,21 +213,6 @@ func instructionAcceptState(t *testing.T, fixture *answerFixture, row board.Owne
 	return state
 }
 
-// Accept routes stay read-only until released readers understand the new records.
-func TestOwnerInstructionAcceptWriterWaitsForReaders(t *testing.T) {
-	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
-	state := instructionAcceptState(t, fixture, board.OwnerInstruction{ID: "capture-1", Type: instruction.TypeInstruction,
-		State: instruction.StateDeviated, CurrentID: "deviation-1", Reason: "Verified subset"})
-	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: ownerSendTestID("A-171717171717"), Item: "capture-1", Expect: "deviation-1"}
-	result := submitAnswer(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
-	if result.OK || result.Indeterminate || result.Reason != instruction.AcceptWritesDisabledMessage {
-		t.Fatalf("gated board acceptance = %+v", result)
-	}
-	if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || found {
-		t.Fatalf("gated board acceptance wrote owner action: found=%v err=%v", found, err)
-	}
-}
-
 func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state := instructionAcceptState(t, fixture, board.OwnerInstruction{ID: "capture-1", Type: instruction.TypeInstruction,
@@ -298,7 +299,7 @@ func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
 	}
 }
 
-func TestOwnerInstructionSourceViewGateRealCLI(t *testing.T) {
+func TestOwnerInstructionSourceViewAcceptRealCLI(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
 	root := fixture.store.BaseRoot
 	const id = "capture-owner-accept-e2e"
@@ -381,23 +382,22 @@ func TestOwnerInstructionSourceViewGateRealCLI(t *testing.T) {
 	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: ownerSendTestID("A-141414141414"),
 		Item: rows[0].ID, Expect: rows[0].CurrentID}
 	result := submitAnswer(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
-	if result.OK || result.Indeterminate || result.Reason != instruction.AcceptWritesDisabledMessage {
-		t.Fatalf("gated real board acceptance = %+v", result)
+	if !result.OK || result.Indeterminate || result.ID == "" {
+		t.Fatalf("real board acceptance = %+v", result)
 	}
-	if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || found {
-		t.Fatalf("gated real board acceptance wrote owner action: found=%v err=%v", found, err)
+	if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || !found {
+		t.Fatalf("real board acceptance owner action: found=%v err=%v", found, err)
 	}
 	shownRaw := fixture.run("instruction", "show", id, "--root", root, "--me", "user", "--json")
 	var shown mutation
-	if err := json.Unmarshal(shownRaw, &shown); err != nil || shown.Lifecycle.AcceptedID != "" ||
+	if err := json.Unmarshal(shownRaw, &shown); err != nil || shown.Lifecycle.AcceptedID != result.ID ||
 		shown.Lifecycle.ResolutionID != deviated.Lifecycle.CurrentID || shown.Lifecycle.Reason != "Verified subset" {
-		t.Fatalf("unchanged show = %#v, %v", shown, err)
+		t.Fatalf("accepted show = %#v, %v", shown, err)
 	}
-	// The copied command establishes owner identity and route, then stops at
-	// the writer gate without changing the lifecycle.
 	copyOut, copyErr := runPrintedCommand(t, acceptCopy, fixture.projectDir, filepath.Join(fixture.projectDir, "wrong-queue"), "", fixture.home)
-	if copyErr == nil || !strings.Contains(string(copyOut), instruction.AcceptWritesDisabledMessage) || strings.Contains(string(copyOut), "--me is required") {
-		t.Fatalf("copied accept command: error=%v output=%s command=%s", copyErr, copyOut, acceptCopy)
+	if copyErr == nil || !strings.Contains(string(copyOut), "refusal=repeat_accept") || !strings.Contains(string(copyOut), "accepted_id="+result.ID) ||
+		strings.Contains(string(copyOut), "--me is required") {
+		t.Fatalf("copied accept replay: error=%v output=%s command=%s", copyErr, copyOut, acceptCopy)
 	}
 }
 

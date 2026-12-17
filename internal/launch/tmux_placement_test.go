@@ -23,7 +23,8 @@ func TestPlacementOmittedMatchesV061TmuxWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend, project, root, plan := newTmuxPlacementFixture(t, "claude", "codex")
-	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeTmuxSleepAMQ(t), Root: root})
+	titles := map[string]string{"claude": "collab/claude", "codex": "collab/codex"}
+	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, Titles: titles, AMQPath: writeTmuxSleepAMQ(t), Root: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +38,7 @@ func TestPlacementOmittedMatchesV061TmuxWindows(t *testing.T) {
 	if got := countLiveTmuxWindows(t, backend); got != 2 {
 		t.Fatalf("omitted live windows = %d, want v0.61 one window per agent", got)
 	}
+	assertTmuxWindowTitles(t, backend, created.Binding, titles)
 	for _, pane := range tmuxOwnedPaneIDs(created.Binding) {
 		ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 		agent, agentErr := backend.run(ctx, backend.args("display-message", "-p", "-t", pane, "#{@amq_pane_agent}")...)
@@ -53,7 +55,7 @@ func TestTmuxJoinCrashAfterEachWindowRetriesWithoutDuplicates(t *testing.T) {
 		t.Run(fmt.Sprintf("window_%d", crashAfter), func(t *testing.T) {
 			backend, project, root, allPlan := newTmuxPlacementFixture(t, "claude", "codex", "operator")
 			initialPlan := Plan{Version: PlanVersion, Agents: []AgentPlan{allPlan.Agents[0]}}
-			created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: initialPlan, AMQPath: writeTmuxSleepAMQ(t), Root: root})
+			created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: initialPlan, Titles: map[string]string{"claude": "collab/claude"}, AMQPath: writeTmuxSleepAMQ(t), Root: root})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +68,7 @@ func TestTmuxJoinCrashAfterEachWindowRetriesWithoutDuplicates(t *testing.T) {
 			calls := 0
 			crash := errors.New("crash after joined window")
 			first, err := backend.Create(CreateRequest{
-				ProjectRoot: project, Session: "collab", Plan: joinPlan, AMQPath: writeTmuxSleepAMQ(t), Root: root,
+				ProjectRoot: project, Session: "collab", Plan: joinPlan, Titles: map[string]string{"codex": "collab/codex", "operator": "collab/operator"}, AMQPath: writeTmuxSleepAMQ(t), Root: root,
 				JoinBinding: &created.Binding, JoinProgress: func(delta JoinDelta) error {
 					calls++
 					deltas = append(deltas, delta)
@@ -80,7 +82,7 @@ func TestTmuxJoinCrashAfterEachWindowRetriesWithoutDuplicates(t *testing.T) {
 				t.Fatalf("crashed join result=%#v err=%v deltas=%#v", first, err, deltas)
 			}
 			second, err := backend.Create(CreateRequest{
-				ProjectRoot: project, Session: "collab", Plan: joinPlan, AMQPath: writeTmuxSleepAMQ(t), Root: root,
+				ProjectRoot: project, Session: "collab", Plan: joinPlan, Titles: map[string]string{"codex": "collab/codex", "operator": "collab/operator"}, AMQPath: writeTmuxSleepAMQ(t), Root: root,
 				JoinBinding: &created.Binding, JoinDeltas: deltas,
 				JoinProgress: func(delta JoinDelta) error { deltas = append(deltas, delta); return nil },
 			})
@@ -90,6 +92,7 @@ func TestTmuxJoinCrashAfterEachWindowRetriesWithoutDuplicates(t *testing.T) {
 			if got := countLiveTmuxWindows(t, backend); got != 3 {
 				t.Fatalf("joined windows=%d, want original plus two unique additions", got)
 			}
+			assertTmuxWindowTitles(t, backend, second.Binding, map[string]string{"claude": "collab/claude", "codex": "collab/codex", "operator": "collab/operator"})
 			inspection, err := backend.Inspect(InspectRequest{Binding: second.Binding, Root: root})
 			if err != nil || inspection.Status != InspectPresent {
 				t.Fatalf("joined inspection=%#v err=%v", inspection, err)
@@ -157,6 +160,19 @@ func TestTmuxPlacementNewWindowCloseLeavesHostSession(t *testing.T) {
 	}
 	if _, err := backend.run(ctx, backend.args("has-session", "-t", "=host")...); err != nil {
 		t.Fatalf("host session missing after Close: %v", err)
+	}
+}
+
+func assertTmuxWindowTitles(t *testing.T, backend *TmuxBackend, binding BindingRecord, titles map[string]string) {
+	t.Helper()
+	handles := tmuxPersistedPaneHandles(binding)
+	for pane, handle := range handles {
+		ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+		raw, err := backend.run(ctx, backend.args("display-message", "-p", "-t", pane, "#{window_name}")...)
+		cancel()
+		if err != nil || strings.TrimSpace(raw) != titles[handle] {
+			t.Fatalf("pane %s window title = %q, want %q, err=%v", pane, strings.TrimSpace(raw), titles[handle], err)
+		}
 	}
 }
 
