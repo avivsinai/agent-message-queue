@@ -524,6 +524,34 @@ func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 	}
 }
 
+func TestFakeRexRestartSkipsRecordedExecPID(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "first", "second")
+	// CI run 50034587099: fake restored PIDs can equal the real test PID that
+	// the recorded exec holder uses. Force a collision somewhere in the fake
+	// inventory on any host, regardless of map iteration order.
+	pid := os.Getpid()
+	if pid%2 == 0 {
+		f.fake.seq = (pid-80000)/2 - 1
+	} else {
+		f.fake.seq = (pid-80001)/2 - 1
+	}
+	f.restart(t, "", true)
+	for _, session := range f.fake.sessions {
+		for _, window := range session.Windows {
+			for _, pane := range window.Panes {
+				if slices.Contains(pane.pids(), pid) {
+					t.Fatalf("restored pane %s contains recorded exec PID %d", pane.ID, pid)
+				}
+			}
+		}
+		for _, pane := range session.Detached {
+			if slices.Contains(pane.pids(), pid) {
+				t.Fatalf("restored detached pane %s contains recorded exec PID %d", pane.ID, pid)
+			}
+		}
+	}
+}
+
 func TestRexSecondRestartKeepsLayoutForeign(t *testing.T) {
 	f := newRexRecoveryFixture(t, true, "first", "second")
 	f.restart(t, "", true)
