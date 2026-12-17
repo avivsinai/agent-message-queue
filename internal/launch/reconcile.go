@@ -899,9 +899,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if !journalActive {
 			candidateHook = nil
 		}
-		titles, err := titlesForPlanned(request.Session, planned)
-		if err != nil {
-			log.Printf("seat title construction failed; using handle-only titles: %v", err)
+		titles, titleErr := titlesForPlanned(request.Session, planned)
+		if titleErr != nil {
+			log.Printf("seat title construction failed; using handle-only titles: %v", titleErr)
 			titles = nil
 		}
 		outcomeReported = true
