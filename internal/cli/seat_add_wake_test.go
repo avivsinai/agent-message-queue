@@ -34,7 +34,7 @@ func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
 	}
 }
 
-func TestWaitSeatWakeReadyChecksHeldSeatAtPastDeadline(t *testing.T) {
+func TestWaitSeatWakeReadyPastDeadlineDoesNotProbe(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	installHeldSeatClaudeHooks(t)
 	setLiveTestWake(t, h, "held-add-generation")
@@ -47,8 +47,8 @@ func TestWaitSeatWakeReadyChecksHeldSeatAtPastDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready, reason := WaitSeatWakeReady(context.Background(), h.root, h.cfg.me, time.Now().Add(-time.Second))
-	if ready || !strings.Contains(reason, "started") {
-		t.Fatalf("held wake = %v %q", ready, reason)
+	if ready || !strings.Contains(reason, "context deadline exceeded") {
+		t.Fatalf("past-deadline wake = %v %q", ready, reason)
 	}
 }
 

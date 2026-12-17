@@ -237,7 +237,7 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	wakeCtx, cancelWake := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelWake()
 	held, err = executeLaunchSeatAddContext(wakeCtx, "demo", rootPath, "third-model", "", 3, false, os.Stdout)
-	if err == nil || held.Reason != "wake_not_ready" {
+	if err == nil || held.Reason != "wake_not_ready" || !strings.Contains(err.Error(), "started") {
 		t.Fatalf("real wake wait = %+v, %v", held, err)
 	}
 }
