@@ -21,7 +21,7 @@ func TestWaitResumeWakeBatchUsesOneDeadline(t *testing.T) {
 		{Session: 1, Root: "/two", Handle: "c", Result: launch.AgentReconcileResult{}},
 	}
 	calls := 0
-	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(-time.Second), func(_, _ string, _ time.Time) (bool, string) {
+	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(-time.Second), func(_ context.Context, _, _ string, _ time.Time) (bool, string) {
 		calls++
 		return false, "wake is not live"
 	})
@@ -40,7 +40,7 @@ func TestWaitResumeWakeBatchPreservesLaunchFailure(t *testing.T) {
 		{Root: "/one", Handle: "bad", Result: launch.AgentReconcileResult{Code: 6, Reason: "codex cannot resume in place"}},
 		{Root: "/one", Handle: "good", Result: launch.AgentReconcileResult{}},
 	}
-	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_, handle string, _ time.Time) (bool, string) {
+	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_ context.Context, _, handle string, _ time.Time) (bool, string) {
 		return handle == "good", "wake is not live"
 	})
 	if rows[0].Status != "failed" || !strings.Contains(rows[0].Reason, "codex cannot resume") || rows[1].Status != "ready" {
@@ -66,7 +66,7 @@ func TestResumeReconcileOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, targets := resumeReconcileOutcome(launch.RebootState{Status: "eligible", Reason: launch.RebootReasonPresentLayoutSeatRecovery}, "/one", true, false, tc.result)
-			rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_, _ string, _ time.Time) (bool, string) { return true, "" })
+			rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(time.Second), func(_ context.Context, _, _ string, _ time.Time) (bool, string) { return true, "" })
 			if state.Status != tc.wantStatus || state.Reason != tc.wantReason {
 				t.Fatalf("state = %+v, want %s/%s", state, tc.wantStatus, tc.wantReason)
 			}

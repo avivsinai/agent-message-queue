@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -434,6 +435,62 @@ func TestDarwinWakeHealthProbeTimesOutWithoutLoopResponse(t *testing.T) {
 	}
 	if doctor["health_status"] != wakeHealthUnresponsive {
 		t.Fatalf("default doctor hides unresponsive loop: %s", raw)
+	}
+}
+
+func TestWaitSeatWakeReadyRejectsHungDarwinListener(t *testing.T) {
+	root, agent, _, lock, _ := testDarwinWakeRestartControlLock(t)
+	lock.HealthSchema = wakeHealthSchema
+	writeWakeLockForTest(t, root, agent, lock)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(
+		agentDir, root, agent, lock, nil, make(chan wakeHealthRequest),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	ready, reason := WaitSeatWakeReady(context.Background(), root, agent, time.Now().Add(1500*time.Millisecond))
+	if ready || !strings.Contains(reason, "unresponsive") {
+		t.Fatalf("hung listener readiness = %v, %q; want explicit unresponsive failure", ready, reason)
+	}
+}
+
+func TestWaitSeatWakeReadyBoundsDelayedDarwinHealthProbe(t *testing.T) {
+	root, agent, _, lock, _ := testDarwinWakeRestartControlLock(t)
+	lock.HealthSchema = wakeHealthSchema
+	writeWakeLockForTest(t, root, agent, lock)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	healthRequests := make(chan wakeHealthRequest)
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(
+		agentDir, root, agent, lock, nil, healthRequests,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	go func() {
+		request := <-healthRequests
+		time.Sleep(300 * time.Millisecond)
+		request.reply <- wakeHealthHealthy
+	}()
+
+	started := time.Now()
+	ready, _ := WaitSeatWakeReady(context.Background(), root, agent, time.Now().Add(75*time.Millisecond))
+	if ready {
+		t.Fatal("late health response reported ready")
+	}
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Fatalf("health probe exceeded shared deadline: %s", elapsed)
 	}
 }
 

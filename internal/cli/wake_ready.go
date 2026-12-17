@@ -25,6 +25,10 @@ type resumeSeatTarget struct {
 }
 
 func seatWakeReady(root, handle string, now time.Time) (bool, string) {
+	return seatWakeReadyContext(context.Background(), root, handle, now)
+}
+
+func seatWakeReadyContext(ctx context.Context, root, handle string, now time.Time) (bool, string) {
 	holds := inspectWakeHolds(root, handle, now, recipientHoldView)
 	if holds.startup != nil {
 		reason := holds.startup.summary(handle)
@@ -40,14 +44,14 @@ func seatWakeReady(root, handle string, now time.Time) (bool, string) {
 		}
 		return false, reason
 	}
-	return wakeLive(root, handle)
+	return wakeLive(ctx, root, handle)
 }
 
 // WaitSeatWakeReady polls one seat until it is ready or deadline passes.
 // It shares the resume batch path so the helper files also stand alone.
 func WaitSeatWakeReady(ctx context.Context, root, handle string, deadline time.Time) (bool, string) {
 	targets := []resumeSeatTarget{{Root: root, Handle: handle, Result: launch.AgentReconcileResult{}}}
-	rows := waitResumeWakeBatch(ctx, targets, deadline, seatWakeReady)
+	rows := waitResumeWakeBatch(ctx, targets, deadline, seatWakeReadyContext)
 	if reason, failed := resumeSeatFailure(rows); failed {
 		return false, reason
 	}
@@ -72,7 +76,9 @@ func waitWakeReadyPoll(ctx context.Context, deadline time.Time) error {
 	}
 }
 
-func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadline time.Time, ready func(string, string, time.Time) (bool, string)) []resumeSeatRow {
+func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadline time.Time, ready func(context.Context, string, string, time.Time) (bool, string)) []resumeSeatRow {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	rows := make([]resumeSeatRow, len(targets))
 	baseReasons := make([]string, len(targets))
 	pending := make([]int, 0, len(targets))
@@ -99,9 +105,9 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 	for len(pending) > 0 {
 		next := pending[:0]
 		for _, i := range pending {
-			ok, reason := ready(targets[i].Root, targets[i].Handle, time.Now())
+			ok, reason := ready(ctx, targets[i].Root, targets[i].Handle, time.Now())
 			switch {
-			case ok:
+			case ok && time.Now().Before(deadline):
 				rows[i].Status, rows[i].Reason = "ready", ""
 			case !time.Now().Before(deadline):
 				if baseReasons[i] != "" && reason != "" {

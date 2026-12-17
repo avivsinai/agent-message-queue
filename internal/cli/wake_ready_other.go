@@ -2,6 +2,8 @@
 
 package cli
 
-func wakeLive(_, _ string) (bool, string) {
+import "context"
+
+func wakeLive(_ context.Context, _, _ string) (bool, string) {
 	return false, "wake readiness is not_supported on this platform"
 }
