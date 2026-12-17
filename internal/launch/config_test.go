@@ -84,7 +84,7 @@ func TestProjectConfigRejectsDuplicateJSONKeys(t *testing.T) {
 	}
 }
 
-// Recovery-default review B2: a full canonical rewrite must preserve an explicit opt-out.
+// A full canonical rewrite must preserve an explicit opt-out.
 func TestProjectConfigRecoveryDefaultAndOptOutRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name, document string
@@ -163,10 +163,13 @@ func TestProjectConfigWithoutResumeInputKeepsRosterDigest(t *testing.T) {
 	if changed, err := projectConfigDigest(cfg); err != nil || changed != digest {
 		t.Fatalf("external mailbox changed roster digest: %s, %v", changed, err)
 	}
-	// Canonical recovery=false changes this baseline independently of resume input.
-	const beforeResumeInput = "368b734e67c36712e7babc895a92e8fbca706c262f882afcd44d9ad632a97a5a"
+	const beforeResumeInput = "dd418c193ad5872a12151c5d3c24b7da3fd2c9ba39f7db8d71fa899453828a59"
 	if digest != beforeResumeInput {
 		t.Fatalf("roster digest = %s, want pre-resume-input digest %s", digest, beforeResumeInput)
+	}
+	cfg.RecoverExitedSeats = true
+	if changed, err := projectConfigDigest(cfg); err != nil || changed != digest {
+		t.Fatalf("recovery policy changed roster digest: %s, %v", changed, err)
 	}
 }
 

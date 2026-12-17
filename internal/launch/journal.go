@@ -755,9 +755,16 @@ func projectConfigDigest(config ProjectConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Roster identity excludes recovery policy. The plan and trust digests bind
+	// that policy separately, and old interrupted journals keep their roster hash.
+	config.RecoverExitedSeats = false
 	data, err := json.Marshal(config.executionDeclaration())
 	if err != nil {
 		return "", err
+	}
+	const recoveryPrefix = `{"recover_exited_seats":false,`
+	if bytes.HasPrefix(data, []byte(recoveryPrefix)) {
+		data = append([]byte{'{'}, data[len(recoveryPrefix):]...)
 	}
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:]), nil
