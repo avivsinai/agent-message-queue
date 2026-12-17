@@ -61,6 +61,18 @@ func TestPictureSendReply(t *testing.T) {
 	}
 }
 
+func TestPictureReplyRejectsExplicitNonQuestionKind(t *testing.T) {
+	// Regression: the reply kind override bypassed owner-question picture admission.
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+	question := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", "Choose", "--json")
+	image := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
+	before := snapshotTreeDigest(t, root)
+	err := runReply([]string{"--root", root, "--me", "alice", "--id", question["id"].(string),
+		"--kind", "status", "--notify", "passive", "--body", "not an answer", "--picture", image})
+	assertPictureQueueRefusal(t, err, "owner_question", root, before)
+}
+
 func TestPictureSurvivesSenderMailboxCleanup(t *testing.T) {
 	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
 	path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))

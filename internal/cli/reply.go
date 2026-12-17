@@ -537,7 +537,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			"original_box": originalBox,
 		},
 	}
-	pictures, err := preparePictures(m, originalMsg.Header.Kind, body, pictureFlags)
+	pictures, err := preparePictures(m, body, pictureFlags)
 	if err != nil {
 		return err
 	}
