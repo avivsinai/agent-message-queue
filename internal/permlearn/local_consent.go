@@ -1,9 +1,9 @@
 package permlearn
 
-// SHORTCUT: local consent writer gate; enable only after board and terminal
-// proof readers are deployed and the owner chooses terminal confirmation.
-const localConsentWriterEnabled = false
+// SHORTCUT: board consent writer gate; open one release after its reader ships.
+// Terminal remains Block-only by owner policy and has no writer gate.
+const boardConsentWriterEnabled = false
 
-// LocalAutoAllowConsentEnabled reports whether board and terminal writers may
-// emit their released proof shape and change Claude settings.
-func LocalAutoAllowConsentEnabled() bool { return localConsentWriterEnabled }
+// BoardAutoAllowConsentEnabled reports whether the board may offer its passkey
+// write control and emit board-bound write proof.
+func BoardAutoAllowConsentEnabled() bool { return boardConsentWriterEnabled }

@@ -32,13 +32,17 @@ var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // structurally masked command shape and ProjectRoot is the canonical full path;
 // raw tool input is never reconstructed.
 func AutoAllowRule(event Event) (string, error) {
+	projectRoot := event.ProjectRoot
+	raw := event.Part + event.Shape + event.Tool + projectRoot
+	if !utf8.ValidString(raw) || strings.IndexFunc(raw, unsafeAutoAllowRune) >= 0 {
+		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
+	}
 	shape := autoAllowText(event.Part)
 	if shape == "" || len(shape) > maxAutoAllowShapeBytes || strings.ContainsAny(shape, "*?") ||
 		event.Shape != "" && autoAllowText(event.Shape) != shape || event.Shape == "" && !event.ActionExact {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	tool := autoAllowText(event.Tool)
-	projectRoot := event.ProjectRoot
 	if !autoAllowToolName.MatchString(tool) || !filepath.IsAbs(projectRoot) || filepath.Clean(projectRoot) != projectRoot ||
 		strings.IndexFunc(projectRoot, unsafeAutoAllowRune) >= 0 || !utf8.ValidString(shape+tool+projectRoot) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
@@ -120,7 +124,7 @@ func ValidAutoAllowRule(rule string) bool {
 }
 
 func unsafeAutoAllowRune(r rune) bool {
-	return format.IsControl(r) || format.IsBidiControl(r)
+	return format.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func autoAllowText(text string) string {

@@ -38,10 +38,11 @@ the same live card record board proof and close the question through the
 ordinary settled-through marker. If close fails, retrying the same choice only
 retries the close; it does not record another decision. An ordinary board reply remains refused
 because it would suppress the phone question without recording a choice.
-Board and terminal write readers accept their question-bound proof shape, but
-the local writer gate keeps those write controls hidden and refused in this
-release. Remember-only choices stay on the phone or in the terminal question
-flow.
+Board write proof has a question-bound reader, but the board-only writer gate
+keeps that control hidden and refused until one release after its reader.
+Terminal decisions accept Block only. `amq permissions decide <key> write`
+refuses before reading the store and names the phone question and board
+passkey as the available write paths. Remember-only choices stay on the phone.
 
 The new three-answer shape adds `Remember and write user rule` with the exact
 rule and final settings path in its signed option text. The phone shape and
@@ -54,8 +55,8 @@ rewrite drops both fields, and repeating the same event does not restore them.
 This fails closed; the gate-opening change must handle it.
 Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
 `<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
-through their normal renderers. `amq permissions decide <key> write` remains
-hidden and refused while the local writer gate is closed.
+through their normal renderers. Terminal write is not offered; the terminal
+keeps Block only.
 
 A phone write answer starts a 15-second Undo window from the machine agent's
 receipt time. It records no learning decision and writes no settings during
@@ -96,7 +97,9 @@ consent permits AMQ to create that exact path. Platforms without file
 identity support produce a record-only question. Apply, show, forget, and reset use only the
 stored identity, not the login service or terminal environment. Apply
 re-verifies the delivered question bytes, committed digest, and visible
-identity before writing. A relative
+identity before writing. Only Claude has a writer in this release. Codex, pi,
+agy, and Cursor have no writer yet; that is a temporary coverage limit with a
+follow-up. A relative
 `CLAUDE_CONFIG_DIR` produces a remembered-only question. AMQ never writes
 project, local, or managed settings.
 
@@ -108,10 +111,12 @@ is stored. Any compound, directory-changing command or option, repository
 location override, or unknown analysis clears that boolean. Plain `git fetch`
 can offer a rule; `cd ../other && git fetch` cannot. Argument-bearing commands
 such as `kill 1234` and `go test ./...` also produce no exact-action rule.
-Display text is still cleared before storage. Controls and
-newlines become spaces, backticks are escaped, wildcards and shapes over 200
-bytes are refused. Empty, wildcard, masked, unbounded, partial, or oversized
-shapes produce no write option but still allow a record-only question. Tool
+Display text is still cleared before storage. Backticks are escaped,
+wildcards and shapes over 200 bytes are refused. Invalid UTF-8 or any Unicode
+control or format character (Cc or Cf), including bidi and zero-width
+characters, makes a rule ineligible on phone and board. Empty, wildcard,
+masked, unbounded, partial, control-bearing, or oversized shapes produce no
+write option but still allow a record-only question. Tool
 names must match
 `^[A-Za-z0-9_-]{1,64}$`; the project path must be clean and absolute. Unsafe
 names produce a remembered-only question. The signed question digest binds
@@ -179,9 +184,10 @@ includes `amq send` and `amq reply` decision files. The decision reader still
 accepts that field and longer consent summaries for compatibility. A later
 change can enable them after deployed readers accept them.
 
-Board and terminal write proof carries the channel, question ID, question
-digest, and write label, with no answer or event ID. Readers require the exact
-question rule and a published decision at or after publication. Released
+Board write proof carries the board channel, question ID, question digest,
+and write label, with no answer or event ID. Terminal write proof is invalid.
+Readers require the exact question rule and a published decision at or after
+publication. Released
 readers that do not know this shape fail closed on the whole learning store;
 a reset on such an older binary can move that store aside, so apply local
 writes only after every local reader upgrades.

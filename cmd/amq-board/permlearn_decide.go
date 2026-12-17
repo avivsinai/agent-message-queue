@@ -60,7 +60,11 @@ func boardLearningRecord(state board.Snapshot, item string) (board.Message, perm
 }
 
 func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, credentialID string) (string, error) {
-	if !permlearn.LocalAutoAllowConsentEnabled() {
+	return boardPermlearnWriteDigestEnabled(state, q, credentialID, permlearn.BoardAutoAllowConsentEnabled())
+}
+
+func boardPermlearnWriteDigestEnabled(state board.Snapshot, q board.AnswerRequest, credentialID string, enabled bool) (string, error) {
+	if !enabled {
 		return "", errors.New("permission write turns on in a later release; nothing was written")
 	}
 	_, record, learningStore, err := boardLearningRecord(state, q.Item)
@@ -68,7 +72,8 @@ func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, cred
 		return "", err
 	}
 	defer func() { _ = learningStore.Close() }()
-	if q.Action != board.ActionPermlearnWrite || q.Option != permlearn.WriteDecisionLabel() || record.Question.AutoAllowRule == "" || record.Question.SettingsIdentity == nil {
+	if q.Action != board.ActionPermlearnWrite || q.Option != permlearn.WriteDecisionLabel() ||
+		!permlearn.ValidAutoAllowRule(record.Question.AutoAllowRule) || record.Question.SettingsIdentity == nil {
 		return "", errors.New("permission write consent is unavailable")
 	}
 	if err := permlearn.VerifyDeliveredAutoAllowQuestion(learningStore.DeliveryRoot(), record); err != nil {
@@ -86,6 +91,10 @@ func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, cred
 }
 
 func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+	return submitPermlearnDecisionWithConsent(ctx, store, env, state, q, versionMatches, permlearn.BoardAutoAllowConsentEnabled())
+}
+
+func submitPermlearnDecisionWithConsent(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool, enabled bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	message, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
@@ -116,22 +125,26 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		}
 		decision.Kind = permlearn.KindBlock
 	case board.ActionPermlearnWrite:
-		if !permlearn.LocalAutoAllowConsentEnabled() {
+		if !enabled {
 			return refuse("permission write turns on in a later release; nothing was written")
 		}
 		signedDigest, credential := q.SignoffProof()
 		if signedDigest == "" || credential == "" {
 			return refuse("permission write requires passkey confirmation")
 		}
-		digest, err := boardPermlearnWriteDigest(state, q, credential)
+		digest, err := boardPermlearnWriteDigestEnabled(state, q, credential, enabled)
 		if err != nil {
 			return refuse(err.Error())
 		}
 		if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
 			return refuse("permission-learning consent changed after passkey confirmation")
 		}
+		expectedIdentity := record.Question.SettingsIdentity
+		if record.Decision != nil && record.Decision.SettingsIdentity != nil {
+			expectedIdentity = record.Decision.SettingsIdentity
+		}
 		identity, err := permlearn.AutoAllowSettingsIdentity(record.Question.SettingsPath)
-		if err != nil || identity.Digest() != record.Question.SettingsIdentity.Digest() {
+		if err != nil || identity.Digest() != expectedIdentity.Digest() {
 			return refuse("auto-mode settings file identity changed after consent")
 		}
 		decision.Kind = permlearn.KindWrite
