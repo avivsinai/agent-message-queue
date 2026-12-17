@@ -333,3 +333,34 @@ func TestReplayWatchStateIgnoresForeignHeldIndex(t *testing.T) {
 		t.Fatal("foreign held index was reused; expected the evidence read to run and fail")
 	}
 }
+
+// Defect hunt, 2026-12-17: compact watch history must retain malformed-context
+// metadata, or watched boards offer actions that a full read refuses.
+func TestReplayWatchStateKeepsContextError(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	entry := thread.Entry{ID: "duplicate-key", Thread: "work", From: "worker", To: []string{"user"}, Subject: "Review", Body: "Review the change", Kind: "question", ContextError: "context.decision"}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(blob))
+	held, err := store.PublishWatchPass(t.Context(), Acquisition{ProjectID: projectID, Messages: []Message{msg}, Evidence: [][]byte{blob}}, Snapshot{}, func() time.Time { return requestNow })
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, ok := held.HistoryMeta(msg.Key)
+	if !ok {
+		t.Fatalf("published row missing")
+	}
+	if before.ContextError != entry.ContextError {
+		t.Errorf("published context error = %q, want %q", before.ContextError, entry.ContextError)
+	}
+	replayed, err := store.ReadWatchState(t.Context(), Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, ok := replayed.HistoryMeta(msg.Key)
+	if !ok || after.ContextError != entry.ContextError {
+		t.Fatalf("replayed context error = %q, want %q", after.ContextError, entry.ContextError)
+	}
+}

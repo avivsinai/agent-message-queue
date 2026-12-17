@@ -527,10 +527,10 @@ func readUnrecordedInstructionTimes(data []byte, now time.Time) ([]board.OwnerCa
 	rows := make([]board.OwnerCapture, 0, len(projections))
 	for _, projection := range projections {
 		if projection.ErrorCode != "" {
-			if projection.Record.Created == "" {
-				return nil, fmt.Errorf("owner capture record could not be read")
+			if projection.Record.MessageID != "" {
+				return nil, fmt.Errorf("owner capture %s lifecycle: %s", projection.Record.MessageID, projection.ErrorCode)
 			}
-			continue
+			return nil, fmt.Errorf("owner capture record could not be read")
 		}
 		if projection.Lifecycle.State != instruction.StateUnpromoted ||
 			projection.Lifecycle.PromotionID != "" || !projection.Record.Verify().OwnerVerified {
