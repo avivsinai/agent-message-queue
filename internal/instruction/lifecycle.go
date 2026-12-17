@@ -43,16 +43,7 @@ const (
 	TypeTerminalCapture = "terminal_capture"
 
 	maxDeviationReasonBytes = 64 << 10
-
-	AcceptWritesDisabledMessage           = "instruction acceptance turns on in a later release; nothing was written"
-	WithdrawnResolveWritesDisabledMessage = "instruction drop turns on in a later release; nothing was written"
 )
-
-// SHORTCUT: accept writer gate; enable after deployed readers decode accept and owner-action channel/deviation_id.
-const AcceptWritesEnabled = false
-
-// SHORTCUT: withdrawn-resolution writer gate; enable after deployed readers decode resolve state=withdrawn.
-const WithdrawnResolveWritesEnabled = false
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")
