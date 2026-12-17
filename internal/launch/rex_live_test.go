@@ -194,7 +194,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-	replacement, err := backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, slices.Clone(blocks), exited, false, block)
+	replacement, err := backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, false, slices.Clone(blocks), exited, false, block)
 	cancel()
 	if err != nil || replacement == exited {
 		t.Fatalf("replace pane %s = %q, %v", exited, replacement, err)
@@ -228,7 +228,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 		t.Fatalf("the tab changed beyond the pane id:\nbefore %s\nafter  %s", viewBefore, viewAfter)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-	_, err = backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, slices.Clone(blocks), replacement, false, block)
+	_, err = backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, false, slices.Clone(blocks), replacement, false, block)
 	cancel()
 	var unchanged *rexNoChangeError
 	if !errors.As(err, &unchanged) {
@@ -237,13 +237,13 @@ func TestRexLiveLifecycle(t *testing.T) {
 	// Another generation, and a pane set that is not the tab's, refuse before
 	// any change.
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-	_, err = backend.replacePane(ctx, "019c5a10-75d8-7eef-8db7-ffffffffffff", session, tabID, slices.Clone(blocks), replacement, false, block)
+	_, err = backend.replacePane(ctx, "019c5a10-75d8-7eef-8db7-ffffffffffff", session, tabID, false, slices.Clone(blocks), replacement, false, block)
 	cancel()
 	if !errors.As(err, &unchanged) || !strings.Contains(err.Error(), "generation") {
 		t.Fatalf("replacement on another generation = %v, want a refusal that changed nothing", err)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-	_, err = backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, blocks[1:], blocks[1], false, block)
+	_, err = backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, false, blocks[1:], blocks[1], false, block)
 	cancel()
 	if !errors.As(err, &unchanged) || !strings.Contains(err.Error(), "bound tab changed") {
 		t.Fatalf("replacement with a pane set missing %s = %v, want a refusal that changed nothing", blocks[0], err)
@@ -273,7 +273,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 	rexLiveWaitIdle(t, backend, instance, session, shellPane, false)
 	shellView := rexLiveTabView(t, backend, tabID)
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-	_, err = backend.replacePane(ctx, instance, session, tabID, withShell, shellPane, true, block)
+	_, err = backend.replacePane(ctx, instance, session, tabID, false, withShell, shellPane, true, block)
 	cancel()
 	if !errors.As(err, &unchanged) || !strings.Contains(err.Error(), "runs a program") || rexLiveTabView(t, backend, tabID) != shellView {
 		t.Fatalf("restored-pane replacement of a busy shell = %v, want a refusal that changed nothing", err)
@@ -282,7 +282,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 	rexLiveWaitIdle(t, backend, instance, session, shellPane, true)
 	shellView = rexLiveTabView(t, backend, tabID)
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-	fromShell, err := backend.replacePane(ctx, instance, session, tabID, withShell, shellPane, true, block)
+	fromShell, err := backend.replacePane(ctx, instance, session, tabID, false, withShell, shellPane, true, block)
 	cancel()
 	if err != nil {
 		t.Fatalf("restored-pane replacement of an idle shell: %v", err)
