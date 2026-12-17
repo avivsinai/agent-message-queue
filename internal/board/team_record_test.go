@@ -241,7 +241,7 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-other"}}}},
 		{Session: "roster", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "roster", Handle: "roster-lead", Role: "lead"}}}},
 	}
-	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: []RosterSession{roster[1]}})
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: roster[1:3]})
 	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
 		model := build(ctx, cfg, force)
 		model.BaseRoot, model.Project = root, "test"
@@ -266,7 +266,7 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	if builds != start {
 		t.Fatalf("unchanged role-less and record-only teams caused %d rebuilds", builds-start)
 	}
-	if err := os.Remove(launch.ExecutionTicketPath(filepath.Join(root, "plain"), "plain-other")); err != nil {
+	if err := os.Remove(launch.ExecutionTicketPath(filepath.Join(root, "roster"), "roster-lead")); err != nil {
 		t.Fatal(err)
 	}
 	if l.teamRecordsReady() {
