@@ -1021,43 +1021,14 @@ func projectConfigExistsInDir(dir string) bool {
 	return true
 }
 
-// resolveSetupProjectRoot resolves a --project-root value to an absolute,
-// real directory. A relative path is interpreted against the original cwd so
-// the flag composes with `cd` in a shell. Parent components are canonicalized
-// with EvalSymlinks (this is what makes /tmp resolve to /private/tmp on macOS,
-// so a symlinked parent is followed, not refused); the leaf directory is then
-// Lstat'd inside the canonical parent and refused if it is itself a symlink,
-// so setup never writes through a link into a directory the operator did not
-// name. The returned path is canonicalParent/leaf.
+// resolveSetupProjectRoot keeps setup's usage-error contract while sharing
+// canonical path resolution with other owner commands.
 func resolveSetupProjectRoot(value, originalCWD string) (string, error) {
-	resolved := strings.TrimSpace(value)
-	if !filepath.IsAbs(resolved) {
-		resolved = filepath.Join(originalCWD, resolved)
-	}
-	abs, err := filepath.Abs(filepath.Clean(resolved))
+	resolved, err := launch.ResolveProjectRoot(value, originalCWD)
 	if err != nil {
-		return "", fmt.Errorf("resolve --project-root: %w", err)
+		return "", UsageError("%v", err)
 	}
-	parent, leaf := filepath.Split(abs)
-	if leaf == "" {
-		return "", UsageError("--project-root %q is not a directory", value)
-	}
-	canonicalParent, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return "", UsageError("--project-root %q does not exist", value)
-	}
-	leafPath := filepath.Join(canonicalParent, leaf)
-	info, err := os.Lstat(leafPath)
-	if err != nil {
-		return "", UsageError("--project-root %q does not exist", value)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", UsageError("--project-root %q is a symlink; pass the real directory", value)
-	}
-	if !info.IsDir() {
-		return "", UsageError("--project-root %q is not a directory", value)
-	}
-	return leafPath, nil
+	return resolved, nil
 }
 
 func setupRoot(requested string, explicit bool, projectRoot string, projectRootExplicit bool) (string, []byte, bool, error) {

@@ -115,7 +115,6 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	m := Model{Config: Config{
 		Pages:       []string{"decisions", "home", "flow", "inbox", "requests", "orders"},
 		LandingView: "home",
-		NavLayout:   "sidebar",
 	}}
 	m.Inbox.Items = make([]OwnerItem, 2)
 	m.Decisions.Total = 3
@@ -273,7 +272,7 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 }
 
 func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"home"}, LandingView: "home", NavLayout: "sidebar"}}
+	m := Model{Config: Config{Pages: []string{"home"}, LandingView: "home"}}
 	var out strings.Builder
 	if err := WriteLiveHTML(&out, m); err != nil {
 		t.Fatal(err)
