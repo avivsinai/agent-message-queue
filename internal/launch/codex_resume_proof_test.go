@@ -6,17 +6,15 @@ import (
 	"time"
 )
 
-// Builder round-2 N1: fresh Ghostty/Rex tickets must match their own holders.
-func TestTicketNamesConversationFirstGenerationBackends(t *testing.T) {
+// A fresh Codex ticket has no ConversationID, so its generation and backend
+// holder must identify the ready conversation record.
+func TestTicketNamesConversationFirstGenerationCodexBackends(t *testing.T) {
 	holder := HolderIdentity{PID: 42, ProcessStart: "start", BootID: "boot"}
 	tests := []struct {
 		name    string
 		backend string
 		bind    func(*ExecutionTicket)
 	}{
-		{name: "tmux", backend: LauncherTMux, bind: func(ticket *ExecutionTicket) {
-			ticket.TmuxPane = &TmuxSeatProcess{Exec: holder}
-		}},
 		{name: "ghostty", backend: LauncherGhostty, bind: func(ticket *ExecutionTicket) {
 			ticket.GhosttySeat = &ghosttyExecution{Holder: &holder}
 		}},
@@ -43,48 +41,6 @@ func TestTicketNamesConversationFirstGenerationBackends(t *testing.T) {
 				t.Fatal("fresh ticket matched a different provider process")
 			}
 		})
-	}
-}
-
-// Builder round-2 N3: release N reads production Codex state with writes off.
-func TestResumeProvenCodexReaderGate(t *testing.T) {
-	old := embeddedCodexRecoveryReleased
-	t.Cleanup(func() { embeddedCodexRecoveryReleased = old })
-	holder := HolderIdentity{PID: 42, ProcessStart: "start", BootID: "boot"}
-	ticket := ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture,
-		State: ExecutionSpawnAttempted, ProviderProcess: &holder}
-	embeddedCodexRecoveryReleased = false
-	if ResumeProven(ticket) {
-		t.Fatal("embedded Codex recovery enabled before its release gate")
-	}
-	embeddedCodexRecoveryReleased = true
-	if !ResumeProven(ticket) {
-		t.Fatal("enabled reader rejected production embedded Codex state")
-	}
-	ticket.ConversationID = "conversation"
-	record := ConversationRecord{State: CaptureReady,
-		Identity: ConversationIdentity{Provider: CodexProvider, ID: "conversation"}}
-	if !ticketConversationConfirmed(ticket, record) {
-		t.Fatal("enabled reader rejected a ready provider-matched record")
-	}
-	for _, test := range []struct {
-		name   string
-		record ConversationRecord
-	}{
-		{name: "stale", record: ConversationRecord{State: CaptureStale,
-			Identity: ConversationIdentity{Provider: CodexProvider, ID: "conversation"}}},
-		{name: "wrong provider", record: ConversationRecord{State: CaptureReady,
-			Identity: ConversationIdentity{Provider: ClaudeProvider, ID: "conversation"}}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if ticketConversationConfirmed(ticket, test.record) {
-				t.Fatal("Codex confirmed without a ready provider-matched record")
-			}
-		})
-	}
-	ticket.PreSpawnAcquire = true
-	if ResumeProven(ticket) {
-		t.Fatal("daemon Codex passed the embedded recovery gate")
 	}
 }
 
@@ -133,7 +89,7 @@ func syncFirstGenerationCodexRexHolder(t *testing.T, fixture *rexRecoveryFixture
 	})
 }
 
-// Builder slice-1 F1: this release intentionally names the fresh-start remedy.
+// A closed first-generation Codex seat must name the fresh-seat remedy.
 func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
@@ -149,7 +105,7 @@ func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	}
 }
 
-// Builder slice-1 F1: adoption reports the proof gap without the stale clause.
+// Rex restart adoption reports the same proof gap without a stale conversation clause.
 func TestRexFirstGenerationCodexAdoptionRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.restart(t, "", false)

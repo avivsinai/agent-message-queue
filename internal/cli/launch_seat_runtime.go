@@ -40,7 +40,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
 	resumingReplacement := verifyResumedConversation && state == launch.SeatReplacement
 	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
-	if resumingReplacement && !defaultTmux && !launch.ResumeProven(ticket) {
+	if resumingReplacement && !defaultTmux && !launch.ResumeProven(ticket.Provider) {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
@@ -99,7 +99,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	// A neighbor or fresh seat replacement verifies holder and wake evidence.
 	// Only a resumed replacement must establish that it resumed the requested ID;
 	// fresh replacements have no prior conversation ID to resume.
-	if !resumingReplacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProven(ticket))) {
+	if !resumingReplacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProven(ticket.Provider))) {
 		return wake, nil
 	}
 	var id string
