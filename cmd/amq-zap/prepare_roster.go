@@ -61,6 +61,6 @@ func readIncomingRoster(rootArtifact string, incoming *zapstate.Manifest, found 
 		}
 		found(cfg.CreatedUTC)
 		return nil
-	})
+	}, archiveClassify)
 	return err
 }
