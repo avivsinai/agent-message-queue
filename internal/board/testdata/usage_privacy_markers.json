@@ -1243,8 +1243,11 @@
   "team_create_plan": {
     "Version": false,
     "Request": false,
+    "Request.Seats": false,
+    "Request.Launcher": false,
     "Repository": false,
     "Repository.ProjectRoot": false,
+    "Repository.HarnessModels": false,
     "Coordinator": false,
     "SessionRoot": false,
     "SessionRootID": false,
