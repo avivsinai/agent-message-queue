@@ -287,6 +287,11 @@ func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 }
 
 func TestTeamCreateChildPATHHasNoProviders(t *testing.T) {
+	trap := t.TempDir()
+	if err := os.WriteFile(filepath.Join(trap, "agy"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", trap+string(os.PathListSeparator)+os.Getenv("PATH"))
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	if _, err := fixture.env.Run.Run(t.Context(), fixture.project, []string{"amq", "provider-path"}); err != nil {
 		t.Fatalf("team-create child found a provider on PATH: %v", err)

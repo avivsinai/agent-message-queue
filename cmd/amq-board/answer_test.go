@@ -105,6 +105,14 @@ func boardTestPathWithoutProviders(t *testing.T) string {
 	return tools + string(os.PathListSeparator) + "/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
+func TestBoardTestProcessPATHHasNoProviders(t *testing.T) {
+	for _, provider := range []string{"claude", "codex", "cursor-agent", "grok", "pi", "agy"} {
+		if path, err := exec.LookPath(provider); err == nil {
+			t.Fatalf("real provider %s is available at %s", provider, path)
+		}
+	}
+}
+
 func boardTestEnvironmentWithoutProviders(t *testing.T) []string {
 	t.Helper()
 	environment := []string{}
