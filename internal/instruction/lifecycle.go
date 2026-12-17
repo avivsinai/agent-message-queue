@@ -318,6 +318,13 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			lifecycle, lookupErr = projectMessages(root, record, history.messages)
 			return lookupErr
 		}
+		if action.Actor != thread.HumanHandle {
+			var err error
+			record, lifecycle, err = deliverUndeliveredLifecycle(root, action, history)
+			if err != nil || lifecycle.State != "" {
+				return err
+			}
+		}
 		record, err = Lookup(root, root.Base(), action.InstructionID)
 		if err != nil {
 			return err
@@ -343,18 +350,89 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
 				return err
 			}
-			// The sender copy is the committed action. Deliver only after it exists,
-			// so a reader can never cache delivery with no sender proof.
+			// Owner-inbox delivery is the commit point. The sender copy must exist
+			// first so a reader never caches delivery with no sender proof.
 			if _, err := root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600); err != nil {
 				return err
 			}
 			_, err = fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data)
-			return err
+			if err != nil {
+				lifecycle = Lifecycle{}
+				return fmt.Errorf("lifecycle action %s was not delivered to the owner inbox; retry the same action to deliver it: %w", action.MessageID, err)
+			}
+			return nil
 		}
 		_, err = root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600)
 		return err
 	})
-	return record, lifecycle, err
+	if err != nil {
+		return record, Lifecycle{}, err
+	}
+	return record, lifecycle, nil
+}
+
+// deliverUndeliveredLifecycle converges a sender copy left by a crash or
+// refused owner delivery. The owner mailbox remains the only lifecycle source.
+func deliverUndeliveredLifecycle(root *fsq.DeliveryRoot, action Action, history instructionHistory) (Record, Lifecycle, error) {
+	dir := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
+	entries, err := root.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return Record{}, Lifecycle{}, nil
+	}
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		if history.byID[strings.TrimSuffix(entry.Name(), ".md")].message.Header.ID != "" {
+			continue
+		}
+		message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return Record{}, Lifecycle{}, fmt.Errorf("read undelivered lifecycle action %s: %w", entry.Name(), err)
+		}
+		raw, present := message.Header.Context[LifecycleContext]
+		if !present {
+			continue
+		}
+		stored, err := decodeAction(message, raw)
+		if err != nil {
+			return Record{}, Lifecycle{}, fmt.Errorf("undelivered lifecycle action %s: %w", message.Header.ID, err)
+		}
+		if stored.InstructionID != action.InstructionID || stored.ExpectedID != action.ExpectedID {
+			continue
+		}
+		if !sameLifecycleContent(stored, action) {
+			return Record{}, Lifecycle{}, fmt.Errorf("%w: pending undelivered action %s has different content", ErrConflict, stored.MessageID)
+		}
+		record, err := Lookup(root, root.Base(), stored.InstructionID)
+		if err != nil {
+			return Record{}, Lifecycle{}, err
+		}
+		messages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: message, senderOutbox: true})
+		slices.SortFunc(messages, compareOwnerMessages)
+		lifecycle, err := projectMessages(root, record, messages)
+		if err != nil {
+			return Record{}, Lifecycle{}, fmt.Errorf("undelivered lifecycle action %s: %w", stored.MessageID, err)
+		}
+		data, err := message.MarshalPreserveBody()
+		if err != nil {
+			return Record{}, Lifecycle{}, err
+		}
+		if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, entry.Name(), data); err != nil {
+			return record, Lifecycle{}, fmt.Errorf("lifecycle action %s was not delivered to the owner inbox; retry the same action to deliver it: %w", stored.MessageID, err)
+		}
+		return record, lifecycle, nil
+	}
+	return Record{}, Lifecycle{}, nil
+}
+
+func sameLifecycleContent(a, b Action) bool {
+	a.MessageID, b.MessageID = "", ""
+	a.Created, b.Created = time.Time{}, time.Time{}
+	return reflect.DeepEqual(a, b)
 }
 
 // validatePromiseEscalation checks the third and later re-date against the
