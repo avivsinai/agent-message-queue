@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 func clearInstructionOwnerEnvironment(t *testing.T) {
@@ -115,6 +117,138 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	failedModel := afterFailure.Project(DefaultConfig(), time.Now().UTC(), "test")
 	if failedModel.InstructionsRead || failedModel.UnrecordedRead || len(failedModel.Instructions) != 0 || len(failedModel.Unrecorded) != 0 {
 		t.Fatalf("failed source retained stale instructions: %#v", failedModel.Instructions)
+	}
+}
+
+func TestWatchStateKeepsOwnerInstructionProblems(t *testing.T) {
+	// Compact watch reads must retain every owner-instruction row, including
+	// rows with no promise records and quiet same-generation updates.
+	for _, tt := range []struct {
+		name       string
+		promotedAt time.Time
+		promises   []instruction.Promise
+		wantKind   ProblemKind
+		wantID     string
+	}{
+		{name: "instruction overdue", promotedAt: time.Now().Add(-25 * time.Hour), wantKind: ProblemInstructionOverdue, wantID: "instruction-watch"},
+		{name: "promise overdue", promotedAt: time.Now().Add(-time.Minute), wantKind: ProblemPromiseOverdue, wantID: "promise-watch#1",
+			promises: []instruction.Promise{{Number: 1, Text: "watch promise", State: instruction.PromiseStateOpen, Due: time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clearInstructionOwnerEnvironment(t)
+			store, _ := acquisitionTestStore(t)
+			state, err := store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			promotedAt := tt.promotedAt.UTC()
+			instructionID := "instruction-watch"
+			if tt.wantKind == ProblemPromiseOverdue {
+				instructionID = "promise-watch"
+			}
+			state.Input.Results = []NamedResult{
+				{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Instructions: []OwnerInstruction{{
+					Root: store.BaseRoot, ID: instructionID, Type: "instruction", State: "open",
+					Created: promotedAt.Format(time.RFC3339Nano), PromotionID: "promote-" + instructionID,
+					CurrentID: "current-" + instructionID, PromotedAt: promotedAt.Format(time.RFC3339Nano), Assignee: "lead", Promises: tt.promises,
+				}}}},
+				{Name: "amq-history", Result: Result{Status: StatusOK}},
+			}
+			if err := store.publish(&state, document{}); err != nil {
+				t.Fatal(err)
+			}
+			full, err := store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			watch, err := store.ReadWatchState(t.Context(), Snapshot{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullModel := full.ProjectCheck(DefaultConfig(), now, store.Freshness())
+			watchModel := watch.ProjectCheck(DefaultConfig(), now, store.Freshness())
+			if len(fullModel.Instructions) != 1 || len(watchModel.Instructions) != 1 {
+				t.Fatalf("owner instructions: full=%d watch=%d", len(fullModel.Instructions), len(watchModel.Instructions))
+			}
+			problems, err := Check(watchModel, DefaultConfig(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != 1 || problems[0].Kind != tt.wantKind || problems[0].Request != tt.wantID {
+				t.Fatalf("watch problems = %#v, want %s %s", problems, tt.wantKind, tt.wantID)
+			}
+			for index := range state.Input.Results {
+				if state.Input.Results[index].Name == "amq" {
+					state.Input.Results[index].Result.Instructions[0].State = instruction.StateDone
+				}
+			}
+			state.Generation = watch.Generation
+			if err := store.publishOwnerInstructions(&state); err != nil {
+				t.Fatal(err)
+			}
+			reused, err := store.ReadWatchState(t.Context(), watch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullReused, err := store.ReadPublication(t.Context(), full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reusedProblems, err := Check(reused.ProjectCheck(DefaultConfig(), now, store.Freshness()), DefaultConfig(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullProblems, err := Check(fullReused.ProjectCheck(DefaultConfig(), now, store.Freshness()), DefaultConfig(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reusedProblems) != 0 || len(fullProblems) != 0 {
+				t.Fatalf("quiet resolution: compact=%#v full=%#v", reusedProblems, fullProblems)
+			}
+			if watch.Input.Results[0].Result.Instructions[0].State != instruction.StateOpen {
+				t.Fatal("compact reuse mutated the caller's owner rows")
+			}
+		})
+	}
+}
+
+func TestWatchStateCorruptOwnerSidecarFailsClosed(t *testing.T) {
+	clearInstructionOwnerEnvironment(t)
+	store, _ := acquisitionTestStore(t)
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	state.Input.Results = []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true, Instructions: []OwnerInstruction{{
+			Root: store.BaseRoot, ID: "corrupt-watch", Type: "instruction", State: "open",
+			Created: now.Add(-25 * time.Hour).Format(time.RFC3339Nano), PromotionID: "promote-corrupt-watch",
+			CurrentID: "current-corrupt-watch", PromotedAt: now.Add(-25 * time.Hour).Format(time.RFC3339Nano), Assignee: "lead",
+		}}}},
+		{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: now}},
+	}
+	if err := store.publish(&state, document{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, ownerInstructionStateFile), []byte("not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := store.ReadWatchState(t.Context(), Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := watch.ProjectCheck(DefaultConfig(), now, store.Freshness())
+	if model.InstructionsRead || len(model.Instructions) != 0 {
+		t.Fatalf("corrupt sidecar produced owner rows: %#v", model.Instructions)
+	}
+	problems, err := Check(model, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemSourceFailed {
+		t.Fatalf("corrupt sidecar hid another alert: %#v", problems)
 	}
 }
 

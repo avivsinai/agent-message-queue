@@ -149,11 +149,7 @@ func (s Snapshot) fillTeam(m *Model) {
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
 		agents := teamAgentFaces(teamSeats)
 		for i := range agents {
-			for _, question := range conversation.Questions {
-				if question.By == agents[i].Handle && question.FromSession == group.Session && question.Waiting {
-					agents[i].Waiting = append(agents[i].Waiting, question)
-				}
-			}
+			agents[i].Waiting = conversation.waitingFor(group.Session, agents[i].Handle)
 		}
 		repo := teamRepoLabel(m.Project, s.BaseRoot)
 		if hasRecord && !record.unreadable {

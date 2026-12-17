@@ -146,6 +146,16 @@ exec /bin/sleep 60
 		t.Fatalf("fresh launch = %s, decode=%v", firstOutput, err)
 	}
 	waitForProviderLog(t, providerLog, socketDir, "--session-id ")
+	// coop exec starts the provider only after the wake reported ready or the
+	// launch gave up (superviseWakeHelper -> waitForWakeReadyWithOwner, then
+	// execAgent), so the provider argv above is itself evidence the wake phase
+	// finished. A lock that is still missing here means the wake never started
+	// or already exited: wait for the lock as a real event and, when it does
+	// not appear, fail at this point with the pane capture and the wake log so
+	// the failure names cause A (wake ended) or cause B (wake never started,
+	// warn-only in coop exec) instead of deferring to teardown
+	// (agent-message-queue-oufy, run 49873020676).
+	waitForHermeticWakeLock(t, socketDir, sessionRoot, "claude")
 	firstTicket, err := launch.LoadExecutionTicket(root, "claude")
 	if err != nil || firstTicket.State != launch.ExecutionAcknowledged {
 		t.Fatalf("fresh execution ticket = %#v, %v", firstTicket, err)
@@ -180,6 +190,7 @@ exec /bin/sleep 60
 		t.Fatalf("resume launch = %s, decode=%v", secondOutput, err)
 	}
 	waitForProviderLog(t, providerLog, socketDir, "--resume "+record.Identity.ID)
+	waitForHermeticWakeLock(t, socketDir, sessionRoot, "claude")
 	secondTicket, err := launch.LoadExecutionTicket(root, "claude")
 	if err != nil || secondTicket.State != launch.ExecutionAcknowledged {
 		t.Fatalf("resume execution ticket = %#v, %v", secondTicket, err)
@@ -250,6 +261,40 @@ func waitForProviderLog(t *testing.T, path, socketDir, needle string) {
 type hermeticTmuxProcess struct {
 	pid  int
 	role string
+}
+
+// hermeticWakeLockWaitTimeout bounds the wait for the wake lock after the
+// provider argv appeared. coop exec gives the wake 25s to report ready
+// (wakeReadyTimeout); a lock not present shortly after that means the wake
+// never started or already exited.
+const hermeticWakeLockWaitTimeout = 30 * time.Second
+
+// waitForHermeticWakeLock polls the wake lock as a real event: the pane runs
+// only after the wake phase finished, so the lock is either already there or
+// the launch went on without a wake. On absence it fails with the pane text
+// and the wake log, which carry the coop exec wake warning or the wake exit
+// reason.
+func waitForHermeticWakeLock(t *testing.T, socketDir, sessionRoot, handle string) {
+	t.Helper()
+	deadline := time.Now().Add(hermeticWakeLockWaitTimeout)
+	for {
+		if hermeticWakeAlive(sessionRoot, handle) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hermetic tmux pane has no live wake for %s after launch\n%s", handle, hermeticWakeDiagnostics(socketDir, sessionRoot, handle))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// hermeticWakeAlive reports a wake that is actually running: a lock file
+// alone is true also for a stale lock left by a wake that exited, which is
+// exactly cause A. The facts match the live-wake checks: the lock decodes as
+// valid, its identity is confirmed, and its process is running.
+func hermeticWakeAlive(sessionRoot, handle string) bool {
+	wake := inspectWakeLock(sessionRoot, handle)
+	return wake.Exists && wake.Status == wakeLockValid && wake.IdentityConfirmed && wake.Process.Running
 }
 
 func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string, requireServer bool) {

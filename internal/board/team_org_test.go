@@ -440,30 +440,33 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	m := Model{
 		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(),
 		Roster: []RosterSession{
-			{Session: "hq", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "hq", Handle: "hub", Role: "coordinator", Model: "opus"}}}},
+			{Session: "base", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "base", Handle: "coord-a", Role: "coordinator", Model: "opus"}}}},
 			{Session: "alpha", Agents: []RosterAgent{
-				{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead"}},
-				{RosterEntry: RosterEntry{Session: "alpha", Handle: "hub", Role: "coder"}},
+				{RosterEntry: RosterEntry{Session: "alpha", Handle: "guide-a", Role: "lead"}},
+				{RosterEntry: RosterEntry{Session: "alpha", Handle: "worker-a", Role: "coder"}},
 			}},
-			{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "lead", Role: "lead"}}}},
+			{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "guide-a", Role: "lead"}}}},
 		},
 		Stations: []Station{
-			{Session: "hq", Handle: "hub", State: StationWorking},
-			{Session: "alpha", Handle: "hub", State: StationWorking},
+			{Session: "base", Handle: "coord-a", State: StationWorking},
+			{Session: "alpha", Handle: "worker-a", State: StationWorking},
 		},
 		Asks: []Ask{
-			{Key: "q25", Kind: "question", Human: true, From: Participant{Session: "hq", Handle: "hub"}, Opened: now},
-			{Key: "qa", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "hub"}, Opened: now},
+			{Key: "/base#q25", Kind: "question", Human: true, From: Participant{Session: "base", Handle: "coord-a"}, Opened: now},
+			{Key: "qa", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "worker-a"}, Opened: now},
 		},
 	}
 	m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "qa", Kind: "question"})
 	for i := 0; i <= viewLimit; i++ {
 		id := "q" + strconv.Itoa(i)
+		if i == viewLimit {
+			id = "/base#q25"
+		}
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: id, Kind: "question"})
 	}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
-		"q25": {Key: "q25", ID: "q25", Session: "hq", From: "hub", Kind: "question"},
-		"qa":  {Key: "qa", ID: "qa", Session: "alpha", From: "hub", Kind: "question"},
+		"/base#q25": {Key: "/base#q25", ID: "q25", Session: "base", From: "coord-a", Kind: "question"},
+		"qa":        {Key: "qa", ID: "qa", Session: "alpha", From: "worker-a", Kind: "question"},
 	}}
 	snapshot.fillTeam(&m)
 	org := m.TeamPage.Org
@@ -475,7 +478,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 			t.Fatal("another team's wait leaked into beta")
 		}
 		for _, agent := range team.Agents {
-			want := team.Session == "alpha" && agent.Handle == "hub"
+			want := team.Session == "alpha" && agent.Handle == "worker-a"
 			if want && (len(agent.Waiting) != 1 || agent.Waiting[0].ID != "qa") {
 				t.Fatalf("same-named coder question = %+v", agent)
 			}
@@ -490,6 +493,63 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	coder := org.Teams[0].Coders[0]
 	if coder.WaitingCount != 1 || coder.Target != inboxAnchor("qa") {
 		t.Fatalf("same-named coder chart target = %+v", coder)
+	}
+}
+
+func TestTeamOrgWaitingSurvivesQuestionHistoryWindow(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
+		RosterEntry: RosterEntry{Session: "alpha", Handle: "coder-a", Role: "coder"},
+	}}}}}
+	m.Asks = []Ask{
+		{Key: "/base#old-open", Kind: "question", Human: true, Subject: "Old unresolved question", Opened: now.Add(-time.Hour),
+			From: Participant{Session: "alpha", Handle: "coder-a"}},
+		{Key: "old-discuss", Kind: "question", Human: true, Subject: "Old discussion", Opened: now.Add(-2 * time.Hour), Ruling: true,
+			From: Participant{Session: "alpha", Handle: "coder-a"}},
+	}
+	m.Inbox.Items = []OwnerItem{{ID: "/base#old-open", Kind: "question", Title: "Old unresolved question"}}
+	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
+		"/base#old-open": {Key: "/base#old-open", ID: "old-open", Session: "alpha", From: "coder-a", Kind: "question", Subject: "Old unresolved question", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+		"old-discuss":    {Key: "old-discuss", ID: "old-discuss", Session: "alpha", From: "coder-a", Kind: "question", Subject: "Old discussion", Created: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		"discuss-reply":  {Key: "discuss-reply", ID: "discuss-reply", Session: "alpha", From: "user", Kind: "status", Refs: []string{"old-discuss"}, Labels: []string{"discuss"}, Created: now.Add(-90 * time.Minute).Format(time.RFC3339)},
+	}}
+	for i := 0; i < teamThreadMessages; i++ {
+		key := "answered-" + strconv.Itoa(i)
+		created := now.Add(time.Duration(i) * time.Minute)
+		m.Asks = append(m.Asks, Ask{Key: key, Kind: "question", Human: true, Subject: "Newer answered question", Opened: created, OwnerReplied: true,
+			From: Participant{Session: "alpha", Handle: "coder-a"}})
+		snapshot.Messages[key] = Message{Key: key, ID: key, Session: "alpha", From: "coder-a", Kind: "question", Subject: "Newer answered question", Created: created.Format(time.RFC3339)}
+	}
+	snapshot.fillTeam(&m)
+	conversation := m.TeamPage.Sessions[0].Conversation
+	if !conversation.WaitingForOwner || !conversation.QuestionsCut || len(conversation.Questions) != teamThreadMessages {
+		t.Fatalf("question projection lost its unclipped wait or clipped history: %+v", conversation)
+	}
+	org := m.TeamPage.Org
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart team = %+v", org)
+	}
+	coder := org.Teams[0].Coders[0]
+	if coder.WaitingCount != 2 || coder.State != "waits" || coder.Target != inboxAnchor("/base#old-open") {
+		t.Fatalf("chart dropped the older unresolved wait: %+v", coder)
+	}
+}
+
+func TestTeamOrgMarksQuestionsNotFullyRead(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	m := Model{
+		BaseRoot: root, Config: DefaultConfig(),
+		Sources: []SourceView{{Name: "amq", Status: StatusDegraded, Detail: "one home could not be read"}},
+		Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
+			RosterEntry: RosterEntry{Session: "alpha", Handle: "coder-a", Role: "coder"},
+		}}}},
+	}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if m.TeamPage.Org == nil || m.TeamPage.Org.QuestionNote != "Questions could not be fully read." {
+		t.Fatalf("degraded question source is missing from the chart: %+v", m.TeamPage.Org)
 	}
 }
 
@@ -698,7 +758,7 @@ if (summary.textContent !== "24 agents in 2 teams. 2 questions wait for you, 22 
 model.teams.push({session:"gamma", name:"gamma", record_read_error:"read failed"});
 encoded.textContent = JSON.stringify({team_org:model});
 context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "24 agents in 3 teams. 2 questions wait for you, 22 running. 1 team unreadable.") throw new Error("unreadable team is missing from the summary: " + summary.textContent);
+if (summary.textContent !== "24 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("unreadable team is missing from the summary: " + summary.textContent);
 model.teams[0].coders[10].state = "waits";
 model.teams[0].coders[10].state_word = "waits for you";
 model.teams[0].coders[10].waiting_count = 1;
@@ -711,7 +771,7 @@ walk(tree, node => {
   if (node.attrs["data-handle"] === "coder-11") afterWait = node.parent;
 });
 if (beforeWait.attrs["data-team-org-path"] !== "true" || atWait.attrs["data-team-org-waits"] !== "true" || afterWait.attrs["data-team-org-path"]) throw new Error("middle coder wait path has the wrong bounds");
-if (summary.textContent !== "24 agents in 3 teams. 3 questions wait for you, 21 running. 1 team unreadable.") throw new Error("middle wait summary is wrong: " + summary.textContent);
+if (summary.textContent !== "24 agents in 3 teams. 3 questions wait for you in readable teams, 21 running. 1 team unreadable; its questions are not counted.") throw new Error("middle wait summary is wrong: " + summary.textContent);
 model.teams[0].coders[10].state = "working";
 model.teams[0].coders[10].state_word = "running";
 model.teams[0].coders[10].waiting_count = 0;
@@ -731,11 +791,11 @@ if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("c
 model.teams[1].leads = [{session:"beta",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}];
 encoded.textContent = JSON.stringify({team_org:model});
 context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you, 22 running. 1 team unreadable.") throw new Error("same handle in another session was deduplicated: " + summary.textContent);
+if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("same handle in another session was deduplicated: " + summary.textContent);
 model.teams[0].others = [model.root];
 encoded.textContent = JSON.stringify({team_org:model});
 context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you, 22 running. 1 team unreadable.") throw new Error("duplicate seat was counted twice: " + summary.textContent);
+if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("duplicate seat was counted twice: " + summary.textContent);
 model.teams[0].consultants[0].state = "quiet";
 model.teams[0].consultants[0].state_word = "idle";
 model.teams[0].consultants[0].waiting_count = 0;
@@ -749,12 +809,18 @@ walk(tree, node => {
 });
 if (container.attrs["data-team-org-waits"] || waitMarks || pathMarks) throw new Error("answered wait left a marked path");
 if (text(legend).indexOf("path to who waits for you") >= 0) throw new Error("answered wait left its legend entry");
-if (summary.textContent !== "25 agents in 3 teams. 0 questions wait for you, 22 running. 1 team unreadable.") throw new Error("answered wait summary is wrong: " + summary.textContent);
+if (summary.textContent !== "25 agents in 3 teams. 0 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("answered wait summary is wrong: " + summary.textContent);
 model.teams[0].others = [];
 model.root.waiting_count = 1;
 encoded.textContent = JSON.stringify({team_org:model});
 context.window.amqRenderTeamOrg(view, "alpha");
 if (container.attrs["data-team-org-waits"]) throw new Error("coordinator-only wait marked a team path");
+model.root.waiting_count = 0;
+model.teams = model.teams.filter(face => face.session !== "gamma");
+model.question_note = "Questions could not be fully read.";
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (summary.textContent !== "25 agents in 2 teams. at least 0 questions wait for you, 22 running. Questions could not be fully read.") throw new Error("partial question coverage is not explicit: " + summary.textContent);
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
 	cmd := exec.Command(node, "-")
