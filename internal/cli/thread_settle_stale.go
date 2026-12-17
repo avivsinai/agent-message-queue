@@ -92,14 +92,22 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	budget := 60 * time.Second
+	if dryRun {
+		budget = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	snapshot, err := store.ReadView(ctx)
-	if err == nil && !dryRun {
+	var snapshot board.Snapshot
+	read := "verified publication"
+	if dryRun {
+		read = "request view"
+		snapshot, err = store.ReadView(ctx)
+	} else {
 		snapshot, err = store.ReadPublication(ctx, board.Snapshot{})
 	}
 	if err != nil {
-		return fmt.Errorf("read the board request projection: %w; run amq-board sync to refresh it", err)
+		return fmt.Errorf("read the board request projection (%s): %w; run amq-board sync to refresh it", read, err)
 	}
 	now := time.Now().UTC()
 	boardCfg := board.DefaultConfig()
