@@ -111,7 +111,7 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 		next := pending[:0]
 		for _, i := range pending {
 			if !time.Now().Before(deadline) {
-				failExpired(i, rows[i].Reason)
+				failExpired(i, "")
 				continue
 			}
 			ok, reason := ready(ctx, targets[i].Root, targets[i].Handle, time.Now())

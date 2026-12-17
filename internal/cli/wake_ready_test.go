@@ -60,6 +60,20 @@ func TestWaitResumeWakeBatchDoesNotStartProbesAfterExpiry(t *testing.T) {
 	}
 }
 
+func TestWaitResumeWakeBatchExpiredSeatUsesDeadlineReason(t *testing.T) {
+	targets := []resumeSeatTarget{
+		{Root: "/one", Handle: "slow", Result: launch.AgentReconcileResult{Reason: "recovered"}},
+		{Root: "/one", Handle: "later", Result: launch.AgentReconcileResult{Reason: "recovered"}},
+	}
+	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(10*time.Millisecond), func(_ context.Context, _, _ string, _ time.Time) (bool, string) {
+		time.Sleep(30 * time.Millisecond)
+		return false, "wake is not live"
+	})
+	if len(rows) != 2 || rows[1].Reason != "recovered: "+context.DeadlineExceeded.Error() {
+		t.Fatalf("expired recovered seat rows = %+v", rows)
+	}
+}
+
 func TestWaitResumeWakeBatchRejectsLateReady(t *testing.T) {
 	targets := []resumeSeatTarget{{Root: "/one", Handle: "slow", Result: launch.AgentReconcileResult{}}}
 	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(5*time.Millisecond), func(_ context.Context, _, _ string, _ time.Time) (bool, string) {

@@ -219,7 +219,9 @@ func dialDarwinUnixAt(agentDir *wakeAgentDir, name string, timeout time.Duration
 				return nil, fmt.Errorf("wake control socket descriptor %d exceeds select capacity", fd)
 			}
 			var writeSet unix.FdSet
-			writeSet.Bits[fd/64] |= 1 << (uint(fd) % 64)
+			// Darwin AF_UNIX connect normally refuses instead of queueing.
+			// Keep the bounded wait for an in-progress result on other paths.
+			writeSet.Set(fd)
 			tv := unix.NsecToTimeval(remaining.Nanoseconds())
 			var n int
 			n, err = unix.Select(fd+1, nil, &writeSet, nil, &tv)
