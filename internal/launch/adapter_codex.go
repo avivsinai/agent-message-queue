@@ -85,7 +85,7 @@ func (adapter *CodexAdapter) Name() string      { return CodexProvider }
 func (adapter *CodexAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *CodexAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, codexEnvRules(), codexArgRules())
+	return validateCommittedConfig(request, codexEnvRules(), codexArgRules(), codexBypassArgs())
 }
 
 // probe returns the Codex CLI's standard capability report, plus the

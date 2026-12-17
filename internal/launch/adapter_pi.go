@@ -33,7 +33,7 @@ func (adapter *PiAdapter) Name() string      { return PiProvider }
 func (adapter *PiAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *PiAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, piEnvRules(), piArgRules())
+	return validateCommittedConfig(request, piEnvRules(), piArgRules(), piBypassArgs())
 }
 
 func (adapter *PiAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
@@ -99,6 +99,7 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	if request.ApprovePi {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
+	argv = append(argv, request.BypassArgs...)
 	argv = append(argv, "--session-id", sessionID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, sessionID), Cwd: request.Cwd,
@@ -141,6 +142,7 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 	if request.ApprovePi {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
+	argv = append(argv, request.BypassArgs...)
 	argv = append(argv, "--session-id", request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, request.Conversation.ID), Cwd: request.Cwd,
@@ -183,4 +185,8 @@ func piArgRules() map[string]argumentRule {
 	return map[string]argumentRule{"--model": {value: true, validate: validPiModel}}
 }
 
-func piBypassArgs() map[string]struct{} { return map[string]struct{}{} }
+// Trust decisions are explicit owner-trusted input, carried by the shared
+// operator-argument path. Adapter grammar still owns AMQ's protocol flags.
+func piBypassArgs() map[string]struct{} {
+	return map[string]struct{}{"--approve": {}, "--no-approve": {}}
+}

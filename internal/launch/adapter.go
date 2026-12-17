@@ -638,8 +638,8 @@ func validatePlanWorkingDirectory(request PlanRequest) error {
 	return nil
 }
 
-func validateCommittedConfig(request CommittedConfigRequest, envRules map[string]valueRule, argRules map[string]argumentRule) error {
-	if err := validateCommittedArgs(request.Args, argRules); err != nil {
+func validateCommittedConfig(request CommittedConfigRequest, envRules map[string]valueRule, argRules map[string]argumentRule, operatorArgs map[string]struct{}) error {
+	if err := validateStaticProviderArgs(request.Args, argRules, operatorArgs); err != nil {
 		return err
 	}
 	if err := validateCommittedEnv(request.EnvOverlay, envRules); err != nil {

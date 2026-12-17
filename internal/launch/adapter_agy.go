@@ -25,7 +25,7 @@ func (adapter *AgyAdapter) Name() string      { return harness.Agy }
 func (adapter *AgyAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *AgyAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, agyEnvRules(), agyArgRules())
+	return validateCommittedConfig(request, agyEnvRules(), agyArgRules(), agyBypassArgs())
 }
 
 func (adapter *AgyAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
@@ -68,6 +68,7 @@ func (adapter *AgyAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 		return AgentPlan{}, err
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
+	argv = append(argv, request.BypassArgs...)
 	argv = append(argv, "--conversation", preSpawnConversationPlaceholder)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
@@ -92,6 +93,7 @@ func (adapter *AgyAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) 
 		return AgentPlan{}, err
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
+	argv = append(argv, request.BypassArgs...)
 	argv = append(argv, "--conversation", request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
@@ -121,6 +123,7 @@ func agyArgRules() map[string]argumentRule {
 
 func agyEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
 
-// No permission/sandbox/remote-control flags enter from a declaration. The
-// shell wrapper owns those external decisions; adapter grammar owns protocol.
-func agyBypassArgs() map[string]struct{} { return map[string]struct{}{} }
+// Bypass flags are explicit owner-trusted input. Adapter grammar owns protocol.
+func agyBypassArgs() map[string]struct{} {
+	return map[string]struct{}{"--dangerously-skip-permissions": {}}
+}
