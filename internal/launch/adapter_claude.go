@@ -288,7 +288,10 @@ func containsControlByte(s string) bool {
 }
 
 func claudeBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--dangerously-skip-permissions": {}}
+	return map[string]struct{}{
+		"--dangerously-skip-permissions":      {},
+		"--permission-mode bypassPermissions": {},
+	}
 }
 
 func claudeVersion(output string) string {

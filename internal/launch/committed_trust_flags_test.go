@@ -2,25 +2,30 @@ package launch
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch(t *testing.T) {
 	tests := []struct {
 		provider string
-		flag     string
+		args     []string
 		adapter  func(string) HarnessAdapter
 	}{
-		{provider: ClaudeProvider, flag: "--dangerously-skip-permissions", adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
-		{provider: CodexProvider, flag: "--dangerously-bypass-approvals-and-sandbox", adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
-		{provider: PiProvider, flag: "--approve", adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
-		{provider: PiProvider, flag: "--no-approve", adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
-		{provider: AgyProvider, flag: "--dangerously-skip-permissions", adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
+		{provider: ClaudeProvider, args: []string{"--dangerously-skip-permissions"}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
+		{provider: ClaudeProvider, args: []string{"--permission-mode", "bypassPermissions"}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
+		{provider: CodexProvider, args: []string{"--dangerously-bypass-approvals-and-sandbox"}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
+		{provider: CodexProvider, args: []string{"--yolo"}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
+		{provider: PiProvider, args: []string{"--approve"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
+		{provider: PiProvider, args: []string{"-a"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
+		{provider: PiProvider, args: []string{"--no-approve"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
+		{provider: PiProvider, args: []string{"-na"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
+		{provider: AgyProvider, args: []string{"--dangerously-skip-permissions"}, adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
 	}
 	for _, test := range tests {
-		t.Run(test.provider+" "+test.flag, func(t *testing.T) {
+		t.Run(test.provider+" "+strings.Join(test.args, " "), func(t *testing.T) {
 			project, executable := testExecutable(t, test.provider)
-			args := []string{test.flag}
+			args := test.args
 			provider, err := ValidateStaticProviderInput(executable, args, nil)
 			if err != nil {
 				t.Fatalf("launch static input: %v", err)
@@ -39,15 +44,19 @@ func TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("fresh plan: %v", err)
 			}
-			if !slices.Contains(fresh.Argv, test.flag) {
-				t.Fatalf("fresh argv lost %q: %q", test.flag, fresh.Argv)
+			for _, arg := range test.args {
+				if !slices.Contains(fresh.Argv, arg) {
+					t.Fatalf("fresh argv lost %q: %q", arg, fresh.Argv)
+				}
 			}
 			resumed, err := adapter.PlanResume(ResumeRequest{PlanRequest: request, Conversation: ConversationIdentity{Provider: test.provider, ID: testConversationID}})
 			if err != nil {
 				t.Fatalf("resume plan: %v", err)
 			}
-			if !slices.Contains(resumed.Argv, test.flag) {
-				t.Fatalf("resume argv lost %q: %q", test.flag, resumed.Argv)
+			for _, arg := range test.args {
+				if !slices.Contains(resumed.Argv, arg) {
+					t.Fatalf("resume argv lost %q: %q", arg, resumed.Argv)
+				}
 			}
 		})
 	}
@@ -55,22 +64,24 @@ func TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch(t *testing.T) {
 
 func TestCommittedConfigStillRejectsUnknownAndAMQOwnedFlags(t *testing.T) {
 	tests := []struct {
-		provider string
-		flag     string
-		adapter  func(string) HarnessAdapter
+		provider   string
+		flag       string
+		rejections [][]string
+		adapter    func(string) HarnessAdapter
 	}{
-		{provider: ClaudeProvider, flag: "--session-id", adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
-		{provider: CodexProvider, flag: "--session-id", adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
-		{provider: PiProvider, flag: "--session-id", adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
-		{provider: AgyProvider, flag: "--conversation", adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
+		{provider: ClaudeProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-skip-permissions=true"}, {"--permission-mode=bypassPermissions"}, {"--permission-mode", "bypassPermissions=1"}}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
+		{provider: CodexProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-bypass-approvals-and-sandbox=1"}, {"--yolo=1"}}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
+		{provider: PiProvider, flag: "--session-id", rejections: [][]string{{"--approve=true"}, {"--no-approve=1"}, {"-a=true"}, {"-na=1"}}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
+		{provider: AgyProvider, flag: "--conversation", rejections: [][]string{{"--dangerously-skip-permissions=1"}}, adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
 	}
 	for _, test := range tests {
 		t.Run(test.provider, func(t *testing.T) {
 			project, executable := testExecutable(t, test.provider)
 			adapter := test.adapter(executable)
-			for _, flag := range []string{"--not-a-provider-flag", test.flag} {
-				if err := ValidateCommittedConfig(adapter, CommittedConfigRequest{ProjectRoot: project, Args: []string{flag}}); err == nil {
-					t.Fatalf("ValidateCommittedConfig accepted %q", flag)
+			rejections := append([][]string{{"--not-a-provider-flag"}, {test.flag}}, test.rejections...)
+			for _, args := range rejections {
+				if err := ValidateCommittedConfig(adapter, CommittedConfigRequest{ProjectRoot: project, Args: args}); err == nil {
+					t.Fatalf("ValidateCommittedConfig accepted %q", args)
 				}
 			}
 		})

@@ -377,7 +377,10 @@ func validateCodexConfigOverrides(args []string) error {
 }
 
 func codexBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--dangerously-bypass-approvals-and-sandbox": {}}
+	return map[string]struct{}{
+		"--dangerously-bypass-approvals-and-sandbox": {},
+		"--yolo": {},
+	}
 }
 
 func codexVersion(output string) string {

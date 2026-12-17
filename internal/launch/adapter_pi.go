@@ -188,5 +188,5 @@ func piArgRules() map[string]argumentRule {
 // Trust decisions are explicit owner-trusted input, carried by the shared
 // operator-argument path. Adapter grammar still owns AMQ's protocol flags.
 func piBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--approve": {}, "--no-approve": {}}
+	return map[string]struct{}{"--approve": {}, "-a": {}, "--no-approve": {}, "-na": {}}
 }

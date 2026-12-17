@@ -29,6 +29,9 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 		return argv, piApprovalDecision{}, nil
 	}
 	if piUserTrustOverride(request.BypassArgs) {
+		if request.logDecisions && adapter.logf != nil {
+			adapter.logf("kept user project-trust flag for %q (seat %q): --approve-pi adds nothing", request.Cwd, request.Handle)
+		}
 		return argv, piApprovalDecision{}, nil
 	}
 	decision, err := evaluatePiApproval(request.Cwd, request.EnvOverlay)
@@ -42,12 +45,14 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 	return append(argv, "--approve"), decision, nil
 }
 
-// revalidateJournaledPiApproval can only remove approval on replay. It never
-// adds approval to a journal whose original plan omitted it.
+// piUserTrustOverride reports whether argv already carries Pi's decision.
 func piUserTrustOverride(args []string) bool {
-	return slices.Contains(args, "--approve") || slices.Contains(args, "--no-approve")
+	return slices.Contains(args, "--approve") || slices.Contains(args, "-a") ||
+		slices.Contains(args, "--no-approve") || slices.Contains(args, "-na")
 }
 
+// revalidateJournaledPiApproval can only remove approval on replay. It never
+// adds approval to a journal whose original plan omitted it.
 func (adapter *PiAdapter) revalidateJournaledPiApproval(plan AgentPlan, logDecision bool) (AgentPlan, error) {
 	decision, err := evaluatePiApproval(plan.Cwd, plan.EnvOverlay)
 	if err != nil {

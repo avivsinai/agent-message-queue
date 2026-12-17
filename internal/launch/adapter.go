@@ -432,8 +432,9 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if _, ok := bypassAllowed[arg]; ok {
-			bypass = append(bypass, arg)
+		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
+			bypass = append(bypass, args[i:i+count]...)
+			i += count - 1
 			continue
 		}
 		rule, _, inline, ok := argumentRuleFor(arg, argRules)
@@ -452,10 +453,25 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	return committed, bypass, nil
 }
 
+// staticBypassArgCount recognizes one exact token or an allow-listed
+// two-token form such as "--permission-mode bypassPermissions".
+func staticBypassArgCount(args []string, index int, allowed map[string]struct{}) int {
+	if _, ok := allowed[args[index]]; ok {
+		return 1
+	}
+	if index+1 < len(args) {
+		if _, ok := allowed[args[index]+" "+args[index+1]]; ok {
+			return 2
+		}
+	}
+	return 0
+}
+
 func validateStaticProviderArgs(args []string, rules map[string]argumentRule, bypassAllowed map[string]struct{}) error {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if _, ok := bypassAllowed[arg]; ok {
+		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
+			i += count - 1
 			continue
 		}
 		rule, inlineValue, inline, ok := argumentRuleFor(arg, rules)
@@ -586,10 +602,12 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 	if err := validateCommittedArgs(request.CommittedArgs, argRules); err != nil {
 		return "", err
 	}
-	for _, arg := range request.BypassArgs {
-		if _, ok := bypassAllowed[arg]; !ok {
-			return "", fmt.Errorf("unrecognized operator bypass argument %q", arg)
+	for i := 0; i < len(request.BypassArgs); {
+		count := staticBypassArgCount(request.BypassArgs, i, bypassAllowed)
+		if count == 0 {
+			return "", fmt.Errorf("unrecognized operator bypass argument %q", request.BypassArgs[i])
 		}
+		i += count
 	}
 	if err := validateCommittedEnv(request.EnvOverlay, envRules); err != nil {
 		return "", err

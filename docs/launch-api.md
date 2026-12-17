@@ -154,7 +154,7 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Claude | `--model` | safe value |
 | Claude | `-n`, `--name` | session label; `--name=<label>` is also accepted |
 | Claude | `--no-chrome`, `--safe-mode`, `--verbose` | none |
-| Claude | `--permission-mode` | `acceptEdits`, `auto`, `manual`, `dontAsk`, or `plan` |
+| Claude | `--permission-mode` | `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, or `plan` |
 | Codex | `-c` | `model_reasoning_effort=<value>` with `minimal`, `low`, `medium`, `high`, or `xhigh`, or `approvals_reviewer=<value>` with `user`, `auto_review`, or `guardian_subagent`, where the value may carry one surrounding pair of double quotes; `sandbox_workspace_write.writable_roots=[]` (never a path list), `sandbox_workspace_write.writable_roots=["__AMQ_MAILBOXES__"]` (the one token; AMQ fills in the `agents` directory of the seat's session root at execution time), or `sandbox_workspace_write.network_access=<value>` with `true` or `false`, unquoted; Codex applies these pins above `config.toml`, so a project or user configuration cannot widen a `workspace-write` sandbox; duplicate or unknown keys are rejected |
 | Codex | `--ask-for-approval` | `on-request` only; codex-cli refuses `untrusted` at start, and `never` is not admitted |
 | Codex | `--model` | safe value |
@@ -289,9 +289,10 @@ A fresh seat that cannot report its conversation within 15 seconds refuses with
 `Google CLI did not report its conversation within 15s`. On failed acquisition
 only, its terminal separately shows `Google CLI said: <first diagnostic line>`;
 provider output never enters the returned error, ticket evidence or stored logs.
-Declared conversation, resume/continue, print, input/output-format and
-permission-protocol flags are refused; allowed `--model`, `--mode`, and
-`--effort` remain passthrough declarations. A version older than 1.5.20 or
+Declared conversation, resume/continue, print, input/output-format and other
+permission-protocol flags are refused. The exact
+`--dangerously-skip-permissions` bypass flag and allowed `--model`, `--mode`,
+and `--effort` remain passthrough declarations. A version older than 1.5.20 or
 one that cannot fulfill the observed identity protocol is refused at Prepare.
 A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
@@ -787,25 +788,31 @@ After a Rex server restart, an explicit launch with the setting adopts the resto
 Pi can require project-folder trust before loading project extensions, MCP
 servers, packages, or skills. An operator can pass `--approve-pi` to `amq
 launch` to add Pi's process-local `--approve` flag to fresh and resumed Pi
-seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
-caller input only; committed `.amq/launch.json` and role arguments cannot set
-it.
+seats. Public API callers set `approve_pi` on `PrepareRequestV1`.
 
-The resulting argv is part of the trusted plan digest. Prepare and Apply must
-use the same opt-in, so the person or program approving the plan sees the
-change. A nearest saved Pi trust entry of `false` wins: AMQ omits `--approve`
-and logs the skip with the checked file and matching key. An unreadable or
-invalid trust store fails closed. AMQ only reads this state and never creates
-or changes `trust.json`.
+A seat command can instead carry `--approve`/`-a` or `--no-approve`/`-na`.
+The user flag passes as written, with the same exact-subject trust
+confirmation as other bypass flags. `--approve-pi` then adds nothing and logs
+that decision. AMQ does not read Pi `trust.json` for that seat on start or
+replay. Without a user flag, the resulting argv is part of the trusted plan
+digest, Prepare and Apply must use the same opt-in, and a nearest saved `false`
+makes AMQ omit its automatic `--approve`. An unreadable or invalid trust store
+fails closed. AMQ never creates or changes `trust.json`.
 
 AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
 way as Pi. A relative result is refused because AMQ and the seat can have
 different working directories. AMQ pins the absolute directory in the seat
 environment, so Pi reads the same `trust.json` that AMQ checked. Launch
-journals record the opt-in. A replay refuses a changed opt-in and checks the
-saved denial again before starting the seat. Decision logs name the file and
-matching entry only when argv is built for an actual start, not for Prepare or
-dry-run.
+journals record the opt-in. A replay refuses a changed opt-in and, without a
+user flag, checks the saved denial again before starting the seat. Decision
+logs name the file and matching entry only when argv is built for an actual
+start, not for Prepare or dry-run.
+
+A seat command with a Pi user trust flag, agy
+`--dangerously-skip-permissions`, Codex `--yolo`, or Claude
+`--permission-mode bypassPermissions` needs this AMQ release or later on
+every machine that launches the project. Older releases refuse that seat with
+`provider_arguments_changed` and can start the other seats.
 
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool

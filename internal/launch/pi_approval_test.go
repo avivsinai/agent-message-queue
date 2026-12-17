@@ -289,6 +289,15 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 			if test.userFlag == "" && journal.Plan.Agents[0].EnvOverlay[piAgentDirEnv] != agentDir {
 				t.Fatalf("journal pinned environment missing: %#v", journal.Plan.Agents[0])
 			}
+			if test.userFlag != "" {
+				expectedApprovals := 0
+				if test.userFlag == "--approve" {
+					expectedApprovals = 1
+				}
+				if countArg(journal.Plan.Agents[0].Argv, test.userFlag) != 1 || countArg(journal.Plan.Agents[0].Argv, "--approve") != expectedApprovals {
+					t.Fatalf("journal duplicated or replaced user flag: %#v", journal.Plan.Agents[0].Argv)
+				}
+			}
 			if test.mismatch {
 				request.ApprovePi = false
 			} else {
