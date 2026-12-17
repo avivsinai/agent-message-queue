@@ -110,6 +110,8 @@ func defaultPrepareAdapter(provider, executable string) internallaunch.HarnessAd
 		return internallaunch.NewGrokAdapter(executable)
 	case internallaunch.PiProvider:
 		return internallaunch.NewPiAdapter(executable)
+	case internallaunch.AgyProvider:
+		return internallaunch.NewAgyAdapter(executable)
 	default:
 		return nil
 	}
