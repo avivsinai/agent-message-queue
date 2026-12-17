@@ -227,6 +227,24 @@ func teamCreateObject(raw string) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
+// isTeamCreateProgress recognizes the action-owned progress payload through
+// its existing request fingerprint. Other action journals must not enter the
+// coder-removal decoder, while an invalid removal reservation still fails closed.
+// Keep this decoder compatible with every retained team-create request schema.
+func isTeamCreateProgress(record OwnerActionRecord) bool {
+	var progress map[string]json.RawMessage
+	if err := json.Unmarshal(record.Payload, &progress); err != nil {
+		return false
+	}
+	request, found := progress["request"]
+	if !found {
+		return false
+	}
+	fingerprint, err := teamCreateFingerprint(AnswerRequest{Action: ActionTeamCreate,
+		ActionID: record.ActionID, Payload: string(request)})
+	return err == nil && fingerprint == record.Fingerprint
+}
+
 func teamCreateFingerprint(q AnswerRequest) (string, error) {
 	if q.Action != ActionTeamCreate || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Generation != "" ||
 		!validOwnerActionID(q.ActionID) || (q.Item == "") != (q.Option == "") {
