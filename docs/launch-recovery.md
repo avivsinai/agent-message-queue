@@ -63,10 +63,13 @@ and handle leases when no journal remains and every bound holder is valid or
 stale on the current boot. Any previous-boot stale, foreign-boot, or
 unverified holder blocks the heal, as does an empty seat set. Admission and
 any requested generation check complete before this write. The generation is
-rechecked under the lease, whose binding also supplies the handle set. An
-absent layout with a current-boot stale holder returns
-`current_boot_seat_closed` instead of recreating a seat closed after a
-partial recovery.
+rechecked under the lease, whose binding also supplies the handle set. A
+session that needs no write stays skipped without taking admission. An
+absent layout with any holder recorded on the current boot returns
+`current_boot_seat_closed`, whether that holder is live, stale, or
+unverified. A holder-less replacement ticket with a new recovery nonce gets
+the same refusal. True legacy absence with no holder evidence can reopen on
+a later boot. An unreadable ticket returns `seat_evidence_unreadable`.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no

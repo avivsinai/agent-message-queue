@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -206,7 +207,8 @@ func TestRecoveryGenerationRecordsBootAfterPartialRetry(t *testing.T) {
 	}
 }
 
-func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
+func newPartialRecoveryOnCurrentBoot(t *testing.T) *ghosttyRecoveryFixture {
+	t.Helper()
 	previous := previousRebootBootID
 	f := newGhosttyRecoveryFixture(t, "first", "second")
 	for _, handle := range []string{"first", "second"} {
@@ -225,6 +227,11 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	if result, err := Reconcile(f.request); err != nil || result.Outcome != OutcomeActionRequired || !slices.Equal(f.dispatched, []string{"first"}) {
 		t.Fatalf("partial recovery = %+v, %v; dispatched=%v", result, err, f.dispatched)
 	}
+	return f
+}
+
+func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
+	f := newPartialRecoveryOnCurrentBoot(t)
 	ticket, err := LoadExecutionTicket(f.request.Root, "first")
 	if err != nil {
 		t.Fatal(err)
@@ -254,6 +261,165 @@ func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
 	result, err := Reconcile(f.request)
 	if err != nil || result.Outcome != OutcomeActionRequired || f.fake.windowCount() != windows || len(f.dispatched) != 0 {
 		t.Fatalf("partial current-boot close recreated layout = %+v, %v; windows=%d dispatched=%v", result, err, f.fake.windowCount(), f.dispatched)
+	}
+}
+
+func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		holder     string
+		wantStatus string
+		wantReason string
+	}{
+		{name: "live current holder", holder: "live", wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
+		{name: "unverified current holder", holder: "unverified", wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
+		{name: "second reboot reopens", holder: "older", wantStatus: "eligible", wantReason: "previous_boot_layout_absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPartialRecoveryOnCurrentBoot(t)
+			ticket, err := LoadExecutionTicket(f.request.Root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.holder {
+			case "unverified":
+				cmd := exec.Command("/bin/sleep", "60")
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+				holder, err := HolderOf(cmd.Process.Pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket.GhosttySeat.Holder = &holder
+				original := inspectProcess
+				inspectProcess = func(pid int) processInfo {
+					if pid == cmd.Process.Pid {
+						return processInfo{PID: pid, Running: true, InspectError: errors.New("start token unavailable")}
+					}
+					return original(pid)
+				}
+				t.Cleanup(func() { inspectProcess = original })
+			case "older":
+				ticket.GhosttySeat.Holder.BootID = "11111111-1111-1111-1111-111111111111"
+				ticket.GhosttySeat.Holder.ProcessStart = "stale on the intermediate boot"
+			}
+			raw, err := json.Marshal(ticket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.closeSeatTerminal(t, "first")
+			f.closeSeatTerminal(t, "second")
+			state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+			if state.Status != tc.wantStatus || state.Reason != tc.wantReason {
+				t.Fatalf("absent-layout evidence = %+v, want %s/%s", state, tc.wantStatus, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestAbsentLayoutHolderEvidenceRules(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*ExecutionTicket)
+		corrupt    bool
+		wantStatus string
+		wantReason string
+	}{
+		{name: "legacy holder absence reopens", mutate: func(ticket *ExecutionTicket) {
+			ticket.State = ExecutionPending
+			ticket.GhosttySeat.Holder = nil
+		}, wantStatus: "eligible", wantReason: "previous_boot_layout_absent"},
+		{name: "pending replacement refuses", mutate: func(ticket *ExecutionTicket) {
+			ticket.State = ExecutionPending
+			ticket.GhosttySeat.Holder = nil
+			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-000000000099"
+		}, wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
+		{name: "unreadable ticket refuses", corrupt: true, wantStatus: "action_required", wantReason: "seat_evidence_unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := previousRebootBootID
+			f := newGhosttyRecoveryFixture(t, "first")
+			setGhosttyRebootHolder(t, f, &previous, "previous process start")
+			ticket, err := LoadExecutionTicket(f.request.Root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.corrupt {
+				if _, err = f.request.Root.WriteFileAtomic(executionDirectory, "first.json", []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tc.mutate(&ticket)
+				lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = lease.LockHandles("first"); err != nil {
+					t.Fatal(err)
+				}
+				if err = WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+					t.Fatal(err)
+				}
+				if err = lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.closeSeatTerminal(t, "first")
+			state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+			if state.Status != tc.wantStatus || state.Reason != tc.wantReason {
+				t.Fatalf("holder evidence rule = %+v, want %s/%s", state, tc.wantStatus, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestHealRecoveredBootRefusesUnverifiedCurrentHolder(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first")
+	setGhosttyRebootHolder(t, f, &previous, "previous process start")
+	cmd := exec.Command("/bin/sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	holder, err := HolderOf(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder = &holder
+	lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.LockHandles("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err = WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	original := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == cmd.Process.Pid {
+			return processInfo{PID: pid, Running: true, InspectError: errors.New("start token unavailable")}
+		}
+		return original(pid)
+	}
+	t.Cleanup(func() { inspectProcess = original })
+	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, "")
+	if err != nil || healed {
+		t.Fatalf("heal with unverified current holder = %v, %v; want no transition", healed, err)
 	}
 }
 
