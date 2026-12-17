@@ -61,12 +61,15 @@ func measureBeadHTML(t *testing.T, model Model) beadScaleMeasurement {
 // The full CLI once spent minutes writing a few thousand beads because each
 // template fragment became a file write. Keep output and allocations bounded;
 // the allocation ratio rejects a quadratic render without CI timing noise.
-// The former 5 s wall-clock cap was removed after CI run 50058744855 failed
-// it with linear growth (1k=454ms, 10k=5.42s for 10x beads).
+// The former 5 s wall-clock cap and best-of-3 timing were removed after CI
+// run 50058744855 failed the cap with linear growth (1k=454ms, 10k=5.42s for
+// 10x beads) and the whole test ran 21.9s. The large model is 4000 beads:
+// linear growth gives a ~4.1x allocation ratio there, a quadratic render
+// would give ~16x, so the bound still separates the two without CI noise.
 // CI run 48945745094 measured 27.2x elapsed with only 8.8x writes.
 func TestWriteHTMLBeadScaleStaysBounded(t *testing.T) {
 	smallModel := beadScaleModel(1000)
-	largeModel := beadScaleModel(10000)
+	largeModel := beadScaleModel(4000)
 	small := measureBeadHTML(t, smallModel)
 	large := measureBeadHTML(t, largeModel)
 	t.Logf("1k: writes=%d bytes=%d; 10k: writes=%d bytes=%d",
