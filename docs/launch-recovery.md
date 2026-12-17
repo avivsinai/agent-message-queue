@@ -530,12 +530,17 @@ Other proven-dead seats wait in their original panes. Launch stops on the first
 refusal and reports completed recoveries and seats still awaiting an attempt.
 Only Pi and Claude Code seats recover in place: Pi supplies its running ID
 through the Pi bridge, and Claude Code supplies it through its process session
-record. Any other exited adapter refuses recovery before respawn with
+record. This is a temporary proof limit, not a provider policy: a later change
+adds Codex and agy proof. Any other exited adapter refuses recovery before respawn with
 `runtime conversation evidence unavailable for <adapter>` (reported as
 `seat <handle>: runtime conversation evidence unavailable for <adapter>`) and
 exit 6; live seats of other adapters still qualify as neighbors while a Pi or
-Claude Code seat recovers. Each live neighbor must still own its pane,
-conversation and wake. Only the replacement reports its running session ID. The
+Claude Code seat recovers. The refusal happens before an attempt ticket or
+`respawn-pane` and names `amq launch seat replace --session <session> --handle
+<handle>` for a fresh replacement of that one seat. A Codex seat with no
+completed turn uses the same remedy; fleet-wide `--allow-fresh-fallback` is not
+the recovery remedy. Each live neighbor must still own its pane, conversation
+and wake. Only the replacement reports its running session ID. The
 attempt records each neighbor’s exec, saved conversation, generation and wake
 for comparison on retry. An unconfirmed wake, a live shell, or a replacement
 adapter without running-session evidence returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
@@ -619,8 +624,9 @@ recorded holder has exited:
   Ctrl-C first.
 - For any other provider (such as Codex), AMQ returns `action_required` (exit
   `6`, `ghostty_seat_recovery_unsupported`) naming the handle, window,
-  terminal, exited PID, and provider, sends no key input, and prints the
-  whole-window recreate command.
+  terminal, exited PID, and provider, sends no key input, and prints
+  `amq launch seat replace --session <session> --handle <handle>` for a fresh
+  replacement of that one seat.
 - A present seat whose ticket has no recorded process holder is skipped and
   focused as usual.
 
@@ -681,9 +687,9 @@ seats recover. If the Pi bridge has no report for the saved conversation,
 launch leaves the pane in place and prints the bridge installation instructions.
 A shutdown report counts for this check. The replacement must still confirm
 the conversation through its own live bridge.
-Other adapters refuse with `runtime conversation evidence unavailable for <adapter>`.
-For an exited Codex seat, the refusal also prints
-`amq launch seat replace --root <session-root> --handle <seat>` in the terminal
+Other adapters refuse before a replacement with `runtime conversation evidence
+unavailable for <adapter>`. The refusal prints
+`amq launch seat replace --session <session> --handle <seat>` in the terminal
 and in the JSON `remedy` field. Run it from the project directory outside the
 target session to start a fresh conversation in that seat.
 Recovery stops at the first refusal, keeping

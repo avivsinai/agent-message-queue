@@ -437,7 +437,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if launcher == "" {
 				launcher = boundLauncher
 			}
-			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
+			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, false)
 		}
 		return result, nil
 	}
@@ -818,7 +818,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
 					result.AggregateCode = aggregateReconcileCode(result.Agents)
-					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName)
+					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName, request.Config.RecoverExitedSeats)
 					return result, nil
 				}
 				markPlannedAgents(&result, planned, 6, result.Reason)
@@ -1116,7 +1116,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if launcher == "" && create.Outcome == OutcomeCreated {
 		launcher = backendName
 	}
-	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
+	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, false)
 	return result, nil
 }
 
