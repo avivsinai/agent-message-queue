@@ -141,6 +141,8 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 func TestTmuxSessionWithoutConsultantsDoesNotForceCallerSize(t *testing.T) {
 	root := tmuxTestRoot(t, "collab-lead")
 	backend := NewTmuxBackend("")
+	// Independent review of #2628: the caller's TMUX must not select the live-client branch.
+	backend.getenv = func(string) string { return "" }
 	backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
 	var newSession []string
 	backend.run = func(_ context.Context, args ...string) (string, error) {

@@ -478,10 +478,20 @@ func loopbackHostAlias(published, requested string) bool {
 		((publishedHost == "localhost" && requestedHost == "127.0.0.1") || (publishedHost == "127.0.0.1" && requestedHost == "localhost"))
 }
 
+const bareRootHelp = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AMQ Board</title>
+</head><body><main><p>AMQ Board</p><h1>Open your board with its private link.</h1>
+<p>The board URL contains a secret token. This bare address shows no board data.</p>
+<section><h2>Find your link</h2><p>On this machine, open <code>~/.amq/board/serve.json</code>. It holds <code>url</code> and <code>token</code>. Open <code>&lt;url&gt;/&lt;token&gt;/</code>.</p>
+<p>If the board runs as a login service, <code>amq-board service status</code> prints its link in the project.</p>
+<p>Or start a new board:</p><pre><code>amq-board serve</code></pre><p>In a terminal, the command prints the full private link.</p></section></main></body></html>`
+
 // With ReadRequests each of the three read routes rebuilds first.
 
-// Handler serves the live view. Except for the tokenless
-// /loopback-proof?<64 hex nonce> challenge, every route lives under the token:
+// Handler serves the live view. Tokenless GET / returns only static help.
+// The tokenless /loopback-proof?<64 hex nonce> challenge is the only other
+// exception; every board-data route lives under the token:
 // /<token>/ (the page), /<token>/model.json (the last built model, the same
 // JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
 // /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
@@ -503,6 +513,12 @@ func (l *Live) Handler(token, host string) http.Handler {
 		}
 		if r.URL.Path == LoopbackProofPath {
 			ServeLoopbackProof(w, r, token)
+			return
+		}
+		if r.URL.Path == "/" && r.Method == http.MethodGet {
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+			h.Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(bareRootHelp))
 			return
 		}
 		seg, rest, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
