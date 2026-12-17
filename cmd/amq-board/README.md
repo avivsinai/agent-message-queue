@@ -482,6 +482,14 @@ cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
+Permission-learning cards keep the generic answer action refused. `Keep
+blocked` takes two clicks on the same live card, records board proof, and
+closes the question. Board and terminal write proof has a released reader,
+but the local writer gate keeps Remember-and-write controls hidden and
+refused. When that gate opens, board write uses passkey signoff with a
+separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery.
+
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
 ("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
@@ -2064,10 +2072,17 @@ to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
-15 seconds, switches the button to Update when a newer publication or
-confirmed read-clock projection exists, and reloads only when Update is
-clicked. Update also drops a source request in the watch's store; a failed
-poll keeps the waiting update with a visible source error.
+15 seconds and applies a newer publication or confirmed read-clock
+projection in place when the page is idle. It keeps the current view,
+drafts, delivery state, focus and scroll position. Replacement waits for
+armed or held answers, running actions, focused controls, open dialogs,
+dirty inputs, selections and recent pointer, wheel or keyboard activity.
+A deferred publication leaves an Update button and applies after the
+interaction ends. A hidden tab keeps only the newest publication and
+applies it when visible. Visible changes use at most one polite
+announcement per minute. Refresh drops a source request in the watch's store; automatic
+updates add no source reads. A failed poll keeps the existing snapshot
+with a visible source error.
 
 Every page is one `ViewSpec`: a model projection, a named
 `web/views/<id>.html` template, a text writer, and JSON fields. Home shares

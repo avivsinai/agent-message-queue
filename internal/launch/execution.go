@@ -86,9 +86,10 @@ type ExecutionTicket struct {
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
 	TmuxPane          *TmuxSeatProcess   `json:"tmux_pane,omitempty"`
-	// SeatLayoutNonce and SeatResource associate a single-seat replacement
+	// SeatLayoutNonce and SeatResource associate a replaced or joined seat's
 	// ticket with its immutable layout LaunchNonce and bound resource when
-	// no retained TmuxPane anchor was bound.
+	// no retained TmuxPane anchor was bound. A joined seat has no SeatResource:
+	// its ticket exists before its pane, which only the binding names.
 	SeatLayoutNonce string `json:"seat_layout_nonce,omitempty"`
 	SeatResource    string `json:"seat_resource,omitempty"`
 	Version         int    `json:"version"`
@@ -371,10 +372,11 @@ func (ticket ExecutionTicket) Validate() error {
 		if ticket.Backend != LauncherTMux || !validUUID(ticket.SeatLayoutNonce) {
 			return fmt.Errorf("invalid seat layout association")
 		}
-		if _, ok := parseTmuxPaneResource(ticket.SeatResource); !ok {
+		if _, ok := parseTmuxPaneResource(ticket.SeatResource); ticket.SeatResource != "" && !ok {
 			return fmt.Errorf("invalid seat resource association")
 		}
-		if ticket.TmuxPane != nil && (ticket.TmuxPane.LayoutNonce != ticket.SeatLayoutNonce || tmuxPaneResource(ticket.TmuxPane.Pane) != ticket.SeatResource) {
+		if ticket.TmuxPane != nil && (ticket.TmuxPane.LayoutNonce != ticket.SeatLayoutNonce ||
+			ticket.SeatResource != "" && tmuxPaneResource(ticket.TmuxPane.Pane) != ticket.SeatResource) {
 			return fmt.Errorf("seat layout association conflicts with tmux pane anchor")
 		}
 	}
@@ -1554,6 +1556,17 @@ func acquireExecutionLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error)
 		}
 		time.Sleep(delay)
 	}
+}
+
+// AwaitParentLaunch waits for the launch that started this process to release
+// its lease. A seat operation opens the pane first and writes its ticket after,
+// under that lease, so the ticket is final only once this returns.
+func AwaitParentLaunch(root *fsq.DeliveryRoot, nonce string) error {
+	lease, err := acquireExecutionLease(root, nonce)
+	if err != nil {
+		return err
+	}
+	return lease.Release()
 }
 
 // RevertExecution records a provider exec failure. It demotes only a ready

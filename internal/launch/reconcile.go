@@ -129,7 +129,9 @@ type ReconcileRequest struct {
 	// consultantHighWater is derived from binding+journal+config for this apply.
 	consultantHighWater int
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
-	OnLive        map[string]string
+	OnLive map[string]string
+	// joinLayout is the launch nonce of the running layout that new seats join.
+	joinLayout    string
 	CallerContext map[string]string
 	// GateWarningOutput receives launch warnings for ungated seats when the
 	// session policy does not require the gate. Nil discards the warnings.
@@ -181,8 +183,9 @@ type ReconcileResult struct {
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
 	// Detail says, for the human error text, why Reason applies.
-	Detail string            `json:"-"`
-	Seats  []SeatDisposition `json:"-"`
+	Detail string `json:"-"`
+	// Seats says, for a launch that keeps live seats, what happens to each one.
+	Seats []SeatDisposition `json:"seats,omitempty"`
 }
 
 type RecoveryReport struct {
@@ -750,7 +753,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 	} else {
 		if hasBinding {
-			seats, join, reason := reconcileLiveSeats(request, binding)
+			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
 				markPlannedAgents(&result, planned, 6, reason)
@@ -764,15 +767,16 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				for _, seat := range seats {
 					if seat.Decision == SeatKept {
 						kept[seat.Handle] = true
-						joinKept = append(joinKept, seat.Handle)
 					}
 				}
-				slices.Sort(joinKept)
 				for i := range planned {
 					if kept[planned[i].plan.Handle] {
 						planned[i].write = false
+						joinKept = append(joinKept, planned[i].plan.Handle)
 					}
 				}
+				slices.Sort(joinKept)
+				markJoinRows(binding, planned, &result)
 				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
 					joinBinding = nil
 				}
@@ -873,17 +877,19 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, err
 			}
 		}
-		ticketAgents := ticketAgentsForCreate(planned, joinBinding)
-		if err := writeExecutionTickets(request, lease, ticketAgents, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
+		ticketAgents := agentsForCreate(planned, joinBinding)
+		ticketRequest := request
+		if joinBinding != nil {
+			ticketRequest.joinLayout = joinBinding.LaunchNonce
+		}
+		if err := writeExecutionTickets(ticketRequest, lease, ticketAgents, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
 			return result, err
 		}
 		createPlan := plan
 		if joinBinding != nil {
 			createPlan = Plan{RecoverExitedSeats: plan.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0)}
-			for _, agent := range planned {
-				if agent.write {
-					createPlan.Agents = append(createPlan.Agents, agent.plan)
-				}
+			for _, agent := range ticketAgents {
+				createPlan.Agents = append(createPlan.Agents, agent.plan)
 			}
 		}
 		var joinProgress func(JoinDelta) error
@@ -1328,6 +1334,15 @@ func finalizeCreatedState(root *fsq.DeliveryRoot, create CreateResult, backendNa
 	if joinBinding != nil {
 		bindingNonce = joinBinding.LaunchNonce
 		created.Revision = nonce
+		if nonce == joinBinding.LaunchNonce {
+			// Apply runs under the layout's own nonce. The joined layout still
+			// needs a generation that no earlier preview saw.
+			revision, err := generateNonce()
+			if err != nil {
+				return nil, err
+			}
+			created.Revision = revision
+		}
 	}
 	if created.Backend != backendName || created.Profile != detect.Profile.Identity() || created.LaunchNonce != bindingNonce ||
 		created.HostIdentity != detect.HostIdentity || created.InstanceIdentity != detect.InstanceIdentity {
@@ -1459,6 +1474,9 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		seedSeatExecution(&ticket)
 	}
 	ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
+	if request.joinLayout != "" && ticket.Backend == LauncherTMux {
+		ticket.SeatLayoutNonce = request.joinLayout
+	}
 	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
 		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle)
 	}
@@ -2128,6 +2146,8 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				}
 				if len(handles) > 0 {
 					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
+				} else {
+					result.Remedy = liveJoinRemedy(request, binding)
 				}
 				return selected, backend, detect, false, nil
 			}

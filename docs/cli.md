@@ -283,6 +283,8 @@ Options:
         Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
+  -on-live string
+        Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep) (default "refuse")
   -placement string
         Public PlacementV1 JSON object (with --plan)
   -plan string
@@ -1966,8 +1968,8 @@ Usage:
   amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text>] --json
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
-The reader release returns action required for add, re-date and close without writing.
-From the third re-date, the reader stores --escalation as given. A writer release validates that it names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
+Add, re-date and close require the assignee and the exact --expected action ID.
+From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID. Its options are exactly GO and NO GO; indeterminate question history is refused.
 ```
 
 ## amq thread open
@@ -3452,6 +3454,8 @@ Options:
         Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
+  -on-live string
+        Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep) (default "refuse")
   -placement string
         Public PlacementV1 JSON object (with --plan)
   -plan string

@@ -149,8 +149,14 @@ func (s Store) FindOwnerCoderRemoval(scope OwnerModelChange) (OwnerActionRecord,
 		if !found || record.ModelChange != nil || len(record.Payload) == 0 {
 			continue
 		}
+		if record.ActionID != id || record.Version != ownerActionRecordVersion {
+			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation is invalid")
+		}
+		if isTeamCreateProgress(record) {
+			continue
+		}
 		savedScope, valid := CoderRemovalScope(record.Payload)
-		if !valid || record.ActionID != id || record.Version != ownerActionRecordVersion {
+		if !valid {
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation is invalid")
 		}
 		if savedScope.Session != scope.Session || savedScope.Handle != scope.Handle ||

@@ -1,5 +1,11 @@
 package launch
 
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
 const (
 	SeatKept    = "kept"
 	SeatCreated = "created"
@@ -40,10 +46,10 @@ type SeatFacts struct {
 
 // SeatDisposition is the Apply preflight row for one handle.
 type SeatDisposition struct {
-	Handle     string
-	Decision   string
-	ReasonCode string
-	StartMode  string
+	Handle     string `json:"handle"`
+	Decision   string `json:"decision"`
+	ReasonCode string `json:"reason_code,omitempty"`
+	StartMode  string `json:"start_mode,omitempty"`
 }
 
 func eligibleToKeep(facts SeatFacts) bool {
@@ -95,6 +101,37 @@ func tmuxOmittedPlacementJoinSupported(backend string, placement *Placement) boo
 	return backend == LauncherTMux && placement == nil
 }
 
+// keptHandles names the declared seats that the request keeps when they are live.
+func (r ReconcileRequest) keptHandles() []string {
+	var handles []string
+	for _, agent := range r.Config.Agents {
+		if r.OnLive[agent.Handle] == OnLiveKeep {
+			handles = append(handles, agent.Handle)
+		}
+	}
+	return handles
+}
+
+// liveJoinRemedy names the command that opens the declared seats which a
+// running layout lacks. It is empty when none is missing, the request already
+// keeps live seats, or the layout cannot take new seats.
+func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
+	if !request.TrustDeclaration || len(request.keptHandles()) > 0 || !tmuxOmittedPlacementJoinSupported(binding.Backend, request.Placement) {
+		return ""
+	}
+	var missing []string
+	for _, agent := range request.Config.Agents {
+		if _, bound := findBoundResource(binding, agent.Handle); bound == 0 {
+			missing = append(missing, agent.Handle)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the running layout has no seat for %s; to keep its live seats and open the missing ones, run amq launch --session %s --on-live %s",
+		strings.Join(missing, ", "), request.Session, OnLiveKeep)
+}
+
 func onLiveKeepHandles(participants []PrepareParticipant) []string {
 	handles := make([]string, 0)
 	for _, participant := range participants {
@@ -105,20 +142,47 @@ func onLiveKeepHandles(participants []PrepareParticipant) []string {
 	return handles
 }
 
-func ticketAgentsForCreate(planned []plannedAgent, joinBinding *BindingRecord) []plannedAgent {
+// agentsForCreate returns the seats that this create opens: all of them, or the
+// ones that the joined layout has no terminal for. A joining seat that resumes
+// its saved conversation has no record to write, so the record does not decide.
+func agentsForCreate(planned []plannedAgent, joinBinding *BindingRecord) []plannedAgent {
 	if joinBinding == nil {
 		return planned
 	}
 	filtered := make([]plannedAgent, 0, len(planned))
 	for _, agent := range planned {
-		if agent.write {
+		if _, bound := findBoundResource(*joinBinding, agent.plan.Handle); bound == 0 {
 			filtered = append(filtered, agent)
 		}
 	}
 	return filtered
 }
 
-func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]SeatDisposition, bool, string) {
+// markJoinRows completes the rows of a join: a joining seat that resumes its
+// conversation, and a kept seat without a saved conversation, which needs none
+// while it runs.
+func markJoinRows(binding BindingRecord, planned []plannedAgent, result *ReconcileResult) {
+	for i := range result.Seats {
+		seat := &result.Seats[i]
+		for _, agent := range planned {
+			if seat.Decision == SeatCreated && agent.plan.Handle == seat.Handle && result.Agents[agent.index].ConversationDisposition == DispositionResumed {
+				seat.StartMode = StartModeResumed
+			}
+		}
+	}
+	for i := range result.Agents {
+		row := &result.Agents[i]
+		if _, kept := findBoundResource(binding, row.Handle); kept != 0 && (row.Reason == ReasonStaleConversation || row.Reason == ReasonNoSavedConversation) {
+			row.Code = 0
+		}
+	}
+}
+
+// reconcileLiveSeats decides which seats a launch of a bound session keeps and
+// which it creates. It decides nothing for a launch that names another
+// launcher. A declared seat that this machine cannot plan and the layout does
+// not hold takes no part.
+func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord, planned []plannedAgent) ([]SeatDisposition, bool, string) {
 	anyKeep := false
 	for _, policy := range request.OnLive {
 		if policy == OnLiveKeep {
@@ -126,7 +190,8 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 			break
 		}
 	}
-	if !anyKeep {
+	launcher := strings.TrimSpace(request.Launcher)
+	if !anyKeep || launcher != "" && launcher != LauncherAuto && launcher != binding.Backend {
 		return nil, false, ""
 	}
 	backend := request.Backends[binding.Backend]
@@ -153,11 +218,22 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	}
 	participants := make([]PrepareParticipant, 0, len(request.Config.Agents))
 	for _, cfg := range request.Config.Agents {
+		_, bound := findBoundResource(binding, cfg.Handle)
+		if bound == 0 && !slices.ContainsFunc(planned, func(agent plannedAgent) bool { return agent.plan.Handle == cfg.Handle }) {
+			continue
+		}
 		participants = append(participants, PrepareParticipant{
 			Handle: cfg.Handle, Runnable: true, OnLive: request.OnLive[cfg.Handle],
 		})
 	}
-	seats := classifyLiveSeats(seatFactsFromBinding(participants, &binding, inspection.Status, detect.Profile.Identity(), foreign))
+	return decideLiveSeats(participants, binding, inspection.Status, detect.Profile.Identity(), foreign, request.Placement)
+}
+
+// decideLiveSeats applies the live seat rules to a bound layout. Prepare shows
+// this decision and Reconcile acts on it. It reports whether the launch joins
+// the layout, or else the first refusal.
+func decideLiveSeats(participants []PrepareParticipant, binding BindingRecord, inspection InspectStatus, profile string, foreign bool, placement *Placement) ([]SeatDisposition, bool, string) {
+	seats := classifyLiveSeats(seatFactsFromBinding(participants, &binding, inspection, profile, foreign))
 	kept, created := 0, 0
 	reason := ""
 	for _, seat := range seats {
@@ -175,13 +251,41 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	if reason != "" {
 		return seats, false, reason
 	}
-	if kept > 0 && created > 0 {
-		if !tmuxOmittedPlacementJoinSupported(binding.Backend, request.Placement) {
-			return seats, false, PlacementUnsupportedReason
-		}
+	if kept == 0 || created == 0 {
+		return seats, false, ""
+	}
+	if tmuxOmittedPlacementJoinSupported(binding.Backend, placement) {
 		return seats, true, ""
 	}
-	return seats, false, ""
+	for i := range seats {
+		if seats[i].Decision == SeatCreated {
+			seats[i] = SeatDisposition{Handle: seats[i].Handle, Decision: SeatRefused, ReasonCode: PlacementUnsupportedReason}
+		}
+	}
+	return seats, false, PlacementUnsupportedReason
+}
+
+// previewLiveSeats returns what a launch that keeps live seats does with each
+// seat of an observed layout. Like Reconcile, it leaves out a seat that the
+// layout lacks and this machine cannot plan.
+func previewLiveSeats(request PrepareRequest, prepared []PreparedParticipant, plan Plan, binding BindingRecord, observed prepareBindingObservation, profile string) []SeatDisposition {
+	if len(onLiveKeepHandles(request.Participants)) == 0 ||
+		observed.Inspection == "backend_unavailable" || observed.Inspection == string(InspectAbsent) {
+		return nil
+	}
+	participants := slices.DeleteFunc(slices.Clone(request.Participants), func(participant PrepareParticipant) bool {
+		_, bound := findBoundResource(binding, participant.Handle)
+		return bound == 0 && !slices.ContainsFunc(plan.Agents, func(agent AgentPlan) bool { return agent.Handle == participant.Handle })
+	})
+	seats, _, _ := decideLiveSeats(participants, binding, InspectStatus(observed.Inspection), profile, observed.Inspection == "foreign", request.Placement)
+	for i := range seats {
+		if seats[i].Decision == SeatCreated && slices.ContainsFunc(prepared, func(participant PreparedParticipant) bool {
+			return participant.Handle == seats[i].Handle && participant.PlannedOutcome == "resume"
+		}) {
+			seats[i].StartMode = StartModeResumed
+		}
+	}
+	return seats
 }
 
 func seatFactsFromBinding(participants []PrepareParticipant, binding *BindingRecord, inspection InspectStatus, profile string, foreign bool) []SeatFacts {
