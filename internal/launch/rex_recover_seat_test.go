@@ -506,24 +506,24 @@ func (f *rexRecoveryFixture) restart(t *testing.T, host string, holdersGone bool
 func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 	f := newRexRecoveryFixture(t, true, "first", "second")
 	launched := f.fake.launched()
-	for _, session := range f.fake.sessions {
-		for _, window := range session.Windows {
-			if window == launched {
-				session.Windows = []*fakeRexWindow{launched}
-				session.Detached = nil
-				f.fake.sessions = []*fakeRexSession{session}
+	// CI run 50034587099: make the launched window's first restored pane take
+	// the real test PID that recovery records as its exec holder.
+	ahead := 0
+	for _, s := range f.fake.sessions {
+		if i := slices.Index(s.Windows, launched); i >= 0 {
+			for _, w := range s.Windows[:i] {
+				ahead += len(w.Panes)
 			}
+			break
 		}
+		for _, w := range s.Windows {
+			ahead += len(w.Panes)
+		}
+		ahead += len(s.Detached)
 	}
-	// CI run 50034587099: force the recovered seat's fake PID to equal the
-	// real test PID recorded as its exec holder.
 	pid := os.Getpid()
 	savedSeq := f.fake.seq
-	if pid%2 == 0 {
-		f.fake.seq = (pid-80000)/2 - 1
-	} else {
-		f.fake.seq = (pid-80001)/2 - 1
-	}
+	f.fake.seq = (pid-80000-pid%2)/2 - 1 - ahead // login == pid (even) or shell == pid (odd)
 	f.restart(t, "", true)
 	f.fake.seq = savedSeq
 	before := f.binding(t)
