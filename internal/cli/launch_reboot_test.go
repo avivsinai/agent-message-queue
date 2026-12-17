@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -21,6 +23,8 @@ type rebootFixtureBackend struct {
 	created         int
 	conversationIDs []string
 	inspect         launch.InspectStatus
+	missing         []launch.GhosttySeatEvidence
+	focused         int
 }
 
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
@@ -32,7 +36,11 @@ func (b *rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectRes
 	if status == "" {
 		status = launch.InspectAbsent
 	}
-	return launch.InspectResult{Status: status}, nil
+	return launch.InspectResult{Status: status, MissingSeats: b.missing}, nil
+}
+func (b *rebootFixtureBackend) Focus(launch.FocusRequest) (launch.FocusResult, error) {
+	b.focused++
+	return launch.FocusResult{Outcome: launch.OutcomeAttached}, nil
 }
 func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
 	return nil
@@ -123,6 +131,358 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 		}
 	}
 	return generation, binding.LaunchNonce
+}
+
+func TestLaunchResumeAllNoDeclarationAndNoBindingSkips(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	declaration := filepath.Join(project, ".amq", "launch.json")
+	if err := os.Remove(declaration); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("resume = %s, %v", out, err)
+	}
+	if row := report.Sessions[0]; row.Status != "skipped" || row.Reason != "no_binding" {
+		t.Fatalf("row = %+v, want skipped/no_binding", row)
+	}
+	if _, err := os.Stat(declaration); !os.IsNotExist(err) {
+		t.Fatalf("resume recreated declaration: %v", err)
+	}
+}
+
+func prepareDelegatedResumeCLI(t *testing.T) (string, *rebootFixtureBackend, string) {
+	project, _ := launchCLIFixture(t, "collab")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
+	launchBackends = func() map[string]launch.Backend {
+		return map[string]launch.Backend{launch.LauncherTMux: backend, launch.LauncherGhostty: backend}
+	}
+	const oldBoot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
+	generation, _ := prepareRebootSession(t, project, "collab", oldBoot)
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	bindingPath := filepath.Join(root, "meta", "launch", "binding.json")
+	raw, err := os.ReadFile(bindingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var binding launch.BindingRecord
+	if err := json.Unmarshal(raw, &binding); err != nil {
+		t.Fatal(err)
+	}
+	const terminal = "019C5A10-75D8-7EEF-8DB7-000000000201"
+	binding.Backend = launch.LauncherGhostty
+	binding.Resources = launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{{OpaqueID: "ghostty:v1:terminal:" + terminal, Agent: "claude"}}}
+	raw, err = json.Marshal(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bindingPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ticketPath := filepath.Join(root, "meta", "launch", "executions", "claude.json")
+	raw, err = os.ReadFile(ticketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ticket map[string]any
+	if err := json.Unmarshal(raw, &ticket); err != nil {
+		t.Fatal(err)
+	}
+	holder := launch.LocalHolder(os.Getpid(), "previous process start", oldBoot)
+	ticket["backend"] = launch.LauncherGhostty
+	ticket["recover_exited_seat"] = true
+	delete(ticket, "tmux_pane")
+	delete(ticket, "seat_layout_nonce")
+	delete(ticket, "seat_resource")
+	ticket["ghostty_seat"] = map[string]any{"layout": binding.LaunchNonce, "terminal": terminal, "holder": holder}
+	raw, err = json.Marshal(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ticketPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return generation, backend, root
+}
+
+func TestLaunchResumeAllPreviewsPreviousBootSeatRecoveryWithoutClaimingAttach(t *testing.T) {
+	generation, backend, _ := prepareDelegatedResumeCLI(t)
+	for _, targeted := range []bool{false, true} {
+		args := []string{"--all", "--dry-run", "--json"}
+		if targeted {
+			args = []string{"resume", "--session", "collab", "--if-generation", generation, "--dry-run", "--json"}
+		}
+		out, _, err := captureEnvOutput(t, func() error {
+			if targeted {
+				return runLaunch(args)
+			}
+			return runLaunchResumeAll(args)
+		})
+		var report struct{ Sessions []resumeRow }
+		if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+			t.Fatalf("targeted=%t dry-run = %s, %v", targeted, out, err)
+		}
+		row := report.Sessions[0]
+		if row.Status != "eligible" || row.Reason != "recovery_not_previewed" || backend.focused != 0 {
+			t.Fatalf("targeted=%t dry-run row = %+v, focuses = %d", targeted, row, backend.focused)
+		}
+	}
+}
+
+func TestLaunchResumeAllPreviewsStrictSubsetRecovery(t *testing.T) {
+	_, backend, _ := prepareDelegatedResumeCLI(t)
+	backend.inspect = launch.InspectUnknown
+	backend.missing = []launch.GhosttySeatEvidence{{Handle: "claude", TabGroup: "restored-window"}}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunchResumeAll([]string{"--all", "--dry-run", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("strict-subset dry-run = %s, %v", out, err)
+	}
+	if row := report.Sessions[0]; row.Status != "eligible" || row.Reason != "recovery_not_previewed" {
+		t.Fatalf("strict-subset row = %+v", row)
+	}
+}
+
+func TestLaunchResumeAllRejectsFocusOnlyDelegatedRecovery(t *testing.T) {
+	_, backend, root := prepareDelegatedResumeCLI(t)
+	seedResumeTestWake(t, root)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("apply = %s, %v", out, err)
+	}
+	row := report.Sessions[0]
+	if row.Status != "action_required" || row.Reason != "seat_recovery_unavailable" || backend.focused != 0 || len(row.Seats) != 1 || row.Seats[0].Status != "not_attempted" {
+		t.Fatalf("apply row = %+v, focuses = %d", row, backend.focused)
+	}
+}
+
+func prepareLiveRecoveredBootCLI(t *testing.T) (*rebootFixtureBackend, *fsq.DeliveryRoot, launch.BindingRecord, launch.HolderIdentity) {
+	t.Helper()
+	_, backend, rootPath := prepareDelegatedResumeCLI(t)
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder = &holder
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err = launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return backend, root, before, holder
+}
+
+func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
+	backend, root, before, holder := prepareLiveRecoveredBootCLI(t)
+	out, _, err := captureEnvOutput(t, func() error { return runLaunchResumeAll([]string{"--all", "--dry-run", "--json"}) })
+	if GetExitCode(err) != 0 {
+		t.Fatalf("dry-run = %s, %v", out, err)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("dry-run healed binding boot to %q", got.BootID)
+	}
+	out, _, err = captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	if GetExitCode(err) != 0 || backend.focused != 0 {
+		t.Fatalf("apply = %s, %v; focuses=%d", out, err, backend.focused)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != holder.BootID {
+		t.Fatalf("apply binding boot = %q, want %q", got.BootID, holder.BootID)
+	}
+}
+
+func TestLaunchResumeClosedGateDoesNotHeal(t *testing.T) {
+	_, root, before, _ := prepareLiveRecoveredBootCLI(t)
+	if err := zapgate.SlotAdd(root.Base(), t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(root.Base()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	if GetExitCode(err) == 0 {
+		t.Fatalf("closed gate resume = %s, %v; want refusal", out, err)
+	}
+	if strings.Contains(out, "ZAP_UNADMITTED") {
+		t.Fatalf("heal reached the binding write before admission: %s", out)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("closed gate changed binding boot to %q", got.BootID)
+	}
+}
+
+func TestLaunchResumePausedGateKeepsRecoveryRefusal(t *testing.T) {
+	_, _, rootPath := prepareDelegatedResumeCLI(t)
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.State = launch.ExecutionPending
+	ticket.GhosttySeat.Holder = nil
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err = launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root.Base(), t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(root.Base()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("paused recovery refusal = %s, %v", out, err)
+	}
+	if got := report.Sessions[0]; got.Status != "action_required" || got.Reason != "seat_recovery_unavailable" {
+		t.Fatalf("paused recovery refusal row = %+v", got)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("paused recovery refusal changed boot to %q", got.BootID)
+	}
+}
+
+func TestLaunchResumePausedNoWriteSessionSkips(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
+	launchBackends = func() map[string]launch.Backend {
+		return map[string]launch.Backend{launch.LauncherTMux: backend, launch.LauncherGhostty: backend}
+	}
+	prepareRebootSession(t, project, "collab", "current")
+	base := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(base); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != 0 || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("paused no-write resume = %s, %v", out, err)
+	}
+	if report.Sessions[0].Status != "skipped" || report.Sessions[0].Reason != "layout_present" || backend.focused != 0 {
+		t.Fatalf("paused no-write row = %+v, focuses=%d", report.Sessions[0], backend.focused)
+	}
+}
+
+func TestLaunchResumeStaleGenerationDoesNotHeal(t *testing.T) {
+	_, root, before, _ := prepareLiveRecoveredBootCLI(t)
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"resume", "--session", "collab", "--if-generation", "00000000-0000-0000-0000-000000000099", "--json"})
+	})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("stale-generation resume = %s, %v; want exit 6", out, err)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("stale generation changed binding boot to %q", got.BootID)
+	}
+}
+
+func TestLaunchResumeAllUnsupportedSeatFailsOtherwiseHealthySession(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{Handle: "codex", Adapter: "codex", Command: []string{"codex"}, ResumePolicy: launch.ResumeEnabled})
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	backend := &rebootFixtureBackend{}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+	seedResumeTestWake(t, root)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("resume = %s, %v", out, err)
+	}
+	row := report.Sessions[0]
+	if row.Status != "action_required" || row.Reason != "seat_not_ready" || len(row.Seats) != 2 {
+		t.Fatalf("row = %+v", row)
+	}
+	if row.Seats[0].Status != "ready" || row.Seats[1].Status != "failed" || !strings.Contains(row.Seats[1].Reason, "adapter_not_registered") {
+		t.Fatalf("seats = %+v", row.Seats)
+	}
 }
 
 func TestLaunchResumeSessionRequiresExactGeneration(t *testing.T) {
@@ -265,6 +625,11 @@ func TestSelectLaunchResumeRootRejectsDuplicates(t *testing.T) {
 	}
 }
 
+func seedResumeTestWake(t *testing.T, root string) {
+	t.Helper()
+	writeWakeLockForTest(t, root, "claude", wakeLock{PID: 4242, TTY: "/dev/ttys005", Started: time.Now().UTC().Format(time.RFC3339), ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq", WakeMode: wakeInjectModeRaw, Generation: "resume-ready"})
+}
+
 func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	one, _ := launchCLIFixture(t, "first")
 	two, _ := launchCLIFixture(t, "second", "closed", "legacy", "untrusted", "sibling")
@@ -285,6 +650,12 @@ func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	// A trust confirmation in the same project used to displace the first session.
 	prepareRebootSession(t, two, "sibling", priorBoot)
 	prepareRebootSession(t, two, "second", priorBoot)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	for _, item := range []struct{ project, session string }{{one, "first"}, {two, "legacy"}, {two, "untrusted"}, {two, "sibling"}, {two, "second"}} {
+		seedResumeTestWake(t, filepath.Join(item.project, defaultCoopRoot, item.session))
+	}
 	seedCreates := backend.created
 	for _, dry := range []bool{true, false} {
 		args := []string{"resume", "--all", "--json"}
@@ -303,6 +674,10 @@ func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 		status := map[string]string{}
 		for _, r := range report.Sessions {
 			status[r.Session] = r.Status
+			if !dry && (r.Session == "first" || r.Session == "second" || r.Session == "sibling") &&
+				(len(r.Seats) != 1 || r.Seats[0].Handle != "claude" || r.Seats[0].Status != "ready") {
+				t.Fatalf("ready session %s has seats %+v", r.Session, r.Seats)
+			}
 			// The resume review found that preview ignored the saved plan's trust.
 			if r.Session == "untrusted" && (r.Status != "action_required" || r.Reason != "untrusted_config_digest") {
 				t.Fatalf("dry=%t: %+v", dry, r)
