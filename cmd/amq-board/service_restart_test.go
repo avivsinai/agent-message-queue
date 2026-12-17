@@ -211,8 +211,16 @@ func TestBoardServiceRestartWaitsForServeURL(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
-	for _, present := range []bool{false, true} {
-		t.Run(fmt.Sprintf("record_present_%t", present), func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		present bool
+		reused  bool
+	}{
+		{name: "record_present_false"},
+		{name: "record_present_true", present: true},
+		{name: "record_reused_pid", present: true, reused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			digest, _ := installRestartFixture(t)
 			writeRestartRoute(t)
 			owner, err := launch.HolderOf(os.Getpid())
@@ -224,19 +232,24 @@ func TestBoardServiceRestartWaitsForServeURL(t *testing.T) {
 			manager.newPID = owner.PID
 			boardServeReady = productionReady
 			token := strings.Repeat("a", 32)
-			if present {
-				record := serveRecord{URL: "http://127.0.0.1:4242", Token: token, PID: owner.PID, ProcessStart: owner.ProcessStart, StoreDigest: digest}
+			if tc.present {
+				processStart := owner.ProcessStart
+				if tc.reused {
+					processStart += "-reused"
+				}
+				record := serveRecord{URL: "http://127.0.0.1:4242", Token: token, PID: owner.PID, ProcessStart: processStart, StoreDigest: digest}
 				if err := writeServeFile(record); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			}
+			if !tc.present || tc.reused {
 				accelerateRestartClock(t)
 			}
 			var code int
 			output, _ := captureTestOutput(t, func() { code = runServiceRestart(false) })
-			if !present {
+			if !tc.present || tc.reused {
 				if code != exitActionRequired {
-					t.Fatalf("restart without a URL record exited %d, want %d", code, exitActionRequired)
+					t.Fatalf("restart without a valid URL record exited %d, want %d", code, exitActionRequired)
 				}
 				if !strings.Contains(output, "Page service") {
 					t.Fatalf("failure status is missing: %s", output)
