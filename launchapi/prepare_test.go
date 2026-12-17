@@ -368,6 +368,16 @@ func TestPrepareRequestRecoveryEncodingIsCompatible(t *testing.T) {
 	}
 }
 
+// Regression (review of #2650): an empty caller context counted as another
+// context than none, so a live join previewed caller_context_differs.
+func TestPrepareTreatsAnEmptyCallerContextAsNone(t *testing.T) {
+	fixture := newPublicPrepareFixture(t, false)
+	fixture.request.CallerContext = map[string]string{}
+	if request, _, err := prepareInputs(fixture.request); err != nil || request.CallerContext != nil {
+		t.Fatalf("caller context = %#v, %v", request.CallerContext, err)
+	}
+}
+
 func newPublicPrepareFixture(t *testing.T, existingSession bool) publicPrepareFixture {
 	t.Helper()
 	root := t.TempDir()

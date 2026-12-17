@@ -168,6 +168,24 @@ func TestCheckDeadWakes(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a managed running seat without a doorbell alerts immediately", func(t *testing.T) {
+		seat := deadSeat("managed")
+		seat.Now = nil
+		seat.Unread = 0
+		seat.EvidenceAt = now
+		seat.StartedAt = now
+		seat.Doorbell = &SeatDoorbell{State: "no_wake", Reason: "no wake lock"}
+		problems, err := Check(model(seat), cfg, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range problems {
+			if p.Kind == ProblemSeatWakeDead && p.Handle == "managed" && strings.Contains(p.Text, "it is running") {
+				return
+			}
+		}
+		t.Fatalf("proven no_wake must alert without work, unread mail, or age: %+v", problems)
+	})
 	t.Run("a quiet seat with recent evidence is not a dead wake", func(t *testing.T) {
 		quiet := deadSeat("quiet")
 		quiet.State = StationQuiet
