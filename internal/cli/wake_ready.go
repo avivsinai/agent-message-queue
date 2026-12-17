@@ -82,6 +82,11 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 		switch {
 		case target.Result.ConversationDisposition == launch.DispositionNotAttempted:
 			rows[i].Status = "not_attempted"
+		case target.Result.ConversationDisposition == launch.DispositionUnsupported:
+			rows[i].Status = "failed"
+			if rows[i].Reason == "" {
+				rows[i].Reason = "seat is unsupported"
+			}
 		case target.Result.Code != 0:
 			rows[i].Status = "failed"
 			if rows[i].Reason == "" {
