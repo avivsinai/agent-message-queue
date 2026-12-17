@@ -292,6 +292,9 @@ func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
 	if !strings.Contains(chart, "prompt state not reported") || strings.Contains(chart, "no prompt") {
 		t.Fatalf("unmeasured prompt text is untruthful or missing")
 	}
+	if !strings.Contains(chart, `<span class="team-org-lead-team">alpha</span>`) {
+		t.Fatalf("lead card does not name its team")
+	}
 }
 
 func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {

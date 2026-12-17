@@ -167,7 +167,7 @@ function makeModel() {
   const teams = [];
   for (let t = 0; t < 6; t++) {
     const session = "session-" + t;
-    teams.push({session, name:session, lead_note:"No guide declared", consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
+    teams.push({session, name:session, lead_note:t === 0 ? "" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
   }
   return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
 }
@@ -202,10 +202,12 @@ hiddenView = true; render(); hiddenView = false; render();
 { const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
 render();
 assert(current.container.classList.contains("is-canvas"), "default canvas mode was not applied");
-assert(current.tree.querySelectorAll("[data-team-org-node]").length === 122, "one DOM lost seats or notes");
+assert(current.tree.querySelectorAll("[data-team-org-node]").length === 123, "one DOM lost seats or notes");
 assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
 assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
-assert(current.tree.querySelectorAll("[data-team-org-session]")[0].style.values["--columns"] === "3", "coders did not use three columns");
+assert(current.tree.querySelectorAll("[data-team-org-session]")[0].style.values["--columns"] === "1", "coders did not use one column");
+const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
+assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includes("lead-a"), "lead card lost its team name or handle");
 assert(transform().k >= 0.75, "initial fit is unreadable");
 const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
 const edgeCount = current.edges.children.length;

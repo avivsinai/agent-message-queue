@@ -185,7 +185,10 @@ full-width column.
 
 The Team page also shows a read-only chart from the same team records and
 seat projection. One recorded coordinator sits above every open team.
-Each team puts consultants beside its declared lead, with coders below. Missing
+Each team puts consultants beside its declared lead, with coders below in one
+column. A single lead card contains its team name. Every card reports confirmed,
+unconfirmed, or unreported permission-marker evidence; missing evidence says
+`prompt state not reported`, never `no prompt`. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
 The summary counts unique seats, waiting questions, running seats, and

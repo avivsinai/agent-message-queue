@@ -6,7 +6,7 @@
     if (text !== undefined) { node.textContent = text; }
     return node;
   }
-  function seat(face) {
+  function seat(face, teamName) {
     var node = element(face.target ? "a" : "span", "team-org-node station-" + face.state);
     node.id = "team-org-" + face.session + "-" + face.handle;
     node.draggable = false;
@@ -16,6 +16,7 @@
     node.setAttribute("data-state", face.state);
     node.setAttribute("data-waiting-count", String(face.waiting_count));
     if (face.target) { node.setAttribute("href", "#" + face.target); }
+    if (teamName) { node.append(element("span", "team-org-lead-team", teamName)); }
     node.append(
       element("span", "team-org-handle", face.handle),
       document.createTextNode(" · "),
@@ -31,24 +32,24 @@
   }
   function waiting(face) { return !!face && face.waiting_count > 0; }
   function anyWaiting(faces) { return (faces || []).some(waiting); }
-  function seats(faces) {
+  function seats(faces, teamName) {
     var lastWait = -1;
     (faces || []).forEach(function (face, index) { if (waiting(face)) { lastWait = index; } });
     return (faces || []).map(function (face, index) {
       var item = element("li");
       if (waiting(face)) { item.setAttribute("data-team-org-waits", "true"); }
       if (index < lastWait) { item.setAttribute("data-team-org-path", "true"); }
-      item.append(seat(face));
+      item.append(seat(face, teamName));
       return item;
     });
   }
-  function group(label, faces, className) {
+  function group(label, faces, className, teamName) {
     if (!faces || !faces.length) { return null; }
     var item = element("li", className);
     if (anyWaiting(faces)) { item.setAttribute("data-team-org-waits", "true"); }
     item.append(element("span", "team-org-role", label));
     var list = element("ul");
-    seats(faces).forEach(function (entry) { list.append(entry); });
+    seats(faces, teamName).forEach(function (entry) { list.append(entry); });
     item.append(list);
     return item;
   }
@@ -57,7 +58,7 @@
     item.setAttribute("data-team-org-session", face.session);
     var members = (face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []);
     if (anyWaiting(members)) { item.setAttribute("data-team-org-waits", "true"); }
-    item.append(element("span", "team-org-name", face.name));
+    if ((face.leads || []).length !== 1) { item.append(element("span", "team-org-name", face.name)); }
     if (face.record_read_error) {
       var error = element("p", "read-error", "record unreadable; hierarchy unavailable.");
       error.setAttribute("data-team-org-error", "");
@@ -67,7 +68,7 @@
     var branches = element("ul");
     if (face.lead_note) { branches.append(element("li", "team-org-missing", face.lead_note)); }
     if (face.seat_note) { branches.append(element("li", "team-org-missing", face.seat_note)); }
-    var groups = [group("Team lead", face.leads, "team-org-leads"),
+    var groups = [group("Team lead", face.leads, "team-org-leads", face.name),
       group("Consultants", face.consultants, "team-org-consultants"),
       group("Coders", face.coders, "team-org-coders"),
       group("Role not declared", face.others, "team-org-others")].filter(Boolean);
@@ -248,10 +249,8 @@
     if (root) { items.push({node:root, width:260, x:24, y:24}); }
     var rootHeight = root ? root.offsetHeight : 0;
     teams.forEach(function (team) {
-      var coders = team.querySelectorAll(".team-org-coders > ul > li").length;
-      var others = team.querySelectorAll(".team-org-others > ul > li").length;
-      var columns = clamp(Math.max(coders, others, 1), 1, 3);
-      var width = Math.max(260, columns * 220 + (columns - 1) * 10);
+      var columns = 1;
+      var width = 520;
       team.style.setProperty("--team-width", width + "px");
       team.style.setProperty("--columns", String(columns));
       items.push({node:team, width:width, x:0, y:root ? rootHeight + 72 : 24});

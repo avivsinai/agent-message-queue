@@ -37,7 +37,10 @@ type TeamOrgNode struct {
 	WaitingCount int    `json:"waiting_count"`
 	PromptNote   string `json:"prompt_note"`
 	Target       string `json:"target,omitempty"`
+	teamName     string
 }
+
+func (node TeamOrgNode) TeamName() string { return node.teamName }
 
 type teamOrgSeatKey struct {
 	session string
@@ -119,6 +122,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 			case "consultant":
 				team.Consultants = append(team.Consultants, node)
 			case "lead":
+				node.teamName = team.Name
 				team.Leads = append(team.Leads, node)
 			default:
 				if teamCoder(agent.Role) {
