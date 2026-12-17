@@ -101,7 +101,7 @@ func runInstructionResolve(args []string) error {
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]",
 		"Record an immutable done, deviated or withdrawn resolution linked to the expected current state.",
-		"The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.",
+		"The withdrawn state is owner-only; Drop records it through the same owner-terminal guard.",
 		"Only the promotion's assignee or an unpinned owner terminal can resolve.",
 		"A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.",
 		"Resolution does not grant approval or execution permission.")
@@ -145,8 +145,7 @@ func runInstructionAccept(args []string) error {
 	usage := usageWithFlags(fs, "amq instruction accept <instruction-id> --expected <deviation-id> --json [options]",
 		"Accept the exact current deviation through the unpinned owner terminal.",
 		"Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.",
-		"Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.",
-		"This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.")
+		"Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.")
 	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
 	if err != nil {
 		return err

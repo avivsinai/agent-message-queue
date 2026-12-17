@@ -493,7 +493,7 @@ Subcommands:
   configure  Configure capture on an exact owner terminal
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
-  resolve    Record an assignee or owner done/deviated resolution
+  resolve    Record an assignee or owner done/deviated/withdrawn resolution
   accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
   promise    List promises and record doer due-time changes
@@ -1553,8 +1553,8 @@ $ amq launch resume --help
 Usage:
   amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
-Reopen sessions whose saved terminals are all absent after a proven host reboot.
-Unindexed pre-upgrade roots outside the current project are undiscoverable.
+Restore sessions after a proven host reboot and report per-seat readiness with --all.
+Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
 
 Options:
   -all
@@ -1693,6 +1693,7 @@ Usage:
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
 --include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
+Display aliases come from the base-root index; canonical records remain visible without it.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
@@ -1722,6 +1723,9 @@ Usage:
   amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]
 
 Read the exact immutable words and origin evidence of one owner instruction or terminal capture.
+OR-12 and its zero-padded form resolve the same owner-record display alias.
+The base-root index stores each target root and canonical ID. Wrong-root reads name the exact rerun.
+Instruction writes take canonical IDs only; aliases are display-only and never grant authority.
 
 A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.
 No inbox message is claimed or moved and no receipt is changed.
@@ -1860,7 +1864,7 @@ Usage:
   amq instruction resolve <instruction-id> --state done|deviated|withdrawn --expected <current-id> [--reason <text>] --json [options]
 
 Record an immutable done, deviated or withdrawn resolution linked to the expected current state.
-The withdrawn state is owner-only and its writer turns on in a later release; this release reads it and refuses the write.
+The withdrawn state is owner-only; Drop records it through the same owner-terminal guard.
 Only the promotion's assignee or an unpinned owner terminal can resolve.
 A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.
 Resolution does not grant approval or execution permission.
@@ -1898,7 +1902,6 @@ Usage:
 Accept the exact current deviation through the unpinned owner terminal.
 Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.
 Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.
-This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.
 
 Options:
   -expected string

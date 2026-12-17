@@ -16,7 +16,7 @@
       {{if .Reason}}<p class="item-meta">Resolution reason: {{.Reason}}</p>{{end}}
       {{if .AcceptedID}}<p class="item-meta">Deviation accepted: {{.AcceptedID}}</p>{{end}}
       {{if .CanAccept}}<form data-dispatch-form="instruction.accept" data-item="{{.ID}}" data-expect="{{.CurrentID}}">
-        {{if $.WriteToken}}<button type="submit" title="Accept turns on in a later release">Accept this deviation</button>{{end}}
+        {{if $.WriteToken}}<button type="submit">Accept this deviation</button>{{end}}
         <button type="button" class="copy" data-command="{{.AcceptCopy}}">Copy accept command</button>
         <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
       </form>{{end}}
@@ -28,7 +28,7 @@
       </div>{{end}}
       {{if and $.WriteToken .CanAct}}<div class="owner-actions">
         <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
-        <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" title="Drop turns on in a later release">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+        <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
         {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>{{end}}
       </div>{{end}}
     </div></article>

@@ -32,17 +32,10 @@ func ownerInstructionShowArgv(id string) []string {
 }
 
 func submitOwnerInstructionAccept(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
-	if !instruction.AcceptWritesEnabled {
-		return board.AnswerResult{ActionID: q.ActionID, Item: q.Item, DeviationID: q.Expect,
-			Channel: instruction.ChannelOwnerTerminal, Reason: instruction.AcceptWritesDisabledMessage}
-	}
 	return runOwnerAction(ctx, store, env, state, q, ownerInstructionActionSpec(q.Action), versionMatches)
 }
 
 func submitOwnerInstructionAction(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
-	if q.Action == board.ActionInstructionDrop && !instruction.WithdrawnResolveWritesEnabled {
-		return board.AnswerResult{ActionID: q.ActionID, Item: q.Item, Reason: instruction.WithdrawnResolveWritesDisabledMessage}
-	}
 	return runOwnerAction(ctx, store, env, state, q, ownerInstructionActionSpec(q.Action), versionMatches)
 }
 

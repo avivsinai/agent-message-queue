@@ -146,7 +146,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop reads withdrawn resolutions but its writer turns on in a later release; until then it refuses before lifecycle or journal writes. Deviations retain their reason and acceptance. This release reads acceptance history; accepting turns on in a later release after deployed readers understand the new records. The live board and CLI acceptance writers refuse before writing lifecycle or journal data. When enabled, stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -172,9 +172,9 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML starts with one navigation bar and a closed More menu. The
-`Navigation` control beside Appearance opts into a desktop sidebar at 960 px
-and above, retaining the same navigation DOM and a browser-local choice.
+The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
+Narrow screens keep the compact bar and dismissible More menu. There is no
+Navigation control, and an old browser-local navigation choice has no effect.
 Every face keeps the Floor and Cost names. Teams sits in the main navigation;
 Floor sits under More. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
 page. No tokenless path redirects to a token-bearing address. Print removes
@@ -185,7 +185,11 @@ seat projection. One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
-Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
+The summary counts unique seats, waiting questions, running seats, and
+unreadable teams. Unreadable teams are excluded from the wait count and named;
+incomplete question reads use an at-least count with an explicit read note.
+The legend uses recorded state words, and orange connectors
+lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
 the Inbox view. The same nested list works at desktop and phone widths,
 without execution controls or another data read.
 
@@ -195,7 +199,14 @@ New team creates one AMQ session per team under the shared hub base:
 `<hub>/<team>`. It is available from the board page and from `--view newteam`
 when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
 `team.roots` is refused because repository roots and launch authority do not
-belong to untrusted repository configuration.
+belong to untrusted repository configuration. Add a legacy root from an
+unpinned owner terminal with `amq-board team roots add <path> --name NAME
+--harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
+[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
+root, appends `commands` to the launcher preference, and prints the lead model
+that New team uses. It preserves existing values and other roots, refuses
+invalid JSON and duplicate names or roots, and atomically updates only the
+user file. With no roots, New team prints this command form.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
@@ -624,7 +635,9 @@ note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
 Project names come from the configured project, then the root folder name.
-An exact home directory is `Home`; a native-ID folder uses its opaque reference.
+The user-only `title` display setting can replace that visible page name; it
+does not change project identity, labels, hashes, or routing. An exact home
+directory is `Home`; a native-ID folder uses its opaque reference.
 The raw `Model.Dir` remains private routing evidence and is absent from model
 JSON. The pane JSON `dir` field keeps its name but carries this project label,
 not a filesystem path. Public bead aliases and source facts use the project
@@ -1969,13 +1982,19 @@ unset), `answer_hold` (default `15s`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
-The optional `pages`, `landing_view`, and `nav_layout` keys control the view
-registry. For example,
-`{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`
+The user-only `title` and `appearance` keys control the visible page name and
+default theme. For example, `{"title":"Team board","appearance":"light"}`
+shows that title and uses light mode when the browser has no saved Appearance
+choice. `appearance` accepts `light`, `dark`, or `system`; a saved browser
+choice still wins. The title changes no project identity or route.
+
+The optional `pages` and `landing_view` keys control the view registry. For example,
+`{"pages":["home","decisions","inbox"],"landing_view":"home"}`
 renders only those three HTML pages, in that flat navigation order, and
 lands on Home. Every listed HTML page is primary, even when it normally sits
-under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
-`top` and `sidebar`; the browser's saved Navigation choice takes precedence.
+under More. `landing_view` must name a listed HTML view. The old `nav_layout`
+key remains valid but is deprecated and has no effect: desktop always uses the
+sidebar, while narrow screens keep the compact layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,
@@ -2008,13 +2027,13 @@ raw list ID or Codex alias with a raw goal namespace reports `task not found`
 from `--task`. A retired unsalted public alias reports the exact `amq-board
 catalogue` command for finding its current keyed form. Use the
 `task-...` card ID or the new public alias printed by the board. Without these keys, the
-registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+registry and Inbox landing stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
-Appearance and Navigation controls sit in a collapsed Settings item below
-the page list. Desktop configured sidebars use a sticky full-height tinted
-column. The page list scrolls without moving the static Owner footer. The
-project name is the main sidebar title and wraps instead of truncating; AMQ
+Appearance control sits in a collapsed Settings item below the page list.
+Desktop sidebars use a sticky full-height tinted column. The page list
+scrolls without moving the static Owner footer. The display title or project
+name is the main sidebar title and wraps instead of truncating; AMQ
 is its small product label. Snapshot status sits inside the column, Settings stays above Owner, and
 rows have end-aligned counts. The stale banner stays full width above both
 columns, and the sidebar uses the remaining viewport height.
@@ -2033,7 +2052,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
 `http://localhost:<port>`, and uses a random token on every route except the
-tokenless `/loopback-proof` nonce challenge. Host checks refuse DNS rebinding
+tokenless `/loopback-proof` nonce challenge and a static help page at the bare
+`/`. Host checks refuse DNS rebinding
 except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
@@ -2174,7 +2194,10 @@ Inspect the original thread when you need the text of a reply
 referenced by key.
 
 `~/.amq/board/serve.json` (mode 0600) lets local clients find the
-view; shutdown removes its own record. The optional Claude Code panel
+view; shutdown removes its own record. A tokenless GET of the server's bare
+`/` returns a short static page that names this file and `amq-board serve`;
+it never returns the token or board data. Other tokenless board-data routes
+stay unavailable. The optional Claude Code panel
 reads `amq/board-pane/v1` from `pane.json` or `--pane-json`; both
 transports cap at 4 MiB. The panel starts no acquisition, no
 initialization and no worker. Run `amq-board sync --watch` separately

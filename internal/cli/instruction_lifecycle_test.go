@@ -97,17 +97,21 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("promotion link = %#v", promoted)
 	}
 
-	setOptionalEnv(t, envMe, "", false)
-	_, stderr, dropErr := captureEnvOutput(t, func() error {
-		return runInstruction([]string{"resolve", "--root", root, "--state", "withdrawn", "--expected", promoted.Lifecycle.CurrentID,
-			input.EventID, "--me", "user", "--json"})
-	})
-	if dropErr == nil || !strings.Contains(dropErr.Error()+stderr, instruction.WithdrawnResolveWritesDisabledMessage) {
-		t.Fatalf("gated drop error = %v, stderr = %q", dropErr, stderr)
+	dropInput := writeInstructionCLICapture(t, root, "captured-owner-drop", "withdraw this instruction\n", input.ObservedAt.Add(time.Second))
+	t.Setenv("AM_ME", "lead")
+	dropPromotion, err := call("promote", "--root", root, dropInput.EventID, "--json")
+	if err != nil {
+		t.Fatalf("drop promotion = %v", err)
 	}
-	unchanged, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || unchanged.Lifecycle.State != instruction.StateOpen || unchanged.Lifecycle.CurrentID != promoted.Lifecycle.CurrentID {
-		t.Fatalf("gated drop wrote lifecycle = %#v, %v", unchanged.Lifecycle, err)
+	setOptionalEnv(t, envMe, "", false)
+	dropped, err := call("resolve", "--root", root, "--state", "withdrawn", "--expected", dropPromotion.Lifecycle.CurrentID,
+		dropInput.EventID, "--me", "user", "--json")
+	if err != nil || dropped.Lifecycle.State != instruction.StateWithdrawn || dropped.Lifecycle.ResolutionID != dropped.ActionID {
+		t.Fatalf("drop = %#v, %v", dropped, err)
+	}
+	dropShown, err := call("show", dropInput.EventID, "--root", root, "--json")
+	if err != nil || dropShown.Lifecycle.State != instruction.StateWithdrawn || dropShown.Lifecycle.CurrentID != dropped.ActionID {
+		t.Fatalf("drop show = %#v, %v", dropShown.Lifecycle, err)
 	}
 
 	t.Setenv("AM_ME", "other")
@@ -127,13 +131,14 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("agent acceptance error = %v", err)
 	}
 	setOptionalEnv(t, envMe, "", false)
-	if _, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil ||
-		!strings.Contains(err.Error(), instruction.AcceptWritesDisabledMessage) {
-		t.Fatalf("gated acceptance error = %v", err)
+	accepted, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json")
+	if err != nil || accepted.Lifecycle.AcceptedID != accepted.ActionID || accepted.Lifecycle.CurrentID != accepted.ActionID ||
+		accepted.Lifecycle.ResolutionID != deviated.Lifecycle.ResolutionID {
+		t.Fatalf("acceptance = %#v, %v", accepted, err)
 	}
-	unchangedAccept, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || unchangedAccept.Lifecycle.CurrentID != deviated.Lifecycle.CurrentID || unchangedAccept.Lifecycle.AcceptedID != "" {
-		t.Fatalf("gated acceptance wrote lifecycle = %#v, %v", unchangedAccept.Lifecycle, err)
+	acceptedShow, err := call("show", input.EventID, "--root", root, "--json")
+	if err != nil || acceptedShow.Lifecycle.AcceptedID != accepted.ActionID {
+		t.Fatalf("accepted show = %#v, %v", acceptedShow.Lifecycle, err)
 	}
 	successor := writeInstructionCLICapture(t, root, "captured-successor", "replacement instruction\n", input.ObservedAt.Add(time.Second))
 	t.Setenv("AM_ME", "lead")
@@ -143,14 +148,14 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	}
 
 	setOptionalEnv(t, envMe, "", false)
-	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, input.EventID,
+	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", accepted.Lifecycle.CurrentID, input.EventID,
 		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
 	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||
 		superseded.Permission != "not_granted" {
 		t.Fatalf("supersession = %#v, %v", superseded, err)
 	}
 	final, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || !reflect.DeepEqual(final.Lifecycle, superseded.Lifecycle) || final.Lifecycle.AcceptedID != "" || final.Record.Words != input.Words {
+	if err != nil || !reflect.DeepEqual(final.Lifecycle, superseded.Lifecycle) || final.Lifecycle.AcceptedID != accepted.ActionID || final.Record.Words != input.Words {
 		t.Fatalf("final show = %#v, %v", final, err)
 	}
 }

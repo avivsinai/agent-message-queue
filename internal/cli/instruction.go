@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -142,6 +143,7 @@ func runInstructionList(args []string) error {
 		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
 		"--include-deviations retains deviated records for the owner board.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
+		"Display aliases come from the base-root index; canonical records remain visible without it.",
 		"The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
@@ -167,7 +169,7 @@ func runInstructionList(args []string) error {
 	if sessionguard.InAgentSession() {
 		return ContextMismatchError("instruction list requires an owner terminal outside an agent session")
 	}
-	_, deliveryRoot, err := openInstructionRoot(common, "instruction list", *sessionFlag, *ignoreSessionPinFlag)
+	rootPath, deliveryRoot, err := openInstructionRoot(common, "instruction list", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
@@ -189,6 +191,10 @@ func runInstructionList(args []string) error {
 	if projections == nil {
 		projections = []instruction.Projection{}
 	}
+	display := loadInstructionDisplay(rootPath, common)
+	for i := range projections {
+		display.apply(&projections[i].Record)
+	}
 	return writeJSON(os.Stdout, projections)
 }
 
@@ -201,6 +207,9 @@ func runInstructionShow(args []string) error {
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]",
 		"Read the exact immutable words and origin evidence of one owner instruction or terminal capture.",
+		"OR-12 and its zero-padded form resolve the same owner-record display alias.",
+		"The base-root index stores each target root and canonical ID. Wrong-root reads name the exact rerun.",
+		"Instruction writes take canonical IDs only; aliases are display-only and never grant authority.",
 		"",
 		"A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.",
 		"No inbox message is claimed or moved and no receipt is changed.",
@@ -227,13 +236,26 @@ func runInstructionShow(args []string) error {
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
 	}
-	_, deliveryRoot, err := openInstructionRoot(common, "instruction show", *sessionFlag, *ignoreSessionPinFlag)
+	rootPath, deliveryRoot, err := openInstructionRoot(common, "instruction show", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = deliveryRoot.Close() }()
 	if err := validateKnownHandlesDeliveryRoot(deliveryRoot, common.Strict, common.Me); err != nil {
 		return err
+	}
+	aliasInput := ""
+	var display instructionDisplay
+	if displayid.AliasIntent(idValue) {
+		aliasInput = idValue
+		resolved, target, resolveErr := resolveInstructionDisplay(rootPath, common, *sessionFlag, idValue)
+		if resolveErr != nil {
+			return instructionDisplayError(aliasInput, resolveErr)
+		}
+		display = resolved
+		idValue = instruction.QualifiedID(rootPath, target.ID)
+	} else {
+		display = loadInstructionDisplay(rootPath, common)
 	}
 	namespace, id, err := instruction.ParseID(idValue)
 	if err != nil {
@@ -246,13 +268,18 @@ func runInstructionShow(args []string) error {
 	if err != nil {
 		return err
 	}
+	display.apply(&record)
 	record.Type = lifecycle.Type
 	result := struct {
-		Record       instruction.Record       `json:"record"`
-		Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
-		Verification instruction.Verification `json:"verification"`
-		Permission   string                   `json:"permission_to_execute"`
-	}{Record: record, Lifecycle: lifecycle, Permission: "not_granted"}
+		Record        instruction.Record       `json:"record"`
+		Lifecycle     instruction.Lifecycle    `json:"lifecycle"`
+		Verification  instruction.Verification `json:"verification"`
+		Permission    string                   `json:"permission_to_execute"`
+		AliasInput    string                   `json:"alias_input,omitempty"`
+		DisplayStatus string                   `json:"display_status"`
+		DisplayReason string                   `json:"display_reason,omitempty"`
+	}{Record: record, Lifecycle: lifecycle, Permission: "not_granted", AliasInput: aliasInput,
+		DisplayStatus: record.DisplayStatus, DisplayReason: record.DisplayReason}
 	if *verify {
 		result.Verification = record.Verify()
 	} else {

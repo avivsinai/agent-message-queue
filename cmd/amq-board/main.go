@@ -50,6 +50,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
+       amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]
        amq-board retro --gate owner-audit --json
        amq-board retro --owner-audit-batch --json
        amq-board statusline
@@ -673,9 +674,17 @@ func parsedLaunchCloseActionRequired(argv []string, stdout []byte, state *os.Pro
 	return json.Unmarshal(stdout, &report) == nil && report.Schema == "amq/launch-close/v1" && report.Outcome == "action_required" && report.ExitCode == exitcode.ExitActionRequired
 }
 
+var noGitRepositoryNotice sync.Once
+
 // logPrivateCommandError writes to the sync or serve process's private log.
 // Public source details use board.PublicCommandDetail instead.
 func logPrivateCommandError(argv []string, err error) {
+	if argv[0] == "git" && source.OutsideGit(err) {
+		noGitRepositoryNotice.Do(func() {
+			log.Print("amq-board: no git repository here; branch and PR facts are off")
+		})
+		return
+	}
 	log.Printf("amq-board: %s failed: %q", argv[0], err.Error())
 }
 

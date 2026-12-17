@@ -44,12 +44,12 @@ func TestVerifySealedArtifactsAuthenticatesRootEvidence(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 	tx := strings.Repeat("a", 32)
-	archive := buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", nil)
+	archive := buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"meta/display-aliases.json": displayAliasBytes()})
 	put(t, filepath.Join(root, "seal-"+tx, "root"), archive)
 	digest := fmt.Sprintf("%x", sha256.Sum256(archive))
 	seal := &zaptx.SourceSeal{Tx: tx, Artifacts: []zaptx.Artifact{{Name: "root", Size: int64(len(archive)), SHA256: digest}}}
 	manifest, err := verifySealedArtifacts(c, seal)
-	if err != nil || len(manifest.Entries) != 0 {
+	if err != nil || len(manifest.Entries) != 1 || manifest.Entries[0].Path != "meta/display-aliases.json" {
 		t.Fatalf("manifest=%+v err=%v", manifest, err)
 	}
 	put(t, filepath.Join(root, "seal-"+tx, "root"), append(archive, 0))
