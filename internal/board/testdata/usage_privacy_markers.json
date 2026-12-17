@@ -1249,6 +1249,7 @@
     "SessionRootID": false,
     "HubConfigSHA256": false,
     "Fleet": false,
+    "LegacyRecovery": false,
     "FleetData": false,
     "FleetPath": false,
     "Launcher": false,
