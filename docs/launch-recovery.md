@@ -70,6 +70,9 @@ absent layout with any holder recorded on the current boot returns
 unverified. A holder-less replacement ticket with a new recovery nonce gets
 the same refusal. True legacy absence with no holder evidence can reopen on
 a later boot. An unreadable ticket returns `seat_evidence_unreadable`.
+Reopening an absent layout with an existing holder requires a positive boot
+mismatch; a `kern.boottime`-to-UUID comparison returns
+`boot_identity_uncertain` instead of being treated as another boot.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no

@@ -332,7 +332,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 			return out, err
 		}
 	}
-	if !dry && out.state.Reason != "no_binding" && (out.state.Status == "eligible" || needsHeal) {
+	if !dry && (out.state.Status == "eligible" || needsHeal) {
 		admission, err := admitZapGate(root.Base())
 		if err != nil {
 			return out, err

@@ -273,6 +273,7 @@ func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
 	}{
 		{name: "live current holder", holder: "live", wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
 		{name: "unverified current holder", holder: "unverified", wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
+		{name: "fallback boot identity is uncertain", holder: "fallback", wantStatus: "action_required", wantReason: "boot_identity_uncertain"},
 		{name: "second reboot reopens", holder: "older", wantStatus: "eligible", wantReason: "previous_boot_layout_absent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,6 +283,9 @@ func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch tc.holder {
+			case "fallback":
+				ticket.GhosttySeat.Holder.BootID = "1700000000.000000"
+				ticket.GhosttySeat.Holder.ProcessStart = "recorded with kern.boottime"
 			case "unverified":
 				cmd := exec.Command("/bin/sleep", "60")
 				if err := cmd.Start(); err != nil {

@@ -167,8 +167,11 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 			}
 			continue
 		}
-		if CompareBootID(ticket.GhosttySeat.Holder.BootID, currentBoot) == BootIDMatch {
+		switch CompareBootID(ticket.GhosttySeat.Holder.BootID, currentBoot) {
+		case BootIDMatch:
 			return handle, "current_boot_seat_closed"
+		case BootIDUnknown:
+			return handle, "boot_identity_uncertain"
 		}
 	}
 	return "", ""
