@@ -339,7 +339,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 		}
 		defer admission.Release()
 	}
-	if !dry {
+	if !dry && needsHeal {
 		healed, err := launch.HealRecoveredBoot(root, host, expectedGeneration)
 		if errors.Is(err, launch.ErrRecoveryBindingChanged) {
 			out.state = launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: out.state.Generation,
