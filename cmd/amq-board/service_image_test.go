@@ -1,0 +1,100 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+)
+
+func installImageStatusFixture(t *testing.T, serve bool) (string, string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	dir := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
+	t.Setenv("PATH", dir)
+	exe := filepath.Join(dir, "amq-board")
+	if err := os.WriteFile(exe, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previousExe, previousProbe, previousOutput := serviceExecutable, boardRunningImageMatches, loginservice.RunOutput
+	t.Cleanup(func() {
+		serviceExecutable, boardRunningImageMatches, loginservice.RunOutput = previousExe, previousProbe, previousOutput
+	})
+	serviceExecutable = func() (string, error) { return exe, nil }
+	loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(os.Getpid()) }
+	store := filepath.Join(dir, "extensions", "board")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	digest := storeDigest(store)
+	var u loginservice.Unit
+	if serve {
+		u = boardServeUnit(digest)
+		configureServe(&u, dir, exe, "sample", filepath.Join(store, "serve.log"))
+	} else {
+		u = boardServiceUnit(digest)
+		configureWatch(&u, dir, exe, "sample", "", "floor", filepath.Join(store, "watch.log"))
+	}
+	raw, err := u.Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := u.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return digest, exe
+}
+
+func managerOutputForBoardPID(pid int) (string, error) {
+	if runtime.GOOS == "darwin" {
+		return "\tstate = running\n\tpid = " + strconv.Itoa(pid) + "\n", nil
+	}
+	return strconv.Itoa(pid) + "\n", nil
+}
+
+func TestServiceStatusChecksRunningImage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		serve      bool
+		probeError error
+		matched    bool
+		reason     string
+	}{
+		{name: "watch binary changed", matched: false, reason: "restart needed: running binary differs from disk"},
+		{name: "serve binary changed", serve: true, matched: false, reason: "restart needed: running binary differs from disk"},
+		{name: "dead process identity", probeError: errors.New("process does not exist"), reason: "running binary unverified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			digest, exe := installImageStatusFixture(t, tc.serve)
+			boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return tc.matched, tc.probeError }
+			if tc.serve {
+				st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
+				if err != nil || st.State != "stale" || st.Reason != tc.reason || st.Fix != "amq-board service restart" {
+					t.Fatalf("serve status = %+v, %v", st, err)
+				}
+			} else {
+				st, err := inspectBoardService(versionRunner{exe: exe})
+				if err != nil || st.State != "stale" || st.Reason != tc.reason || st.Fix != "amq-board service restart" {
+					t.Fatalf("watch status = %+v, %v", st, err)
+				}
+			}
+		})
+	}
+}

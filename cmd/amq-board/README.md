@@ -2213,7 +2213,7 @@ record lets the next image adopt the same address, the URL secret and
 the action token, so an open browser page keeps its URL without
 reload. Either switch off (`--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE`
 or `~/.amq/self-upgrade.json`) keeps the running release and
-`amq-board service status` names `amq-board service install` as the
+`amq-board service status` names `amq-board service restart` as the
 explicit restart command.
 
 ## Serve and login service
@@ -2286,6 +2286,7 @@ from the project directory to react to directory events and send floor notices.
 amq-board service install --session review --notify lead,alt --as floor
 amq-board service install --session review --serve  # also start the page
 amq-board service status --json
+amq-board service restart  # restart the installed watch and page units
 amq-board service uninstall
 ```
 
@@ -2338,7 +2339,11 @@ its listener handover.
 
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Text status prints the token URL only after resolving the
+and observer. For a running unit it also compares the manager-owned process
+image with the installed image, including a macOS version-store copy. A
+mismatch says `restart needed: running binary differs from disk`; an
+unreadable or replaced process identity says `running binary unverified`.
+Neither state is reported as current. Both name `amq-board service restart`. Text status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly
 `http://127.0.0.1:<port>` (or `http://localhost:<port>` from a transitional
@@ -2357,9 +2362,15 @@ Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
 Serve log files are removed the same way.
 
-After upgrading the binary, rerun the install command with the desired notice
-flags and `--serve` choice to restart the service on the new version. The first text look names an
-older publisher and tells you to restart the watch or reinstall the service.
+After upgrading the binary, run `amq-board service restart` from the
+project directory. It reloads each owned installed unit without rewriting
+its definition, requires a new manager-owned PID with a verified image, and
+then prints status with the page's new URL. Reinstalling with the desired
+notice flags and `--serve` choice also restarts the services. A failed start
+or verification prints status and exits 6. On macOS the previous page process
+has 5 seconds to stop, so a long owner answer in flight can be cut. The first
+text look names an older publisher and tells you to restart the watch or
+reinstall the service.
 
 ## Publication and recovery
 

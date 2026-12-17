@@ -151,6 +151,12 @@ func ensureBoardServeLog(path string) (err error) {
 // is a variable because a test binary is never the binary a service runs.
 var serviceExecutable = os.Executable
 
+// boardRunningImageMatches binds status to the manager-owned process image.
+// TestMain installs a fixture because its process is not an installed unit.
+var boardRunningImageMatches = func(u loginservice.Unit, installedExe string) (bool, error) {
+	return u.RunningImageMatches(installedExe)
+}
+
 // boardStableExecutable is this binary's path as the service should run it
 // (loginservice.StableBinary): the PATH entry when it names this binary, so
 // a Homebrew upgrade does not break the service, else the resolved path with
@@ -231,6 +237,8 @@ func service(args []string) int {
 		return runServiceInstall(*session, recipients, observer, serve.choice(), *asJSON)
 	case "status":
 		return runServiceStatus(*asJSON)
+	case "restart":
+		return runServiceRestart(*asJSON)
 	default:
 		return runServiceUninstall(*asJSON)
 	}
@@ -238,6 +246,7 @@ func service(args []string) int {
 
 const boardServiceUsage = `usage: amq-board service install [--session <name>] [--notify <handles> --as <observer>] [--serve[=<bool>]] [--json]
        amq-board service status [--json]
+       amq-board service restart [--json]
        amq-board service uninstall [--json]
 `
 
@@ -498,6 +507,7 @@ type serviceState struct {
 	As                   string
 	StoreDigest          string
 	requestedStoreDigest string
+	otherStore           bool
 	Serve                serveServiceState
 }
 
@@ -506,6 +516,7 @@ type serveServiceState struct {
 	PathEnv                                     string
 	Session, LogPath, Record, StoreDigest, URL  string
 	Running                                     bool
+	otherStore                                  bool
 }
 
 func runServiceStatus(asJSON bool) int {
@@ -786,6 +797,7 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	st := serviceState{
 		Dir: dir, Path: path, State: "missing", StoreDigest: strings.TrimPrefix(u.Marker, boardUnitMarker),
 		requestedStoreDigest: installation.requestedStoreDigest,
+		otherStore:           installation.otherStore,
 	}
 	if err != nil {
 		return st, err
@@ -838,6 +850,15 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	if notice := servicePublisherNotice(st, u.Marker); notice != "" {
 		st.Notice = notice
 	}
+	if st.Running {
+		matched, probeErr := boardRunningImageMatches(u, st.Exe)
+		switch {
+		case probeErr != nil:
+			st.State, st.Reason, st.Fix, st.Notice = "stale", "running binary unverified", "amq-board service restart", ""
+		case !matched:
+			st.State, st.Reason, st.Fix, st.Notice = "stale", "restart needed: running binary differs from disk", "amq-board service restart", ""
+		}
+	}
 	return st, nil
 }
 
@@ -870,7 +891,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		installation, err = installedServeInDirectory(dir, "")
 	}
 	u, path, inst := installation.unit, installation.path, installation.file
-	st := serveServiceState{Dir: dir, Path: path, State: "missing", Record: serveRecordPath()}
+	st := serveServiceState{Dir: dir, Path: path, State: "missing", Record: serveRecordPath(), otherStore: installation.otherStore}
 	if st.Record == "" {
 		st.Record = "~/.amq/board/serve.json"
 	}
@@ -924,6 +945,15 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		st.State = "current"
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"
+	}
+	if st.Running {
+		matched, probeErr := boardRunningImageMatches(u, st.Exe)
+		switch {
+		case probeErr != nil:
+			st.State, st.Reason, st.Fix = "stale", "running binary unverified", "amq-board service restart"
+		case !matched:
+			st.State, st.Reason, st.Fix = "stale", "restart needed: running binary differs from disk", "amq-board service restart"
+		}
 	}
 	return st, nil
 }
