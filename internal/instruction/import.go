@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"reflect"
 	"regexp"
@@ -34,6 +35,7 @@ const (
 
 var (
 	ErrImportConflict   = errors.New("owner history import conflict")
+	ErrImportRoot       = errors.New("owner history import root is not ready")
 	ErrUnsupportedProof = errors.New("unsupported owner proof")
 	importSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
@@ -119,7 +121,6 @@ type ImportPlan struct {
 	Created int
 	Skipped int
 	Records []ImportPlanRecord
-	records []plannedImportRecord
 }
 
 // ImportPlanRecord is the owner-visible part of one planned write.
@@ -130,12 +131,6 @@ type ImportPlanRecord struct {
 	State       string `json:"state"`
 	Words       string `json:"words,omitempty"`
 	Write       bool   `json:"write"`
-}
-
-type plannedImportRecord struct {
-	message format.Message
-	data    []byte
-	write   bool
 }
 
 // ReadImport decodes one bounded bundle and rejects duplicate and unknown
@@ -216,13 +211,19 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 		return ImportPlan{}, err
 	}
 	byNumber := make(map[uint64]ImportRecord, len(bundle.Records))
+	wanted := make(map[string]struct{}, len(bundle.Records))
 	for _, record := range bundle.Records {
 		number, _ := importOwnerNumber(record)
 		byNumber[number] = record
+		wanted[importSuffix(bundle.Source.System, record, importRoleRecord)] = struct{}{}
+	}
+	storedBySuffix, err := readImportIndex(root, wanted)
+	if err != nil {
+		return ImportPlan{}, err
 	}
 	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
 	for _, record := range bundle.Records {
-		message, data, err := newImportMessage(bundle.Source, record, time.Now().UTC())
+		message, _, err := newImportMessage(bundle.Source, record, time.Now().UTC())
 		if err != nil {
 			return ImportPlan{}, err
 		}
@@ -235,15 +236,11 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 			successorID := CanonicalImportID(bundle.Source.System, successor, importRoleRecord, successor.CreatedAt)
 			message.Header.Refs = []string{successorID}
 			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = successorID
-			data, err = message.MarshalPreserveBody()
-			if err != nil {
+			if _, err := message.MarshalPreserveBody(); err != nil {
 				return ImportPlan{}, err
 			}
 		}
-		stored, found, err := readImportBySuffix(root, bundle.Source.System, record, importRoleRecord)
-		if err != nil {
-			return ImportPlan{}, err
-		}
+		stored, found := storedBySuffix[importSuffix(bundle.Source.System, record, importRoleRecord)]
 		write := !found
 		if found && !sameImportFacts(stored, message) {
 			return ImportPlan{}, fmt.Errorf("%w: %s already has different stored facts", ErrImportConflict, record.LegacyID)
@@ -253,7 +250,6 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 		} else {
 			plan.Skipped++
 		}
-		plan.records = append(plan.records, plannedImportRecord{message: message, data: data, write: write})
 		planRecord := ImportPlanRecord{LegacyID: record.LegacyID, CanonicalID: message.Header.ID,
 			RecordKind: record.RecordKind, State: record.State, Write: write}
 		if record.State == StateOpen {
@@ -281,7 +277,7 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 	seen := map[uint64]bool{}
 	for _, record := range bundle.Records {
 		if record.Kind != ImportKindOwnerRecord {
-			return fmt.Errorf("import kind %q is not available in the OR writer", record.Kind)
+			return fmt.Errorf("import kind %q is not supported", record.Kind)
 		}
 		number, err := importOwnerNumber(record)
 		if err != nil {
@@ -452,29 +448,39 @@ func newImportMessage(source ImportSource, record ImportRecord, importedAt time.
 	return message, data, nil
 }
 
-func readImportBySuffix(root *fsq.DeliveryRoot, system string, record ImportRecord, role string) (format.Message, bool, error) {
+func readImportIndex(root *fsq.DeliveryRoot, wanted map[string]struct{}) (map[string]format.Message, error) {
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if err != nil {
-		return format.Message{}, false, err
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s is missing", ErrImportRoot, dir)
+		}
+		return nil, fmt.Errorf("read owner outbox %s: %w", dir, err)
 	}
-	suffix := importSuffix(system, record, role) + ".md"
-	var found format.Message
-	matched := false
+	found := make(map[string]format.Message)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), suffix) {
+		if entry.IsDir() {
 			continue
 		}
-		if matched {
-			return format.Message{}, false, fmt.Errorf("%w: multiple messages share %s", ErrImportConflict, suffix)
+		name := strings.TrimSuffix(entry.Name(), ".md")
+		marker := strings.LastIndex(name, "_import_")
+		if marker < 0 {
+			continue
+		}
+		suffix := name[marker:]
+		if _, ok := wanted[suffix]; !ok {
+			continue
+		}
+		if _, exists := found[suffix]; exists {
+			return nil, fmt.Errorf("%w: multiple messages share %s", ErrImportConflict, suffix)
 		}
 		message, err := format.ReadMessageFileRoot(root, dir+"/"+entry.Name())
 		if err != nil {
-			return format.Message{}, false, err
+			return nil, err
 		}
-		found, matched = message, true
+		found[suffix] = message
 	}
-	return found, matched, nil
+	return found, nil
 }
 
 func sameImportFacts(stored, expected format.Message) bool {

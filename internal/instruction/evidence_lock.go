@@ -27,18 +27,6 @@ func WithOwnerEvidenceLock(root *fsq.DeliveryRoot, commit func() error) error {
 	return withOwnerEvidenceLock(root, 750*time.Millisecond, commit)
 }
 
-// withOwnerEvidenceImportLock shares the native evidence lock without
-// ingesting staged terminal captures. Import advances reader generations but
-// must not turn unrelated staged input into a native owner record.
-func withOwnerEvidenceImportLock(root *fsq.DeliveryRoot, commit func() error) error {
-	return withOwnerEvidenceLockMode(root, 750*time.Millisecond, ownerEvidenceImport, func() error {
-		if err := advanceOwnerEvidenceGeneration(root); err != nil {
-			return err
-		}
-		return commit()
-	})
-}
-
 type ownerEvidenceGenerationState struct {
 	Writes uint64
 	Plan   uint64
@@ -109,7 +97,6 @@ const (
 	ownerEvidenceCapture
 	ownerEvidenceWrite
 	ownerEvidenceCleanup
-	ownerEvidenceImport
 )
 
 func withOwnerEvidenceLock(root *fsq.DeliveryRoot, wait time.Duration, commit func() error) error {

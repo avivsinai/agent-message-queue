@@ -133,13 +133,13 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectAll(root)
 }
 
-// ProjectOpen projects explicitly promoted records whose lifecycle is open.
+// ProjectOpen projects open promoted or imported records.
 // Only records with lifecycle actions need the per-record lookup.
 func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectRetained(root, false)
 }
 
-// ProjectRetained projects promoted records that remain on the owner board:
+// ProjectRetained projects promoted or imported records that remain on the owner board:
 // open instructions and deviations, including owner-accepted deviations.
 func ProjectRetained(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectRetained(root, true)
@@ -198,6 +198,15 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		if err != nil {
 			if openOnly {
 				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotRecord) || errors.Is(err, ErrUnsupportedProof) {
+					continue
+				}
+				if errors.Is(err, ErrInvalidProof) && history.importIDs[id] {
+					projection.Err = fmt.Errorf("lookup %s: %w", id, err)
+					projection.ErrorCode = "invalid_proof"
+					projection.Record.Kind = format.KindStatus
+					projection.Record.Type = "owner_import"
+					projection.Lifecycle.Type = "owner_import"
+					out = append(out, projection)
 					continue
 				}
 				return nil, fmt.Errorf("lookup %s: %w", id, err)

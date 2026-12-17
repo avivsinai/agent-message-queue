@@ -14,10 +14,9 @@ func runInstructionImport(args []string) error {
 	from := fs.String("from", "", "Generic owner-history bundle, or - for stdin")
 	expectSHA256 := fs.String("expect-sha256", "", "SHA-256 of the exact bundle")
 	dryRun := fs.Bool("dry-run", false, "Validate and print the import plan without writing")
-	usage := usageWithFlags(fs, "amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]",
-		"Validate and later import inert owner history into the base root.",
-		"The owner terminal and exact bundle digest are required. Imported records remain unverified history.",
-		"The OR writer turns on after the shared display-id writer; this release validates with --dry-run.")
+	usage := usageWithFlags(fs, "amq instruction import --from FILE --expect-sha256 <digest> --dry-run --json [options]",
+		"Validate and print an inert owner-history import plan for the base root.",
+		"The owner terminal, exact bundle digest and --dry-run are required. Imported records remain unverified history.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil || handled {
 		return err
 	}
@@ -29,6 +28,9 @@ func runInstructionImport(args []string) error {
 	}
 	if !common.JSON {
 		return UsageError("instruction import requires --json")
+	}
+	if !*dryRun {
+		return UsageError("instruction import requires --dry-run")
 	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
@@ -58,21 +60,16 @@ func runInstructionImport(args []string) error {
 	if err != nil {
 		return err
 	}
-	// SHORTCUT: dry-run only until displayid Reserve/ImportBatch/Abort is on main.
-	if !*dryRun {
-		return ActionRequiredError("owner-record import turns on after the shared display-id writer; nothing was written")
-	}
 	result := struct {
-		Schema            string                         `json:"schema"`
-		DryRun            bool                           `json:"dry_run"`
-		Source            instruction.ImportSource       `json:"source"`
-		Counts            map[string]int                 `json:"counts"`
-		NativeSideEffects int                            `json:"native_side_effects"`
-		Records           []instruction.ImportPlanRecord `json:"records"`
+		Schema  string                         `json:"schema"`
+		DryRun  bool                           `json:"dry_run"`
+		Source  instruction.ImportSource       `json:"source"`
+		Counts  map[string]int                 `json:"counts"`
+		Records []instruction.ImportPlanRecord `json:"records"`
 	}{
 		Schema: "amq/owner-history-import-plan/v1", DryRun: true, Source: bundle.Source,
-		Counts:            map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
-		NativeSideEffects: 0, Records: plan.Records,
+		Counts:  map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
+		Records: plan.Records,
 	}
 	return writeJSON(os.Stdout, result)
 }

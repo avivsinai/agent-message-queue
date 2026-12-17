@@ -27,14 +27,15 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 			{"record":{"message_id":"deviated-1","type":"instruction","words":"Use the verified subset.","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"instruction","state":"deviated","current_id":"accept-1","resolution_id":"resolve-deviation-1","accepted_id":"accept-1","promotion_id":"promote-deviation-1","reason":"Verified subset"}},
 			{"record":{"message_id":"capture-1","type":"terminal_capture","words":"Unclassified words","created":"2026-01-03T11:00:00Z"},"lifecycle":{"type":"terminal_capture","state":"unpromoted"}},
 			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"instruction","promotion_id":"promote-conflict","promoted_at":"2026-01-01T11:00:00Z","assignee":"worker-a"},"error_code":"conflict"},
-			{"record":{"message_id":"import-1","type":"instruction","words":"Historical words","created":"2025-12-01T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"import-1","imported":{"schema":1,"source":"example:source-1","imported_at":"2026-01-03T11:00:00Z"}}}
+			{"record":{"message_id":"import-1","type":"instruction","words":"Historical words","created":"2025-12-01T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"import-1","imported":{"schema":1,"source":"example:source-1","imported_at":"2026-01-03T11:00:00Z"}}},
+			{"record":{"message_id":"broken-import","type":"owner_import","kind":"status"},"lifecycle":{"type":"owner_import"},"error_code":"invalid_proof"}
 		]`),
 	}
 	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner, HasInstructionLifecycle: true})
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if !result.InstructionsRead || !result.UnrecordedRead || len(result.Instructions) != 4 || len(result.Unrecorded) != 0 {
+	if !result.InstructionsRead || !result.UnrecordedRead || len(result.Instructions) != 5 || len(result.Unrecorded) != 0 {
 		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
 	open, deviated, conflict := result.Instructions[0], result.Instructions[1], result.Instructions[2]
@@ -51,6 +52,10 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	imported := result.Instructions[3]
 	if imported.ID != "import-1" || imported.PromotionID != "" || imported.Imported == nil || imported.Imported.Source != "example:source-1" {
 		t.Fatalf("imported = %#v", imported)
+	}
+	broken := result.Instructions[4]
+	if broken.ID != "broken-import" || broken.State != "error" || broken.ErrorCode != "invalid_proof" {
+		t.Fatalf("broken imported row = %#v", broken)
 	}
 }
 

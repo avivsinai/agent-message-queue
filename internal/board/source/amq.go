@@ -464,7 +464,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
 		if projection.ErrorCode == "" && (!retainedState || !retainedOrigin) {
 			continue
 		}
-		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
+		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" && projection.Lifecycle.Type != "owner_import" {
 			continue
 		}
 		row := board.OwnerInstruction{

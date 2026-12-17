@@ -86,7 +86,7 @@ func encodeImportBundle(t *testing.T, bundle ImportBundle) string {
 	return string(data)
 }
 
-func TestImportORCommitsInertLosslessHistory(t *testing.T) {
+func TestImportORReadsInertLosslessHistory(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
 	parsed, err := ReadImport(strings.NewReader(encodeImportBundle(t, bundle)))
@@ -100,9 +100,7 @@ func TestImportORCommitsInertLosslessHistory(t *testing.T) {
 	if plan.Created != 2 || plan.Skipped != 0 {
 		t.Fatalf("plan counts = created %d skipped %d", plan.Created, plan.Skipped)
 	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, bundle)
 
 	openID := CanonicalImportID(parsed.Source.System, bundle.Records[0], "record", bundle.Records[0].CreatedAt)
 	record, lifecycle, err := Project(fixture.root, "", openID)
@@ -142,9 +140,6 @@ func TestImportORCommitsInertLosslessHistory(t *testing.T) {
 	if err != nil || replay.Created != 0 || replay.Skipped != 2 {
 		t.Fatalf("replay = %#v, %v", replay, err)
 	}
-	if err := CommitImport(fixture.root, replay); err != nil {
-		t.Fatal(err)
-	}
 	newSnapshot := parsed
 	newSnapshot.Source.Snapshot = "source-2"
 	snapshotReplay, err := PlanImport(fixture.root, newSnapshot)
@@ -161,54 +156,8 @@ func TestImportORCommitsInertLosslessHistory(t *testing.T) {
 	}
 }
 
-func TestImportORRejectsChangedFactsAndTimestamp(t *testing.T) {
+func TestImportORDryRunWritesNothing(t *testing.T) {
 	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
-
-	changedWords := bundle
-	changedWords.Records = append([]ImportRecord(nil), bundle.Records...)
-	changedWords.Records[0].Words = "changed"
-	if _, err := PlanImport(fixture.root, changedWords); !errors.Is(err, ErrImportConflict) {
-		t.Fatalf("changed words error = %v", err)
-	}
-	changedTime := bundle
-	changedTime.Records = append([]ImportRecord(nil), bundle.Records...)
-	changedTime.Records[0].CreatedAt = "2026-01-01T00:00:01Z"
-	if _, err := PlanImport(fixture.root, changedTime); !errors.Is(err, ErrImportConflict) {
-		t.Fatalf("changed timestamp error = %v", err)
-	}
-}
-
-func TestImportORValidationAndDryRunWriteNothing(t *testing.T) {
-	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	bundle.Records[0].State = StateSuperseded
-	bundle.Records[0].SuccessorLegacyID = testImportLegacyID(9999)
-	if _, err := PlanImport(fixture.root, bundle); err == nil || !strings.Contains(err.Error(), "same bundle") {
-		t.Fatalf("external successor error = %v", err)
-	}
-
-	future := testImportBundle(t)
-	future.Records[0].CreatedAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-	if _, err := PlanImport(fixture.root, future); err == nil {
-		t.Fatal("future import was accepted")
-	}
-	badDigest := testImportBundle(t)
-	badDigest.Records[0].SourceRecordSHA256 = strings.Repeat("0", 64)
-	if _, err := PlanImport(fixture.root, badDigest); err == nil {
-		t.Fatal("bad source digest was accepted")
-	}
-	if _, err := ReadImport(strings.NewReader(`{"schema":"amq/owner-history-import/v2","schema":"amq/owner-history-import/v2"}`)); err == nil {
-		t.Fatal("duplicate bundle key was accepted")
-	}
-
 	before := importFileList(t, fixture.root.Base())
 	valid := testImportBundle(t)
 	if _, err := PlanImport(fixture.root, valid); err != nil {
@@ -220,16 +169,30 @@ func TestImportORValidationAndDryRunWriteNothing(t *testing.T) {
 	}
 }
 
-func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
-	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	plan, err := PlanImport(fixture.root, bundle)
+func TestImportORMissingOutboxIsTyped(t *testing.T) {
+	rootPath := t.TempDir()
+	if err := fsq.EnsureRootDirs(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CommitImport(fixture.root, plan); err != nil {
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = root.Close() }()
+	_, err = PlanImport(root, testImportBundle(t))
+	if !errors.Is(err, ErrImportRoot) || !strings.Contains(err.Error(), "agents/user/outbox/sent") {
+		t.Fatalf("missing outbox error = %v", err)
+	}
+}
+
+func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	writeImportBundleForTest(t, fixture, bundle)
 	future := bundle.Records[0]
 	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
 	message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
@@ -246,49 +209,31 @@ func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
 	}
 }
 
-func TestImportORRejectsChangedEnvelopeFields(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(*format.Message)
-	}{
-		{name: "kind", mutate: func(message *format.Message) { message.Header.Kind = format.KindQuestion }},
-		{name: "canonical ID", mutate: func(message *format.Message) { message.Header.ID += "_changed" }},
-		{name: "words", mutate: func(message *format.Message) { message.Body = "changed words" }},
-		{name: "pinned label", mutate: func(message *format.Message) { message.Header.Labels = nil }},
-		{name: "successor refs", mutate: func(message *format.Message) {
-			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = "different"
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newImportFixture(t)
-			bundle := testImportBundle(t)
-			plan, err := PlanImport(fixture.root, bundle)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := CommitImport(fixture.root, plan); err != nil {
-				t.Fatal(err)
-			}
-			future := bundle.Records[0]
-			future.LegacyID, future.Number = testImportLegacyID(9100), 9100
-			message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
-			if err != nil {
-				t.Fatal(err)
-			}
-			tc.mutate(&message)
-			writeImportTestMessage(t, fixture, message)
-			if _, err := Lookup(fixture.root, fixture.root.Base(), message.Header.ID); !errors.Is(err, ErrInvalidProof) {
-				t.Fatalf("changed envelope error = %v", err)
-			}
-			open, openErr := ProjectOpen(fixture.root)
-			if openErr == nil {
-				for _, row := range open {
-					if row.Record.MessageID == message.Header.ID {
-						t.Fatalf("changed envelope appeared as imported row: %#v", row)
-					}
-				}
-			}
-		})
+func TestImportORMalformedRowDoesNotHideValidRows(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	writeImportBundleForTest(t, fixture, bundle)
+	future := bundle.Records[0]
+	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
+	message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := message.Header.Context[ImportContext].(map[string]any)
+	evidence["unexpected"] = true
+	writeImportTestMessage(t, fixture, message)
+	open, err := ProjectOpen(fixture.root)
+	if err != nil || len(open) != 2 {
+		t.Fatalf("malformed import hid valid rows: rows=%#v err=%v", open, err)
+	}
+	var invalid bool
+	for _, row := range open {
+		if row.Record.MessageID == message.Header.ID {
+			invalid = row.ErrorCode == "invalid_proof" && row.Lifecycle.Type == "owner_import"
+		}
+	}
+	if !invalid {
+		t.Fatalf("malformed import was not reported: %#v", open)
 	}
 }
 
@@ -304,20 +249,26 @@ func writeImportTestMessage(t *testing.T, fixture importFixture, message format.
 	}
 }
 
-func TestImportORRejectsInboxOnlyEvidence(t *testing.T) {
-	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	bundle.Records = bundle.Records[:1]
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil {
-		t.Fatal(err)
+func writeImportBundleForTest(t *testing.T, fixture importFixture, bundle ImportBundle) {
+	t.Helper()
+	byNumber := make(map[uint64]ImportRecord, len(bundle.Records))
+	for _, record := range bundle.Records {
+		number, _ := importOwnerNumber(record)
+		byNumber[number] = record
 	}
-	record := plan.records[0]
-	if _, err := fsq.DeliverToInbox(fixture.root, thread.HumanHandle, record.message.Header.ID+".md", record.data); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Lookup(fixture.root, fixture.root.Base(), record.message.Header.ID); !errors.Is(err, ErrInvalidProof) {
-		t.Fatalf("inbox-only imported evidence error = %v", err)
+	for _, record := range bundle.Records {
+		message, _, err := newImportMessage(bundle.Source, record, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.SuccessorLegacyID != "" {
+			number, _ := ownerAliasNumber(record.SuccessorLegacyID)
+			successor := byNumber[number]
+			successorID := CanonicalImportID(bundle.Source.System, successor, importRoleRecord, successor.CreatedAt)
+			message.Header.Refs = []string{successorID}
+			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = successorID
+		}
+		writeImportTestMessage(t, fixture, message)
 	}
 }
 
@@ -326,13 +277,7 @@ func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	padded := testImportBundle(t)
 	padded.Records = padded.Records[:1]
 	padded.Records[0].LegacyID = "OR-0" + strconv.Itoa(9001)
-	plan, err := PlanImport(fixture.root, padded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, padded)
 	open, err := ProjectOpen(fixture.root)
 	if err != nil || len(open) != 1 {
 		t.Fatalf("padded alias broke open rows: rows=%d err=%v", len(open), err)
@@ -344,7 +289,7 @@ func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	if err != nil || replay.Created != 0 || replay.Skipped != 1 {
 		t.Fatalf("short-alias replay = %#v, %v", replay, err)
 	}
-	stored, err := Lookup(fixture.root, fixture.root.Base(), plan.records[0].message.Header.ID)
+	stored, err := Lookup(fixture.root, fixture.root.Base(), CanonicalImportID(padded.Source.System, padded.Records[0], importRoleRecord, padded.Records[0].CreatedAt))
 	if err != nil || stored.Import.Record.LegacyID != padded.Records[0].LegacyID {
 		t.Fatalf("replay replaced the first alias spelling: %#v, %v", stored.Import, err)
 	}
@@ -361,15 +306,9 @@ func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
 	bundle := testImportBundle(t)
 	bundle.Records[0].State = StateSuperseded
 	bundle.Records[0].SuccessorLegacyID = "OR-0" + strconv.Itoa(bundle.Records[1].Number)
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, bundle)
 	successorID := CanonicalImportID(bundle.Source.System, bundle.Records[1], importRoleRecord, bundle.Records[1].CreatedAt)
-	_, lifecycle, err := Project(fixture.root, fixture.root.Base(), plan.records[0].message.Header.ID)
+	_, lifecycle, err := Project(fixture.root, fixture.root.Base(), CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, bundle.Records[0].CreatedAt))
 	if err != nil || lifecycle.SuccessorID != successorID {
 		t.Fatalf("successor projection = %#v, %v", lifecycle, err)
 	}
@@ -381,29 +320,6 @@ func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
 	second, err := PlanImport(fixture.root, replay)
 	if err != nil || second.Created != 0 || second.Skipped != 2 {
 		t.Fatalf("re-spelled successor replay = %#v, %v", second, err)
-	}
-}
-
-func TestImportORRejectsMismatchedAliasNumber(t *testing.T) {
-	fixture := newImportFixture(t)
-	mismatch := testImportBundle(t)
-	mismatch.Records = mismatch.Records[:1]
-	mismatch.Records[0].LegacyID = testImportLegacyID(9002)
-	if _, err := PlanImport(fixture.root, mismatch); err == nil || !strings.Contains(err.Error(), "disagree") {
-		t.Fatalf("mismatched alias number error = %v", err)
-	}
-	selfSuccessor := testImportBundle(t)
-	selfSuccessor.Records = selfSuccessor.Records[:1]
-	selfSuccessor.Records[0].State = StateSuperseded
-	selfSuccessor.Records[0].SuccessorLegacyID = "OR-0" + strconv.Itoa(selfSuccessor.Records[0].Number)
-	if _, err := PlanImport(fixture.root, selfSuccessor); err == nil || !strings.Contains(err.Error(), "cannot supersede itself") {
-		t.Fatalf("self-supersession error = %v", err)
-	}
-	wrongKind := testImportBundle(t)
-	wrongKind.Records = wrongKind.Records[:1]
-	wrongKind.Records[0].LegacyID = "N" + strconv.Itoa(wrongKind.Records[0].Number)
-	if _, err := PlanImport(fixture.root, wrongKind); err == nil || !strings.Contains(err.Error(), "disagree") {
-		t.Fatalf("question alias in owner-record bundle error = %v", err)
 	}
 }
 

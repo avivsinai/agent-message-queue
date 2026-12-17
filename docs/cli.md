@@ -1692,7 +1692,7 @@ $ amq instruction list --help
 Usage:
   amq instruction list [--state open] [--include-deviations] --json [options]
 
-List owner records and their lifecycle. --state open selects explicitly promoted open records.
+List owner records and their lifecycle. --state open selects promoted or imported open records.
 --include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
 Display aliases come from the base-root index; canonical records remain visible without it.
@@ -1712,7 +1712,7 @@ Options:
   -session string
         Owner session under the resolved base root
   -state string
-        Set to open for explicitly promoted open records
+        Set to open for promoted or imported open records
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
@@ -1979,11 +1979,10 @@ From the third re-date, --escalation must name the doer's unanswered, unsettled 
 ```text
 $ amq instruction import --help
 Usage:
-  amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]
+  amq instruction import --from FILE --expect-sha256 <digest> --dry-run --json [options]
 
-Validate and later import inert owner history into the base root.
-The owner terminal and exact bundle digest are required. Imported records remain unverified history.
-The OR writer turns on after the shared display-id writer; this release validates with --dry-run.
+Validate and print an inert owner-history import plan for the base root.
+The owner terminal, exact bundle digest and --dry-run are required. Imported records remain unverified history.
 
 Options:
   -dry-run
