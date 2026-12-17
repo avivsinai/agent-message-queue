@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
 const (
@@ -226,7 +227,8 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return signoffWire{}, invalid
 	}
-	if wire.Action != "answer" || wire.Item == "" || (wire.Option == "") == (wire.Text == "") {
+	if wire.Action != "answer" && wire.Action != ActionPermlearnWrite || wire.Item == "" || (wire.Option == "") == (wire.Text == "") ||
+		wire.Action == ActionPermlearnWrite && wire.Text != "" {
 		return signoffWire{}, invalid
 	}
 	if len(wire.Text) > answerTextMaxBytes {
@@ -245,6 +247,11 @@ func SetSignoffUnavailable(model *Model, reason string) {
 			if items[index].Door == DoorOneWay && items[index].question != nil {
 				items[index].signoffUnavailable = true
 				items[index].NoAnswer = reason
+			}
+			if items[index].permissionLearning {
+				items[index].Options = slices.DeleteFunc(slices.Clone(items[index].Options), func(option OwnerOption) bool {
+					return option.Label == permlearn.WriteDecisionLabel()
+				})
 			}
 		}
 		return items
@@ -282,7 +289,13 @@ func writeSignoffError(w http.ResponseWriter, status int, reason string) {
 	_ = json.NewEncoder(w).Encode(AnswerResult{Reason: reason})
 }
 
-func (l *Live) signoffDigest(q AnswerRequest, credentialID string) (string, error) {
+func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (string, error) {
+	if q.Action == ActionPermlearnWrite {
+		if l.PermlearnDigest == nil {
+			return "", errors.New("permission write signoff is unavailable")
+		}
+		return l.PermlearnDigest(ctx, q, credentialID)
+	}
 	l.mu.Lock()
 	inbox := l.model.Inbox
 	l.mu.Unlock()
@@ -313,7 +326,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(wire.request(), key.CredentialID)
+	digest, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
@@ -448,7 +461,7 @@ func (l *Live) handleSignoffVerify(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(wire.request(), key.CredentialID)
+	digest, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
@@ -522,7 +535,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(wire.request(), key.CredentialID)
+	digest, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
