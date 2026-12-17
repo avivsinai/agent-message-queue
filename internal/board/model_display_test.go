@@ -46,6 +46,7 @@ func TestTeamModelLabelsShareTextAndHTML(t *testing.T) {
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-review", Role: "consultant", Model: "gpt-5.2\u202e"}},
 	}}}}
 	snapshot := Snapshot{BaseRoot: t.TempDir()}
+	writeLaunchedTeamTicketsForModel(t, snapshot.BaseRoot, model)
 	snapshot.fillTeam(&model)
 	var text strings.Builder
 	writeTeam(&text, model.TeamPage)

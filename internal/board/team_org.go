@@ -7,7 +7,7 @@ import (
 )
 
 // TeamOrgPage is the read-only chart projection of the already joined Team
-// page. It is nil when no open or unreadable team records remain.
+// page. It is nil when no open team sessions remain.
 type TeamOrgPage struct {
 	Root            *TeamOrgNode  `json:"root,omitempty"`
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
@@ -57,9 +57,6 @@ func teamOrgViewEnabled(cfg Config, id string) bool {
 }
 
 func buildTeamOrg(m Model) *TeamOrgPage {
-	if !m.TeamPage.recordsPresent || m.TeamPage.RecordReadError && len(m.TeamPage.Sessions) == 0 {
-		return nil
-	}
 	sessions := openTeamSessions(m.TeamPage.Sessions)
 	if len(sessions) == 0 {
 		return nil

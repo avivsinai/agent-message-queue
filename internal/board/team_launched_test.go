@@ -1,0 +1,128 @@
+package board
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+func TestLaunchedTicketSessionAppearsOnTeamWithoutRecord(t *testing.T) {
+	base := t.TempDir()
+	session := filepath.Join(base, "plain")
+	if err := fsq.EnsureRootDirs(session); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(session, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	writeLaunchedTeamTicket(t, root, "plain-lead", &agentidentity.LaunchFacts{Role: "lead", Model: "model-a"})
+	writeLaunchedTeamTicket(t, root, "plain-other", nil)
+	model := Model{Roster: []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-lead", Harness: "pi", Role: "lead", Model: "model-a"}},
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-other", Harness: "pi"}},
+	}}}}
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	org := buildTeamOrg(model)
+	if org == nil || len(org.Teams) != 1 {
+		t.Fatalf("launched team chart = %+v", org)
+	}
+	team := org.Teams[0]
+	if len(team.Leads) != 1 || team.Leads[0].Handle != "plain-lead" || len(team.Others) != 1 || team.Others[0].Handle != "plain-other" {
+		t.Fatalf("launched team seats = %+v", team)
+	}
+	if team.Others[0].Model != "" || team.LeadNote != "" {
+		t.Fatalf("role-less facts were inferred: %+v", team.Others[0])
+	}
+	var text strings.Builder
+	writeTeamOrg(&text, org)
+	if !strings.Contains(text.String(), "role not declared") || !strings.Contains(text.String(), "model not recorded") {
+		t.Fatalf("role-less labels missing:\n%s", text.String())
+	}
+	if _, err := os.Stat(filepath.Join(base, "extensions", "amq-team", "teams")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reader created a team record: %v", err)
+	}
+}
+
+func TestRecordlessRosterWithoutLaunchTicketStaysOffTeam(t *testing.T) {
+	model := Model{Roster: []RosterSession{{Session: "ordinary", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "ordinary", Handle: "ordinary-lead", Harness: "pi", Role: "lead"}},
+	}}}}
+	(Snapshot{BaseRoot: t.TempDir()}).fillTeam(&model)
+	if org := buildTeamOrg(model); org != nil {
+		t.Fatalf("recordless roster without a launch ticket became a team: %+v", org)
+	}
+}
+
+func writeLaunchedTeamTicketsForModel(t *testing.T, base string, model Model) {
+	t.Helper()
+	for _, group := range model.Roster {
+		if group.Session == "" {
+			continue
+		}
+		session := filepath.Join(base, group.Session)
+		if err := fsq.EnsureRootDirs(session); err != nil {
+			t.Fatal(err)
+		}
+		identity, err := fsq.SnapshotDeliveryRoot(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := fsq.OpenDeliveryRoot(session, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			if agent.Human {
+				continue
+			}
+			var facts *agentidentity.LaunchFacts
+			if agent.Role != "" || agent.Model != "" || agent.Cwd != "" {
+				facts = &agentidentity.LaunchFacts{Role: agent.Role, Model: agent.Model, Cwd: agent.Cwd}
+			}
+			writeLaunchedTeamTicket(t, root, agent.Handle, facts)
+		}
+		if err := root.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func writeLaunchedTeamTicket(t *testing.T, root *fsq.DeliveryRoot, handle string, facts *agentidentity.LaunchFacts) {
+	t.Helper()
+	nonce := "11111111-1111-4111-8111-111111111111"
+	canonicalRoot, err := filepath.EvalSymlinks(root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := launch.ExecutionTicket{Version: launch.ExecutionTicketVersion, Handle: handle, LaunchNonce: nonce,
+		Mode: launch.AdapterModeMint, Provider: "pi", State: launch.ExecutionAcknowledged, Reason: "child_spawn_acknowledged",
+		ProjectRoot: t.TempDir(), ProjectIdentity: "project", SessionRoot: canonicalRoot, SessionIdentity: "session",
+		Cwd: root.Base(), CwdIdentity: "cwd", ProviderExecutable: "/provider", ProviderExecutableIdentity: "provider",
+		AMQExecutable: "/amq", AMQExecutableIdentity: "amq", EnvDigest: "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+		TargetArgv: []string{"provider"}, Launch: facts}
+	lease, err := launch.AcquireLease(root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}

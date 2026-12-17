@@ -35,6 +35,7 @@ func TestTeamFactsExcludeNonCodersAndDoNotInferLeadFromHandles(t *testing.T) {
 	}}}}
 	root := t.TempDir()
 	initTeamRecordRoot(t, root)
+	writeLaunchedTeamTicketsForModel(t, root, model)
 	(Snapshot{BaseRoot: root}).fillTeam(&model)
 	if len(model.TeamPage.Sessions) != 1 {
 		t.Fatalf("declared team was lost: %+v", model.TeamPage)

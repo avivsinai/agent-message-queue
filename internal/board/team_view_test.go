@@ -152,6 +152,7 @@ func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
 		{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "coordinator", Role: "coordinator"}}}},
 		{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder", Model: "provider/demo"}}}},
 	}}
+	writeLaunchedTeamTicketsForModel(t, root, model)
 	(Snapshot{BaseRoot: root}).fillTeam(&model)
 	if len(model.TeamPage.Sessions) != 1 {
 		t.Fatalf("Team groups = %+v", model.TeamPage)

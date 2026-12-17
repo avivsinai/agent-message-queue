@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // teamRecordSessions computes Team session candidates before launch state
@@ -23,6 +25,41 @@ func teamRecordSessions(roster []RosterSession, records map[string]teamRecordFac
 	return sessions
 }
 
+func launchTicketSessions(baseRoot string, roster []RosterSession) map[string]bool {
+	sessions := make(map[string]bool)
+	for _, group := range roster {
+		if group.Session == "" || fsq.ValidateHandle(group.Session) != nil {
+			continue
+		}
+		handles := make(map[string]bool)
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			if !agent.Human {
+				handles[agent.Handle] = true
+			}
+		}
+		if len(handles) == 0 {
+			continue
+		}
+		rootPath := filepath.Join(baseRoot, group.Session)
+		identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+		if err != nil {
+			continue
+		}
+		root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+		if err != nil {
+			continue
+		}
+		for handle := range handles {
+			if _, err := launch.LoadExecutionTicket(root, handle); err == nil {
+				sessions[group.Session] = true
+				break
+			}
+		}
+		_ = root.Close()
+	}
+	return sessions
+}
+
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
@@ -30,6 +67,15 @@ func (s Snapshot) fillTeam(m *Model) {
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
 	candidates := teamRecordSessions(m.Roster, records)
+	launched := launchTicketSessions(s.BaseRoot, m.Roster)
+	for session := range launched {
+		candidates[session] = true
+	}
+	for session := range candidates {
+		if _, recorded := records[session]; !recorded && !launched[session] {
+			delete(candidates, session)
+		}
+	}
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
@@ -48,12 +94,16 @@ func (s Snapshot) fillTeam(m *Model) {
 		projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
 	}
 	// The shared projection drops unmeasured role-less seats. Recover only
-	// exact nonhuman roster seats backed by an open readable record for Team.
+	// exact nonhuman roster seats backed by an open readable record or a
+	// session with at least one validated launch ticket.
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
 			key := usage.RosterKey{Session: agent.Session, Handle: agent.Handle}
 			record, recorded := records[agent.Session]
-			if agent.Human || agent.Role != "" || projectedSeats[key] || !recorded || record.closed || record.unreadable {
+			if recorded && (record.closed || record.unreadable) {
+				continue
+			}
+			if agent.Human || agent.Role != "" || projectedSeats[key] || (!recorded && !launched[agent.Session]) {
 				continue
 			}
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
@@ -130,6 +180,9 @@ func (s Snapshot) fillTeam(m *Model) {
 		launches[launch.Name] = launch
 	}
 	for _, group := range seats.Sessions {
+		if _, recorded := records[group.Session]; !recorded && !launched[group.Session] {
+			continue
+		}
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
 		var teamSeats []TeamSeat
