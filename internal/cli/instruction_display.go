@@ -16,6 +16,7 @@ type instructionDisplay struct {
 	index    displayid.Index
 	rootKey  string
 	basePath string
+	kind     displayid.Kind
 	err      error
 }
 
@@ -58,12 +59,7 @@ func (d instructionDisplay) apply(record *instruction.Record) {
 		}
 		return
 	}
-	alias, found, err := d.index.Lookup(displayKind(record.Type), displayid.Target{Root: d.rootKey, ID: record.MessageID})
-	if err != nil {
-		record.DisplayStatus = "unavailable"
-		record.DisplayReason = displayid.ErrorReason(err)
-		return
-	}
+	alias, found := d.index.Lookup(displayKind(record.Type), displayid.Target{Root: d.rootKey, ID: record.MessageID})
 	if !found {
 		record.DisplayStatus = "unavailable"
 		record.DisplayReason = "not_allocated"
@@ -79,6 +75,7 @@ func resolveInstructionDisplay(rootPath string, common *commonFlags, session, va
 		return instructionDisplay{}, displayid.Target{}, err
 	}
 	display := loadInstructionDisplay(rootPath, common)
+	display.kind = kind
 	if display.err != nil {
 		return display, displayid.Target{}, display.err
 	}

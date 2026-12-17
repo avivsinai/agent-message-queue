@@ -229,9 +229,13 @@ amq instruction show --root /path/to/queue OR-12 --json
 ```
 
 The zero-padded spelling of `OR-12` resolves the same owner record. Owner
-aliases print with at least four digits. Questions use `N12` and standing orders use `S3`, without
+aliases print with at least four digits. Standing orders use `S3`, without
 padding. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
 release reads that index but does not create or update it.
+
+The reader requires only `schema` and `aliases`. It ignores other top-level
+fields inside schema 1, so a later writer can add allocation and import state
+without breaking this release.
 
 The base root holds the only sequence for itself and its sessions. Each alias
 target stores `root` (`base` or `session/<name>`) and the canonical `id`.
@@ -275,7 +279,8 @@ Useful JSON fields are:
 | `record.kind` | The actual original AMQ kind; raw native capture is `event`. |
 | `record.body_sha256` | SHA-256 of the exact stored body. |
 | `record.display_number` | The stable display alias for this root and canonical ID, when allocated. |
-| `display_status` | `ok` on success; otherwise `malformed`, `not_found`, `wrong_root`, `unavailable`, or `collision`. Canonical reads also report why no number is shown. |
+| `record.display_status` | `ok` on success; otherwise `malformed`, `not_found`, `wrong_root`, `unavailable`, or `collision`. Canonical reads also report why no number is shown. |
+| `record.display_reason` | The machine-readable reason for an unavailable display alias. |
 | `alias_input` | The exact alias supplied by the caller, when used. |
 | `record.capture` | Optional native capture facts and source locator. |
 | `lifecycle.state` | `unpromoted`, `open`, `done`, `deviated`, `superseded`, or `withdrawn`. |

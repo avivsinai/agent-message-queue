@@ -30,14 +30,13 @@ func TestInstructionShowResolvesPaddedAndUnpaddedAlias(t *testing.T) {
 			t.Fatalf("show %s: %v, stderr = %q", value, err, stderr)
 		}
 		var out struct {
-			AliasInput   string             `json:"alias_input"`
-			Record       instruction.Record `json:"record"`
-			DisplayState string             `json:"display_status"`
+			AliasInput string             `json:"alias_input"`
+			Record     instruction.Record `json:"record"`
 		}
 		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 			t.Fatal(err)
 		}
-		if out.AliasInput != value || out.Record.MessageID != displayTestID || out.Record.DisplayNumber != displayAlias || out.DisplayState != "ok" {
+		if out.AliasInput != value || out.Record.MessageID != displayTestID || out.Record.DisplayNumber != displayAlias || out.Record.DisplayStatus != "ok" {
 			t.Fatalf("show %s = %s", value, stdout)
 		}
 	}
@@ -133,13 +132,12 @@ func TestInstructionCanonicalCopyDoesNotInheritAlias(t *testing.T) {
 		t.Fatalf("canonical show: %v, stderr = %q", err, stderr)
 	}
 	var out struct {
-		Record       instruction.Record `json:"record"`
-		DisplayState string             `json:"display_status"`
+		Record instruction.Record `json:"record"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Record.DisplayNumber != "" || out.DisplayState != "unavailable" || out.Record.DisplayReason != "not_allocated" {
+	if out.Record.DisplayNumber != "" || out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != "not_allocated" {
 		t.Fatalf("canonical copy = %s", stdout)
 	}
 }
@@ -189,13 +187,12 @@ func TestInstructionCanonicalShowReportsMissingDisplayState(t *testing.T) {
 		t.Fatalf("show: %v, stderr = %q", err, stderr)
 	}
 	var out struct {
-		Record       instruction.Record `json:"record"`
-		DisplayState string             `json:"display_status"`
+		Record instruction.Record `json:"record"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.DisplayState != "unavailable" || out.Record.DisplayReason != "not_initialized" {
+	if out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != "not_initialized" {
 		t.Fatalf("show = %s", stdout)
 	}
 }
@@ -228,13 +225,12 @@ func TestInstructionPromotedCaptureKeepsOwnerDisplayKind(t *testing.T) {
 			t.Fatal(err)
 		}
 		var show struct {
-			Record       instruction.Record `json:"record"`
-			DisplayState string             `json:"display_status"`
+			Record instruction.Record `json:"record"`
 		}
 		if err := json.Unmarshal([]byte(stdout), &show); err != nil {
 			t.Fatal(err)
 		}
-		if show.Record.DisplayNumber != displayAlias || show.DisplayState != "ok" {
+		if show.Record.DisplayNumber != displayAlias || show.Record.DisplayStatus != "ok" {
 			t.Fatalf("show %s display = %s", id, stdout)
 		}
 	}
@@ -305,14 +301,22 @@ func TestInstructionAliasFailureKeepsCanonicalLookup(t *testing.T) {
 		t.Fatalf("canonical show: %v, stderr = %q", err, stderr)
 	}
 	var out struct {
-		Record       instruction.Record `json:"record"`
-		DisplayState string             `json:"display_status"`
+		Record instruction.Record `json:"record"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.DisplayState != "unavailable" || out.Record.DisplayReason != "duplicate_number" {
+	if out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != "duplicate_number" {
 		t.Fatalf("canonical show = %s", stdout)
+	}
+}
+
+func TestInstructionShowRefusesAliasForDifferentRecordKind(t *testing.T) {
+	root := writeDisplayFixture(t, "base", displayTestID)
+	writeDisplaySidecarAliases(t, root, `{"owner_record":{},"question":{},"standing_order":{"S3":{"root":"base","id":"`+displayTestID+`"}}}`)
+	_, _, err := runDisplayInstruction(t, "show", "S3", "--root", root, "--json")
+	if GetExitCode(err) != ExitNotFound || !strings.Contains(err.Error(), "wrong_kind") {
+		t.Fatalf("wrong-kind alias error = %v", err)
 	}
 }
 
@@ -353,7 +357,12 @@ func writeDisplayFixture(t *testing.T, session, id string) string {
 
 func writeDisplaySidecar(t *testing.T, base, ownerAliases string) {
 	t.Helper()
-	data := `{"schema":1,"import_pending":false,"next":{"owner_record":14,"question":13,"standing_order":1},"aliases":{"owner_record":` + ownerAliases + `,"question":{},"standing_order":{}}}`
+	writeDisplaySidecarAliases(t, base, `{"owner_record":`+ownerAliases+`,"question":{},"standing_order":{}}`)
+}
+
+func writeDisplaySidecarAliases(t *testing.T, base, aliases string) {
+	t.Helper()
+	data := `{"schema":1,"import_pending":false,"next":{"owner_record":14,"question":13,"standing_order":4},"aliases":` + aliases + `}`
 	if err := os.WriteFile(filepath.Join(base, "meta", "display-aliases.json"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -120,29 +120,32 @@ func TestBuildRootPlanPlacesDisplayAlias(t *testing.T) {
 	}
 }
 
-func TestOfflineExportRefusesFutureDisplayAlias(t *testing.T) {
-	base, _ := slot(t, func(root string) {
-		put(t, filepath.Join(root, "meta", "display-aliases.json"), []byte(`{"schema":2}`))
-	})
-	archive := filepath.Join(t.TempDir(), "root.tar")
-	if _, err := offline("export", base, archive, ""); err == nil || !strings.Contains(err.Error(), "meta/display-aliases.json") {
-		t.Fatalf("future sidecar export error = %v", err)
-	}
-	if _, err := os.Lstat(archive); !os.IsNotExist(err) {
-		t.Fatalf("future sidecar created archive: %v", err)
-	}
-}
-
-func TestOfflineExportRefusesSessionDisplayAliasLock(t *testing.T) {
-	base, _ := slot(t, func(root string) {
-		if err := fsq.EnsureRootDirs(filepath.Join(root, "work")); err != nil {
-			t.Fatal(err)
-		}
-		put(t, filepath.Join(root, "work", "meta", "display-aliases.lock"), nil)
-	})
-	archive := filepath.Join(t.TempDir(), "root.tar")
-	if _, err := offline("export", base, archive, ""); err == nil || !strings.Contains(err.Error(), "display-aliases.lock") {
-		t.Fatalf("session lock export error = %v", err)
+func TestOfflineExportRefusesInvalidDisplayAliasState(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed func(string)
+		want string
+	}{
+		{name: "future schema", want: "meta/display-aliases.json", seed: func(root string) {
+			put(t, filepath.Join(root, "meta", "display-aliases.json"), []byte(`{"schema":2}`))
+		}},
+		{name: "session lock", want: "display-aliases.lock", seed: func(root string) {
+			if err := fsq.EnsureRootDirs(filepath.Join(root, "work")); err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(root, "work", "meta", "display-aliases.lock"), nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, _ := slot(t, tc.seed)
+			archive := filepath.Join(t.TempDir(), "root.tar")
+			if _, err := offline("export", base, archive, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("export error = %v", err)
+			}
+			if _, err := os.Lstat(archive); !os.IsNotExist(err) {
+				t.Fatalf("invalid state created archive: %v", err)
+			}
+		})
 	}
 }
 

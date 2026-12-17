@@ -22,11 +22,8 @@ var testHugeAlias = fmt.Sprintf("OR-%s", strings.Repeat("9", 30))
 func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 	index, err := Decode([]byte(`{
 		"schema":1,
-		"import_pending":false,
-		"next":{"owner_record":13,"question":13,"standing_order":4},
 		"aliases":{
 			"owner_record":{"` + testAlias + `":{"root":"base","id":"` + testMessageID + `"}},
-			"question":{"N12":{"root":"session/work","id":"` + testMessageID + `"}},
 			"standing_order":{}
 		}
 	}`))
@@ -39,16 +36,16 @@ func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 			t.Fatalf("Resolve(%q) = %#v, %v", value, target, err)
 		}
 	}
-	if alias, found, err := index.Lookup(KindOwnerRecord, Target{Root: "base", ID: testMessageID}); err != nil || !found || alias != testAlias {
-		t.Fatalf("Lookup = %q, %v, %v", alias, found, err)
+	if alias, found := index.Lookup(KindOwnerRecord, Target{Root: "base", ID: testMessageID}); !found || alias != testAlias {
+		t.Fatalf("Lookup = %q, %v", alias, found)
 	}
-	if alias, found, err := index.Lookup(KindOwnerRecord, Target{Root: "session/work", ID: testMessageID}); err != nil || found || alias != "" {
-		t.Fatalf("copied message inherited alias: %q, %v, %v", alias, found, err)
+	if alias, found := index.Lookup(KindOwnerRecord, Target{Root: "session/work", ID: testMessageID}); found || alias != "" {
+		t.Fatalf("copied message inherited alias: %q, %v", alias, found)
 	}
 }
 
 func TestAliasGrammarNeverFallsThrough(t *testing.T) {
-	for _, value := range []string{"N01", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", testHugeAlias,
+	for _, value := range []string{"N12", "N01", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", testHugeAlias,
 		" OR-12", "\u00a0OR-12", "\u200bOR-12", "\tN12"} {
 		if !AliasIntent(value) {
 			t.Errorf("AliasIntent(%q) = false", value)
@@ -62,30 +59,30 @@ func TestAliasGrammarNeverFallsThrough(t *testing.T) {
 	}
 }
 
-func TestSidecarRejectsAliasesThatChangeMeaning(t *testing.T) {
+func TestSidecarRejectsInvalidDocuments(t *testing.T) {
 	valid := func() map[string]any {
 		return map[string]any{
-			"schema": 1, "import_pending": false,
-			"next":    map[string]any{"owner_record": 13, "question": 1, "standing_order": 1},
-			"aliases": map[string]any{"owner_record": map[string]any{}, "question": map[string]any{}, "standing_order": map[string]any{}},
+			"schema":  1,
+			"aliases": map[string]any{"owner_record": map[string]any{}, "standing_order": map[string]any{}},
 		}
 	}
-	for _, tc := range []struct {
+	tests := []struct {
 		name   string
 		mutate func(map[string]any)
 		code   string
 	}{
 		{name: "padded duplicate", code: "collision", mutate: func(doc map[string]any) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{
-				"OR-12":   map[string]any{"root": "base", "id": testMessageID},
-				testAlias: map[string]any{"root": "base", "id": "other"},
-			}
+				"OR-12": map[string]any{"root": "base", "id": testMessageID}, testAlias: map[string]any{"root": "base", "id": "other"}}
 		}},
 		{name: "one record two numbers", code: "collision", mutate: func(doc map[string]any) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{
-				testAlias:       map[string]any{"root": "base", "id": testMessageID},
-				testSecondAlias: map[string]any{"root": "base", "id": testMessageID},
-			}
+				testAlias: map[string]any{"root": "base", "id": testMessageID}, testSecondAlias: map[string]any{"root": "base", "id": testMessageID}}
+		}},
+		{name: "one record across kinds", code: "collision", mutate: func(doc map[string]any) {
+			target := map[string]any{"root": "base", "id": testMessageID}
+			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: target}
+			doc["aliases"].(map[string]any)["standing_order"] = map[string]any{"S3": target}
 		}},
 		{name: "qualified target", code: "unavailable", mutate: func(doc map[string]any) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": "base", "id": "base#" + testMessageID}}
@@ -94,7 +91,18 @@ func TestSidecarRejectsAliasesThatChangeMeaning(t *testing.T) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": "base", "id": testMessageID + ".md"}}
 		}},
 		{name: "unknown schema", code: "unavailable", mutate: func(doc map[string]any) { doc["schema"] = 2 }},
-	} {
+	}
+	for _, root := range []string{"session/Work", "session/agents", "session/", "Base", "session/a/b"} {
+		root := root
+		tests = append(tests, struct {
+			name   string
+			mutate func(map[string]any)
+			code   string
+		}{name: "invalid root " + root, code: "unavailable", mutate: func(doc map[string]any) {
+			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": root, "id": testMessageID}}
+		}})
+	}
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := valid()
 			tc.mutate(doc)
@@ -108,30 +116,10 @@ func TestSidecarRejectsAliasesThatChangeMeaning(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSidecarRejectsInvalidTargetRoots(t *testing.T) {
-	for _, root := range []string{"session/Work", "session/agents", "session/", "Base", "session/a/b"} {
-		doc := map[string]any{
-			"schema": 1, "import_pending": false,
-			"next":    map[string]any{"owner_record": 13, "question": 1, "standing_order": 1},
-			"aliases": map[string]any{"owner_record": map[string]any{testAlias: map[string]any{"root": root, "id": testMessageID}}, "question": map[string]any{}, "standing_order": map[string]any{}},
-		}
-		data, err := json.Marshal(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Decode(data); ErrorReason(err) != "invalid_target_root" {
-			t.Errorf("root %q error = %v", root, err)
-		}
-	}
-}
-
-func TestSidecarRejectsFoldedAndRepeatedKeys(t *testing.T) {
 	target := `{"root":"base","id":"` + testMessageID + `"}`
 	for _, data := range []string{
-		`{"schema":1,"import_pending":false,"next":{"owner_record":13,"question":1,"standing_order":1},"aliases":{"owner_record":{"` + testAlias + `":` + target + `,"` + testAlias + `":` + target + `},"question":{},"standing_order":{}}}`,
-		`{"schema":1,"import_pending":false,"next":{"owner_record":13,"question":1,"standing_order":1},"aliases":{"owner_record":{},"question":{},"standing_order":{}},"Aliases":{"owner_record":{},"question":{},"standing_order":{}}}`,
+		`{"schema":1,"aliases":{"owner_record":{"` + testAlias + `":` + target + `,"` + testAlias + `":` + target + `},"standing_order":{}}}`,
+		`{"schema":1,"aliases":{"owner_record":{},"standing_order":{}},"Aliases":{"owner_record":{},"standing_order":{}}}`,
 	} {
 		if _, err := Decode([]byte(data)); ErrorCode(err) != "unavailable" {
 			t.Errorf("Decode error = %v", err)
@@ -139,27 +127,17 @@ func TestSidecarRejectsFoldedAndRepeatedKeys(t *testing.T) {
 	}
 }
 
-func TestSidecarRequiresNextAboveAllocatedNumbers(t *testing.T) {
-	data := []byte(`{"schema":1,"import_pending":false,"next":{"owner_record":12,"question":1,"standing_order":1},"aliases":{"owner_record":{"` + testAlias + `":{"root":"base","id":"` + testMessageID + `"}},"question":{},"standing_order":{}}}`)
-	if _, err := Decode(data); ErrorReason(err) != "invalid_counter" {
-		t.Fatalf("counter error = %v", err)
-	}
-}
-
-func TestSidecarReadsEmptyReservedRangeAndLaterSchemaOneFields(t *testing.T) {
-	index, err := Decode([]byte(`{
+func TestSidecarReadsLaterWriterFields(t *testing.T) {
+	if _, err := Decode([]byte(`{
 		"schema":1,
 		"import_pending":true,
-		"import_batch":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","max":{"owner_record":0,"question":0,"standing_order":0},"reserved_at":"2026-01-02T03:04:05Z"},
+		"import_batch":{"sha256":"later","max":{"owner_record":0},"reserved_at":"later"},
+		"last_import_abort":{"sha256":"later","reason":"later","aborted_at":"later"},
 		"next":{"owner_record":1,"question":1,"standing_order":1},
 		"aliases":{"owner_record":{},"question":{},"standing_order":{}},
 		"later_field":{"ignored":true}
-	}`))
-	if err != nil {
+	}`)); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := index.Resolve(KindOwnerRecord, "OR-1"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("empty reservation Resolve error = %v", err)
 	}
 }
 
