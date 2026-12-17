@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,11 +116,16 @@ exit 0`, "sh", gate, pidFile}, 1<<20)
 }
 
 func TestNoGitRepositoryLogsOneCalmNotice(t *testing.T) {
+	noGitRepositoryNotice = sync.Once{}
 	var logs bytes.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logs)
 	log.SetFlags(0)
-	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	t.Cleanup(func() {
+		noGitRepositoryNotice = sync.Once{}
+		log.SetOutput(previous)
+		log.SetFlags(flags)
+	})
 
 	err := errors.New("git: fatal: not a git repository (or any of the parent directories): .git")
 	logPrivateCommandError([]string{"git"}, err)
