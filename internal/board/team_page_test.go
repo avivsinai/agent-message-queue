@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
@@ -66,9 +68,25 @@ func TestTeamQuoteTextUsesSubjectOrFirst160Runes(t *testing.T) {
 }
 
 func TestTeamIdleSeatUsesSolidGlyph(t *testing.T) {
-	faces := teamAgentFaces([]TeamSeat{{State: StationQuiet}})
+	faces := teamAgentFaces([]TeamSeat{{State: StationQuiet}}, time.Now(), time.Hour)
 	if len(faces) != 1 || faces[0].Glyph != "●" || faces[0].StateWord != "idle" {
 		t.Fatalf("idle Team seat = %+v", faces)
+	}
+}
+
+func TestTeamAgentFacesExpireStaleActivity(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	activity := func(observed time.Time) *presence.HookActivity {
+		return &presence.HookActivity{State: "running", ObservedAt: observed.Format(time.RFC3339Nano)}
+	}
+	for _, harness := range []string{"claude", "codex", "pi", "agy"} {
+		faces := teamAgentFaces([]TeamSeat{
+			{Handle: "fresh", Harness: harness, Activity: activity(now.Add(-time.Minute))},
+			{Handle: "stale", Harness: harness, Activity: activity(now.Add(-2 * time.Hour))},
+		}, now, 30*time.Minute)
+		if len(faces) != 2 || faces[0].Activity == nil || faces[1].Activity != nil {
+			t.Fatalf("%s: activity freshness differs across Team projection: %+v", harness, faces)
+		}
 	}
 }
 
