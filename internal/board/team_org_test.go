@@ -133,6 +133,9 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if waiting.WaitingCount != 1 || waiting.State != "waits" || waiting.StateWord != "waits for you" || waiting.Target != inboxAnchor("q1") {
 		t.Fatalf("waiting consultant = %+v", waiting)
 	}
+	if org.Root.WaitingCount != waiting.WaitingCount || (org.Root.Target == "") != (waiting.Target == "") {
+		t.Fatalf("coordinator and seat wait rules differ: coordinator=%+v seat=%+v", org.Root, waiting)
+	}
 	if alpha.Leads[0].Target != stationPlateID("alpha", "alpha-lead") {
 		t.Fatalf("team lead target = %q", alpha.Leads[0].Target)
 	}
