@@ -22,6 +22,9 @@ type OwnerItem struct {
 	// The browser receives only the request ID in the rendered control.
 	toolApprovalID string
 	ToolApproval   *InboxToolApproval `json:"-"`
+	// PermissionLearning carries only the public decision identity needed to
+	// record a block. The server reloads the published question and record.
+	PermissionLearning *PermissionLearningControl `json:"-"`
 	// dialog is the private ordinary-dialog write route. dialogPromptID joins
 	// the older terminal-only prompt card to its replacement.
 	dialog         *InboxDialog
@@ -70,6 +73,14 @@ type OwnerOption struct {
 	Summary string   `json:"summary,omitempty"`
 	Pros    []string `json:"pros,omitempty"`
 	Cons    []string `json:"cons,omitempty"`
+}
+
+// PermissionLearningControl is the one board decision available for a
+// published learning question. Allow and auto-allow stay on the phone.
+type PermissionLearningControl struct {
+	MessageSelector string `json:"-"`
+	QuestionID      string `json:"question_id"`
+	QuestionDigest  string `json:"question_digest"`
 }
 
 // DecidedRecord is one decision an agent recorded and the owner can still
@@ -269,7 +280,8 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 	}
 	if refusal := PermissionLearningAnswerRefusal(message); refusal != "" {
 		it.Options = nil
-		it.NoAnswer = refusal
+		it.NoAnswer = "Allow and auto-allow: answer on the phone."
+		it.PermissionLearning = &PermissionLearningControl{MessageSelector: a.Key}
 	}
 	notValid := it.NoAnswer != ""
 	if a.answer != nil {

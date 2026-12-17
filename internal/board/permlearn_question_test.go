@@ -16,6 +16,25 @@ import (
 // Regression: the learning thread is longer than the message format's
 // task_ref limit. Keep that thread identity, but bound its task_ref digest.
 // The board must not turn its answer into an unrecorded ordinary reply.
+func TestPermissionLearningCardCarriesOnlyTheBlockControl(t *testing.T) {
+	item := OwnerItem{ID: "learning", PermissionLearning: &PermissionLearningControl{MessageSelector: "queue#question", QuestionID: "2026-12-17T06-00-00.000Z_pid1_abcd1234", QuestionDigest: "question-digest"}, NoAnswer: "Allow and auto-allow: answer on the phone."}
+	model := Model{Inbox: Inbox{Items: []OwnerItem{item}}}
+	var page bytes.Buffer
+	if err := WriteHTML(&page, model, "owner-write-token"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"data-permlearn-item=\"queue#question\"", "data-permlearn-question=\"2026-12-17T06-00-00.000Z_pid1_abcd1234\"", "data-permlearn-digest=\"question-digest\"", "data-permlearn-action=\"permlearn.block\"", "Keep blocked", "Allow and auto-allow: answer on the phone."} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("learning card does not contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{"Keep blocked and allow", "data-gate-action=\"permlearn.block\"", "Copy answer:"} {
+		if strings.Contains(page.String(), unwanted) {
+			t.Errorf("learning card unexpectedly contains %q", unwanted)
+		}
+	}
+}
+
 func TestPermissionLearningQuestionRefusesBoardAnswers(t *testing.T) {
 	home := t.TempDir()
 	identity, err := fsq.SnapshotDeliveryRoot(home)

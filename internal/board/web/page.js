@@ -1489,7 +1489,7 @@
     if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
-    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
+    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item], [data-permlearn-item]"); }
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
       var findings = [];
@@ -1503,14 +1503,23 @@
       if (!complete || !findings.length) { return null; }
       return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
     }
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], .own-words textarea"); }
+    function permlearnActionId(row) {
+      var saved = "";
+      try { saved = window.sessionStorage.getItem("amq-permlearn:" + row.dataset.permlearnItem) || ""; } catch (_) { /* storage is optional */ }
+      if (validActionId(row.dataset.permlearnActionId)) { return row.dataset.permlearnActionId; }
+      if (validActionId(saved)) { row.dataset.permlearnActionId = saved; return saved; }
+      row.dataset.permlearnActionId = newActionId();
+      try { window.sessionStorage.setItem("amq-permlearn:" + row.dataset.permlearnItem, row.dataset.permlearnActionId); } catch (_) { /* storage is optional */ }
+      return row.dataset.permlearnActionId;
+    }
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], [data-permlearn-action], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     var answerRows = new Map();
     var answerDeliveries = new Map();
     function deliveryState(row) {
       var state = row.dataset.delivery;
       if (["sending", "sent", "unconfirmed"].indexOf(state) < 0) { return null; }
-      var line = row.querySelector(".answer-result"), note = row.querySelector(".answer-note"), check = row.querySelector(".check-thread");
+      var line = row.querySelector(".answer-controls .answer-result"), note = row.querySelector(".answer-controls .answer-note"), check = row.querySelector(".check-thread");
       return {state:state, message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
         command:check.querySelector("input").value,
         buttonCommand:check.querySelector("button").dataset.command,
@@ -1520,11 +1529,12 @@
     function restoreDelivery(row, saved) {
       row.dataset.delivery = saved.state;
       disable(row, true);
-      var line = row.querySelector(".answer-result");
+      var line = row.querySelector(".answer-controls .answer-result");
       line.textContent = saved.message;
       line.classList.toggle("answer-error", saved.state === "unconfirmed");
-      row.querySelector(".answer-note").textContent = saved.note;
+      row.querySelector(".answer-controls .answer-note").textContent = saved.note;
       if (saved.state === "sent") {
+        row.querySelectorAll("[data-permlearn-action]").forEach(function (node) { node.hidden = true; });
         row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
       }
       if (saved.state === "unconfirmed" && saved.check) {
@@ -1535,31 +1545,32 @@
         check.hidden = false;
       }
     }
+    function deliveryKey(row) { return row.dataset.question || row.dataset.toolApproval || row.dataset.dialogItem || row.dataset.permlearnItem; }
     function rememberDelivery(row) {
       var delivery = deliveryState(row);
-      if (delivery) { answerDeliveries.set(row.dataset.question, delivery); }
-      else { answerDeliveries.delete(row.dataset.question); }
+      if (delivery) { answerDeliveries.set(deliveryKey(row), delivery); }
+      else { answerDeliveries.delete(deliveryKey(row)); }
     }
     captureAnswerDeliveries = function (cards) {
       cards.forEach(function (row) {
         var delivery = deliveryState(row);
-        if (delivery) { answerDeliveries.set(row.dataset.question, delivery); }
+        if (delivery) { answerDeliveries.set(deliveryKey(row), delivery); }
       });
       return answerDeliveries;
     };
     function result(row, message, note, error) {
-      var line = row.querySelector(".answer-result");
+      var line = row.querySelector(".answer-controls .answer-result");
       line.classList.toggle("answer-error", error);
       line.textContent = message;
-      row.querySelector(".answer-note").textContent = note;
+      row.querySelector(".answer-controls .answer-note").textContent = note;
       say(message + " " + note);
     }
     function stale(row) {
       var elapsed = Date.now() - confirmedAt;
       if (Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000) { return false; }
       disable(row, true);
-      row.querySelector(".answer-result").textContent = "";
-      row.querySelector(".answer-note").textContent = "";
+      row.querySelector(".answer-controls .answer-result").textContent = "";
+      row.querySelector(".answer-controls .answer-note").textContent = "";
       return true;
     }
     content.addEventListener("click", function (event) {
@@ -1620,6 +1631,44 @@
           row.dataset.delivery = "sent";
           row.querySelector(".gate-actions").hidden = true;
           result(row, "Owner decision recorded: denied.", "The tool result and gate state remain authoritative. Update shows the final state.", false);
+        } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
+          failed("Not recorded: " + reply.reason + ".");
+        } else { unconfirmed(); }
+      } catch (_) { unconfirmed(); }
+      finally { button.removeAttribute("aria-busy"); }
+    });
+    content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-permlearn-action]");
+      if (!button) { return; }
+      var row = button.closest("[data-permlearn-item]");
+      if (!row || button.disabled || row.dataset.delivery === "sending" || stale(row)) { return; }
+      if (button.dataset.permlearnAction !== "permlearn.block") { return; }
+      permlearnActionId(row);
+      row.dataset.delivery = "sending";
+      disable(row, true);
+      button.setAttribute("aria-busy", "true");
+      result(row, "Recording block…", "No AMQ reply is sent.", false);
+      function failed(message) {
+        delete row.dataset.delivery;
+        disable(row, false);
+        result(row, message, "Allow and auto-allow: answer on the phone.", true);
+      }
+      function unconfirmed() {
+        row.dataset.delivery = "unconfirmed";
+        disable(row, false);
+        result(row, "Decision unconfirmed. Update to inspect the learning state.", "Retrying uses the same journal id.", true);
+      }
+      if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); button.removeAttribute("aria-busy"); return; }
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify({action: "permlearn.block", item: row.dataset.permlearnItem, action_id: row.dataset.permlearnActionId, kind: row.dataset.permlearnQuestion, reason: row.dataset.permlearnDigest})});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.id === row.dataset.permlearnQuestion) {
+          try { window.sessionStorage.removeItem("amq-permlearn:" + row.dataset.permlearnItem); } catch (_) { /* storage is optional */ }
+          row.dataset.delivery = "sent";
+          disable(row, true);
+          row.querySelector(".permlearn-controls").hidden = false;
+          button.hidden = true;
+          result(row, "Block recorded. The phone question is closed.", "No AMQ reply was sent.", false);
         } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
           failed("Not recorded: " + reply.reason + ".");
         } else { unconfirmed(); }
@@ -1851,9 +1900,9 @@
         if (row.dataset.overrule) {
           row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
         }
-        row.querySelector(".answer-controls").hidden = false;
-        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny]").forEach(function (node) { node.hidden = false; });
-        if (deliveryStates && deliveryStates.has(row.dataset.question)) { restoreDelivery(row, deliveryStates.get(row.dataset.question)); }
+        row.querySelectorAll(".answer-controls").forEach(function (node) { node.hidden = false; });
+        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], [data-permlearn-action]").forEach(function (node) { node.hidden = false; });
+        if (deliveryStates && deliveryStates.has(deliveryKey(row))) { restoreDelivery(row, deliveryStates.get(deliveryKey(row))); }
         if (!row.dataset.delivery) { stale(row); }
       });
       answerRows = currentAnswerRows;

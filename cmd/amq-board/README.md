@@ -2083,6 +2083,12 @@ same published model as the other views; it acquires no source and has no
 separate poll. The server renders every partial into the page, so Update
 replaces Home with every other section.
 
+A published permission-learning question has one **Keep blocked** control
+in the served Inbox. It records the board block decision and closes the
+phone question without sending an ordinary AMQ reply. Allow and auto-allow
+choices stay on the phone. The control uses the same owner write authority,
+freshness check and question identity validation as other board decisions.
+
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 64 KiB as `user` through a per-start token. When
 text exceeds that limit, the refusal reports the answer's byte size and

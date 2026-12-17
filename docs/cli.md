@@ -2152,6 +2152,10 @@ $ amq permissions decide --help
 amq permissions decide <key> block
 ```
 
+An owner-terminal board also shows **Keep blocked** on a published
+permission-learning question. It records the same block decision and closes
+the phone question; allow and auto-allow choices stay on the phone.
+
 ## amq permissions reset
 
 ```text

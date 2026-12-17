@@ -77,6 +77,9 @@ type Live struct {
 	// read face. Dialog resolves writes through the same fresh projection.
 	Dialogs func(context.Context, *Model, time.Time) error
 	Dialog  SubmitDialogAnswer
+	// PermissionLearning attaches the authoritative question digest to the
+	// public learning control. It reads the current record without changing it.
+	PermissionLearning func(context.Context, *Model) error
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -379,6 +382,11 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	if l.Dialogs != nil {
 		if err := l.Dialogs(ctx, &m, l.Now()); err != nil {
 			l.Logf("dialog read failed: %v", err)
+		}
+	}
+	if l.PermissionLearning != nil {
+		if err := l.PermissionLearning(ctx, &m); err != nil {
+			l.Logf("permission learning read failed: %v", err)
 		}
 	}
 	paneData, err := PaneJSON(m)

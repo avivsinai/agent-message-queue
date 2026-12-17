@@ -114,6 +114,9 @@ type pageOldMailRow struct {
 
 type pageInboxItem struct {
 	QuestionKey, GateKey, CheckThread          string
+	PermissionLearningMessageSelector          string
+	PermissionLearningQuestionID               string
+	PermissionLearningQuestionDigest           string
 	DialogKey, DialogDigest                    string
 	DialogPermission, DialogFreeText           bool
 	GateExternal                               bool
@@ -381,6 +384,11 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if it.dialog != nil {
 		pi.DialogKey, pi.DialogDigest = it.ID, it.dialog.Digest
 		pi.DialogPermission, pi.DialogFreeText = it.dialog.Permission, it.dialog.FreeText
+	}
+	if it.PermissionLearning != nil {
+		pi.PermissionLearningMessageSelector = it.PermissionLearning.MessageSelector
+		pi.PermissionLearningQuestionID = it.PermissionLearning.QuestionID
+		pi.PermissionLearningQuestionDigest = it.PermissionLearning.QuestionDigest
 	}
 	if it.Bead != "" {
 		pi.Kind = "bead " + clean(it.Bead)

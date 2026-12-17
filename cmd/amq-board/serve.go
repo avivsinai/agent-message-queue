@@ -141,6 +141,7 @@ func runServe(args []string) int {
 	live.GateApprovals = gateApprovals
 	live.Dialog = ownerDialog(ctx, store, pinned, dialogCards)
 	live.Dialogs = dialogCards
+	live.PermissionLearning = permissionLearningControls(func() (board.Snapshot, error) { return store.ReadContext(ctx) }, store.BaseRoot)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

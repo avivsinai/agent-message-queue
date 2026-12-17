@@ -212,8 +212,19 @@ func ownerActionPath(dir, actionID string) string {
 	return filepath.Join(dir, "owner-actions", actionID+".json")
 }
 
+func permlearnBlockFingerprint(q AnswerRequest) string {
+	raw, _ := json.Marshal(struct {
+		Version                    int
+		Action, Item, Kind, Reason string
+	}{ownerActionRecordVersion, q.Action, q.Item, q.Kind, q.Reason})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
+	case ActionPermlearnBlock:
+		return permlearnBlockFingerprint(q), nil
 	case ActionChangeModel:
 		return modelChangeFingerprint(q), nil
 	case ActionRemoveCoder:

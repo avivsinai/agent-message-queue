@@ -23,19 +23,21 @@ import (
 )
 
 const (
-	ActionSendHandle     = "send.handle"
-	ActionChangeModel    = "model.change.request"
-	ActionRemoveCoder    = "team.coder.remove.request"
-	ActionCloseSession   = "close.session"
-	ActionResumeSession  = "resume.session"
-	ActionDispatchAssign = "dispatch.assign"
-	ActionDispatchReopen = "dispatch.reopen"
-	ActionDispatchMove   = "dispatch.move"
-	ActionDispatchFinish = "dispatch.finish"
-	ActionGateDeny       = "gate.deny"
-	ActionDialogAnswer   = "dialog.answer"
-	ActionStartAway      = "away.start"
-	ActionReturnAway     = "away.return"
+	ActionSendHandle       = "send.handle"
+	ActionChangeModel      = "model.change.request"
+	ActionRemoveCoder      = "team.coder.remove.request"
+	ActionCloseSession     = "close.session"
+	ActionResumeSession    = "resume.session"
+	ActionDispatchAssign   = "dispatch.assign"
+	ActionDispatchReopen   = "dispatch.reopen"
+	ActionDispatchMove     = "dispatch.move"
+	ActionDispatchFinish   = "dispatch.finish"
+	ActionGateDeny         = "gate.deny"
+	ActionPermlearnBlock   = "permlearn.block"
+	PermlearnBlockRecorded = "recorded"
+	ActionDialogAnswer     = "dialog.answer"
+	ActionStartAway        = "away.start"
+	ActionReturnAway       = "away.return"
 
 	ActionInstructionAccept = "instruction.accept"
 	ActionInstructionDone   = "instruction.done"
@@ -347,9 +349,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		return
 	}
 	result := AnswerResult{Reason: "owner action resolver is unavailable"}
-	if request.Action == ActionGateDeny || request.Action == ActionDialogAnswer {
+	if request.Action == ActionGateDeny || request.Action == ActionPermlearnBlock || request.Action == ActionDialogAnswer {
 		l.gateMu.Lock()
-		if request.Action == ActionGateDeny && l.Gate != nil {
+		if (request.Action == ActionGateDeny || request.Action == ActionPermlearnBlock) && l.Gate != nil {
 			result = l.Gate(r.Context(), request)
 		} else if request.Action == ActionDialogAnswer && l.Dialog != nil {
 			result = l.Dialog(r.Context(), request)
@@ -510,6 +512,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	awayFieldsEmpty := q.Item == "" && q.Option == "" && q.Text == "" && q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	if q.Action == ActionPermlearnBlock {
+		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.ActionID != "" && q.Session == "" && q.Handle == "" && q.Kind != "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason != "" && q.Disposition == "" && q.PR == "" && q.Expect == "" && q.Payload == "" && len(q.Context) == 0
+	}
 	if q.Action != "answer" && len(q.Context) > 0 {
 		return AnswerRequest{}, false
 	}

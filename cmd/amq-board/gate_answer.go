@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -47,8 +49,11 @@ func ownerGate(ctx context.Context, store board.Store, env board.Env, approvals 
 func submitGate(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, approvals toolApprovalsForOwner) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID}
 	refuse := func(reason string) board.AnswerResult { result.Reason = reason; return result }
-	if q.Action != board.ActionGateDeny || !validBoardActionID(q.ActionID) {
+	if q.Action != board.ActionGateDeny && q.Action != board.ActionPermlearnBlock || !validBoardActionID(q.ActionID) {
 		return refuse("invalid one-way-action decision")
+	}
+	if q.Action == board.ActionPermlearnBlock {
+		return submitPermlearnBlock(ctx, store, env, state, q)
 	}
 	if sessionguard.InAgentSession() {
 		return refuse("board owner decisions require an unpinned owner terminal outside an agent session; restart the board")
@@ -160,4 +165,182 @@ func validBoardActionID(id string) bool {
 		}
 	}
 	return true
+}
+
+func submitPermlearnBlock(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest) board.AnswerResult {
+	refuse := func(reason string) board.AnswerResult {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: reason}
+	}
+	uncertain := func(reason string) board.AnswerResult {
+		result := refuse(reason)
+		result.Indeterminate = true
+		return result
+	}
+	saved, found, lookupErr := store.LookupOwnerAction(q)
+	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
+		return refuse("action id already names another request")
+	}
+	if lookupErr != nil {
+		return uncertain("the owner action journal is unavailable; do not retry with a new id")
+	}
+	if found && saved.State == board.OwnerActionDone && saved.Result.ID != "" {
+		result := saved.Result
+		result.ActionID, result.Replayed = q.ActionID, true
+		return result
+	}
+	if sessionguard.InAgentSession() {
+		return refuse("board owner decisions require an unpinned owner terminal outside an agent session; restart the board")
+	}
+	if notice := ownerAnswerNotice(env); notice != "" {
+		return refuse(notice)
+	}
+	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
+		return refuse("action id is newer than the board clock; check the clock before retrying")
+	}
+	if board.OwnerActionExpired(q.ActionID, env.Now()) {
+		return uncertain("this action id has expired; inspect the learning state before retrying")
+	}
+	cfg, warnings := loadConfig(env.Dir)
+	if len(warnings) != 0 {
+		return refuse("board configuration could not be read")
+	}
+	now := env.Now()
+	if err := board.CheckFreshnessAt(state, cfg.Board, now, store.Freshness()); err != nil {
+		return refuse("update first: the published view is stale")
+	}
+	message, ok := state.MessageForPublicKey(q.Item)
+	if !ok {
+		return refuse("the permission-learning question is not in the published view; refresh the board")
+	}
+	if !slices.Contains(message.Labels, "permlearn") {
+		return refuse("this item is not a permission-learning question")
+	}
+	permStore, err := openBoardPermissionsStore(store.BaseRoot)
+	if err != nil {
+		return refuse("permission learning store is unavailable")
+	}
+	defer func() { _ = permStore.Close() }()
+	record, ok, err := permissionLearningRecord(permStore, message)
+	if err != nil {
+		return refuse("permission learning record is unavailable; refresh the board")
+	}
+	if !ok || q.Kind != record.Question.ID || q.Reason != record.Question.Digest {
+		return refuse("refresh the board: the question changed")
+	}
+	if found && saved.State == board.PermlearnBlockRecorded {
+		if record.Status != permlearn.Decided || record.Decision == nil || record.Decision.Kind != permlearn.KindBlock ||
+			record.Decision.Proof.Channel != "board" || record.Decision.Proof.QuestionID != q.Kind ||
+			record.Decision.Proof.QuestionDigest != q.Reason {
+			return uncertain("the recorded block does not match this action; inspect it before retrying")
+		}
+	} else {
+		if found && saved.State != board.OwnerActionPending {
+			return uncertain("this block action is in an unknown state; inspect it before retrying")
+		}
+		if record.Status == permlearn.Decided {
+			return refuse("a decision is already recorded; refresh the board")
+		}
+		if !found {
+			if _, _, err := store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil {
+				return uncertain("could not reserve the owner action; retry with the same id")
+			}
+		}
+		decision := permlearn.Decision{
+			Key:  record.Key,
+			Kind: permlearn.KindBlock,
+			At:   now.UTC(),
+			Proof: permlearn.OwnerProof{
+				Channel:        "board",
+				QuestionID:     record.Question.ID,
+				QuestionDigest: record.Question.Digest,
+				OptionLabel:    permlearn.LabelBlock,
+			},
+		}
+		if err := permStore.Record(decision); err != nil {
+			if errors.Is(err, permlearn.ErrDecisionExists) {
+				return refuse("a different decision is already recorded; refresh the board")
+			}
+			return refuse("could not record the block: " + err.Error())
+		}
+		result := refuse("")
+		result.ID = record.Question.ID
+		if err := store.CommitOwnerAction(q, board.OwnerActionPending, board.PermlearnBlockRecorded, result, nil, false); err != nil {
+			return uncertain("block recorded, but its recovery journal is unavailable; retry with the same id")
+		}
+	}
+	if err := permStore.CloseQuestion(*record.Question, "The owner answered on the board."); err != nil {
+		return uncertain("block recorded, but the phone question was not closed: " + err.Error())
+	}
+	result := board.AnswerResult{ActionID: q.ActionID, ID: record.Question.ID}
+	if err := store.CommitOwnerAction(q, board.PermlearnBlockRecorded, board.OwnerActionDone, result, nil, true); err != nil {
+		return uncertain("the phone question closed, but the action journal is unavailable; retry with the same id")
+	}
+	return result
+}
+
+func permissionLearningControls(readState func() (board.Snapshot, error), baseRoot string) func(context.Context, *board.Model) error {
+	return func(ctx context.Context, model *board.Model) error {
+		state, err := readState()
+		if err != nil {
+			return err
+		}
+		permStore, err := openBoardPermissionsStore(baseRoot)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = permStore.Close() }()
+		for i := range model.Inbox.Items {
+			control := model.Inbox.Items[i].PermissionLearning
+			if control == nil {
+				continue
+			}
+			message, ok := state.MessageForPublicKey(control.MessageSelector)
+			record, valid, err := permissionLearningRecord(permStore, message)
+			if err != nil {
+				return err
+			}
+			if !ok || !valid {
+				model.Inbox.Items[i].PermissionLearning = nil
+				continue
+			}
+			control.MessageSelector = model.PublicMessageKey(message.Key)
+			control.QuestionID, control.QuestionDigest = record.Question.ID, record.Question.Digest
+		}
+		return ctx.Err()
+	}
+}
+
+func permissionLearningRecord(store *permlearn.Store, message board.Message) (permlearn.PatternState, bool, error) {
+	records, err := store.List()
+	if err != nil {
+		return permlearn.PatternState{}, false, err
+	}
+	var selected *permlearn.PatternState
+	for i := range records {
+		record := &records[i]
+		if record.Question == nil || record.Question.ID != message.ID || record.Question.Thread != message.Thread ||
+			!record.Published || record.Question.Digest == "" || record.Status != permlearn.Pending {
+			continue
+		}
+		if selected != nil {
+			return permlearn.PatternState{}, false, nil
+		}
+		selected = record
+	}
+	if selected == nil {
+		return permlearn.PatternState{}, false, nil
+	}
+	return *selected, true, nil
+}
+
+func openBoardPermissionsStore(baseRoot string) (*permlearn.Store, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(baseRoot)
+	if err != nil {
+		return nil, err
+	}
+	root, err := fsq.OpenDeliveryRoot(baseRoot, identity)
+	if err != nil {
+		return nil, err
+	}
+	return permlearn.StoreFromRoot(root), nil
 }
