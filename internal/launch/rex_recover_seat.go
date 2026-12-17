@@ -74,8 +74,8 @@ return {instance_id = st.instance_id, panes = panes}
 
 // rexReplaceScript replaces one pane with a new pane that runs the seat's
 // command, on one connection, so every check holds at the change: the server
-// generation, a tab that holds exactly the bound panes, and the old pane's
-// state. A pane of the current generation must have an exited program, which
+// generation, a tab that holds exactly the bound panes (a.shared allows panes
+// of the user beside them), and the old pane's state. A pane of the current generation must have an exited program, which
 // reports last_exit and no child or foreground; between that check and the
 // close nothing can start a program in it, because Rex has no call that starts
 // a program in an existing pane and a server restart changes the generation
@@ -110,9 +110,14 @@ for _, w in ipairs(view.windows) do
     for _, layer in ipairs(w.layers) do
       if type(layer) ~= "table" or type(layer.blocks) ~= "table" then return refuse("inventory") end
       for _, b in ipairs(layer.blocks) do
-        if type(b) ~= "table" or type(b.block_id) ~= "string" or not want[b.block_id] or b.creator_name ~= a.creator then return refuse("inventory") end
-        want[b.block_id] = nil
-        left = left - 1
+        if type(b) ~= "table" or type(b.block_id) ~= "string" then return refuse("inventory") end
+        if want[b.block_id] then
+          if b.creator_name ~= a.creator then return refuse("inventory") end
+          want[b.block_id] = nil
+          left = left - 1
+        elseif not a.shared then
+          return refuse("inventory")
+        end
       end
     end
   end
@@ -264,7 +269,7 @@ func (j LaunchJournal) rexRecoveryRemedy(root *fsq.DeliveryRoot) string {
 		}
 	}
 	if loadErr == nil && reflect.DeepEqual(current, intent.Baseline) {
-		return fmt.Sprintf("inspect %s; the binding still names panes %s. Let surviving turns finish before closing the tab's panes. "+
+		return fmt.Sprintf("inspect %s; the binding still names panes %s. Let surviving turns finish before closing those panes. "+
 			"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run. After resolving the partial recovery, "+
 			"repeat without --dry-run to abandon it and run amq launch --session %s from %s",
 			target, strings.Join(bound, ", "), shellQuote(j.RootIdentity), shellQuote(j.Session), shellQuote(j.ProjectIdentity))
@@ -419,7 +424,7 @@ func (e *rexNoChangeError) Error() string { return e.reason + "; nothing changed
 // *rexNoChangeError proves the tab unchanged. Any other error leaves the
 // outcome unknown; with it, a returned pane is one Rex made in the tab while
 // the close of the old pane is unconfirmed.
-func (b *RexBackend) replacePane(ctx context.Context, instance, session, window string, bound []string, old string, restored bool, block rexLayoutBlock) (string, error) {
+func (b *RexBackend) replacePane(ctx context.Context, instance, session, window string, shared bool, bound []string, old string, restored bool, block rexLayoutBlock) (string, error) {
 	blocks := make([]string, 0, len(bound))
 	for _, id := range bound {
 		blocks = append(blocks, "block:"+id)
@@ -427,7 +432,7 @@ func (b *RexBackend) replacePane(ctx context.Context, instance, session, window 
 	split := map[string]any{"session_id": "session:" + session, "anchor_id": "block:" + old, "direction": "horizontal",
 		"side": "before", "ratio": 0.5, "focus": false, "layout": rexLayoutNode{Block: &block}}
 	raw, err := b.script(ctx, rexReplaceScript, map[string]any{"instance": instance, "session": "session:" + session,
-		"window": "window:" + window, "blocks": blocks, "creator": rexTerminalCreator, "old": "block:" + old, "restored": restored, "split": split})
+		"window": "window:" + window, "shared": shared, "blocks": blocks, "creator": rexTerminalCreator, "old": "block:" + old, "restored": restored, "split": split})
 	if err != nil {
 		return "", fmt.Errorf("rex pane replacement: %w", err)
 	}
@@ -482,16 +487,14 @@ func (b *RexBackend) replacePane(ctx context.Context, instance, session, window 
 }
 
 func parseRexSplit(raw json.RawMessage) (string, error) {
-	var split struct {
-		BlockIDs rexList[string] `json:"block_ids"`
+	panes, err := parseRexSplitPanes(raw)
+	if err != nil {
+		return "", err
 	}
-	if err := json.Unmarshal(raw, &split); err != nil {
-		return "", fmt.Errorf("parse rex session.new_split: %w", err)
+	if len(panes) != 1 {
+		return "", fmt.Errorf("rex session.new_split returned panes %v, want one", panes)
 	}
-	if len(split.BlockIDs) != 1 {
-		return "", fmt.Errorf("rex session.new_split returned panes %v, want one", split.BlockIDs)
-	}
-	return parseRexID(split.BlockIDs[0], "block")
+	return panes[0], nil
 }
 
 // presentSeatCandidates names the bound seats whose pane reports that its
@@ -812,7 +815,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			result.Remedy = pending.rexRecoveryRemedy(r.Root)
 		}
 	}()
-	newID, replaceErr := b.replacePane(ctx, inv.Instance, session, window, bound, old, restored, block)
+	newID, replaceErr := b.replacePane(ctx, inv.Instance, session, window, rexSharesTab(base), bound, old, restored, block)
 	if replaceErr != nil && newID == "" {
 		if unchanged, ok := errors.AsType[*rexNoChangeError](replaceErr); ok {
 			if clearErr := ClearJournal(r.Root, lease, j); clearErr != nil {
@@ -1090,16 +1093,17 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 }
 
 // bindRexSeat records, in the wrapper, the pane it runs in. A seat of the
-// bound layout records the pane, tab and server generation its binding names
-// for the handle. A replacement runs only in the pane its ticket names, while
-// the seat intent that made that pane is pending.
+// bound layout, launched with it or joined to it, records the pane, tab and
+// server generation its binding names for the handle. A replacement runs only
+// in the pane its ticket names, while the seat intent that made that pane is
+// pending.
 func bindRexSeat(root *fsq.DeliveryRoot, lease *Lease, ticket *ExecutionTicket) error {
 	seat := ticket.RexSeat
 	block, err := parseRexID(strings.TrimSpace(os.Getenv("REX_BLOCK")), "block")
 	if err != nil {
 		return fmt.Errorf("seat %s: REX_BLOCK names no Rex pane", ticket.Handle)
 	}
-	if ticket.LaunchNonce != seat.Layout {
+	if ticket.LaunchNonce != seat.Layout && seat.Block != "" {
 		if block != seat.Block {
 			return fmt.Errorf("seat %s runs in Rex pane %s, not in replacement pane %s", ticket.Handle, block, seat.Block)
 		}

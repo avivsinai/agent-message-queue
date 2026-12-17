@@ -2,14 +2,34 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
+
+func writeClaudeSeatStatusForTest(t *testing.T, root, me, payload string) error {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("hook host proof requires unix")
+	}
+	ancestors := launch.Ancestors()
+	if len(ancestors) == 0 {
+		t.Fatal("no proven hook host")
+	}
+	raw, err := json.Marshal(seatHostOwner{Root: root, Handle: me, Holder: ancestors[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, string(raw))
+	return writeClaudeSeatStatus(strings.NewReader(payload), ancestors[0].PID)
+}
 
 func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 	clearSendMailboxTestEnv(t)
@@ -42,7 +62,7 @@ func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 		{"idle notification without background", `{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"session-1"}`, "idle", false},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			if err := writeClaudeSeatStatus(strings.NewReader(step.payload)); err != nil {
+			if err := writeClaudeSeatStatusForTest(t, root, "alpha", step.payload); err != nil {
 				t.Fatal(err)
 			}
 			got, err := presence.Read(root, "alpha")
@@ -78,13 +98,13 @@ func TestClaudeHookActivityIgnoresPreviousSessionEndings(t *testing.T) {
 			`{"hook_event_name":"SessionStart","session_id":"session-b"}`,
 			event,
 		} {
-			if err := writeClaudeSeatStatus(strings.NewReader(setup)); err != nil {
+			if err := writeClaudeSeatStatusForTest(t, root, "alpha", setup); err != nil {
 				t.Fatal(err)
 			}
 		}
 		got, err := presence.Read(root, "alpha")
 		activity := got.HookActivity
-		if err != nil || activity == nil || activity.State != "idle" || activity.SessionID != "session-b" || activity.BackgroundActive {
+		if err != nil || activity == nil || activity.State != "idle" || activity.SessionID != claudeSeatStatusFence("session-b") || activity.BackgroundActive {
 			t.Fatalf("previous session event %s replaced current activity: %+v (err=%v)", event, activity, err)
 		}
 	}
@@ -135,6 +155,9 @@ func TestCoopSeatStatusInstallIsOptIn(t *testing.T) {
 	if got := bytes.Count(after, []byte(coopSeatStatusHookMarker)); got != 5 {
 		t.Errorf("seat-status entries = %d, want 5\n%s", got, out)
 	}
+	if !bytes.Contains(after, []byte("--host-pid")) || !bytes.Contains(after, []byte("$PPID")) {
+		t.Errorf("seat-status hooks do not prove their host:\n%s", after)
+	}
 	// Every original AMQ command survives verbatim beside the new chain.
 	for _, verb := range []string{"session-start", "stop", "prompt", "wait"} {
 		needle := []byte("--no-update-check coop hook " + verb)
@@ -162,12 +185,72 @@ func TestClaudeHookActivityDoesNotChangeFinished(t *testing.T) {
 	if _, err := presence.SetStatus(root, "alpha", "finished", "handed off"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeClaudeSeatStatus(strings.NewReader(`{"hook_event_name":"Stop","background_tasks":[{"id":"task-1"}]}`)); err != nil {
+	if err := writeClaudeSeatStatusForTest(t, root, "alpha", `{"hook_event_name":"Stop","background_tasks":[{"id":"task-1"}]}`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := presence.Read(root, "alpha")
 	if err != nil || got.Status != "finished" || got.Note != "handed off" || got.HookActivity == nil || !got.HookActivity.BackgroundActive {
 		t.Fatalf("background stop changed manual state: %+v, err=%v", got, err)
+	}
+}
+
+func TestClaudeHookPromptClearsFinishedAndHashesSession(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := filepath.Join(t.TempDir(), "queue")
+	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "alpha")
+	t.Setenv(envRoot, root)
+	if _, err := presence.SetStatus(root, "alpha", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudeSeatStatusForTest(t, root, "alpha", `{"hook_event_name":"UserPromptSubmit","session_id":"native-session","agent_type":"reviewer"}`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "alpha")
+	if err != nil || got.Status != "active" || got.Note != "handed off" {
+		t.Fatalf("prompt did not clear only finished: %+v, err=%v", got, err)
+	}
+	if got.HookActivity == nil || got.HookActivity.SessionID != "09aa9bd0a535081cdf7b270699373cf6" || got.HookActivity.SessionID == "native-session" {
+		t.Fatalf("native session was not hidden by the fence: %+v", got.HookActivity)
+	}
+}
+
+func TestClaudeHookNestedSessionCannotClearFinished(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("hook host proof requires unix")
+	}
+	clearSendMailboxTestEnv(t)
+	root := filepath.Join(t.TempDir(), "queue")
+	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "alpha")
+	t.Setenv(envRoot, root)
+	if _, err := presence.SetStatus(root, "alpha", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
+	ancestors := launch.Ancestors()
+	if len(ancestors) < 3 {
+		t.Skip("test needs an owner beyond the two proven hook hops")
+	}
+	raw, err := json.Marshal(seatHostOwner{Root: root, Handle: "alpha", Holder: ancestors[2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, string(raw))
+	for _, payload := range []string{
+		`{"hook_event_name":"UserPromptSubmit","session_id":"nested"}`,
+		`{"hook_event_name":"UserPromptSubmit","session_id":"nested","agent_id":"nested-agent"}`,
+	} {
+		if err := writeClaudeSeatStatus(strings.NewReader(payload), ancestors[2].PID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := presence.Read(root, "alpha")
+	if err != nil || got.Status != "finished" || got.HookActivity != nil {
+		t.Fatalf("nested or agent-typed event wrote presence: %+v, err=%v", got, err)
 	}
 }
 
@@ -183,7 +266,7 @@ func TestClaudeSeatStatusDoesNotRecreateDeletedAgent(t *testing.T) {
 	if err := os.RemoveAll(agentDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeClaudeSeatStatus(strings.NewReader(`{"hook_event_name":"Notification","notification_type":"idle_prompt"}`)); err != nil {
+	if err := writeClaudeSeatStatusForTest(t, root, "alpha", `{"hook_event_name":"Notification","notification_type":"idle_prompt"}`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(agentDir); !os.IsNotExist(err) {

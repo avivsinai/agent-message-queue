@@ -246,6 +246,12 @@ roll back, and Rex Close closes only the panes the binding owns, never the
 tab. A close or focus that meets a changed generation returns
 `action_required`, and an interrupted close names the panes it closed.
 
+A `current_window` layout shares its tab with panes of the user. The binding
+owns its panes, never that tab: every check, seat change, and close looks only
+at the bound panes, and recovery finds them by their recorded ids, whatever the
+tab's name. When Rex does not confirm a `seat replace` there, the next run
+treats it as unchanged only if every other pane of the tab was there before.
+
 A managed Rex agent starts with an empty `OSC7577_TOKEN`, so programs in that
 environment send no authenticated program resume report. Rex session restore
 needs both a valid report and a matching rule, so it does not resume such a
@@ -488,8 +494,26 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux without an explicit placement supports this; other layouts refuse with
-`placement_unsupported`.
+tmux without an explicit placement and Rex support this; other layouts refuse
+with `placement_unsupported`.
+
+In Rex, each new seat opens beside the last pane of the bound tab.
+
+- The running layout keeps its shape. Changing `layout` from `main` to
+  `columns` applies when the team is next opened; changing it to `main` refuses
+  with `placement_unsupported` until then.
+- If the launch is interrupted, run it again. When it left a pane whose agent
+  did not start, or one that it did not record, it refuses and names that pane.
+  Close the pane and run it again to open the missing seats.
+- In a tab that the team shares with your own panes, such a retry also refuses
+  when you opened a pane there after the interruption, because it cannot tell
+  the two apart. Move your pane to another tab, then run it again.
+- In a tab of its own, the team must be alone: a pane that you split into that
+  tab blocks the join until you close it or move it to another tab.
+- It refuses with `caller_context_differs` when another tool launched the
+  layout with its own caller context.
+- With `recover_exited_seats`, a seat that exited has the reason
+  `exited_rerun_launch`, and the next `amq launch` recovers it.
 
 ## Recover an exited tmux seat
 
@@ -710,7 +734,8 @@ ends every program, and leaves a login shell at its prompt in each pane. With
 `recover_exited_seats` on, an explicit `amq launch` (not `--rebind`, not the
 launch API) adopts such a layout when all of these hold, in this order:
 
-1. The bound tab, under its launch's name, holds exactly the bound panes on
+1. The bound tab, under its launch's name, holds exactly the bound panes (a
+   shared tab keeps its own name and may hold others) on
    the server whose host id the binding records, and each seat's ticket
    records its exec in its pane on the generation the binding names. A layout
    bound before AMQ recorded the host id is never adopted.
