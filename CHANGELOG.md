@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.278.1](https://github.com/avivsinai/agent-message-queue/compare/v0.278.0...v0.278.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **board:** fail unrecorded summary on capture conflicts ([#2634](https://github.com/avivsinai/agent-message-queue/issues/2634)) ([5bbe829](https://github.com/avivsinai/agent-message-queue/commit/5bbe8296ce6f686a01282588b18a8de7ba1dbc22))
+* **board:** preserve malformed context in watch history ([#2635](https://github.com/avivsinai/agent-message-queue/issues/2635)) ([002ed82](https://github.com/avivsinai/agent-message-queue/commit/002ed8223a7a9e2ea85dc621bb5bb5a034773835))
+* **cli:** honor explicit reply kind for pictures ([#2636](https://github.com/avivsinai/agent-message-queue/issues/2636)) ([031826d](https://github.com/avivsinai/agent-message-queue/commit/031826d826b751275e9efdefcdcf66f216671ff2))
+
 ## [0.278.0](https://github.com/avivsinai/agent-message-queue/compare/v0.277.0...v0.278.0) (2026-12-17)
 
 
