@@ -507,13 +507,13 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"], Context: rawContext}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
-	if q.Action != ActionChangeModel && emptyOptional {
+	if q.Action != ActionChangeModel && q.Action != ActionPermlearnBlock && emptyOptional {
 		return AnswerRequest{}, false
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	awayFieldsEmpty := q.Item == "" && q.Option == "" && q.Text == "" && q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == ActionPermlearnBlock {
-		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.ActionID != "" && q.Session == "" && q.Handle == "" && q.Kind != "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason != "" && q.Disposition == "" && q.PR == "" && q.Expect == "" && q.Payload == "" && len(q.Context) == 0
+		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.ActionID != "" && q.Session == "" && q.Handle == "" && q.Kind != "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason != "" && q.Disposition == "" && q.PR == "" && q.Expect == "" && q.Payload == "" && len(q.Context) == 0 && q.AudienceRole == "" && q.AudienceSession == ""
 	}
 	if q.Action != "answer" && len(q.Context) > 0 {
 		return AnswerRequest{}, false

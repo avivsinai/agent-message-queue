@@ -13,6 +13,18 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func TestPermissionLearningBlockRequestDecodes(t *testing.T) {
+	request := AnswerRequest{Action: ActionPermlearnBlock, Item: "public-message", ActionID: "A-01234567-abcdef012345", Kind: "2026-12-17T06-00-00.000Z_pid1_abcd1234", Reason: "question-digest"}
+	raw := []byte(`{"action":"permlearn.block","item":"public-message","action_id":"A-01234567-abcdef012345","kind":"2026-12-17T06-00-00.000Z_pid1_abcd1234","reason":"question-digest"}`)
+	decoded, ok := decodeAnswer(raw)
+	if !ok {
+		t.Fatalf("block request refused: %s", raw)
+	}
+	if decoded.Action != request.Action || decoded.Item != request.Item || decoded.ActionID != request.ActionID || decoded.Kind != request.Kind || decoded.Reason != request.Reason {
+		t.Fatalf("decoded request = %+v, want %+v", decoded, request)
+	}
+}
+
 // Regression: the learning thread is longer than the message format's
 // task_ref limit. Keep that thread identity, but bound its task_ref digest.
 // The board must not turn its answer into an unrecorded ordinary reply.
@@ -20,7 +32,7 @@ func TestPermissionLearningCardCarriesOnlyTheBlockControl(t *testing.T) {
 	item := OwnerItem{ID: "learning", PermissionLearning: &PermissionLearningControl{MessageSelector: "queue#question", QuestionID: "2026-12-17T06-00-00.000Z_pid1_abcd1234", QuestionDigest: "question-digest"}, NoAnswer: "Allow and auto-allow: answer on the phone."}
 	model := Model{Inbox: Inbox{Items: []OwnerItem{item}}}
 	var page bytes.Buffer
-	if err := WriteHTML(&page, model, "owner-write-token"); err != nil {
+	if err := writeLiveHTML(&page, model, "owner-write-token", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"data-permlearn-item=\"queue#question\"", "data-permlearn-question=\"2026-12-17T06-00-00.000Z_pid1_abcd1234\"", "data-permlearn-digest=\"question-digest\"", "data-permlearn-action=\"permlearn.block\"", "Keep blocked", "Allow and auto-allow: answer on the phone."} {
@@ -87,14 +99,14 @@ func TestPermissionLearningQuestionRefusesBoardAnswers(t *testing.T) {
 		t.Fatalf("inbox items = %+v", model.Inbox.Items)
 	}
 	item := model.Inbox.Items[0]
-	if len(item.Options) != 0 || len(item.Answer) != 0 || !strings.Contains(item.NoAnswer, "Answer on the phone") || !strings.Contains(item.NoAnswer, "amq permissions decide <key> block") {
+	if len(item.Options) != 0 || len(item.Answer) != 0 || item.NoAnswer != "Allow and auto-allow: answer on the phone." {
 		t.Fatalf("learning answers = %+v / %+v, no answer = %q", item.Options, item.Answer, item.NoAnswer)
 	}
 	var page bytes.Buffer
 	if err := WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), "Copy answer:") || !strings.Contains(page.String(), "Answer on the phone") || !strings.Contains(page.String(), "amq permissions decide") {
+	if strings.Contains(page.String(), "Copy answer:") || !strings.Contains(page.String(), "Allow and auto-allow: answer on the phone.") {
 		t.Fatalf("board answer controls or refusal are wrong")
 	}
 	taskRef, present, err := format.ParseTaskRef(message.Header.Context)

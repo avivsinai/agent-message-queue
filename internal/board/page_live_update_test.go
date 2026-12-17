@@ -21,7 +21,7 @@ const scrolls = [], statuses = [], fetches = [];
 const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
 function element(properties = {}) {
   return Object.assign({dataset:{}, hidden:false, textContent:"", value:"", classList:{add(){},remove(){},toggle(){}},
-    setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(){return false;}, getAttribute(){return null;},
+    setAttribute(name, value){this["attr_" + name] = value;}, removeAttribute(name){delete this["attr_" + name];}, style:{setProperty(){}}, hasAttribute(name){return this["attr_" + name] !== undefined;}, getAttribute(name){return this["attr_" + name] === undefined ? null : this["attr_" + name];},
     addEventListener(){}, getClientRects(){return [1];}, focus(){activeElement = this;},
     cloneNode(){return this;}, isEqualNode(other){return this === other;},
     matches(){return false;}, closest(){return null;}, querySelector(){return null;}, querySelectorAll(){return [];}}, properties);
@@ -57,7 +57,7 @@ function inboxRow(id, labels) {
   const check = element({hidden:true, querySelector(s){return s === "input" ? checkInput : s === "button" ? checkButton : null;}});
   return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0, optionsNode,
     closest(s){return s === ".view" ? this.view : null;},
-    querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; if (s === ".check-thread") return check; return null;},
+    querySelector(s){if (s === ".answer-controls" || s === ".answer-controls .answer-result" || s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-controls .answer-note" || s === ".answer-note") return note; if (s === ".check-thread") return check; return null;},
     querySelectorAll(s){if (s.includes("[data-option]")) return buttons; if (s === ".options, .own-words, .audit-choices, .audit-batch-actions") return [optionsNode]; return [];}});
 }
 function toolRow(id) {
@@ -116,7 +116,7 @@ function inboxView(rows) {
   let node;
   node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
-    querySelectorAll(s){if (s === "[data-question]") return rows.filter(row => row.dataset.question); return s.includes("[data-question]") ? rows : [];},
+    querySelectorAll(s){if (s === "[data-question]") return rows.filter(row => row.dataset.question); if (s === "[data-question], [data-overrule], [data-tool-approval], [data-dialog-item], [data-permlearn-item]") return rows; if (s === "[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]") return rows.filter(row => !row.dataset.permlearnItem); return s.includes("[data-permlearn-item]") ? rows.filter(row => row.dataset.question || row.dataset.permlearnItem) : [];},
     replaceWith(next){if (activeElement && activeElement.closest && activeElement.closest(".view") === node) activeElement = document.body; currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   rows.forEach(function(row){row.view = node;});
   return node;
@@ -130,13 +130,19 @@ currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
+const permlearnRow = inboxRow("permlearn-question");
+delete permlearnRow.dataset.question;
+permlearnRow.dataset.permlearnItem = "queue#permlearn";
+permlearnRow.dataset.permlearnQuestion = "question-1";
+permlearnRow.dataset.permlearnDigest = "digest-1";
+const permlearnInbox = inboxView([toolRow("tool-permlearn"), permlearnRow]);
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
-const nextModel = {generation:2, overlay_revision:"overlay-1", answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextModel = {generation:2, overlay_revision:"overlay-1", answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 || nextModel.generation === 11 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
-  get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
+  get title(){return nextModel.generation === 2 || nextModel.generation === 11 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
-  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
+  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation === 11 || nextModel.generation === 12 ? [newView, permlearnInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
@@ -155,7 +161,8 @@ const document = {
   querySelectorAll(s){
     if (s === ".view" || s === "main#content > section.view") return currentViews;
     if (s === "#view-inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
-    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]") return currentViews[1].rows;
+    if (s === "#view-inbox [data-question], #view-inbox [data-permlearn-item]") return currentViews[1].rows.filter(row => row.dataset.question || row.dataset.permlearnItem);
+    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]") return currentViews[1].rows.filter(row => !row.dataset.permlearnItem);
     if (s === ".view-search") return [currentViews[0].search];
     if (s === "#refresh, #sidebar-refresh") return [refresh];
     if (s === "#live-state, #sidebar-live-state") return [liveState];
@@ -458,6 +465,45 @@ vm.runInContext(SOURCE, context);
     }
     assert.strictEqual(fetches.length, deliveryBase + 11 + index * 2, state + " replacement did not finish");
   }
+  activeElement = null;
+  const learning = currentViews[1].rows[1];
+  delete learning.dataset.question;
+  learning.dataset.permlearnItem = "queue#permlearn";
+  learning.dataset.permlearnQuestion = "question-1";
+  learning.dataset.permlearnDigest = "digest-1";
+  learning.dataset.permlearnActionId = "A-01234567-abcdef012345";
+  learning.dataset.delivery = "unconfirmed";
+  learning.setAttribute("aria-busy", "true");
+  learning.querySelector(".answer-result").textContent = "Block submitted; awaiting receipt";
+  nextModel.generation = 11;
+  await refreshClick();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(currentViews[1], permlearnInbox, "manual permission-learning replacement failed");
+  const learningRestored = permlearnInbox.rows[1];
+  assert.strictEqual(learningRestored.dataset.permlearnQuestion, "question-1");
+  assert.strictEqual(learningRestored.dataset.permlearnDigest, "digest-1");
+  assert.strictEqual(learningRestored.dataset.permlearnActionId, "A-01234567-abcdef012345");
+  assert.strictEqual(learningRestored.dataset.delivery, "unconfirmed", "permission-learning delivery was lost");
+  assert.strictEqual(learningRestored.getAttribute("aria-busy"), "true", "permission-learning in-flight marker was lost");
+  assert.strictEqual(learningRestored.querySelector(".answer-result").textContent, "Block submitted; awaiting receipt", "permission-learning result was lost");
+  assert.strictEqual(document.title, "(2) demo · AMQ", "permission-learning Inbox count did not reach the live title");
+  const completedLearningInbox = inboxView([toolRow("tool-permlearn-complete"), permlearnRow]);
+  nextModel.generation = 12;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(currentViews[1], permlearnInbox, "busy permission-learning state was replaced automatically");
+  learningRestored.removeAttribute("aria-busy");
+  nextDocument.querySelectorAll = function(s){return s === "main#content > section.view" ? [newView, completedLearningInbox] : [];};
+  nextModel.generation = 13;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(currentViews[1], completedLearningInbox, "permission-learning replacement failed after the busy marker cleared");
+  assert.strictEqual(completedLearningInbox.rows[1].dataset.delivery, "unconfirmed", "permission-learning delivery was not restored after replacement");
+  assert.strictEqual(completedLearningInbox.rows[1].querySelector(".answer-result").textContent, "Block submitted; awaiting receipt", "permission-learning result was not restored after replacement");
+  assert.strictEqual(completedLearningInbox.rows[1].getAttribute("aria-busy"), null, "a completed permission-learning write kept its busy marker");
+  assert.strictEqual(completedLearningInbox.rows[1].dataset.permlearnActionId, "A-01234567-abcdef012345", "permission-learning retry id was not restored after replacement");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

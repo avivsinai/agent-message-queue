@@ -815,3 +815,37 @@ func TestRecordPhoneDecisionBindsDeliveredProof(t *testing.T) {
 		t.Fatal("phone answer rewrote the committed question digest")
 	}
 }
+
+func TestCloseQuestionClosesDecidedPublishedRecord(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "decided-published")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestionForTest(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	store := &Store{root: root}
+	record, err := store.Show(Key(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Record(decisionFor(record)); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPrepared(root, question, data, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CloseQuestion(question, "blocked"); err != nil {
+		t.Fatal(err)
+	}
+	record, err = store.Show(Key(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Status != Decided || record.Published || !record.PhoneClosed {
+		t.Fatalf("closed record = %+v", record)
+	}
+}

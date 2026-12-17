@@ -433,7 +433,7 @@ func SuppressQuestionAfterClose(root *fsq.DeliveryRoot, questionID string, now t
 func suppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time, phoneClosed bool) error {
 	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
 		for key, record := range state.Records {
-			if record.Question == nil || record.Question.ID != questionID || record.Status != Pending {
+			if record.Question == nil || record.Question.ID != questionID || record.Status != Pending && record.Status != Decided {
 				continue
 			}
 			record.Published = false

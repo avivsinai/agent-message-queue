@@ -121,6 +121,7 @@ func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 	m = publicPathModel(m)
 	p := buildPage(m, "")
 	p.WriteToken = token
+	p.Inbox = buildInboxPageWithToken(m.Inbox, m.GeneratedAt, token)
 	p.AnswerNotice = answerNotice
 	p.Live, p.CSP = true, liveCSP
 	return writePage(w, m, p, viewsForConfig(m.Config), pageTemplate())

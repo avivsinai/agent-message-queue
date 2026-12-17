@@ -56,7 +56,10 @@ func (s *Store) CloseQuestion(question Question, reason string) error {
 	if s == nil || s.root == nil {
 		return fmt.Errorf("permission learning store is unavailable")
 	}
-	return CloseQuestion(s.root, question, reason)
+	if err := CloseQuestion(s.root, question, reason); err != nil {
+		return err
+	}
+	return SuppressQuestionAfterClose(s.root, question.ID, time.Now().UTC())
 }
 
 // List returns all records in stable key order without creating state or lock files.

@@ -221,6 +221,10 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 }
 
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
+	return buildInboxPageWithToken(inbox, now, "")
+}
+
+func buildInboxPageWithToken(inbox Inbox, now time.Time, writeToken string) pageInbox {
 	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
 	if inbox.ToolApprovalsUnavailable {
 		p.GateWarning = toolApprovalsUnavailableNotice()
@@ -234,7 +238,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 			blocking++
 		}
 		if i < viewLimit {
-			item := newInboxTemplateItem(it, now, "", answerTextLimit())
+			item := newInboxTemplateItem(it, now, writeToken, answerTextLimit())
 			p.shown[item.ID] = true
 			p.Items = append(p.Items, item)
 		}

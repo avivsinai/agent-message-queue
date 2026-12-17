@@ -184,8 +184,10 @@ function makeRow(door) {
   const ownText = {value:"wait for CI", focus(){activeElement = this;}};
   own.querySelector = () => ownText;
   row = {dataset:{question:"q-1", door:door}, isConnected:true, tabIndex:-1,
+    setAttribute(){}, removeAttribute(){},
     focus(){activeElement = this; if (focusin) focusin({target:this});},
     querySelector(selector){
+      if (selector.startsWith(".answer-controls ")) selector = selector.slice(".answer-controls ".length);
       if (selector === ".answer-controls") return controls;
       if (selector === ".answer-result") return result;
       if (selector === ".answer-note") return note;

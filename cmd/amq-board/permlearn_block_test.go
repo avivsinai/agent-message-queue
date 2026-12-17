@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,6 +67,12 @@ func newPermlearnBlockFixture(t *testing.T) permlearnBlockFixture {
 	}
 	message, err := format.ReadMessageFile(matches[0])
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "agents", thread.HumanHandle, "inbox", "cur"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(matches[0], filepath.Join(base, "agents", thread.HumanHandle, "inbox", "cur", filepath.Base(matches[0]))); err != nil {
 		t.Fatal(err)
 	}
 	rootID, err := fsq.StableTreeIdentity(base)
@@ -133,7 +141,7 @@ func (f permlearnBlockFixture) post(actionID, key, digest string) *httptest.Resp
 	if key != f.state.Question.ID {
 		request.Item = key
 	}
-	body, err := json.Marshal(request)
+	body, err := json.Marshal(map[string]string{"action": request.Action, "item": request.Item, "kind": request.Kind, "reason": request.Reason, "action_id": request.ActionID})
 	if err != nil {
 		panic(err)
 	}
@@ -210,8 +218,56 @@ func TestPermissionLearningBlockRecordsClosesAndReplays(t *testing.T) {
 		t.Fatalf("replay = %d: %s", replay.Code, replay.Body.String())
 	}
 	wrongDigest := f.post(permlearnTestActionID(), f.state.Question.ID, "wrong")
-	if wrongDigest.Code == 200 || f.show(t).Decision.Proof.QuestionDigest != f.state.Question.Digest {
+	if wrongDigest.Code != http.StatusConflict || f.show(t).Decision.Proof.QuestionDigest != f.state.Question.Digest {
 		t.Fatalf("wrong digest = %d: %s", wrongDigest.Code, wrongDigest.Body.String())
+	}
+}
+
+func (f permlearnBlockFixture) closeCount(t *testing.T) int {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(f.base, "agents", thread.HumanHandle, "inbox", "new", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(matches)
+}
+
+func TestPermissionLearningBlockRetriesAfterRecordedDecision(t *testing.T) {
+	f := newPermlearnBlockFixture(t)
+	actionID := permlearnTestActionID()
+	request := board.AnswerRequest{Action: board.ActionPermlearnBlock, Item: f.item, ActionID: actionID, Kind: f.state.Question.ID, Reason: f.state.Question.Digest}
+	if _, _, err := f.store.ReserveOwnerAction(request, board.OwnerActionPending); err != nil {
+		t.Fatal(err)
+	}
+	decision := permlearn.Decision{Key: f.state.Key, Kind: permlearn.KindBlock, At: time.Now(), Proof: permlearn.OwnerProof{Channel: "board", QuestionID: f.state.Question.ID, QuestionDigest: f.state.Question.Digest, OptionLabel: permlearn.LabelBlock}}
+	permStore, err := openBoardPermissionsStore(f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := permStore.Record(decision); err != nil {
+		t.Fatal(err)
+	}
+	if err := permStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result := board.AnswerResult{ActionID: actionID, ID: f.state.Question.ID}
+	if err := f.store.CommitOwnerAction(request, board.OwnerActionPending, board.PermlearnBlockRecorded, result, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	record := f.show(t)
+	if !record.Published || record.PhoneClosed {
+		t.Fatalf("partial close precondition = %+v", record)
+	}
+	response := f.post(actionID, f.state.Question.ID, f.state.Question.Digest)
+	if response.Code != 200 {
+		t.Fatalf("recorded block retry = %d: %s", response.Code, response.Body.String())
+	}
+	record = f.show(t)
+	if !record.PhoneClosed || record.Published {
+		t.Fatalf("retry did not close the phone question: %+v", record)
+	}
+	if count := f.closeCount(t); count != 1 {
+		t.Fatalf("retry produced %d phone decisions, want one deterministic close", count)
 	}
 }
 
@@ -238,10 +294,10 @@ func TestPermissionLearningCardOmitsControlWithoutCurrentQuestion(t *testing.T) 
 	}
 	model.Inbox.Items[0].PermissionLearning.QuestionDigest = ""
 	var out strings.Builder
-	if err := board.WriteHTML(&out, model, "fixture-write-authority"); err != nil {
+	if err := board.WriteLiveHTML(&out, model); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "data-permlearn-action") {
+	if strings.Contains(out.String(), `data-permlearn-action="permlearn.block"`) {
 		t.Fatal("a control without an authoritative digest became writable")
 	}
 }

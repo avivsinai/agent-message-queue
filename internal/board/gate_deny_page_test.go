@@ -32,7 +32,7 @@ const requestID = "g-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const result = {textContent:"", classList:{toggle(){}}}, note = {textContent:""};
 const controls = {hidden:true}, actions = {hidden:false};
 const row = {dataset:{toolApproval:requestID},
-  querySelector(s){return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".gate-actions":actions, ".owner-actions":null}[s] || null;},
+  querySelector(s){const leaf = s.split(" ").pop(); return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".gate-actions":actions, ".owner-actions":null}[leaf] || null;},
   querySelectorAll(){return [];}};
 const button = {dataset:{gateAction:"gate.deny"}, disabled:false, textContent:"Deny this tool call",
   setAttribute(){}, removeAttribute(){}, closest(s){return s === "[data-gate-action]" ? this : s === "[data-tool-approval]" ? row : null;}};

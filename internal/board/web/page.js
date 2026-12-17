@@ -1520,7 +1520,7 @@
       var state = row.dataset.delivery;
       if (["sending", "sent", "unconfirmed"].indexOf(state) < 0) { return null; }
       var line = row.querySelector(".answer-controls .answer-result"), note = row.querySelector(".answer-controls .answer-note"), check = row.querySelector(".check-thread");
-      return {state:state, message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
+      return {state:state, busy:row.dataset.permlearnItem ? row.getAttribute("aria-busy") === "true" : false, permlearnActionId:row.dataset.permlearnActionId || "", message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
         command:check.querySelector("input").value,
         buttonCommand:check.querySelector("button").dataset.command,
         buttonText:check.querySelector("button").textContent
@@ -1528,6 +1528,9 @@
     }
     function restoreDelivery(row, saved) {
       row.dataset.delivery = saved.state;
+      if (saved.permlearnActionId) { row.dataset.permlearnActionId = saved.permlearnActionId; }
+      if (saved.busy) { row.setAttribute("aria-busy", "true"); }
+      else { row.removeAttribute("aria-busy"); }
       disable(row, true);
       var line = row.querySelector(".answer-controls .answer-result");
       line.textContent = saved.message;
@@ -1646,7 +1649,7 @@
       permlearnActionId(row);
       row.dataset.delivery = "sending";
       disable(row, true);
-      button.setAttribute("aria-busy", "true");
+      row.setAttribute("aria-busy", "true");
       result(row, "Recording block…", "No AMQ reply is sent.", false);
       function failed(message) {
         delete row.dataset.delivery;
@@ -1658,7 +1661,7 @@
         disable(row, false);
         result(row, "Decision unconfirmed. Update to inspect the learning state.", "Retrying uses the same journal id.", true);
       }
-      if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); button.removeAttribute("aria-busy"); return; }
+      if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); row.removeAttribute("aria-busy"); return; }
       try {
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify({action: "permlearn.block", item: row.dataset.permlearnItem, action_id: row.dataset.permlearnActionId, kind: row.dataset.permlearnQuestion, reason: row.dataset.permlearnDigest})});
         var reply = await response.json().catch(function () { return null; });
@@ -1673,7 +1676,7 @@
           failed("Not recorded: " + reply.reason + ".");
         } else { unconfirmed(); }
       } catch (_) { unconfirmed(); }
-      finally { button.removeAttribute("aria-busy"); }
+      finally { row.removeAttribute("aria-busy"); }
     });
     content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-dialog-option], [data-dialog-text], [data-dialog-deny]");
@@ -1883,7 +1886,7 @@
       restoreAwayControls();
       currentRows.forEach(function (row) {
         if (row.dataset.question) { currentAnswerRows.set(row.dataset.question, row); }
-        if (armedAnswers && armedAnswers.has(row.dataset.question)) {
+        if (row.dataset.question && armedAnswers && armedAnswers.has(row.dataset.question)) {
           var label = armedAnswers.get(row.dataset.question);
           if (label === null) { row.dataset.reselectRequired = "true"; }
           else {
@@ -1957,11 +1960,12 @@
     var scrollAnchor = captureSnapshotScrollAnchor();
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
-    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
+    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-permlearn-item]"));
     var focusIndex = cards.indexOf(document.activeElement);
     var armedAnswers = new Map();
     var deliveryStates = captureAnswerDeliveries(cards);
     cards.forEach(function (row) {
+      if (!row.dataset.question) { return; }
       var selected = row.querySelectorAll("[data-option]")[Number(row.dataset.armedOption) - 1];
       if (selected) { armedAnswers.set(row.dataset.question, selected.dataset.option); }
       else if (row.dataset.reselectRequired) { armedAnswers.set(row.dataset.question, null); }

@@ -300,7 +300,7 @@ func validateRecordedState(state recordedState) error {
 				return fmt.Errorf("invalid auto-mode application state")
 			}
 			proof := record.Decision.Proof
-			if (proof.Channel == "buzz" || proof.Channel == "board") && (record.Question == nil || !record.Published || proof.QuestionID != record.Question.ID) {
+			if (proof.Channel == "buzz" || proof.Channel == "board") && (record.Question == nil || !record.Published && !record.PhoneClosed || proof.QuestionID != record.Question.ID) {
 				return fmt.Errorf("owner question decision does not match its question")
 			}
 			if proof.Channel == "board" && proof.QuestionDigest != record.Question.Digest {

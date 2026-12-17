@@ -32,7 +32,7 @@ const dialogID = "d-0123456789abcdef0123456789abcdef";
 const result = {textContent:"", classList:{toggle(){}}}, note = {textContent:""};
 const controls = {hidden:true}, options = {hidden:false};
 const row = {dataset:{dialogItem:"agent-dialog/" + dialogID, dialogDigest:"sha256:digest", dialogPermission:"true"},
-  querySelector(s){return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".options":options, ".own-words":null}[s] || null;},
+  querySelector(s){const leaf = s.split(" ").pop(); return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".options":options, ".own-words":null}[leaf] || null;},
   querySelectorAll(s){return s === ".options, .own-words" ? [options] : [];}};
 const button = {dataset:{dialogDeny:"2",dialogChoice:"Deny"}, disabled:false, textContent:"Deny",
   setAttribute(){}, removeAttribute(){}, hasAttribute(name){return name === "data-dialog-deny";},
@@ -105,7 +105,7 @@ const dialogID = "d-0123456789abcdef0123456789abcdef";
 const result = {textContent:"", classList:{toggle(){}}}, note = {textContent:""};
 const controls = {hidden:true, children:[], appendChild(line){this.children.push(line);}}, options = {hidden:false};
 const row = {dataset:{dialogItem:"agent-dialog/" + dialogID, dialogDigest:"sha256:click-time"},
-  querySelector(s){return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".options":options, ".own-words":null}[s] || null;},
+  querySelector(s){const leaf = s.split(" ").pop(); return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".options":options, ".own-words":null}[leaf] || null;},
   querySelectorAll(s){return s === ".options, .own-words" ? [options] : [];},
   closest(s){return s === "[data-dialog-item]" ? this : null;}};
 const button = {dataset:{dialogOption:"2",dialogChoice:"SQLite"}, disabled:false, textContent:"Choose SQLite",

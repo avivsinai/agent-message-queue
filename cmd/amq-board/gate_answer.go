@@ -319,7 +319,7 @@ func permissionLearningRecord(store *permlearn.Store, message board.Message) (pe
 	for i := range records {
 		record := &records[i]
 		if record.Question == nil || record.Question.ID != message.ID || record.Question.Thread != message.Thread ||
-			!record.Published || record.Question.Digest == "" || record.Status != permlearn.Pending {
+			record.Question.Digest == "" || !record.Published && !record.PhoneClosed || record.Status != permlearn.Pending && record.Status != permlearn.Decided {
 			continue
 		}
 		if selected != nil {
