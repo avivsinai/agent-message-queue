@@ -138,6 +138,31 @@ func TestLiveReloadsPageSelectionAndKeepsLastGood(t *testing.T) {
 	}
 }
 
+func TestBareRootExplainsHowToOpenBoard(t *testing.T) {
+	const token, host = "read-only-test-token", "example.test"
+	h := (&Live{page: []byte("private board page"), paneJSON: []byte("{}")}).Handler(token, host)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil))
+	body := response.Body.String()
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200: %q", response.Code, body)
+	}
+	for _, want := range []string{"~/.amq/board/serve.json", "amq-board serve", "private"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET / help does not contain %q: %q", want, body)
+		}
+	}
+	if strings.Contains(body, token) || strings.Contains(body, "private board page") {
+		t.Fatalf("GET / exposed private content: %q", body)
+	}
+	if got := response.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if got := response.Header().Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'") || !strings.Contains(got, "frame-ancestors 'none'") {
+		t.Errorf("Content-Security-Policy = %q", got)
+	}
+}
+
 func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
 	const token, host = "read-only-test-token", "example.test"
 	h := (&Live{page: []byte("page body"), paneJSON: []byte("{}")}).Handler(token, host)
@@ -148,6 +173,9 @@ func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
 	}
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut} {
 		for _, path := range paths {
+			if method == http.MethodGet && path == "/" {
+				continue
+			}
 			t.Run(method+path, func(t *testing.T) {
 				response := httptest.NewRecorder()
 				h.ServeHTTP(response, httptest.NewRequest(method, "http://"+host+path, nil))

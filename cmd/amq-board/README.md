@@ -2174,7 +2174,10 @@ Inspect the original thread when you need the text of a reply
 referenced by key.
 
 `~/.amq/board/serve.json` (mode 0600) lets local clients find the
-view; shutdown removes its own record. The optional Claude Code panel
+view; shutdown removes its own record. A tokenless GET of the server's bare
+`/` returns a short static page that names this file and `amq-board serve`;
+it never returns the token or board data. Other tokenless board-data routes
+stay unavailable. The optional Claude Code panel
 reads `amq/board-pane/v1` from `pane.json` or `--pane-json`; both
 transports cap at 4 MiB. The panel starts no acquisition, no
 initialization and no worker. Run `amq-board sync --watch` separately
