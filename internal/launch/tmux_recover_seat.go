@@ -218,9 +218,6 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	if t.Provider != CodexProvider {
 		return false
 	}
-	if (t.Backend == "" || t.Backend == LauncherGhostty) && t.GhosttySeat != nil && t.GhosttySeat.Holder != nil {
-		return sameProcessHolder(*t.GhosttySeat.Holder, *t.ProviderProcess)
-	}
 	if (t.Backend == "" || t.Backend == LauncherRex) && t.RexSeat != nil && t.RexSeat.Holder != nil {
 		return sameProcessHolder(*t.RexSeat.Holder, *t.ProviderProcess)
 	}

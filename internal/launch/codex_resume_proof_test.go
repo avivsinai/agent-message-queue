@@ -6,41 +6,25 @@ import (
 	"time"
 )
 
-// A fresh Codex ticket has no ConversationID, so its generation and backend
+// A fresh Codex ticket has no ConversationID, so its generation and Rex
 // holder must identify the ready conversation record.
-func TestTicketNamesConversationFirstGenerationCodexBackends(t *testing.T) {
+func TestTicketNamesConversationFirstGenerationCodexRex(t *testing.T) {
 	holder := HolderIdentity{PID: 42, ProcessStart: "start", BootID: "boot"}
-	tests := []struct {
-		name    string
-		backend string
-		bind    func(*ExecutionTicket)
-	}{
-		{name: "ghostty", backend: LauncherGhostty, bind: func(ticket *ExecutionTicket) {
-			ticket.GhosttySeat = &ghosttyExecution{Holder: &holder}
-		}},
-		{name: "rex", backend: LauncherRex, bind: func(ticket *ExecutionTicket) {
-			ticket.RexSeat = &rexExecution{Holder: &holder}
-		}},
+	ticket := ExecutionTicket{Provider: CodexProvider, Backend: LauncherRex, Mode: AdapterModeCapture,
+		State: ExecutionSpawnAttempted, LaunchNonce: "nonce", ProviderProcess: &holder,
+		RexSeat: &rexExecution{Holder: &holder}}
+	record := ConversationRecord{LaunchNonce: "nonce", Identity: ConversationIdentity{Provider: CodexProvider}}
+	if !ticketNamesConversation(ticket, record) {
+		t.Fatal("fresh ticket does not match its Rex holder and launch nonce")
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			ticket := ExecutionTicket{Provider: CodexProvider, Backend: test.backend, Mode: AdapterModeCapture,
-				State: ExecutionSpawnAttempted, LaunchNonce: "nonce", ProviderProcess: &holder}
-			test.bind(&ticket)
-			record := ConversationRecord{LaunchNonce: "nonce", Identity: ConversationIdentity{Provider: CodexProvider}}
-			if !ticketNamesConversation(ticket, record) {
-				t.Fatal("fresh ticket does not match its backend holder and launch nonce")
-			}
-			if test.backend == LauncherRex && !ticketConversationMatches(ticket, record) {
-				t.Fatal("Rex adoption does not use the fresh ticket predicate")
-			}
-			other := holder
-			other.PID++
-			ticket.ProviderProcess = &other
-			if ticketNamesConversation(ticket, record) {
-				t.Fatal("fresh ticket matched a different provider process")
-			}
-		})
+	if !ticketConversationMatches(ticket, record) {
+		t.Fatal("Rex adoption does not use the fresh ticket predicate")
+	}
+	other := holder
+	other.PID++
+	ticket.ProviderProcess = &other
+	if ticketNamesConversation(ticket, record) {
+		t.Fatal("fresh ticket matched a different provider process")
 	}
 }
 
