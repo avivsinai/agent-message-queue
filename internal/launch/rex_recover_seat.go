@@ -291,7 +291,6 @@ func settleRexIntent(r ReconcileRequest, j LaunchJournal, result ReconcileResult
 		return result
 	}
 	result.Backend, result.AggregateCode, result.Outcome, result.Reason, result.Remedy = LauncherRex, 0, OutcomeRecovered, "", ""
-	setAgentTerminals(&result, *j.CandidateBinding)
 	return result
 }
 
