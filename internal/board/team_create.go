@@ -151,14 +151,12 @@ func teamCreateObject(raw string) (map[string]json.RawMessage, error) {
 // its existing request fingerprint. Other action journals must not enter the
 // coder-removal decoder, while an invalid removal reservation still fails closed.
 func isTeamCreateProgress(record OwnerActionRecord) bool {
-	var progress struct {
-		Request TeamCreateRequest `json:"request"`
-	}
+	var progress map[string]json.RawMessage
 	if err := json.Unmarshal(record.Payload, &progress); err != nil {
 		return false
 	}
-	request, err := json.Marshal(progress.Request)
-	if err != nil {
+	request, found := progress["request"]
+	if !found {
 		return false
 	}
 	fingerprint, err := teamCreateFingerprint(AnswerRequest{Action: ActionTeamCreate,
