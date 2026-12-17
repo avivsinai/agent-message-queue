@@ -71,6 +71,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
 	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
+	onLiveFlag := fs.String("on-live", launch.OnLiveRefuse, "Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep)")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
 	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
 	planFlag := fs.String("plan", "", "Public LaunchIntentV1 file, or - for stdin")
@@ -98,6 +99,13 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	} else if handled {
 		return nil
 	}
+	onLive := strings.TrimSpace(*onLiveFlag)
+	if onLive != launch.OnLiveRefuse && onLive != launch.OnLiveKeep {
+		return UsageError("--on-live must be %s or %s", launch.OnLiveRefuse, launch.OnLiveKeep)
+	}
+	if flagWasVisited(fs, "on-live") && options.resumeOnly {
+		return UsageError("session resume does not accept --on-live")
+	}
 	publicMode := flagWasVisited(fs, "plan") || flagWasVisited(fs, "prepare") || flagWasVisited(fs, "apply") || flagWasVisited(fs, "placement") || flagWasVisited(fs, "request")
 	if publicMode && *dryRunFlag {
 		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
@@ -110,7 +118,10 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			flagWasVisited(fs, "rebind") || flagWasVisited(fs, "require-agent") {
 			return UsageError("--plan, --prepare, --apply, and --request do not accept legacy launch decision flags")
 		}
-		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, *approvePiFlag, fs)
+		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, onLive, *approvePiFlag, fs)
+	}
+	if *dryRunFlag && flagWasVisited(fs, "on-live") {
+		return UsageError("--dry-run does not accept --on-live; preview the seats with --plan FILE --on-live %s --prepare --json", onLive)
 	}
 	if *freshFlag && *allowFreshFlag {
 		return UsageError("--fresh and --allow-fresh-fallback are mutually exclusive")
@@ -126,6 +137,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	if *rebindFlag && strings.TrimSpace(*launcherFlag) == launch.LauncherAuto {
 		return UsageError("--rebind requires an explicit --launcher")
+	}
+	if *rebindFlag && onLive == launch.OnLiveKeep {
+		return UsageError("--rebind and --on-live keep are mutually exclusive")
 	}
 
 	cfg, present, err := loadProjectLaunchConfig()
@@ -196,6 +210,12 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
 	request.ApprovePi = *approvePiFlag
+	if onLive == launch.OnLiveKeep {
+		request.OnLive = make(map[string]string, len(cfg.Agents))
+		for _, agent := range cfg.Agents {
+			request.OnLive[agent.Handle] = launch.OnLiveKeep
+		}
+	}
 	request.DryRun = *dryRunFlag
 	// launch writes roster, trust, journal, and backend state: admit before
 	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
@@ -384,8 +404,12 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 			}
 		}
 	}
+	decisions := make(map[string]string, len(result.Seats))
+	for _, seat := range result.Seats {
+		decisions[seat.Handle] = ", " + seat.Decision
+	}
 	for _, agent := range result.Agents {
-		if err := writeStdout("  %s: %s", agent.Handle, agent.ConversationDisposition); err != nil {
+		if err := writeStdout("  %s: %s%s", agent.Handle, agent.ConversationDisposition, decisions[agent.Handle]); err != nil {
 			return err
 		}
 		if agent.RecoveredPane != "" {
