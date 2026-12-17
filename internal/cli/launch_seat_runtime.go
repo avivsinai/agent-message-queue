@@ -52,7 +52,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		if !defaultTmux {
 			return "", fmt.Errorf("seat has no recorded exec holder")
 		}
-		resolved, err := defaultTmuxLiveExecHolder(ticket)
+		resolved, err := liveManagedSeatExecHolder(ticket)
 		if err != nil {
 			return "", err
 		}
@@ -157,6 +157,20 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 		return "", nil
 	}
 	return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, ticket.Handle)
+}
+
+// liveManagedSeatExecHolder resolves the process that execs a managed seat.
+// Recovery and doorbell reporting share this lookup, but make their own
+// independent decisions about wake ownership and readiness.
+func liveManagedSeatExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, error) {
+	if holder := ticket.SeatExecHolder(); holder != nil {
+		return *holder, nil
+	}
+	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
+	if !defaultTmux {
+		return launch.HolderIdentity{}, fmt.Errorf("seat has no recorded exec holder")
+	}
+	return defaultTmuxLiveExecHolder(ticket)
 }
 
 func defaultTmuxLiveExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, error) {

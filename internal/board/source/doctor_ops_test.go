@@ -17,21 +17,25 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 	observed := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	data := []byte(`{"ops":{"agents":[
 		{"handle":"stuck","unread_count":0,"dialog":{"state":"open","opened_at":"2026-11-28T11:48:00Z","age_seconds":720,"harness":"claude","what":"Bash","prompt_id":"550e8400-e29b-41d4-a716-446655440000"}},
-		{"handle":"old","unread_count":0}
+		{"handle":"old","unread_count":0},
+		{"handle":"managed","unread_count":0,"doorbell":{"state":"no_wake","reason":"no wake lock"}}
 	]}}`)
 	entries, _, err := parseDoctorOps("s1", data, observed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
+	if len(entries) != 3 {
 		t.Fatalf("entries = %+v, want 2", entries)
 	}
 	d := entries[0].Dialog
 	if d == nil || d.State != "open" || d.OpenedAt != "2026-11-28T11:48:00Z" || d.AgeSeconds != 720 || d.Harness != "claude" || d.What != "Bash" || d.PromptID != "550e8400-e29b-41d4-a716-446655440000" {
 		t.Fatalf("dialog = %+v, want the marker's own fields carried unchanged", d)
 	}
-	if entries[1].Dialog != nil {
-		t.Fatalf("dialog = %+v, want nil without a dialog object", entries[1].Dialog)
+	if entries[1].Dialog != nil || entries[1].Doorbell != nil {
+		t.Fatalf("older amq facts = %+v, want nil new fields", entries[1])
+	}
+	if entries[2].Doorbell == nil || entries[2].Doorbell.State != "no_wake" || entries[2].Doorbell.Reason != "no wake lock" {
+		t.Fatalf("doorbell = %+v", entries[2].Doorbell)
 	}
 }
 

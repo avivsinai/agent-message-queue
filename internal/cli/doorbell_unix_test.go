@@ -1,0 +1,229 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+// The managed-seat no-doorbell gap (9v4d) needs ticket, doctor, and recovery
+// evidence to agree without turning doorbell reporting into wake recovery.
+func TestInspectManagedSeatDoorbell(t *testing.T) {
+	root := secureTempDirForTest(t)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	writeDoorbellTicketAtPath(t, root, ticket)
+	pinned := openDoorbellTestRoot(t, root)
+	assertState := func(want string) managedDoorbell {
+		t.Helper()
+		got := inspectManagedSeatDoorbell(pinned, "coder")
+		if got == nil || got.State != want {
+			t.Fatalf("doorbell = %+v, want %s", got, want)
+		}
+		return *got
+	}
+	assertState(doorbellNoWake)
+
+	lock := wakeLock{
+		PID: 777777, Root: canonicalWakeRoot(root), Agent: "coder", ProcessStart: "12345",
+		Executable: "/opt/homebrew/bin/amq", Args: []string{"amq", "wake", "--root", root, "--me", "coder"},
+	}
+	writeWakeLockForTest(t, root, "coder", lock)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: false}
+	})
+	assertState(doorbellNoWake)
+
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: lock.ProcessStart, Executable: lock.Executable, Args: lock.Args}
+	})
+	// Doorbell presence, not recovery ownership, is the question here.
+	lock.ResumeOwner = &wakeOwner{PID: self.PID + 1, ProcessStart: self.ProcessStart, BootID: self.BootID, SessionID: 100}
+	lock.ResumeSchema = wakeResumeSchemaV2
+	writeWakeLockForTest(t, root, "coder", lock)
+	assertState(doorbellOK)
+
+	// A legacy default-tmux ticket falls back to its retained pane only when
+	// that exact exec generation is still live; a dead holder stays unknown.
+	legacy := ticket
+	legacy.RecoverExitedSeat = false
+	legacy.TmuxPane.Exec = launch.HolderIdentity{}
+	if got := inspectManagedTicketDoorbell(legacy); got.State != doorbellUnknown {
+		t.Fatalf("dead legacy exec holder = %+v, want unknown", got)
+	}
+
+	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+	writeDoorbellTicket(t, pinned, ticket)
+	assertState(doorbellNotRunning)
+
+	ticket.TmuxPane.Exec = self
+	ticket.State = launch.ExecutionPending
+	writeDoorbellTicket(t, pinned, ticket)
+	assertState(doorbellNotRunning)
+
+	ticket.State = launch.ExecutionAcknowledged
+	ticket.Execution = &launch.PrepareExecutionOptions{WakeMode: "disabled", AuditReason: "no injector required"}
+	writeDoorbellTicket(t, pinned, ticket)
+	assertState(doorbellNotApplicable)
+
+	if err := os.WriteFile(filepath.Join(fsq.AgentBase(root, "coder"), ".wake.lock"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ticket.Execution = nil
+	writeDoorbellTicket(t, pinned, ticket)
+	assertState(doorbellUnknown)
+}
+
+func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
+	t.Helper()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pinned.Close() })
+	return pinned
+}
+
+func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+	t.Helper()
+	provider := writeExecutableScriptForTest(t, "claude", "#!/bin/sh\nexit 0\n")
+	amq := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\nexit 0\n")
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70eabb",
+		Mode: launch.AdapterModeMint, Provider: launch.ClaudeProvider, Backend: launch.LauncherTMux, Profile: "default",
+		ProjectRoot: root, SessionRoot: root, Cwd: root,
+		ProviderExecutable: provider, AMQExecutable: amq, TargetArgv: []string{provider},
+		State: launch.ExecutionAcknowledged, Reason: "acknowledged",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.RecoverExitedSeat = true
+	ticket.TmuxPane = &launch.TmuxSeatProcess{
+		Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: ticket.LaunchNonce,
+		Server: holder, PaneProcess: holder, Exec: holder,
+	}
+	return ticket
+}
+
+func writeDoorbellTicketAtPath(t *testing.T, root string, ticket launch.ExecutionTicket) {
+	t.Helper()
+	pinned := openDoorbellTestRoot(t, root)
+	writeDoorbellTicket(t, pinned, ticket)
+}
+
+func writeDoorbellTicket(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+	t.Helper()
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(ticket.Handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDoctorOpsReportsManagedDoorbell(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	writeDoorbellTicketAtPath(t, root, ticket)
+	result := runOpsChecks(root, "test_source", false)
+	if len(result.Agents) != 1 || result.Agents[0].Doorbell == nil || result.Agents[0].Doorbell.State != doorbellNoWake {
+		t.Fatalf("agent doorbell = %+v, want no_wake", result.Agents)
+	}
+	var hint *opsHint
+	for i := range result.Hints {
+		if result.Hints[i].Code == "no_wake" {
+			hint = &result.Hints[i]
+		}
+	}
+	if hint == nil || hint.ManagedDoorbell == nil || hint.ManagedDoorbell.Remedy != managedDoorbellRemedyFor("coder") {
+		t.Fatalf("doorbell hint = %+v", hint)
+	}
+	stdout, _, err := captureEnvOutput(t, func() error { return runDoctor([]string{"--root", root}) })
+	if err != nil || !strings.Contains(stdout, "coder: running without a doorbell") || !strings.Contains(stdout, "remedy: amq wake check --me coder") {
+		t.Fatalf("plain doctor: err=%v stdout=%s", err, stdout)
+	}
+	stdout, _, err = captureEnvOutput(t, func() error { return runDoctor([]string{"--root", root, "--json", "--ops"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded doctorResult
+	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Ops == nil || len(decoded.Ops.Agents) != 1 || decoded.Ops.Agents[0].Doorbell == nil || decoded.Ops.Agents[0].Doorbell.State != doorbellNoWake {
+		t.Fatalf("doctor JSON = %+v", decoded.Ops)
+	}
+}
+
+func TestCoopOptionalWakeWarningNamesRemedy(t *testing.T) {
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return handleCoopWakeSetupFailureForAgent(false, wakeLockInspection{}, "start wake", "coder", errors.New("exited"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"start wake: exited", "remedy: amq wake check --me coder"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr = %q, missing %q", stderr, want)
+		}
+	}
+	if err := handleCoopWakeSetupFailure(true, wakeLockInspection{}, "start wake", errors.New("exited")); err == nil {
+		t.Fatal("--require-wake accepted an unavailable wake")
+	}
+}
+
+func TestCoopOptionalWakeLateReadyWarningNamesRemedy(t *testing.T) {
+	readyPath := filepath.Join(secureTempDirForTest(t), "wake-ready")
+	_, stderr, err := captureEnvOutput(t, func() error {
+		readyErr := waitForWakeReadyWithOwner(nil, readyPath, "", "coder", nil, 20*time.Millisecond)
+		if readyErr == nil {
+			t.Fatal("late wake was ready")
+		}
+		_ = writeStderr("warning: failed to prepare amq wake: %v; %s\n", readyErr, managedDoorbellRemedyFor("coder"))
+		return nil
+	})
+	if err != nil || !strings.Contains(stderr, "warning: failed to prepare amq wake") || !strings.Contains(stderr, managedDoorbellRemedyFor("coder")) {
+		t.Fatalf("err=%v stderr=%q", err, stderr)
+	}
+}
