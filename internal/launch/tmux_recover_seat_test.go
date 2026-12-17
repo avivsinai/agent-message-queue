@@ -565,6 +565,8 @@ func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 	ticket.RecoveryAttempt = &TmuxSeatAttempt{PreviousGeneration: testLaunchNonce, Previous: *ticket.TmuxPane,
 		ExitedAt: "123", Authority: f.result.SemanticDigest, Neighbors: map[string]string{}}
 	ticket.LaunchNonce = f.lease.LaunchNonce()
+	ticket.TmuxPane = nil
+	ticket.State = ExecutionPending
 	if err := writeExecutionTicket(f.req.Root, f.lease, ticket, false); err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +574,8 @@ func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 	if proceed || err != nil {
 		t.Fatalf("proceed %v, error %v", proceed, err)
 	}
-	if strings.Contains(f.result.Remedy, "seat replace") || !strings.Contains(f.result.Reason, "retry amq launch --session collab") {
+	if strings.Contains(f.result.Remedy, "seat replace") || strings.Contains(f.result.Reason, "seat replace") ||
+		!strings.Contains(f.result.Reason, "runtime conversation evidence unavailable for grok") || !strings.Contains(f.result.Reason, "retry amq launch --session collab") {
 		t.Fatalf("outstanding attempt remedy = %q, reason = %q", f.result.Remedy, f.result.Reason)
 	}
 }

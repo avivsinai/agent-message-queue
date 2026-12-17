@@ -40,7 +40,11 @@ func refuseUnprovenSeatRecovery(ticket ExecutionTicket, session string) error {
 	if ResumeProven(ticket.Provider) {
 		return nil
 	}
-	return fmt.Errorf("runtime conversation evidence unavailable for %s; start fresh with %s", ticket.Provider, seatReplaceRecoveryRemedy(session, ticket.Handle))
+	detail := fmt.Sprintf("runtime conversation evidence unavailable for %s", ticket.Provider)
+	if ticket.RecoveryAttempt != nil {
+		return errors.New(detail)
+	}
+	return fmt.Errorf("%s; start fresh with %s", detail, seatReplaceRecoveryRemedy(session, ticket.Handle))
 }
 
 const (
@@ -484,8 +488,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 	}
 	if err := refuseUnprovenSeatRecovery(target.ticket, r.Session); err != nil {
 		if target.ticket.RecoveryAttempt != nil {
-			detail := fmt.Sprintf("runtime conversation evidence unavailable for %s", target.ticket.Provider)
-			return seatRefusal(handle, detail+"; "+unconfirmedSeatRemedy(binding, r.Session), nil)
+			return seatRefusal(handle, err.Error()+"; "+unconfirmedSeatRemedy(binding, r.Session), nil)
 		}
 		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		return seatRefusal(handle, err.Error(), nil)
