@@ -2732,6 +2732,10 @@ Options:
         Exact Startup marker opening timestamp for operator close
   -root string
         Root directory for the queue (default: AM_ROOT, else .amqrc discovery from the hook's cwd)
+  -session-id string
+        Provider session for a launch-local Startup signal
+  -startup-token string
+        Launch-local Startup signal token
 ```
 
 ## amq wake install-dialog-hook

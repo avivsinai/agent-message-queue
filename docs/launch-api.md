@@ -827,12 +827,32 @@ its existing attended behavior.
 
 The launch prints the provider start and the exact operator-close command.
 An existing Startup marker holds at any age, with or without a hook. A
-shared trust record or launcher exit does not release it. After answering
-any screen and starting the first turn, the owner can close the exact hold
-with `amq wake dialog --me SEAT --root ROOT --opened-at OPENED_AT
---kind=KIND close-startup`. Use the values printed by the launch or hold
-remedy. The command reads no stdin and cannot close a different launch's
-marker. A later clear launch also removes it.
+shared trust record or launcher exit does not release it. The provider runs
+below an AMQ relay while the marker holds the wake's doorbell input.
+
+Claude Code receives a private launch-local `--settings` file containing
+only a `UserPromptSubmit` close hook. Pi receives a private launch-local
+`--extension` containing only a `turn_start` listener. Neither file grants
+trust or changes persistent settings. A signal must match the launch token,
+provider session, exact Startup marker, and live relay ancestry. Codex uses
+only launch-bound rollout turn evidence from its embedded client. agy closes
+the hold only on its `working` state, never on idle, authentication,
+permission, done, or unknown states. If signal setup fails, AMQ removes its
+own signal arguments and retains the hold.
+
+After the first turn, the operator can instead close the exact hold with
+`amq wake dialog --me SEAT --root ROOT --opened-at OPENED_AT --kind=KIND
+close-startup`. Use the values printed by the launch or hold remedy. The
+command reads no stdin and cannot close a different launch's marker. A
+later clear launch also removes it.
+
+A reused wake must advertise `startup_hold_capability: marker-v1` in its
+new lock generation. AMQ requests a restart when that capability is missing;
+it does not infer the capability from a version number. The normal result
+is a held launch. A temporary limit returns a typed wake-capability refusal
+before provider execution when the exact owner cannot restart the wake. The
+follow-up is an exact-owner retire capability. The owner-bound retire guard
+is unchanged.
 
 ## Claude launch plan trust and preview placeholder
 

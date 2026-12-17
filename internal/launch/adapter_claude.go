@@ -72,12 +72,17 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		argv = append(argv, "--name", name)
 	}
 	id := mintSessionID(ClaudeProvider, request.LaunchNonce, request.Handle)
+	argv = append(argv, "--settings", StartupSignalPlaceholder)
+	settingsIndex := len(argv) - 1
 	argv = append(argv, "--session-id", id)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{
+			{Index: settingsIndex, Kind: DynamicArgClaudeStartupSettings},
+			{Index: len(argv) - 1, Kind: DynamicArgConversationID},
+		},
 	}
 	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
 		return AgentPlan{}, err
@@ -110,12 +115,17 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		// that same ID, without the generated label of a fresh launch.
 		selector = "--session-id"
 	}
+	argv = append(argv, "--settings", StartupSignalPlaceholder)
+	settingsIndex := len(argv) - 1
 	argv = append(argv, selector, request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{
+			{Index: settingsIndex, Kind: DynamicArgClaudeStartupSettings},
+			{Index: len(argv) - 1, Kind: DynamicArgConversationID},
+		},
 	}
 	input := request.ResumeInput
 	if selector == "--session-id" {

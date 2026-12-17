@@ -18,6 +18,9 @@ const PlanVersion = 1
 
 const preSpawnConversationPlaceholder = "__AMQ_CONVERSATION_ID__"
 
+// StartupSignalPlaceholder reserves a launch-private signal file path.
+const StartupSignalPlaceholder = "__AMQ_STARTUP_SIGNAL__"
+
 type AdapterMode string
 
 const (
@@ -45,6 +48,11 @@ const (
 	// DynamicArgCodexMailboxesPath is the writable_roots value of a Codex seat;
 	// the slot is filled with <session root>/agents and the trust digest binds the kind.
 	DynamicArgCodexMailboxesPath DynamicArgKind = "codex_mailboxes_path"
+	// Startup-signal slots resolve to launch-private Claude settings or Pi
+	// extension files. Released readers reject them instead of executing an
+	// unprotected startup plan.
+	DynamicArgClaudeStartupSettings DynamicArgKind = "claude_startup_settings"
+	DynamicArgPiStartupExtension    DynamicArgKind = "pi_startup_extension"
 )
 
 type InitialInputKind string
@@ -207,6 +215,8 @@ func (a AgentPlan) validate() error {
 				return fmt.Errorf("dynamic_argv[%d]: mailbox slot does not hold the token", i)
 			}
 			continue
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			expected = StartupSignalPlaceholder
 		default:
 			return fmt.Errorf("dynamic_argv[%d]: invalid kind %q", i, dynamic.Kind)
 		}

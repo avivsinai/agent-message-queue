@@ -1,0 +1,286 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"golang.org/x/sys/unix"
+)
+
+func bindStartupSignalMarker(marker wakeDialogMarker, hold bool, binaryPath string, args []string) (wakeDialogMarker, error) {
+	if !hold {
+		return marker, nil
+	}
+	if marker.Launch == nil {
+		holder, err := launch.HolderOf(os.Getpid())
+		if err != nil {
+			return marker, err
+		}
+		marker.Launch = &holder
+	}
+	provider := launch.ProviderForExecutable(binaryPath)
+	if provider != launch.ClaudeProvider && provider != launch.PiProvider {
+		return marker, nil
+	}
+	if marker.PromptID == "" {
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return marker, err
+		}
+		marker.PromptID = hex.EncodeToString(nonce[:])
+	}
+	if marker.SessionID == "" {
+		marker.SessionID = startupProviderSessionID(args)
+	}
+	return marker, nil
+}
+
+func startupProviderSessionID(args []string) string {
+	for i, arg := range args {
+		if (arg == "--session-id" || arg == "--resume") && i+1 < len(args) {
+			id := args[i+1]
+			if strings.HasPrefix(id, "${") || strings.HasPrefix(id, "__AMQ_") {
+				return ""
+			}
+			return id
+		}
+	}
+	return ""
+}
+
+func bindStartupConversation(root, handle string, marker wakeDialogMarker, sessionID string) (wakeDialogMarker, error) {
+	if sessionID == "" {
+		return marker, nil
+	}
+	if marker.SessionID != "" && marker.SessionID != sessionID {
+		return marker, fmt.Errorf("startup session changed")
+	}
+	marker.SessionID = sessionID
+	// The outer launcher exits after terminal creation. Automatic signal
+	// ancestry must bind the relay that remains the provider's parent.
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		return marker, err
+	}
+	marker.Launch = &holder
+	agentDir, err := openExistingWakeAgentDir(root, handle)
+	if err != nil {
+		return marker, err
+	}
+	defer func() { _ = agentDir.Close() }()
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		return marker, err
+	}
+	err = agentDir.withFD(func(dirfd int) error {
+		return replaceWakeDialogMarkerUnlessAt(dirfd, agentDir, append(raw, '\n'), func(current []byte) bool {
+			var existing wakeDialogMarker
+			return json.Unmarshal(current, &existing) != nil || existing.Event != wakeDialogStartupEvent || existing.OpenedAt != marker.OpenedAt
+		})
+	})
+	if err != nil {
+		return marker, err
+	}
+	current, held, err := currentStartupDialogMarker(root, handle)
+	if err != nil || !held || current.OpenedAt != marker.OpenedAt || current.SessionID != sessionID {
+		return marker, fmt.Errorf("startup session binding did not persist")
+	}
+	return current, nil
+}
+
+func startupSignalCloseArgs(root, handle string, marker wakeDialogMarker) []string {
+	args := startupCloseArgs(root, handle, marker)
+	args = append(args[:len(args)-1], "--startup-token", marker.PromptID)
+	if marker.SessionID != "" {
+		args = append(args, "--session-id", marker.SessionID)
+	}
+	return append(args, "close-startup")
+}
+
+func startupSignalShellCommand(executable, root, handle string, marker wakeDialogMarker) string {
+	var command strings.Builder
+	command.WriteString(shellQuote(executable))
+	command.WriteString(" wake dialog")
+	for _, arg := range startupSignalCloseArgs(root, handle, marker) {
+		command.WriteByte(' ')
+		command.WriteString(shellQuote(arg))
+	}
+	command.WriteString(" || true")
+	return command.String()
+}
+
+func writeStartupSignalFiles(ticket launch.ExecutionTicket, root, handle string, marker wakeDialogMarker) ([]string, error) {
+	var paths []string
+	for _, dynamic := range ticket.DynamicArgv {
+		if dynamic.Kind != launch.DynamicArgClaudeStartupSettings && dynamic.Kind != launch.DynamicArgPiStartupExtension {
+			continue
+		}
+		var data []byte
+		var err error
+		path, pathErr := launch.StartupSignalPath(ticket, dynamic.Kind)
+		if pathErr != nil {
+			return nil, pathErr
+		}
+		switch dynamic.Kind {
+		case launch.DynamicArgClaudeStartupSettings:
+			data, err = json.Marshal(map[string]any{"hooks": map[string]any{
+				"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{
+					"type": "command", "command": startupSignalShellCommand(ticket.AMQExecutable, root, handle, marker), "timeout": 5,
+				}}}},
+			}})
+		case launch.DynamicArgPiStartupExtension:
+			args, _ := json.Marshal(startupSignalCloseArgs(root, handle, marker))
+			executable, _ := json.Marshal(ticket.AMQExecutable)
+			data = []byte("import { spawn } from \"node:child_process\";\n" +
+				"export default function(pi) {\n" +
+				"  pi.on(\"turn_start\", () => {\n" +
+				"    const child = spawn(" + string(executable) + ", " + string(args) + ", { stdio: \"ignore\" });\n" +
+				"    child.on(\"error\", () => {});\n" +
+				"  });\n" +
+				"}\n")
+		default:
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := writeLaunchPrivateFile(path, data); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+func writeLaunchPrivateFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("startup signal directory is not owner-only: %s", dir)
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Getuid()) {
+		return fmt.Errorf("startup signal directory owner mismatch: %s", dir)
+	}
+	if existingInfo, err := os.Lstat(path); err == nil {
+		if !existingInfo.Mode().IsRegular() || existingInfo.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("startup signal file is not owner-only: %s", filepath.Base(path))
+		}
+		if stat, ok := existingInfo.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Getuid()) {
+			return fmt.Errorf("startup signal file owner mismatch: %s", filepath.Base(path))
+		}
+		fd, openErr := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if openErr != nil {
+			return openErr
+		}
+		file := os.NewFile(uintptr(fd), path)
+		existing, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if !bytes.Equal(existing, data) {
+			return fmt.Errorf("startup signal file changed: %s", filepath.Base(path))
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	fd, err := unix.Open(path, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.Remove(path)
+		}
+	}()
+	file := os.NewFile(uintptr(fd), path)
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	complete = true
+	return nil
+}
+
+func writeManualStartupSignal(root, handle, binaryPath string, marker wakeDialogMarker) (args, paths []string, err error) {
+	provider := launch.ProviderForExecutable(binaryPath)
+	var kind launch.DynamicArgKind
+	flag := ""
+	switch provider {
+	case launch.ClaudeProvider:
+		kind, flag = launch.DynamicArgClaudeStartupSettings, "--settings"
+	case launch.PiProvider:
+		kind, flag = launch.DynamicArgPiStartupExtension, "--extension"
+	default:
+		return nil, nil, nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
+	}
+	ticket := launch.ExecutionTicket{
+		Handle: handle, LaunchNonce: marker.PromptID, Provider: provider,
+		AMQExecutable: executable, DynamicArgv: []launch.DynamicArg{{Kind: kind}},
+	}
+	paths, err = writeStartupSignalFiles(ticket, root, handle, marker)
+	if err != nil {
+		return nil, nil, err
+	}
+	path, err := launch.StartupSignalPath(ticket, kind)
+	if err != nil {
+		removeStartupSignalFiles(paths)
+		return nil, nil, err
+	}
+	return []string{flag, path}, paths, nil
+}
+
+func dropStartupSignalArgv(ticket launch.ExecutionTicket, argv []string) []string {
+	paths := map[string]bool{}
+	for _, dynamic := range ticket.DynamicArgv {
+		if dynamic.Kind == launch.DynamicArgClaudeStartupSettings || dynamic.Kind == launch.DynamicArgPiStartupExtension {
+			if path, err := launch.StartupSignalPath(ticket, dynamic.Kind); err == nil {
+				paths[path] = true
+			}
+		}
+	}
+	result := make([]string, 0, len(argv))
+	for i := 0; i < len(argv); i++ {
+		if (argv[i] == "--settings" || argv[i] == "--extension") && i+1 < len(argv) && paths[argv[i+1]] {
+			i++
+			continue
+		}
+		result = append(result, argv[i])
+	}
+	return result
+}
+
+func removeStartupSignalFiles(paths []string) {
+	for _, path := range paths {
+		_ = os.Remove(path)
+	}
+}

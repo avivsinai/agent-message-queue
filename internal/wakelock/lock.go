@@ -19,37 +19,41 @@ import (
 
 // Lock represents the lock file content for wake process deduplication.
 type Lock struct {
-	PID                  int                        `json:"pid"`
-	TTY                  string                     `json:"tty"`
-	Root                 string                     `json:"root"`                             // Absolute path to disambiguate relative AM_ROOT
-	Agent                string                     `json:"agent,omitempty"`                  // Agent handle that owns this lock
-	Hostname             string                     `json:"hostname,omitempty"`               // Host that created the lock; diagnostic, drifts with the network on macOS
-	MachineID            string                     `json:"machine_id,omitempty"`             // Stable machine identity that created the lock
-	Started              string                     `json:"started"`                          // Wall-clock diagnostic timestamp
-	ProcessStart         string                     `json:"process_start,omitempty"`          // Kernel process start token, guards PID reuse
-	BootID               string                     `json:"boot_id,omitempty"`                // Boot identity paired with ProcessStart when available
-	Executable           string                     `json:"executable,omitempty"`             // Diagnostic process executable basename/path
-	Args                 []string                   `json:"args,omitempty"`                   // Diagnostic argv when available
-	ImagePath            string                     `json:"image_path,omitempty"`             // Resolved executable path captured by the wake itself
-	ImageVersion         string                     `json:"image_version,omitempty"`          // AMQ version embedded in the running wake image
-	WakeMode             string                     `json:"wake_mode,omitempty"`              // none, raw, paste, or inject-via; empty means a legacy pre-v0.44 lock
-	TargetDigest         string                     `json:"target_digest,omitempty"`          // Binds .wake.target to this lock instance
-	Generation           string                     `json:"generation,omitempty"`             // Random nonce binding readiness and exact cleanup to this instance
-	StateGeneration      string                     `json:"state_generation,omitempty"`       // P2b binding to the state target section for this exact lock generation
-	StateDigest          string                     `json:"state_digest,omitempty"`           // Durable P2b wire slot; equals TargetDigest in v1
-	SourceGeneration     string                     `json:"source_generation,omitempty"`      // Dead generation inherited by a repaired wake
-	SourceFloorDigest    string                     `json:"source_floor_digest,omitempty"`    // Exact repair floor inherited by a repaired wake
-	ControlSocket        string                     `json:"control_socket,omitempty"`         // Generation-derived cooperative control endpoint
-	HealthSchema         int                        `json:"health_schema,omitempty"`          // Read-only notification-loop probe protocol
-	OwnerSchema          int                        `json:"owner_schema,omitempty"`           // Non-zero only for an authoritative owner-bound lock
-	Owner                *Owner                     `json:"owner,omitempty"`                  // Exact owner identity for an authoritative owner-bound lock
-	ResumeSchema         int                        `json:"resume_schema,omitempty"`          // Agent-safe self-exec protocol; independent of OwnerSchema
-	ResumeOwner          *Owner                     `json:"resume_owner,omitempty"`           // Exact coop owner used only for reload authentication/lifetime
-	ResumeSignal         string                     `json:"resume_signal,omitempty"`          // Same-process restart request signal advertised by resumable wakes
-	RunningImageEvidence *selfupgrade.ImageEvidence `json:"running_image_evidence,omitempty"` // Serialized running-image authority
+	PID                   int                        `json:"pid"`
+	TTY                   string                     `json:"tty"`
+	Root                  string                     `json:"root"`                              // Absolute path to disambiguate relative AM_ROOT
+	Agent                 string                     `json:"agent,omitempty"`                   // Agent handle that owns this lock
+	Hostname              string                     `json:"hostname,omitempty"`                // Host that created the lock; diagnostic, drifts with the network on macOS
+	MachineID             string                     `json:"machine_id,omitempty"`              // Stable machine identity that created the lock
+	Started               string                     `json:"started"`                           // Wall-clock diagnostic timestamp
+	ProcessStart          string                     `json:"process_start,omitempty"`           // Kernel process start token, guards PID reuse
+	BootID                string                     `json:"boot_id,omitempty"`                 // Boot identity paired with ProcessStart when available
+	Executable            string                     `json:"executable,omitempty"`              // Diagnostic process executable basename/path
+	Args                  []string                   `json:"args,omitempty"`                    // Diagnostic argv when available
+	ImagePath             string                     `json:"image_path,omitempty"`              // Resolved executable path captured by the wake itself
+	ImageVersion          string                     `json:"image_version,omitempty"`           // AMQ version embedded in the running wake image
+	WakeMode              string                     `json:"wake_mode,omitempty"`               // none, raw, paste, or inject-via; empty means a legacy pre-v0.44 lock
+	TargetDigest          string                     `json:"target_digest,omitempty"`           // Binds .wake.target to this lock instance
+	Generation            string                     `json:"generation,omitempty"`              // Random nonce binding readiness and exact cleanup to this instance
+	StateGeneration       string                     `json:"state_generation,omitempty"`        // P2b binding to the state target section for this exact lock generation
+	StateDigest           string                     `json:"state_digest,omitempty"`            // Durable P2b wire slot; equals TargetDigest in v1
+	SourceGeneration      string                     `json:"source_generation,omitempty"`       // Dead generation inherited by a repaired wake
+	SourceFloorDigest     string                     `json:"source_floor_digest,omitempty"`     // Exact repair floor inherited by a repaired wake
+	ControlSocket         string                     `json:"control_socket,omitempty"`          // Generation-derived cooperative control endpoint
+	HealthSchema          int                        `json:"health_schema,omitempty"`           // Read-only notification-loop probe protocol
+	StartupHoldCapability string                     `json:"startup_hold_capability,omitempty"` // marker-v1: no-hook Startup never ages into input
+	OwnerSchema           int                        `json:"owner_schema,omitempty"`            // Non-zero only for an authoritative owner-bound lock
+	Owner                 *Owner                     `json:"owner,omitempty"`                   // Exact owner identity for an authoritative owner-bound lock
+	ResumeSchema          int                        `json:"resume_schema,omitempty"`           // Agent-safe self-exec protocol; independent of OwnerSchema
+	ResumeOwner           *Owner                     `json:"resume_owner,omitempty"`            // Exact coop owner used only for reload authentication/lifetime
+	ResumeSignal          string                     `json:"resume_signal,omitempty"`           // Same-process restart request signal advertised by resumable wakes
+	RunningImageEvidence  *selfupgrade.ImageEvidence `json:"running_image_evidence,omitempty"`  // Serialized running-image authority
 }
 
 const (
+	// StartupHoldMarkerV1 advertises permanent no-hook Startup marker holds.
+	StartupHoldMarkerV1 = "marker-v1"
+
 	FileName      = ".wake.lock"
 	OwnerSchema   = 1
 	OwnerWakeMode = "owner-inject-via-v1"

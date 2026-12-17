@@ -192,7 +192,7 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 		t.Fatalf("fresh argv = %q", fresh.Argv)
 	}
 	if fresh.AdapterMode != AdapterModeMint || !validUUID(fresh.ConversationID) ||
-		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgConversationID {
+		len(fresh.DynamicArgv) != 2 || fresh.DynamicArgv[0].Kind != DynamicArgClaudeStartupSettings || fresh.DynamicArgv[1].Kind != DynamicArgConversationID {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 
@@ -207,11 +207,11 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if !reflect.DeepEqual(resume.Argv[len(resume.Argv)-2:], wantResumeTail) {
 		t.Fatalf("resume argv = %q", resume.Argv)
 	}
-	if resume.DynamicArgv[0].Kind != DynamicArgConversationID {
+	if resume.DynamicArgv[1].Kind != DynamicArgConversationID {
 		t.Fatalf("resume dynamic argv = %#v", resume.DynamicArgv)
 	}
 
-	resume.Argv[resume.DynamicArgv[0].Index] = testLaunchNonce
+	resume.Argv[resume.DynamicArgv[1].Index] = testLaunchNonce
 	if err := ValidateAdapterPlan(adapter, resume); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("slot laundering error = %v", err)
 	}
@@ -296,7 +296,7 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLiteral := []string{executable, "--model", "opus", "--permission-mode", "plan", "--name", unrelatedID, "--dangerously-skip-permissions", "--session-id", testConversationID, unrelatedID}
+	wantLiteral := []string{executable, "--model", "opus", "--permission-mode", "plan", "--name", unrelatedID, "--dangerously-skip-permissions", "--settings", StartupSignalPlaceholder, "--session-id", testConversationID, unrelatedID}
 	if !reflect.DeepEqual(literal.Argv, wantLiteral) {
 		t.Fatalf("literal resume argv = %q want %q", literal.Argv, wantLiteral)
 	}
@@ -313,7 +313,7 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantUnnamed := []string{executable, "--model", "opus", "--session-id", unnamed.ConversationID}
+	wantUnnamed := []string{executable, "--model", "opus", "--settings", StartupSignalPlaceholder, "--session-id", unnamed.ConversationID}
 	if !slices.Equal(unnamed.Argv, wantUnnamed) {
 		t.Fatalf("unnamed fresh argv = %#v, want %#v", unnamed.Argv, wantUnnamed)
 	}
@@ -332,7 +332,7 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(named.Argv[len(named.Argv)-4:], []string{"--name", "session1/claude", "--session-id", unnamed.ConversationID}) {
+	if !reflect.DeepEqual(named.Argv[len(named.Argv)-6:], []string{"--name", "session1/claude", "--settings", StartupSignalPlaceholder, "--session-id", unnamed.ConversationID}) {
 		t.Fatalf("named fresh argv = %#v", named.Argv)
 	}
 	if countClaudeNameFlags(named.Argv) != 1 {
@@ -563,7 +563,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	request := planRequest(project, PiProvider)
 	withoutModel, err := adapter.PlanFresh(request)
-	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--session-id", withoutModel.ConversationID}) {
+	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--extension", StartupSignalPlaceholder, "--session-id", withoutModel.ConversationID}) {
 		t.Fatalf("plan without model = %#v, %v", withoutModel, err)
 	}
 	request.CommittedArgs = []string{"--model", "provider/model:high"}
@@ -571,7 +571,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
+	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--extension", StartupSignalPlaceholder, "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID ||
@@ -610,7 +610,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
+	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--extension", StartupSignalPlaceholder, "--session-id", testConversationID}) || resume.DynamicArgv[1].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
 	}
 	if resume.EnvOverlay[sessionguard.PiSessionEnv] != testConversationID ||

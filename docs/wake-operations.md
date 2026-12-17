@@ -292,15 +292,15 @@ of that harness is on. Only with the guard on does coop exec write a
 `Startup` marker (below); without it, it removes one an earlier launch
 left.
 
-A marker that does not prove an open dialog (older than 10 minutes, dated
-in the future, unreadable, or behind an agent directory that is no longer
-canonical) holds input only while the AMQ dialog hook of the harness that
+Except for `Startup`, a marker that does not prove an open dialog (older
+than 10 minutes, dated in the future, unreadable, or behind an agent
+directory that is no longer canonical) holds input only while the AMQ dialog hook of the harness that
 wrote it is installed: Claude Code, Codex (trusted) or Cursor. A Claude
 Code hook marker names no harness; a marker that cannot be read falls back
 to the wake's `--harness`. The wake cannot see the agy relay or the pi
 extension, so an agy or pi marker holds only while it proves an open prompt
-or turn. Otherwise the wake reads the marker as closed and rings, so no hold
-outlasts 10 minutes without an installed hook. A plain agy launch, which
+or turn. Otherwise the wake reads the marker as closed and rings, so no
+non-Startup hold outlasts 10 minutes without an installed hook. A plain agy launch, which
 runs no relay, removes an agy marker an earlier relay left. An open marker
 holds as described below. The wake checks the hook without starting a
 process and reads the hooks files again only when they change or a hook's
@@ -308,6 +308,15 @@ amq binary appears or goes, so an uninstall or a removed binary releases an
 aged marker at the next recheck. A hook installed after launch holds at
 once, because it writes the markers; startup protection waits for the next
 launch.
+
+`Startup` is the exception: it holds at any age with or without a hook.
+Launch-local first-turn evidence or the exact operator close removes it.
+New wake lock generations advertise this behavior as
+`startup_hold_capability: marker-v1`. A launch reusing an older wake asks
+for a restart and checks the new generation's advertised capability. It
+never infers the capability from a version. A typed refusal is a temporary
+limit only when the exact owner cannot restart the wake; the follow-up is
+an exact-owner retire capability.
 
 For a live typed doorbell, `amq wake check --me SEAT` names the oldest
 delivery hold (a `.wake.dialog` marker or an uncertain pi bridge with waiting

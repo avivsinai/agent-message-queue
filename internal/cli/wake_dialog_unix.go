@@ -158,8 +158,11 @@ func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, re
 	if readErr == nil {
 		var marker wakeDialogMarker
 		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent {
+			if codexEmbeddedTurnStarted(marker) && retire(0) {
+				return wakeDialogClosed, nil
+			}
 			// Startup has no shared-record, launcher-exit, age, or hook-installation
-			// release. Only the hook/host evidence above or a later launch can close it.
+			// release. Only exact first-turn evidence or a later launch can close it.
 			return wakeDialogOpen, nil
 		}
 	}
@@ -324,6 +327,8 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	hostPID := fs.Int("host-pid", 0, "Pid of the process that ran the hook ($PPID); a Claude Code open records it as the dialog's host")
 	openedAt := fs.String("opened-at", "", "Exact Startup marker opening timestamp for operator close")
 	kind := fs.String("kind", "", "Exact Startup marker kind for operator close")
+	startupToken := fs.String("startup-token", "", "Launch-local Startup signal token")
+	sessionID := fs.String("session-id", "", "Provider session for a launch-local Startup signal")
 	usage := usageWithFlags(fs, "amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit|close-startup",
 		"Claude Code hook receiver for the wake dialog guard; amq wake install-dialog-hook",
 		"installs it. Reads the hook input JSON on stdin.",
@@ -405,7 +410,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	defer func() { _ = agentDir.Close() }()
 	_ = agentDir.withFD(func(dirfd int) error {
 		if closeStartup {
-			return closeStartupMarkerAt(dirfd, agentDir, *openedAt, *kind)
+			return closeStartupMarkerAt(dirfd, agentDir, *openedAt, *kind, *startupToken, *sessionID)
 		}
 		if in.cursorReceiver && fs.Arg(0) == "submit" {
 			recordWakeSubmit(dirfd, agentDir, in)
@@ -583,11 +588,17 @@ func removeWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, remove func(cur
 
 // closeStartupMarkerAt removes only the operator-named Startup marker. It
 // cannot close a permission/turn marker or a newer Startup launch.
-func closeStartupMarkerAt(dirfd int, agentDir *wakeAgentDir, openedAt, kind string) error {
+func closeStartupMarkerAt(dirfd int, agentDir *wakeAgentDir, openedAt, kind, startupToken, sessionID string) error {
 	return removeWakeDialogMarkerIf(dirfd, agentDir, func(current []byte) bool {
 		var marker wakeDialogMarker
 		if json.Unmarshal(current, &marker) != nil || marker.Schema != 1 || marker.Event != wakeDialogStartupEvent ||
 			marker.OpenedAt != openedAt || marker.Kind != kind {
+			return false
+		}
+		if startupToken != "" && (marker.PromptID != startupToken || marker.Launch == nil || !launch.RunsUnderProcess(*marker.Launch)) {
+			return false
+		}
+		if sessionID != "" && marker.SessionID != sessionID {
 			return false
 		}
 		if marker.Kind == claudeNativeStartupKind {

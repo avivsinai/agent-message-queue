@@ -224,6 +224,10 @@ func syncManagedStartupDialogMarker(root, handle, binaryPath string, args []stri
 }
 
 func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string, recorded, managed bool) error {
+	return syncStartupDialogMarkerModeGated(root, handle, binaryPath, args, recorded, managed, nil)
+}
+
+func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []string, recorded, managed bool, gate func() error) error {
 	guard := launchDialogGuard(binaryPath)
 	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "" || managed)
 	if err != nil {
@@ -250,6 +254,15 @@ func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string,
 		}
 		marker.Kind = "bypass"
 		hold = true
+	}
+	if hold && gate != nil {
+		if err := gate(); err != nil {
+			return err
+		}
+	}
+	marker, err = bindStartupSignalMarker(marker, hold, binaryPath, args)
+	if err != nil {
+		return err
 	}
 	facts, _ := harness.ForExecutable(binaryPath)
 	if facts.Name == harness.Agy {

@@ -31,6 +31,15 @@ func runLaunchExec(args []string) error {
 	if err := fs.Parse(amqArgs); err != nil || len(fs.Args()) != 0 || *rootFlag == "" || *handleFlag == "" || *nonceFlag == "" || *targetFlag == "" || len(targetArgv) == 0 {
 		return ActionRequiredError("refusing incomplete private launch wrapper invocation")
 	}
+	startupHold, holdErr := adoptLaunchStartupHold()
+	if holdErr != nil {
+		return ActionRequiredError("adopt managed startup hold: %v", holdErr)
+	}
+	markerOnly := os.Getenv(envLaunchStartupMarkerOnly) == "1"
+	_ = os.Unsetenv(envLaunchStartupMarkerOnly)
+	if startupHold != nil {
+		defer func() { _ = startupHold.Close() }()
+	}
 	var executionOptions *launch.PrepareExecutionOptions
 	if *executionOptionsFlag != "" {
 		decoded, err := decodeManagedExecutionOptions(*executionOptionsFlag)
@@ -91,7 +100,43 @@ func runLaunchExec(args []string) error {
 		}
 	}
 	startManagedCodexNaming(prepared, *rootFlag, time.Now())
-	execErr := launchExecProcess(*targetFlag, resolvedArgv, environment)
+	startupMarker, startupHeld, markerErr := currentStartupDialogMarker(*rootFlag, *handleFlag)
+	if markerErr != nil {
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("read managed startup hold: %v", markerErr), revertErr)
+	}
+	if startupHeld && startupHold == nil && !markerOnly {
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("wake capability required: managed startup hold pipe is missing; retry with a launch-owned wake"), revertErr)
+	}
+	var signalPaths []string
+	var startupSignalErr error
+	if startupHeld && prepared.ConversationID != "" {
+		startupMarker, startupSignalErr = bindStartupConversation(*rootFlag, *handleFlag, startupMarker, prepared.ConversationID)
+	}
+	if startupHeld && startupSignalErr == nil {
+		signalPaths, startupSignalErr = writeStartupSignalFiles(prepared, *rootFlag, *handleFlag, startupMarker)
+	}
+	if startupSignalErr != nil {
+		_ = writeStderr("startup signal unavailable for %s (%v); the operator close remains available\n", *handleFlag, startupSignalErr)
+		resolvedArgv = dropStartupSignalArgv(prepared, resolvedArgv)
+	}
+	if !startupHeld {
+		resolvedArgv = dropStartupSignalArgv(prepared, resolvedArgv)
+	}
+	if !startupHeld && startupHold != nil {
+		_ = startupHold.Close()
+	}
+	var execErr error
+	if startupHeld {
+		execErr = runStartupProviderRelay(*rootFlag, *handleFlag, startupMarker, startupHold, *targetFlag, resolvedArgv, environment, signalPaths)
+	} else {
+		if flushErr := flushStartupTerminalInput(); flushErr != nil {
+			execErr = fmt.Errorf("flush pending startup input: %w", flushErr)
+		} else {
+			execErr = launchExecProcess(*targetFlag, resolvedArgv, environment)
+		}
+	}
 	if execErr == nil {
 		execErr = fmt.Errorf("provider exec returned without replacing process")
 	}

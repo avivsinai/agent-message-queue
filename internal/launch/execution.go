@@ -490,6 +490,10 @@ func (ticket ExecutionTicket) Validate() error {
 			if ticket.TargetArgv[dynamic.Index] != codexMailboxesArgPrefix+codexMailboxesToken {
 				return fmt.Errorf("dynamic codex mailbox slot does not hold the token")
 			}
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			if ticket.TargetArgv[dynamic.Index] != StartupSignalPlaceholder {
+				return fmt.Errorf("dynamic startup signal slot does not hold the token")
+			}
 		default:
 			return fmt.Errorf("dynamic argv[%d] kind is invalid", i)
 		}
@@ -1521,6 +1525,12 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 				return nil, err
 			}
 			argv[dynamic.Index] = filled
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			path, err := StartupSignalPath(ticket, dynamic.Kind)
+			if err != nil {
+				return nil, err
+			}
+			argv[dynamic.Index] = path
 		default:
 			return nil, fmt.Errorf("unsupported dynamic argv kind %q", dynamic.Kind)
 		}
