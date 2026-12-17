@@ -7,6 +7,10 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func promiseTestAction(operation, actor, instructionID, expected string, number int) Action {
@@ -109,7 +113,110 @@ func TestPromiseActionConflictsWriteNothing(t *testing.T) {
 	}
 }
 
-func TestPromiseWritesClosed(t *testing.T) {
+func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		omitQuestion   bool
+		mutateQuestion func(*format.Message)
+		closeWith      string
+	}{
+		{name: "valid"},
+		{name: "missing question", omitQuestion: true},
+		{name: "wrong sender", mutateQuestion: func(message *format.Message) { message.Header.From = "other" }},
+		{name: "wrong task", mutateQuestion: func(message *format.Message) { message.Header.Context[format.TaskRefKey] = "other" }},
+		{name: "wrong options", mutateQuestion: func(message *format.Message) {
+			message.Header.Context[format.DecisionKey] = map[string]any{"options": []any{map[string]any{"label": "GO"}, map[string]any{"label": "LATER"}}}
+		}},
+		{name: "answered", closeWith: "answer"},
+		{name: "settled", closeWith: "settled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root, input, _, promoted := promotedFixture(t, "lead", "lead")
+			current := promoted.CurrentID
+			var lastCreated time.Time
+			for step, operation := range []string{ActionPromiseAdd, ActionPromiseRedate, ActionPromiseRedate} {
+				action := promiseTestAction(operation, "lead", input.EventID, current, 1)
+				action.MessageID = "zz-promise-step-" + string(rune('0'+step))
+				action.Created = action.Created.Add(time.Duration(step) * time.Minute)
+				action.Due = "2026-12-17T18:00:00Z"
+				action.Reason = "deliver or move"
+				_, lifecycle, err := Apply(root, action)
+				if err != nil {
+					t.Fatalf("setup %s: %v", operation, err)
+				}
+				current, lastCreated = lifecycle.CurrentID, action.Created
+			}
+			question := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "zz-promise-question",
+				From: "lead", To: []string{thread.HumanHandle}, Thread: "p2p/lead__user", Kind: format.KindQuestion,
+				Created: lastCreated.Add(30 * time.Second).UTC().Format(time.RFC3339Nano),
+				Context: map[string]any{format.TaskRefKey: input.EventID, format.DecisionKey: map[string]any{
+					"options": []any{map[string]any{"label": "GO"}, map[string]any{"label": "NO GO"}},
+				}}}, Body: "May I move the due time again?\n"}
+			if tt.mutateQuestion != nil {
+				tt.mutateQuestion(&question)
+			}
+			if !tt.omitQuestion {
+				writePromiseThreadMessage(t, root, question)
+			}
+			if tt.closeWith != "" {
+				closing := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "zz-promise-question-close",
+					From: thread.HumanHandle, To: []string{"lead"}, Thread: question.Header.Thread, Kind: format.KindAnswer,
+					Created: lastCreated.Add(time.Minute).UTC().Format(time.RFC3339Nano), Refs: []string{question.Header.ID}}}
+				if tt.closeWith == "settled" {
+					closing.Header.From, closing.Header.To = "lead", []string{thread.HumanHandle}
+					closing.Header.Kind = format.KindDecision
+					closing.Header.Labels = []string{thread.SettledThrough}
+				}
+				writePromiseThreadMessage(t, root, closing)
+			}
+			third := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, current, 1)
+			third.MessageID = "zz-promise-third"
+			third.Created = lastCreated.Add(2 * time.Minute)
+			third.Due = "2026-12-18T18:00:00Z"
+			third.Reason = "the dependency moved again"
+			third.EscalationID = question.Header.ID
+			_, lifecycle, err := Apply(root, third)
+			if tt.name != "valid" {
+				if !errors.Is(err, ErrConflict) {
+					t.Fatalf("invalid escalation = %v", err)
+				}
+				path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", third.MessageID+".md")
+				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+					t.Fatalf("invalid escalation wrote %s: %v", path, statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("valid escalation: %v", err)
+			}
+			if len(lifecycle.Promises) != 1 || len(lifecycle.Promises[0].History) != 3 || lifecycle.Promises[0].History[2].EscalationID != question.Header.ID {
+				t.Fatalf("third re-date = %#v", lifecycle.Promises)
+			}
+		})
+	}
+}
+
+func writePromiseThreadMessage(t *testing.T, root *fsq.DeliveryRoot, message format.Message) {
+	t.Helper()
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.EnsureAgentDirsSynced(message.Header.From); err != nil {
+		t.Fatal(err)
+	}
+	outbox := fsq.MailboxRootRelativePath(message.Header.From, fsq.MailboxOutboxSent)
+	if _, err := root.WriteFileAtomic(outbox, message.Header.ID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, recipient := range message.Header.To {
+		if _, err := fsq.DeliverToInbox(root, recipient, message.Header.ID+".md", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPromiseWrites(t *testing.T) {
 	for _, operation := range []string{ActionPromiseAdd, ActionPromiseRedate, ActionPromiseClose} {
 		t.Run(operation, func(t *testing.T) {
 			root, input, _, promoted := promotedFixture(t, "lead", "lead")
@@ -118,7 +225,7 @@ func TestPromiseWritesClosed(t *testing.T) {
 			seed.Reason = "deliver"
 			writeActionHistory(t, root, seed)
 			action := promiseTestAction(operation, "lead", input.EventID, seed.MessageID, 1)
-			action.MessageID = "zz-" + operation + "-gated"
+			action.MessageID = "zz-" + operation + "-released"
 			action.Reason = "valid text or reason"
 			if operation == ActionPromiseAdd {
 				action.Promise = 2
@@ -126,16 +233,33 @@ func TestPromiseWritesClosed(t *testing.T) {
 			if operation != ActionPromiseClose {
 				action.Due = "2026-12-17T18:00:00Z"
 			}
-			// The reader release refuses every writer before creating a lifecycle entry.
-			if _, _, err := Apply(root, action); !errors.Is(err, ErrPromiseWritesUnavailable) {
-				t.Fatalf("closed writer = %v", err)
+			_, lifecycle, err := Apply(root, action)
+			if err != nil {
+				t.Fatalf("released writer: %v", err)
+			}
+			if lifecycle.CurrentID != action.MessageID {
+				t.Fatalf("current lifecycle ID = %q, want %q", lifecycle.CurrentID, action.MessageID)
+			}
+			switch operation {
+			case ActionPromiseAdd:
+				if len(lifecycle.Promises) != 2 || lifecycle.Promises[1].Text != action.Reason {
+					t.Fatalf("added promise = %#v", lifecycle.Promises)
+				}
+			case ActionPromiseRedate:
+				if len(lifecycle.Promises) != 1 || lifecycle.Promises[0].Due != action.Due || len(lifecycle.Promises[0].History) != 1 {
+					t.Fatalf("re-dated promise = %#v", lifecycle.Promises)
+				}
+			case ActionPromiseClose:
+				if len(lifecycle.Promises) != 1 || lifecycle.Promises[0].State != PromiseStateDone {
+					t.Fatalf("closed promise = %#v", lifecycle.Promises)
+				}
 			}
 			for _, path := range []string{
 				filepath.Join("agents", "lead", "outbox", "sent", action.MessageID+".md"),
 				filepath.Join("agents", "user", "inbox", "new", action.MessageID+".md"),
 			} {
-				if _, err := os.Stat(filepath.Join(root.Base(), path)); !os.IsNotExist(err) {
-					t.Fatalf("gated write created %s: %v", path, err)
+				if _, err := os.Stat(filepath.Join(root.Base(), path)); err != nil {
+					t.Fatalf("released write did not create %s: %v", path, err)
 				}
 			}
 		})

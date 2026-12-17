@@ -1,7 +1,6 @@
 package instruction
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,12 +19,7 @@ const (
 	// displace other instructions in the owner view; readers accept any length.
 	maxPromiseRedateCount        = 64
 	maxPromiseRedateReasonsBytes = 256 << 10
-	// promiseWritesReleased keeps writers closed while released readers learn
-	// the lifecycle operations. The writer release flips only this gate.
-	promiseWritesReleased = false
 )
-
-var ErrPromiseWritesUnavailable = errors.New("promise writes are not available in this release")
 
 // PromiseRedate records why one due time moved. The reader retains EscalationID
 // as stored; the writer validates the owner question from the third re-date onward.
