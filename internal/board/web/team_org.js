@@ -415,6 +415,7 @@
       if (card) { revealCanvasFocus(parts, card); }
     });
     parts.frame.addEventListener("keydown", function (event) {
+      suppressCanvasClick = false;
       if (event.target !== parts.frame || !canvasActive(parts) || event.altKey || event.ctrlKey || event.metaKey) { return; }
       var rect = parts.frame.getBoundingClientRect();
       if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomCanvas(parts, 1.25, rect.width / 2, rect.height / 2); }
@@ -427,6 +428,23 @@
         applyCanvasTransform(parts, true);
       }
     });
+    // WebKit reports trackpad pinch as gesture events, not Control-wheel.
+    var gestureK = 1;
+    parts.frame.addEventListener("gesturestart", function (event) {
+      if (!canvasActive(parts)) { return; }
+      event.preventDefault();
+      gestureK = canvasState.k;
+    });
+    parts.frame.addEventListener("gesturechange", function (event) {
+      if (!canvasActive(parts)) { return; }
+      event.preventDefault();
+      if (canvasPinch) { return; }
+      var rect = parts.frame.getBoundingClientRect();
+      var x = Number.isFinite(event.clientX) ? event.clientX - rect.left : rect.width / 2;
+      var y = Number.isFinite(event.clientY) ? event.clientY - rect.top : rect.height / 2;
+      zoomCanvas(parts, gestureK * event.scale / canvasState.k, x, y);
+    });
+    parts.frame.addEventListener("gestureend", function (event) { if (canvasActive(parts)) { event.preventDefault(); } });
     parts.frame.addEventListener("wheel", function (event) {
       if (!canvasActive(parts) || (!event.ctrlKey && !event.metaKey)) { return; }
       event.preventDefault();
@@ -479,6 +497,7 @@
       applyCanvasTransform(parts, true);
     });
     function endCanvasDrag(event) {
+      if (event.type === "lostpointercapture" && event.target !== parts.frame) { return; }
       if (event.pointerType === "touch" && canvasPinch && canvasTouches[event.pointerId]) {
         suppressCanvasClick = true;
         cancelCanvasGesture();

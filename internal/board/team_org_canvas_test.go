@@ -197,6 +197,7 @@ function point(node) {
   const view = transform(); return {x:(x + node.offsetWidth / 2) * view.k + view.dx, y:(y + node.offsetHeight / 2) * view.k + view.dy};
 }
 function assert(ok, message) { if (!ok) throw new Error(message); }
+function clamp2(k) { return Math.max(0.5, Math.min(2, k)); }
 hiddenView = true; render(); hiddenView = false; render();
 { const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
 render();
@@ -240,6 +241,12 @@ const minusKey = event("keydown", {key:"-"}); current.frame.dispatchEvent(minusK
 assert(minusKey.defaultPrevented && transform().k === beforeKeys.k, "focused-frame - did not zoom back");
 const zeroKey = event("keydown", {key:"0"}); current.frame.dispatchEvent(zeroKey);
 assert(zeroKey.defaultPrevented && transform().k === 0.5, "focused-frame 0 did not fit");
+["0", "=", "-", "ArrowLeft"].forEach(key => ["ctrlKey", "metaKey", "altKey"].forEach(modifier => {
+  const before = current.stage.style.transform, e = event("keydown", {key, [modifier]:true}); current.frame.dispatchEvent(e);
+  assert(!e.defaultPrevented && current.stage.style.transform === before, "focused frame took the browser shortcut " + modifier + "+" + key); }));
+{ const fitTransform = current.stage.style.transform, fitK = transform().k; current.frame.dispatchEvent(event("keydown", {key:"="}));
+  assert(transform().k === fitK * 1.25, "= did not zoom"); current.frame.dispatchEvent(event("keydown", {key:"ArrowLeft"})); current.frame.dispatchEvent(event("keydown", {key:"0"}));
+  assert(current.stage.style.transform === fitTransform, "0 did not return to Fit"); }
 const beforeCardKey = current.stage.style.transform, cardKey = event("keydown", {key:"ArrowLeft"}); card.dispatchEvent(cardKey);
 assert(!cardKey.defaultPrevented && current.stage.style.transform === beforeCardKey, "a card arrow key was captured by the frame");
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:1, clientX:300, clientY:200}));
@@ -277,8 +284,30 @@ card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, cli
 card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
 card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
 { const v = transform(), stageHeight = Number(current.stage.style.height.slice(0, -2)); assert(v.dx === 24 && Math.abs(v.dy - (600 - 24 - stageHeight * v.k)) < 0.001, "T4 a drag moved the chart out of its frame bounds: " + JSON.stringify(v)); }
+{ const pinchStart = transform();
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:15, pointerType:"touch", clientX:400, clientY:300}));
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:16, pointerType:"touch", clientX:500, clientY:300}));
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:540, clientY:300}));
+card.dispatchEvent(event("lostpointercapture", {pointerId:15, pointerType:"touch"}));
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:600, clientY:300}));
+assert(Math.abs(transform().k - clamp2(pinchStart.k * 2)) < 0.001, "pinch did not stay relative to its start, or a card's implicit capture loss ended it");
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:5000, clientY:300})); assert(transform().k === 2, "pinch maximum is not 2");
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:400.5, clientY:300})); assert(transform().k === 0.5, "pinch minimum is not 0.5");
+card.dispatchEvent(event("pointerup", {pointerId:15, pointerType:"touch"}));
+card.dispatchEvent(event("pointerup", {pointerId:16, pointerType:"touch"}));
+assert(click(card).defaultPrevented, "a click after a pinch opened a card");
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:13, pointerType:"touch", clientX:400, clientY:300}));
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:14, pointerType:"touch", clientX:500, clientY:300}));
+card.dispatchEvent(event("pointerup", {pointerId:13, pointerType:"touch"})); card.dispatchEvent(event("pointerup", {pointerId:14, pointerType:"touch"}));
+card.dispatchEvent(event("keydown", {key:"Enter"})); assert(!click(card, {detail:0}).defaultPrevented, "a pinch swallowed the next keyboard activation");
+{ const g0 = transform(), gx = (400 - g0.dx) / g0.k, gs = event("gesturestart", {scale:1, clientX:400, clientY:300}); current.frame.dispatchEvent(gs);
+  const gc = event("gesturechange", {scale:1.2, clientX:400, clientY:300}); current.frame.dispatchEvent(gc); const g1 = transform();
+  assert(gs.defaultPrevented && gc.defaultPrevented && Math.abs(g1.k - clamp2(g0.k * 1.2)) < 0.001 && Math.abs(gx * g1.k + g1.dx - 400) < 0.001, "Safari gesture did not zoom at its point");
+  current.frame.dispatchEvent(event("gesturechange", {scale:100, clientX:400, clientY:300})); assert(transform().k === 2, "Safari gesture maximum is not 2");
+  current.frame.dispatchEvent(event("gestureend", {scale:100})); } }
 click(current.container.querySelector('[data-team-org-mode="list"]'));
 assert(!current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "list" && !current.stage.style.transform, "List did not restore the nested list or persist only mode");
+{ const listKey = event("keydown", {key:"ArrowLeft"}); current.frame.dispatchEvent(listKey); assert(!listKey.defaultPrevented, "List mode captured a frame key"); }
 click(current.container.querySelector('[data-team-org-mode="canvas"]'));
 assert(current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "canvas", "Canvas did not resume");
 click(current.container.querySelector("[data-team-org-fit]"));
