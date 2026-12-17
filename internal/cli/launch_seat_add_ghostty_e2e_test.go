@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -77,19 +78,24 @@ func TestLaunchSeatAddRealPrepareApplyGhostty(t *testing.T) {
 	bin := t.TempDir()
 	journalCopy := filepath.Join(bin, "journal.json")
 	terminals := filepath.Join(bin, "terminals")
+	modePath := filepath.Join(bin, "ghostty-mode")
 	if err := os.WriteFile(terminals, []byte("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modePath, []byte("live"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ghosttyScript := fmt.Sprintf(`#!/bin/sh
 last=""
 for arg in "$@"; do last="$arg"; done
+mode=$(cat %s)
 case "$last" in
-  app-generation) printf 'generation\n'; exit 0 ;;
+  app-generation) if [ "$mode" = new_generation ]; then printf 'next-generation\n'; else printf 'generation\n'; fi; exit 0 ;;
 esac
 case "$*" in
   *"get version"*) printf '1.3.0\n' ;;
-  *"repeat with w in windows"*) printf 'window\n' ;;
-  *"repeat with t in terminals"*) cat %s ;;
+  *"repeat with w in windows"*) if [ "$mode" != window_gone ]; then printf 'window\n'; fi ;;
+  *"repeat with t in terminals"*) if [ "$mode" != terminals_gone ]; then cat %s; fi ;;
   *"return count of (terminals whose id"*) printf '1\n' ;;
   *"set newTerm to split"*) printf 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb,cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' > %s; printf 'cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' ;;
   *"input text payload"*) : ;;
@@ -98,7 +104,7 @@ case "$*" in
   *"return tty of item 1 of matches"*) printf '/dev/ttys005\n' ;;
   *) printf 'unknown fake ghostty call: %%s\n' "$*" >&2; exit 1 ;;
 esac
-`, shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(launch.JournalPath(rootPath)), shellQuoteArg(journalCopy))
+`, shellQuoteArg(modePath), shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(launch.JournalPath(rootPath)), shellQuoteArg(journalCopy))
 	if err := os.WriteFile(filepath.Join(bin, "osascript"), []byte(ghosttyScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -145,13 +151,14 @@ esac
 		launchIsTerminal, launchInput = oldTerminal, oldInput
 	})
 	seatAddPrepare = launchapi.Prepare
-	seatAddApply = func(ctx context.Context, request launchapi.ApplyRequestV1, preflight func() error) (launchapi.ApplyResultV1, error) {
+	realApply := func(ctx context.Context, request launchapi.ApplyRequestV1, preflight func() error) (launchapi.ApplyResultV1, error) {
 		result, err := launchapi.ApplyWithPreflight(ctx, request, preflight)
 		if err != nil || result.Outcome != launch.ApplyOutcomeApplied {
 			t.Logf("real Apply outcome=%s reason=%s detail=%s observations=%+v err=%v", result.Outcome, result.ReasonCode, result.FailureDetail, result.Observations, err)
 		}
 		return result, err
 	}
+	seatAddApply = realApply
 	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
 	launchIsTerminal = func() bool { return true }
 	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
@@ -231,6 +238,86 @@ esac
 	plain, err := executeLaunchSeatAdd("demo", rootPath, "new-model", "", 0, true, io.Discard)
 	if err != nil || plain.Outcome != "planned" || plain.Target.Handle != "demo-3" {
 		t.Fatalf("plain add after completed coder = %+v, %v", plain, err)
+	}
+
+	seatAddPrepare = launchapi.Prepare
+	seatAddApply = realApply
+	// Avoid unrelated stale-conversation decisions: these rows test only the
+	// dead-layout guard before any dry-run, prompt, or Apply mutation.
+	deadConfigData, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadConfig, err := launch.ParseProjectConfig(filepath.Join(project, ".amq", "launch.json"), deadConfigData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range deadConfig.Agents {
+		deadConfig.Agents[i].ResumePolicy = launch.ResumeFresh
+	}
+	deadConfigData, err = launch.MarshalProjectConfig(deadConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".amq", "launch.json"), deadConfigData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watchedPaths := []string{
+		filepath.Join(project, ".amq", "launch.json"),
+		filepath.Join(rootPath, "meta", "config.json"),
+		filepath.Join(rootPath, "meta", "launch", "binding.json"),
+		filepath.Join(base, "extensions", "amq-team", "teams", "demo.json"),
+	}
+	baseline := make(map[string][]byte, len(watchedPaths))
+	for _, path := range watchedPaths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline[path] = data
+	}
+	for _, tc := range []struct {
+		name, mode string
+		dryRun     bool
+	}{
+		{name: "window_gone_dry_run", mode: "window_gone", dryRun: true},
+		{name: "terminals_gone_dry_run", mode: "terminals_gone", dryRun: true},
+		{name: "new_generation_dry_run", mode: "new_generation", dryRun: true},
+		{name: "window_gone_apply", mode: "window_gone"},
+		{name: "terminals_gone_apply", mode: "terminals_gone"},
+		{name: "new_generation_apply", mode: "new_generation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				_ = os.WriteFile(modePath, []byte("live"), 0o600)
+				for path, data := range baseline {
+					_ = os.WriteFile(path, data, 0o600)
+				}
+				_ = os.RemoveAll(filepath.Join(rootPath, "agents", "demo-3"))
+				_ = os.RemoveAll(filepath.Join(project, ".worktrees", "demo-coder-3"))
+				_ = os.Remove(filepath.Join(rootPath, "meta", "launch", "executions", "demo-3.json"))
+				_ = os.Remove(filepath.Join(rootPath, "meta", "launch", "conversations", "demo-3.json"))
+				_ = os.Remove(launch.JournalPath(rootPath))
+			})
+			if err := os.WriteFile(modePath, []byte(tc.mode), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, tc.dryRun, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "run amq launch first") {
+				t.Errorf("dead Ghostty layout = %+v, %v; want launch-first refusal", result, err)
+			}
+			for path, want := range baseline {
+				got, readErr := os.ReadFile(path)
+				if readErr != nil || !bytes.Equal(got, want) {
+					t.Errorf("dead Ghostty layout changed %s", path)
+				}
+			}
+			for _, path := range []string{filepath.Join(rootPath, "agents", "demo-3"), filepath.Join(project, ".worktrees", "demo-coder-3")} {
+				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+					t.Errorf("dead Ghostty layout created %s", path)
+				}
+			}
+		})
 	}
 }
 
