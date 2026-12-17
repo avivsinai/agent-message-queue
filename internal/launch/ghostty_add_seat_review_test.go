@@ -1,9 +1,11 @@
 package launch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -182,6 +184,90 @@ func TestGhosttyRecoveryAuthoritySurvivesAdd(t *testing.T) {
 	binding := f.binding(t)
 	if _, err := f.backend.seatAuthority(f.request, binding); err != nil {
 		t.Fatalf("seat authority after add: %v", err)
+	}
+}
+
+func TestGhosttyCreatedAddJournalKeepsExecutionOptionBarrier(t *testing.T) {
+	_, request := seatAddReviewRequest(t)
+	base, err := LoadBinding(request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(request.Root, base.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.HeldLease = lease
+	request.ExecutionOptions = map[string]PrepareExecutionOptions{
+		"claude": {RequireWake: true, WakeMode: "enabled"},
+		"codex":  {RequireWake: true, WakeMode: "enabled"},
+		"demo-2": {RequireWake: true, WakeMode: "enabled"},
+	}
+	request.CrashHook = func(stage string) error {
+		if stage == "journal_created" {
+			return errors.New("stop after created journal")
+		}
+		return nil
+	}
+	_, _ = Reconcile(request)
+	_ = lease.Release()
+	journal, err := LoadJournal(request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := LoadBinding(request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := request
+	ordinary.CallerContext, ordinary.ExecutionOptions, ordinary.HeldLease = nil, nil, nil
+	if err := journal.ValidateRequest(ordinary); err == nil || !strings.Contains(err.Error(), "execution options changed") {
+		t.Fatalf("released-reader option barrier = %v", err)
+	}
+	if !journalMatchesBinding(journal, binding) {
+		t.Fatal("created add no longer matches its baseline binding")
+	}
+}
+
+func TestGhosttyFreshAddDefiniteErrorKeepsSiblingTickets(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "lead", "neighbor")
+	armed := false
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if armed && len(args) > 0 && args[0] == "app-generation" {
+			return "restarted-generation", nil
+		}
+		return f.fake.run(ctx, args...)
+	}
+	if err := fsq.EnsureAgentDirs(f.request.Root.Base(), "demo-2"); err != nil {
+		t.Fatal(err)
+	}
+	f.request.Config.Agents = append(f.request.Config.Agents, ProjectAgentConfig{Handle: "demo-2", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
+	f.request.OnLive = map[string]string{"lead": OnLiveKeep, "neighbor": OnLiveKeep, "demo-2": OnLiveKeep}
+	f.request.CallerContext = map[string]string{"amq_operation": "seat-add"}
+	f.request.CrashHook = func(stage string) error {
+		if stage == "journal_written" {
+			armed = true
+		}
+		return nil
+	}
+	binding := f.binding(t)
+	lease, err := AcquireLease(f.request.Root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request.HeldLease = lease
+	result, err := Reconcile(f.request)
+	_ = lease.Release()
+	if err != nil || result.AggregateCode == 0 {
+		t.Fatalf("definite add = %+v, %v", result, err)
+	}
+	for _, handle := range []string{"lead", "neighbor"} {
+		if _, err := LoadExecutionTicket(f.request.Root, handle); err != nil {
+			t.Fatalf("sibling %s ticket was removed: %v", handle, err)
+		}
+	}
+	if _, err := LoadExecutionTicket(f.request.Root, "demo-2"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("new seat ticket remains: %v", err)
 	}
 }
 

@@ -981,8 +981,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if errors.As(err, &definite) {
 				outcomeReported = false
 				cleanupTickets := ticketAgents
-				if isGhosttyAddJournal(journal, binding, request.Config, request) {
-					cleanupTickets = planned
+				if isGhosttyAddJournal(journal, binding, request.Config, request) && len(journal.Plan.Agents) == 1 {
+					handle := journal.Plan.Agents[0].Handle
+					cleanupTickets = nil
+					for _, agent := range planned {
+						if agent.plan.Handle == handle {
+							cleanupTickets = append(cleanupTickets, agent)
+						}
+					}
 				}
 				if clearErr := removeExecutionTickets(request.Root, lease, cleanupTickets); clearErr != nil {
 					return result, errors.Join(err, clearErr)
@@ -1395,6 +1401,7 @@ func finalizeCreatedState(root *fsq.DeliveryRoot, create CreateResult, backendNa
 	if joinBinding != nil {
 		bindingNonce = joinBinding.LaunchNonce
 		created.Revision = nonce
+		created.CallerContext = cloneCallerContext(joinBinding.CallerContext)
 	}
 	if created.Backend != backendName || created.Profile != detect.Profile.Identity() || created.LaunchNonce != bindingNonce ||
 		created.HostIdentity != detect.HostIdentity || created.InstanceIdentity != detect.InstanceIdentity {

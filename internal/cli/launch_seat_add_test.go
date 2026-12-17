@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package cli
 
 import (
@@ -58,13 +60,13 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		participants = len(request.Intent.Participants)
 		observations := make([]launchapi.ParticipantObservationV1, 0, len(request.Intent.Participants))
 		for _, participant := range request.Intent.Participants {
-			disposition := "created"
+			resourceID := "none"
 			for _, resource := range binding.Resources.Resources {
 				if resource.Agent == participant.Handle {
-					disposition = "kept"
+					resourceID = resource.OpaqueID
 				}
 			}
-			observations = append(observations, launchapi.ParticipantObservationV1{Handle: participant.Handle, Disposition: disposition})
+			observations = append(observations, launchapi.ParticipantObservationV1{Handle: participant.Handle, Resource: resourceID})
 		}
 		return launchapi.PrepareResultV1{Outcome: launchapi.PrepareOutcomeReady, SubjectDigest: digest, Observations: observations}, nil
 	}
@@ -215,6 +217,28 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	result, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout)
 	if err != nil || result.Target.WakeState != "running" {
 		t.Fatalf("ready retry = %+v, %v", result, err)
+	}
+
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.root = rootPath
+	h.cfg = h.newConfig(wakeHoldPolicy{})
+	h.cfg.me = "demo-3"
+	installHeldSeatClaudeHooks(t)
+	setLiveTestWake(t, h, "held-add-generation")
+	holdPath := filepath.Join(fsq.AgentBase(rootPath, "demo-3"), wakeDialogFileName)
+	if err := os.WriteFile(holdPath, []byte(`{"schema":1,"event":"Startup","harness":"claude"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Now().Add(-12 * time.Minute)
+	if err := os.Chtimes(holdPath, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+	seatAddWakeWait = WaitSeatWakeReady
+	wakeCtx, cancelWake := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelWake()
+	held, err = executeLaunchSeatAddContext(wakeCtx, "demo", rootPath, "third-model", "", 3, false, os.Stdout)
+	if err == nil || held.Reason != "wake_not_ready" {
+		t.Fatalf("real wake wait = %+v, %v", held, err)
 	}
 }
 

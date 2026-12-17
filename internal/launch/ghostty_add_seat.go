@@ -45,7 +45,8 @@ func isGhosttyAddJournal(journal LaunchJournal, binding BindingRecord, config Pr
 }
 
 func ghosttyAddPublished(journal LaunchJournal, binding BindingRecord) bool {
-	if journal.LaunchNonce != binding.LaunchNonce || len(journal.Plan.Agents) != 1 {
+	if journal.Phase != JournalCreated || journal.Binding == nil || !reflect.DeepEqual(*journal.Binding, binding) ||
+		journal.LaunchNonce != binding.LaunchNonce || len(journal.Plan.Agents) != 1 {
 		return false
 	}
 	handle := journal.Plan.Agents[0].Handle

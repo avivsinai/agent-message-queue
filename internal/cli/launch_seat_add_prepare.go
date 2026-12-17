@@ -14,23 +14,23 @@ func validateSeatAddPrepare(plan launch.SeatAddPlan, binding launch.BindingRecor
 	for _, observation := range prepared.Observations {
 		observations[observation.Handle] = observation
 	}
-	bound := map[string]bool{}
+	bound := map[string]string{}
 	for _, resource := range binding.Resources.Resources {
-		bound[resource.Agent] = true
+		bound[resource.Agent] = resource.OpaqueID
 	}
 	for _, agent := range plan.Config.Agents {
 		observation, ok := observations[agent.Handle]
 		if !ok {
 			return fmt.Errorf("coder add Prepare has no observation for %s", agent.Handle)
 		}
-		expected := "created"
-		if bound[agent.Handle] {
-			expected = "kept"
+		expectedResource := "none"
+		if resource := bound[agent.Handle]; resource != "" {
+			expectedResource = resource
 		} else if agent.Handle != plan.Agent.Handle {
 			return fmt.Errorf("coder add Prepare leaves sibling %s without a binding", agent.Handle)
 		}
-		if observation.Disposition != expected {
-			return fmt.Errorf("coder add Prepare disposition for %s is %s, want %s", agent.Handle, observation.Disposition, expected)
+		if observation.Resource != expectedResource || observation.ReasonCode != "" {
+			return fmt.Errorf("coder add Prepare observation for %s is resource %q reason %q, want resource %q and no refusal", agent.Handle, observation.Resource, observation.ReasonCode, expectedResource)
 		}
 	}
 	return nil
@@ -56,8 +56,9 @@ func seatAddPrepareRequest(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, bind
 		participants = append(participants, participant)
 	}
 	return launchapi.PrepareRequestV1{
-		Target:   launchapi.TargetV1{ProjectRoot: plan.ProjectRoot, BaseRoot: filepath.Dir(root.Base()), SessionRoot: root.Base(), Session: plan.Config.DefaultSession},
-		Launcher: binding.Backend, AMQExecutable: launchAMQPath(), CallerContext: map[string]string{"amq_operation": "seat-add"},
+		RequestVersion: launchapi.RequestVersionV1,
+		Target:         launchapi.TargetV1{ProjectRoot: plan.ProjectRoot, BaseRoot: filepath.Dir(root.Base()), SessionRoot: root.Base(), Session: plan.Config.DefaultSession},
+		Launcher:       binding.Backend, AMQExecutable: launchAMQPath(), CallerContext: map[string]string{"amq_operation": "seat-add"},
 		Intent: launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants},
 	}
 }

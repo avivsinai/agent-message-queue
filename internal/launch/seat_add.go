@@ -19,6 +19,7 @@ type SeatAddRequest struct {
 	RecordedCoders                       int
 	Mailboxes, Worktrees, TicketHandles  []string
 	ExpectN                              int
+	WakeRetry                            bool
 }
 
 // SeatAddPlan is the stable declaration for one new or incomplete coder.
@@ -32,6 +33,7 @@ type SeatAddPlan struct {
 	DeclarationUpdated  []byte
 	DeclarationMode     fs.FileMode
 	DeclarationWritten  bool
+	WakeOnly            bool
 }
 
 type seatAddCandidate struct {
@@ -132,7 +134,7 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	selectedN := nextN
 	var wakeRetry *seatAddCandidate
 	if len(incomplete) == 0 && request.HasTeamRecord && request.RecordedCoders > 0 &&
-		(request.ExpectN == 0 || request.ExpectN == request.RecordedCoders) {
+		(request.ExpectN == request.RecordedCoders || (request.ExpectN == 0 && request.WakeRetry)) {
 		for i := range candidates {
 			candidate := &candidates[i]
 			if candidate.n == request.RecordedCoders && candidate.intact {
@@ -168,9 +170,12 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 			label = "incomplete coder"
 		}
 		if err := validateSeatAddModel(agent, request.Program, request.Model); err != nil {
+			if wakeRetry != nil {
+				return SeatAddPlan{}, fmt.Errorf("recorded coder %s keeps its declared model; use --expect-n %d to add the next coder: %w", agent.Handle, request.RecordedCoders+1, err)
+			}
 			return SeatAddPlan{}, fmt.Errorf("%s %s: %w", label, agent.Handle, err)
 		}
-		return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: request.Config}, nil
+		return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: request.Config, WakeOnly: wakeRetry != nil}, nil
 	}
 	agent, err := newSeatAddAgent(request, candidates, selectedN)
 	if err != nil {

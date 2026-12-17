@@ -60,7 +60,9 @@ func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 	if jsonOut {
 		if err != nil {
 			result.ExitCode = exitcode.GetExitCode(err)
-			result.Reason = seatAddErrorReason(err, result.ExitCode)
+			if result.Reason == "" {
+				result.Reason = seatAddErrorReason(err, result.ExitCode)
+			}
 			why := err.Error()
 			result.Remedy = &why
 			result.Outcome = "error"
@@ -71,6 +73,9 @@ func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 		if _, writeErr := fmt.Fprintf(stdout, "Coder add planned: %s model=%s\nNothing was written.\n", result.Target.Handle, result.Model); writeErr != nil {
 			return writeErr
 		}
+	} else if err == nil && result.Outcome == "wake_ready" {
+		_, writeErr := fmt.Fprintf(stdout, "Coder wake ready: %s model=%s wake=running\nworktree: %s\n", result.Target.Handle, result.Model, result.Worktree)
+		return writeErr
 	} else if err == nil {
 		resourceLabel, resource := "window", result.Session+"-"+strings.TrimPrefix(result.Target.Handle, result.Session+"-")
 		if result.Backend != nil && *result.Backend == launch.LauncherGhostty {
@@ -107,6 +112,10 @@ func seatAddErrorReason(err error, code int) string {
 }
 
 func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN int, dryRun bool, stdout io.Writer) (launch.SeatReplaceResult, error) {
+	return executeLaunchSeatAddContext(context.Background(), session, explicitRoot, model, program, expectN, dryRun, stdout)
+}
+
+func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, model, program string, expectN int, dryRun bool, stdout io.Writer) (launch.SeatReplaceResult, error) {
 	result := launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: "add", Session: session, ExitCode: ExitSuccess}
 	if session == "" || model == "" || expectN < 0 {
 		return result, UsageError("--session, --model, and a non-negative --expect-n are required")
@@ -145,6 +154,11 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 	expectedRecord, err := collectSeatAddEvidence(pinned, &request)
 	if err != nil {
 		return result, err
+	}
+	if expectN == 0 && len(expectedRecord.Coders) > 0 {
+		top := expectedRecord.Coders[len(expectedRecord.Coders)-1].Handle
+		ready, _ := seatWakeReadyContext(ctx, pinned.Base(), top, time.Now())
+		request.WakeRetry = !ready
 	}
 	plan, err := launch.PlanSeatAdd(request)
 	if err != nil {
@@ -193,7 +207,7 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		return result, journalErr
 	}
 	if !seatApplied || journalPresent {
-		apply, err = seatAddApply(context.Background(), applyRequest, func() error {
+		apply, err = seatAddApply(ctx, applyRequest, func() error {
 			return plan.WriteDeclarationLocked()
 		})
 		if err != nil || apply.Outcome == launch.ApplyOutcomeActionRequired {
@@ -216,7 +230,7 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 			return result, ActionRequiredError("coder exists but its team record was not updated: %v", err)
 		}
 	}
-	wakeCtx, cancelWake := context.WithTimeout(context.Background(), seatAddWakeTimeout)
+	wakeCtx, cancelWake := context.WithTimeout(ctx, seatAddWakeTimeout)
 	defer cancelWake()
 	ready, reason := seatAddWakeWait(wakeCtx, pinned.Base(), plan.Agent.Handle, time.Now().Add(seatAddWakeTimeout))
 	if !ready {
@@ -225,6 +239,9 @@ func executeLaunchSeatAdd(session, explicitRoot, model, program string, expectN 
 		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s", plan.Agent.Handle, reason)
 	}
 	result.Outcome = "added"
+	if plan.WakeOnly {
+		result.Outcome = "wake_ready"
+	}
 	result.Binding = "updated"
 	result.TrustDigest = apply.SubjectDigest
 	result.Handle = plan.Agent.Handle
@@ -252,12 +269,13 @@ func seatResource(root *fsq.DeliveryRoot, handle string) string {
 
 func prepareLaunchSeatAdd(root *fsq.DeliveryRoot, plan launch.SeatAddPlan, binding launch.BindingRecord, dryRun bool, stdout io.Writer) (launchapi.ApplyRequestV1, error) {
 	prepare := seatAddPrepareRequest(root, plan, binding)
-	request := launchapi.ApplyRequestV1{Prepare: prepare}
+	request := launchapi.ApplyRequestV1{RequestVersion: launchapi.RequestVersionV1, Prepare: prepare}
 	prepared, err := seatAddPrepare(context.Background(), prepare)
 	if err != nil {
 		return request, err
 	}
 	request.SubjectDigest = prepared.SubjectDigest
+	request.SubjectSchema = prepared.SubjectSchema
 	if prepared.Outcome == launchapi.PrepareOutcomeActionRequired && len(prepared.RequiredActions) == 0 {
 		return request, ActionRequiredError("coder add Prepare refused: %s", prepared.Reason)
 	}
