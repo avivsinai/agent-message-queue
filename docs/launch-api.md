@@ -12,7 +12,7 @@ and features before it depends on them:
 
 ```go
 negotiated, err := launchapi.Negotiate(launchapi.RequirementV1{
-	ContractSemver: ">=0.62.0 <0.63.0", // a 0.62 contract
+	ContractSemver: ">=0.61.0 <0.62.0", // a 0.61 contract
 	IntentVersion:  launchapi.IntentVersionV1,
 	ResultVersion:  launchapi.ResultVersionV1,
 	Features:       []string{"prepare_apply_v1"},
@@ -23,7 +23,7 @@ if err != nil {
 _ = negotiated
 ```
 
-`ContractSemver` is either one exact version (`0.62.0`) or space-separated
+`ContractSemver` is either one exact version (`0.61.1`) or space-separated
 terms, each an operator (`>=`, `<=`, `>`, `<`, `=`) followed by a full
 `major.minor.patch` version. Negotiation fails when the build's
 `ContractSemverV1` is outside the range.
@@ -42,7 +42,9 @@ implementation that the build can call:
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
 a feature that is not in the current build's advertised set. Require
 `agy_adapter_v1` before preparing an agy participant; older builds refuse that
-participant because they have no board Prepare adapter for it.
+participant because they have no board Prepare adapter for it. Agy previews
+use `${conversation_id}`; commands emitted by Apply use
+`__AMQ_CONVERSATION_ID__` for the managed wrapper to fill before spawn.
 
 ## Decoding
 

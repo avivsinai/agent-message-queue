@@ -69,7 +69,7 @@ func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi|agy --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
+	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
 	return exitUsage
 }
 
@@ -79,7 +79,7 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}
 	flags := flag.NewFlagSet("amq-board team roots add", flag.ContinueOnError)
 	name := flags.String("name", "", "repository choice name (required)")
-	harness := flags.String("harness", "", "legacy harness: claude, codex, pi, or agy (required)")
+	harness := flags.String("harness", "", "legacy harness: claude, codex, or pi (required)")
 	base := flags.String("base", "", "worktree base ref")
 	var models teamRootModels
 	var defaultCoders, launchers teamRootStrings
@@ -87,7 +87,7 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	flags.Var(&defaultCoders, "default-coder", "default coder model alias; repeatable")
 	flags.Var(&launchers, "launcher", "managed launcher preference; repeatable")
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi|agy --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
+		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
 		fmt.Fprintln(os.Stderr, "Adds one legacy team.roots entry to the user board.json. Top-level keys are sorted; existing values and roots are preserved.")
 		flags.PrintDefaults()
 	}

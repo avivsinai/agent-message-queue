@@ -201,7 +201,7 @@ when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
 `team.roots` is refused because repository roots and launch authority do not
 belong to untrusted repository configuration. Add a legacy root from an
 unpinned owner terminal with `amq-board team roots add <path> --name NAME
---harness claude|codex|pi|agy --launcher LAUNCHER --model ALIAS=MODEL
+--harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
 [--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
 root, appends `commands` to the launcher preference, and prints the lead model
 that New team uses. It preserves existing values and other roots, refuses
