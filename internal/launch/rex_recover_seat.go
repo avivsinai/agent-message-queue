@@ -765,10 +765,8 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			return refuse("recorded exec is not proven stale", nil)
 		}
 		if !ResumeProven(t.Provider) {
-			if t.Provider == CodexProvider {
-				result.Remedy = commandLine("", nil, []string{"amq", "launch", "seat", "replace", "--root", r.Root.Base(), "--handle", handle})
-			}
-			return refuse("runtime conversation evidence unavailable for "+t.Provider, nil)
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+			return refuse(refuseUnprovenSeatRecovery(t, r.Session).Error(), nil)
 		}
 		if r.CheckSeatRuntime == nil {
 			return refuse("wake and runtime identity inspection unavailable", nil)
@@ -928,7 +926,7 @@ func rexRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult
 		i := slices.IndexFunc(agents, func(a plannedAgent) bool { return a.plan.Handle == cfg.Handle })
 		if i < 0 || agents[i].write {
 			if handles := staleConversationHandles(staged.Agents); len(handles) > 0 {
-				result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, LauncherRex)
+				result.Remedy = seatReplaceRecoveryRemedies(r.Session, handles)
 			}
 			return target, LaunchJournal{}, seatRefusal(cfg.Handle, "missing bound pane or saved conversation", nil)
 		}

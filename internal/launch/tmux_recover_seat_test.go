@@ -200,7 +200,7 @@ type retainedFleet struct {
 	focused         bool
 }
 
-func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet {
+func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider ...string) *retainedFleet {
 	t.Helper()
 	req := reconcileFixture(t, &reconcileBackend{name: LauncherTMux})
 	holder, err := HolderOf(os.Getpid())
@@ -242,6 +242,13 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 		if h == "observer" {
 			provider, mode = CursorProvider, AdapterModeCapture
 		}
+		if i == 0 && len(firstProvider) > 0 {
+			provider, mode = firstProvider[0], AdapterModeCapture
+			if provider == GrokProvider {
+				mode = AdapterModeMint
+			}
+		}
+		preSpawn := i == 0 && len(firstProvider) > 0 && (provider == AgyProvider || provider == CursorProvider)
 		pane := fmt.Sprintf("%%%d", i)
 		f.binding.Resources.Resources = append(f.binding.Resources.Resources, ResourceIdentity{OpaqueID: tmuxPaneResource(pane), Agent: h})
 		f.req.Config.Agents = append(f.req.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, Command: []string{provider}, ResumePolicy: ResumeEnabled})
@@ -262,13 +269,40 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 		if err := WriteConversation(f.req.Root, initial, record); err != nil {
 			t.Fatal(err)
 		}
-		a := plannedAgent{index: i, record: record, adapter: reconcileAdapter{name: provider, mode: mode, available: true},
-			plan: AgentPlan{Handle: h, Cwd: req.ProjectRoot, Argv: []string{f.req.AMQPath}, LaunchNonce: testLaunchNonce,
-				AdapterMode: mode, ConversationID: id},
+		argv := []string{f.req.AMQPath}
+		var dynamic []DynamicArg
+		if preSpawn {
+			argv = append(argv, id)
+			dynamic = []DynamicArg{{Index: 1, Kind: DynamicArgConversationID}}
+		}
+		providerVersion := ""
+		if preSpawn {
+			providerVersion = "1.0.0"
+		}
+		a := plannedAgent{index: i, record: record, adapter: reconcileAdapter{name: provider, mode: mode, available: true}, providerVersion: providerVersion,
+			plan: AgentPlan{Handle: h, Cwd: req.ProjectRoot, Argv: argv, LaunchNonce: testLaunchNonce,
+				AdapterMode: mode, ConversationID: id, DynamicArgv: dynamic},
+		}
+		if i == 0 && provider == CodexProvider {
+			_, codexExecutable := testExecutable(t, CodexProvider)
+			plan, err := NewCodexAdapter(codexExecutable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{Handle: h,
+				AMQExecutable: f.req.AMQPath, SessionRoot: req.Root.Base(), ProjectRoot: req.ProjectRoot, Cwd: req.ProjectRoot,
+				LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled}, Conversation: record.Identity})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.plan, a.providerVersion = plan, codexCaptureVerifiedVersion
 		}
 		f.agents = append(f.agents, a)
 		f.result.Agents = append(f.result.Agents, AgentReconcileResult{Handle: h, ConversationDisposition: DispositionResumed})
-		if err := writeTicketsForAttempt(f.req, initial, []plannedAgent{a}, f.req.AMQPath, LauncherTMux, f.binding.Profile, nil); err != nil {
+		ticketAgent := a
+		if preSpawn {
+			ticketAgent.plan.ConversationID = ""
+			ticketAgent.plan.PreSpawnAcquire = true
+			ticketAgent.plan.Argv = slices.Clone(ticketAgent.plan.Argv)
+			ticketAgent.plan.Argv[1] = preSpawnConversationPlaceholder
+		}
+		if err := writeTicketsForAttempt(f.req, initial, []plannedAgent{ticketAgent}, f.req.AMQPath, LauncherTMux, f.binding.Profile, nil); err != nil {
 			t.Fatal(err)
 		}
 		v := &tmuxSeatView{session: "$1", window: "@1", pane: pane, handle: h, layout: testLaunchNonce, generation: testLaunchNonce, epoch: "1", serverPID: holder.PID, panePID: holder.PID, dead: slices.Contains(dead, h)}
@@ -349,6 +383,14 @@ func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIden
 		f.t.Fatal(err)
 	}
 	ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
+	if ticket.PreSpawnAcquire {
+		ticket.EvidenceRefs = []string{"sha256:" + strings.Repeat("a", 64)}
+		for _, agent := range f.agents {
+			if agent.plan.Handle == ticket.Handle {
+				ticket.ConversationID = agent.plan.ConversationID
+			}
+		}
+	}
 	ticket.TmuxPane = &TmuxSeatProcess{Session: v.session, Window: v.window, Pane: v.pane, LayoutNonce: v.layout, Server: f.holder, PaneProcess: f.holder, Exec: holder}
 	if !v.dead {
 		ticket.TmuxPane.PaneProcess = holder
@@ -443,6 +485,33 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 
 // Review found that a keep-and-join intent mixed a legacy hostname with
 // the machine identity in the journal, preventing the new seat from joining.
+func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
+	for _, provider := range []string{CodexProvider, GrokProvider, AgyProvider, CursorProvider} {
+		t.Run(provider, func(t *testing.T) {
+			f := newRetainedFleet(t, []string{"first"}, "", provider)
+			before, err := LoadExecutionTicket(f.req.Root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+			if proceed || err != nil {
+				t.Fatalf("proceed %v, error %v", proceed, err)
+			}
+			if len(f.dispatches) != 0 {
+				t.Fatalf("unproven %s respawned panes %v", provider, f.dispatches)
+			}
+			wantRemedy := "amq launch seat replace --session " + f.req.Session + " --handle first"
+			if !strings.Contains(f.result.Reason, "runtime conversation evidence unavailable for "+provider) || !strings.Contains(f.result.Remedy, wantRemedy) {
+				t.Fatalf("refusal = %+v, want %q", f.result, wantRemedy)
+			}
+			ticket, err := LoadExecutionTicket(f.req.Root, "first")
+			if err != nil || ticket.RecoveryAttempt != nil || !reflect.DeepEqual(ticket, before) {
+				t.Fatalf("refusal changed the execution ticket: before=%+v after=%+v, %v", before, ticket, err)
+			}
+		})
+	}
+}
+
 func TestTmuxJoinFreezesMigratedBinding(t *testing.T) {
 	old := currentMachineIdentity
 	t.Cleanup(func() { currentMachineIdentity = old })

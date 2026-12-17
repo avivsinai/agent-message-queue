@@ -287,8 +287,8 @@ func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 				t.Fatalf("replaced %v, want %v; result %+v", f.replaced, tc.replaced, got)
 			}
 			if tc.reason != "" {
-				if tc.replaceHint {
-					want := "amq launch seat replace --root " + shellQuote(f.request.Root.Base()) + " --handle " + tc.exited[0]
+				if tc.replaceHint || strings.Contains(tc.reason, "runtime conversation evidence unavailable") {
+					want := "amq launch seat replace --session collab --handle " + tc.exited[0]
 					if got.Remedy != want {
 						t.Fatalf("remedy = %q, want %q (reason %q)", got.Remedy, want, got.Reason)
 					}
@@ -667,7 +667,7 @@ func TestRexAdoptionChecksAreReadOnly(t *testing.T) {
 				f.editTicket(t, "second", func(ticket *ExecutionTicket) { ticket.Provider = "grok" })
 				t.Cleanup(func() { f.editTicket(t, "second", func(ticket *ExecutionTicket) { ticket.Provider = ClaudeProvider }) })
 				return binding
-			}, evidence: "seat second: runtime conversation evidence unavailable for grok"},
+			}, evidence: "seat second: runtime conversation evidence unavailable for grok; start fresh with amq launch seat replace --session collab --handle second"},
 		{name: "a recorded exec outlived the restart", prepare: func(t *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
 			start := inspectProcess(livePID).StartToken
 			f.editTicket(t, "first", func(ticket *ExecutionTicket) {

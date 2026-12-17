@@ -428,27 +428,15 @@ func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 			t.Fatalf("evidence %q omits %q", got.Evidence, part)
 		}
 	}
-	command := "cd " + shellQuote(r.ProjectRoot) + " && amq launch --session " + shellQuote(r.Session) + " --launcher ghostty"
-	if !strings.Contains(got.Remedy, "close this window") || !strings.Contains(got.Remedy, command) {
-		t.Fatalf("remedy = %q", got.Remedy)
+	wantRemedy := "amq launch seat replace --session collab --handle codex"
+	if got.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", got.Remedy, wantRemedy)
 	}
 	for _, op := range fake.ops()[beforeOps:] {
 		switch op[0] {
 		case "input-text", "send-key-enter", "send-control-c":
 			t.Fatalf("exited Codex seat received input: %v", op)
 		}
-	}
-
-	// Follow the remedy against the bound window, then attach to the replacement.
-	if _, err := fake.run(context.Background(), "close-window", fake.windows[0].id); err != nil {
-		t.Fatal(err)
-	}
-	if created, err := Reconcile(r); err != nil || created.Outcome != OutcomeCreated || created.AggregateCode != 0 || created.Plan.Agents[0].ConversationID != testConversationID {
-		t.Fatalf("recreate = %+v, %v", created, err)
-	}
-	f.acknowledge(t, "codex")
-	if live, err := Reconcile(r); err != nil || live.Outcome != OutcomeAttached || live.AggregateCode != 0 {
-		t.Fatalf("attach after recreation = %+v, %v", live, err)
 	}
 }
 

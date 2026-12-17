@@ -2116,7 +2116,11 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 					}
 				}
 				if len(handles) > 0 {
-					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
+					if request.Config.RecoverExitedSeats {
+						result.Remedy = seatReplaceRecoveryRemedies(request.Session, handles)
+					} else {
+						result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
+					}
 				}
 				return selected, backend, detect, false, nil
 			}
@@ -2246,7 +2250,7 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
 		}
 		if !ResumeProven(ticket.Provider) {
-			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
+			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, refuseUnprovenSeatRecovery(ticket, request.Session)))
 		}
 		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {
 			problems = append(problems, fmt.Sprintf("seat %s: no saved conversation", handle))

@@ -1045,7 +1045,7 @@ func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	if !reflect.DeepEqual(inner.Agents, expectedRows) {
 		t.Fatalf("live6 rows or unchanged error changed: got %+v; want %+v", inner.Agents, expectedRows)
 	}
-	innerWant := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run cd " + shellQuote(innerFixture.request.ProjectRoot) + " && amq launch --session " + shellQuote(innerFixture.request.Session) + " --launcher ghostty --allow-fresh-fallback from a separate terminal: saved seats resume and codex start a new conversation"
+	innerWant := "amq launch seat replace --session collab --handle codex"
 	if inner.Remedy != innerWant {
 		t.Fatalf("inner remedy=%q want %q", inner.Remedy, innerWant)
 	}
