@@ -202,6 +202,35 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	return preview, nil
 }
 
+// launcherPaneFinder is a backend that places a layout beside the pane its
+// caller runs in, and can name that pane.
+type launcherPaneFinder interface {
+	launcherPane() (string, error)
+}
+
+// wantsLauncherPane reports a current_window placement that names no pane,
+// which is how a project declaration asks for it.
+func wantsLauncherPane(p *Placement) bool {
+	return p != nil && p.Target == PlacementTargetCurrentWindow && p.LauncherPane == ""
+}
+
+// withLauncherPane returns the placement with its launcher pane set.
+func withLauncherPane(p *Placement, pane string) *Placement {
+	placed := clonePlacement(p)
+	placed.LauncherPane = pane
+	return placed
+}
+
+// withRecordedLauncherPane completes a placement that names no pane from the
+// one a journal or binding recorded for the same target, so a retry or a join
+// stays in the recorded window whichever pane runs it.
+func withRecordedLauncherPane(p *Placement, recorded PlacementPreview) *Placement {
+	if !wantsLauncherPane(p) || recorded.Requested == nil || recorded.Requested.Target != PlacementTargetCurrentWindow {
+		return p
+	}
+	return withLauncherPane(p, recorded.Requested.LauncherPane)
+}
+
 func clonePlacement(p *Placement) *Placement {
 	if p == nil {
 		return nil

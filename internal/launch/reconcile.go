@@ -315,6 +315,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
 		return result, nil
 	}
+	if hasJournal {
+		request.Placement = withRecordedLauncherPane(request.Placement, journal.Placement)
+	}
 	if (request.RebootGeneration != "" || request.RecoveryGeneration != "") && hasJournal {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_present"
 		return result, nil
@@ -843,6 +846,24 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				result.AggregateCode = 6
 				return result, nil
 			}
+		}
+	}
+	if !hasJournal && wantsLauncherPane(request.Placement) {
+		if joinBinding != nil {
+			request.Placement = withRecordedLauncherPane(request.Placement, joinBinding.Placement)
+		} else if finder, ok := backend.(launcherPaneFinder); ok {
+			// A resume runs wherever its caller is, so it never chooses the pane.
+			pane, paneErr := "", errors.New("a resume does not choose the launcher pane; run amq launch in the pane to open the team beside")
+			if !request.ResumeOnly {
+				pane, paneErr = finder.launcherPane()
+			}
+			if paneErr != nil {
+				markPlannedAgents(&result, planned, 6, PlacementUnsupportedReason)
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, PlacementUnsupportedReason
+				result.Detail = paneErr.Error()
+				return result, nil
+			}
+			request.Placement = withLauncherPane(request.Placement, pane)
 		}
 	}
 	result.Backend = backendName
