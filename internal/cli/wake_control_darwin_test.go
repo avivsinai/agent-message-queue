@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -491,6 +492,36 @@ func TestWaitSeatWakeReadyBoundsDelayedDarwinHealthProbe(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
 		t.Fatalf("health probe exceeded shared deadline: %s", elapsed)
+	}
+}
+
+func TestDialDarwinUnixAtRejectsExpiredBudget(t *testing.T) {
+	root, agent, _, lock, _ := testDarwinWakeRestartControlLock(t)
+	lock.HealthSchema = wakeHealthSchema
+	writeWakeLockForTest(t, root, agent, lock)
+	agentDir, err := openWakeAgentDir(root, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	cleanup, _, _, err := startWakeControlListenerInDirWithRestart(
+		agentDir, root, agent, lock, nil, make(chan wakeHealthRequest),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	name, err := darwinControlSocketName(agentDir, wakeControlSocketPath(root, agent, lock.Generation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dialDarwinUnixAt(agentDir, name, 0)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("expired dial budget connected")
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expired dial error = %v, want deadline exceeded", err)
 	}
 }
 

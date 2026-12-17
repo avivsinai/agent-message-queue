@@ -186,6 +186,10 @@ func listenDarwinUnixAt(agentDir *wakeAgentDir, name string) (*net.UnixListener,
 }
 
 func dialDarwinUnixAt(agentDir *wakeAgentDir, name string, timeout time.Duration) (net.Conn, error) {
+	if timeout <= 0 {
+		return nil, os.ErrDeadlineExceeded
+	}
+	deadline := time.Now().Add(timeout)
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
 		return nil, err
@@ -197,11 +201,52 @@ func dialDarwinUnixAt(agentDir *wakeAgentDir, name string, timeout time.Duration
 			_ = unix.Close(fd)
 		}
 	}()
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return nil, err
+	}
 	err = agentDir.withFD(func(dirfd int) error {
 		return withDarwinSocketDirFD(dirfd, func() error {
 			return unix.Connect(fd, &unix.SockaddrUnix{Name: name})
 		})
 	})
+	if errors.Is(err, unix.EINPROGRESS) || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+		for {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return nil, os.ErrDeadlineExceeded
+			}
+			if fd >= 1024 {
+				return nil, fmt.Errorf("wake control socket descriptor %d exceeds select capacity", fd)
+			}
+			var writeSet unix.FdSet
+			writeSet.Bits[fd/64] |= 1 << (uint(fd) % 64)
+			tv := unix.NsecToTimeval(remaining.Nanoseconds())
+			var n int
+			n, err = unix.Select(fd+1, nil, &writeSet, nil, &tv)
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				return nil, os.ErrDeadlineExceeded
+			}
+			var socketError int
+			socketError, err = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+			if err != nil {
+				return nil, err
+			}
+			if socketError == 0 {
+				err = nil
+				break
+			}
+			if socketError == int(unix.EINPROGRESS) || socketError == int(unix.EAGAIN) {
+				continue
+			}
+			return nil, syscall.Errno(socketError)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +257,7 @@ func dialDarwinUnixAt(agentDir *wakeAgentDir, name string, timeout time.Duration
 	if err != nil {
 		return nil, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	_ = conn.SetDeadline(deadline)
 	return conn, nil
 }
 

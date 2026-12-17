@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-func TestWaitResumeWakeBatchUsesOneDeadline(t *testing.T) {
+func TestWaitResumeWakeBatchDoesNotProbeAtPastDeadline(t *testing.T) {
 	targets := []resumeSeatTarget{
 		{Session: 0, Root: "/one", Handle: "a", Result: launch.AgentReconcileResult{}},
 		{Session: 1, Root: "/two", Handle: "b", Result: launch.AgentReconcileResult{}},
@@ -25,12 +25,37 @@ func TestWaitResumeWakeBatchUsesOneDeadline(t *testing.T) {
 		calls++
 		return false, "wake is not live"
 	})
-	if calls != len(targets) {
-		t.Fatalf("readiness calls = %d, want one per seat at the shared deadline", calls)
+	if calls != 0 {
+		t.Fatalf("readiness calls = %d, want no probes at an expired deadline", calls)
 	}
 	for _, row := range rows {
-		if row.Status != "failed" || row.Reason != "wake is not live" {
-			t.Fatalf("row = %+v, want failed wake", row)
+		if row.Status != "failed" || row.Reason != context.DeadlineExceeded.Error() {
+			t.Fatalf("row = %+v, want deadline failure", row)
+		}
+	}
+}
+
+func TestWaitResumeWakeBatchDoesNotStartProbesAfterExpiry(t *testing.T) {
+	targets := []resumeSeatTarget{
+		{Root: "/one", Handle: "slow", Result: launch.AgentReconcileResult{}},
+		{Root: "/one", Handle: "later-a", Result: launch.AgentReconcileResult{}},
+		{Root: "/two", Handle: "later-b", Result: launch.AgentReconcileResult{}},
+	}
+	var calls []string
+	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(10*time.Millisecond), func(_ context.Context, _, handle string, _ time.Time) (bool, string) {
+		calls = append(calls, handle)
+		time.Sleep(30 * time.Millisecond)
+		return false, "slow wake"
+	})
+	if len(calls) != 1 || calls[0] != "slow" {
+		t.Fatalf("readiness calls = %v, want only the pre-deadline probe", calls)
+	}
+	for i, row := range rows {
+		if row.Status != "failed" {
+			t.Fatalf("rows = %+v, want all failed", rows)
+		}
+		if i == 0 && row.Reason != "slow wake" || i > 0 && row.Reason != context.DeadlineExceeded.Error() {
+			t.Fatalf("rows = %+v, want slow reason then deadline reasons", rows)
 		}
 	}
 }
@@ -136,7 +161,7 @@ func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
 	}
 }
 
-func TestWaitSeatWakeReadyChecksOnceAtPastDeadline(t *testing.T) {
+func TestWaitSeatWakeReadyRefusesPastDeadline(t *testing.T) {
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
@@ -145,8 +170,8 @@ func TestWaitSeatWakeReadyChecksOnceAtPastDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready, reason := WaitSeatWakeReady(context.Background(), root, "claude", time.Now().Add(-time.Second))
-	if ready || !strings.Contains(reason, "failed (look at the pane)") || !strings.Contains(reason, "wake is not live") {
-		t.Fatalf("WaitSeatWakeReady() = (%t, %q), want one visible dead-wake failure", ready, reason)
+	if ready || !strings.Contains(reason, "failed (look at the pane)") || !strings.Contains(reason, context.DeadlineExceeded.Error()) {
+		t.Fatalf("WaitSeatWakeReady() = (%t, %q), want visible deadline failure", ready, reason)
 	}
 }
 

@@ -98,18 +98,28 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 			pending = append(pending, i)
 		}
 	}
+	failExpired := func(i int, reason string) {
+		if reason == "" {
+			reason = context.DeadlineExceeded.Error()
+		}
+		if baseReasons[i] != "" && reason != baseReasons[i] {
+			reason = baseReasons[i] + ": " + reason
+		}
+		rows[i].Status, rows[i].Reason = "failed", reason
+	}
 	for len(pending) > 0 {
 		next := pending[:0]
 		for _, i := range pending {
+			if !time.Now().Before(deadline) {
+				failExpired(i, rows[i].Reason)
+				continue
+			}
 			ok, reason := ready(ctx, targets[i].Root, targets[i].Handle, time.Now())
 			switch {
 			case ok && time.Now().Before(deadline):
 				rows[i].Status, rows[i].Reason = "ready", ""
 			case !time.Now().Before(deadline):
-				if baseReasons[i] != "" && reason != "" {
-					reason = baseReasons[i] + ": " + reason
-				}
-				rows[i].Status, rows[i].Reason = "failed", reason
+				failExpired(i, reason)
 			default:
 				rows[i].Reason = reason
 				next = append(next, i)
