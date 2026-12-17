@@ -546,9 +546,6 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if _, err = b.run(r.Context, "send-key-enter", newID); err != nil {
 		return err
 	}
-	if !inPane {
-		b.nameReplacementTerminal(r.Session, target, newID)
-	}
 	if err = lease.Release(); err != nil {
 		return err
 	}
@@ -610,7 +607,13 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 			result.Agents[i].ResumedID = target.record.Identity.ID
 		}
 	}
-	return ClearJournal(r.Root, publish, j)
+	if err = ClearJournal(r.Root, publish, j); err != nil {
+		return err
+	}
+	if !inPane {
+		b.nameReplacementTerminal(r.Context, r.Session, target, newID)
+	}
+	return nil
 }
 
 func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult, handle, nonce string, result *ReconcileResult) (plannedAgent, LaunchJournal, error) {

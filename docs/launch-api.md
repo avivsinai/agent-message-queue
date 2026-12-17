@@ -755,6 +755,10 @@ and `rex`.
   none. A pane stays open, with its output, after its agent exits. Without
   `recover_exited_seats` the launch still reads as running: close those panes
   before you launch the agents again. Rex does not support `stagger_ms`.
+- With the target `current_window` and a `launcher_pane` (`block:<id>`, the
+  value of `REX_BLOCK` in that pane), Rex Create opens the seats beside that
+  pane instead, as `columns` or `rows`. It refuses a pane in a tab that another
+  launch opened.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - New tmux windows and Ghostty terminals receive a static
@@ -762,9 +766,10 @@ and `rex`.
   A tmux layout window containing several seats uses `<session>` instead.
   Ghostty also names its new tab `<session>`. Labels are bounded to 240
   bytes. New tmux windows disable automatic and application-driven renames.
-  AMQ never renames an existing pane, tab, window, or conversation. A failed
-  or unsupported Ghostty name override only logs a warning; its persistent
-  name takes precedence over later OSC title changes.
+  AMQ never renames an existing pane, tab, window, or conversation. Title
+  protection runs after required resource stamping with its own short
+  deadline; failures only log warnings. A persistent Ghostty name override
+  takes precedence over later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
   requires a terminal; non-interactive or `--json` reconcile runs exit `6`
   (`untrusted_config_digest`) until the plan is trusted (structured

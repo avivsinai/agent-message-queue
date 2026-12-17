@@ -50,11 +50,11 @@ func (b *RexBackend) sameLayoutAfterRestart(r ReconcileRequest, binding BindingR
 	if inv.Host != host {
 		return no("the Rex server's host id is %q, not %s as the binding records", inv.Host, host)
 	}
-	tab, ok := inv.window(window)
+	tab, ok := inv.layoutWindow(window, binding)
 	if !ok {
 		return no("Rex tab %s is absent", window)
 	}
-	if tab.Label != name {
+	if tab.Label != name && !rexSharesTab(binding) {
 		return no("Rex tab %s is named %q, not %q", window, tab.Label, name)
 	}
 	if !tab.holdsExactly(bound) {

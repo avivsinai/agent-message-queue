@@ -179,6 +179,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
 	sessionID, windowID, paneID := fields[0], fields[1], fields[2]
+	windowIDs := []string{windowID}
 	if err := b.markWindow(ctx, windowID, first.Handle); err != nil {
 		return CreateResult{}, err
 	}
@@ -201,6 +202,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := b.markPane(ctx, windowFields[1], agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		windowIDs = append(windowIDs, windowFields[0])
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
@@ -212,7 +214,14 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if resources[0].OpaqueID != tmuxSessionResource(sessionID, name) {
 		return CreateResult{}, fmt.Errorf("created tmux session identity changed before binding")
 	}
-	return b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	created, err := b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	for _, id := range windowIDs {
+		b.protectWindowTitle(ctx, id)
+	}
+	return created, nil
 }
 
 func (b *TmuxBackend) Inspect(req InspectRequest) (InspectResult, error) {
