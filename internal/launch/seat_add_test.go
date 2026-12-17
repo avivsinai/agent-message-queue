@@ -45,6 +45,11 @@ func TestPlanSeatAddRetriesHeldWakeBeforeAnotherCoder(t *testing.T) {
 	if err != nil || plan.Agent.Handle != "alpha-3" || !plan.WakeOnly {
 		t.Fatalf("explicit wake retry = %+v, %v", plan, err)
 	}
+	request.Model = "other-model"
+	if _, err := PlanSeatAdd(request); err == nil || !strings.Contains(err.Error(), "--model new-model --expect-n 3") {
+		t.Fatalf("mistyped wake-only model = %v", err)
+	}
+	request.Model = "new-model"
 	request.ExpectN = 4
 	plan, err = PlanSeatAdd(request)
 	if err != nil || plan.Agent.Handle != "alpha-4" {

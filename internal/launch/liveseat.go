@@ -9,6 +9,7 @@ const (
 const (
 	ReasonLiveParticipantRefused = "live_participant_refused"
 	ReasonCohortRefused          = "cohort_refused"
+	ReasonSeatAddLayoutNotLive   = "seat_add_layout_not_live"
 )
 
 const (
@@ -146,6 +147,9 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 		foreign = true
 	}
 	if inspection.Status == InspectAbsent && !foreign {
+		if request.SeatAdd {
+			return nil, false, ReasonSeatAddLayoutNotLive
+		}
 		// Nothing is live: the absent-binding path recreates the session. A
 		// binding another host or instance owns inspects as absent here and
 		// keeps the refusal.

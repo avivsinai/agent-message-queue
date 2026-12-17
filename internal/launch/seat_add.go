@@ -33,6 +33,7 @@ type SeatAddPlan struct {
 	DeclarationMode     fs.FileMode
 	DeclarationWritten  bool
 	WakeOnly            bool
+	PositionalN         int
 }
 
 type seatAddCandidate struct {
@@ -170,11 +171,18 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 		}
 		if err := validateSeatAddModel(agent, request.Program, request.Model); err != nil {
 			if wakeRetry != nil {
-				return SeatAddPlan{}, fmt.Errorf("recorded coder %s keeps its declared model; use --expect-n %d to add the next coder: %w", agent.Handle, request.RecordedCoders+1, err)
+				declaredModel := ""
+				for i, argument := range agent.Command {
+					if argument == "--model" && i+1 < len(agent.Command) {
+						declaredModel = agent.Command[i+1]
+						break
+					}
+				}
+				return SeatAddPlan{}, fmt.Errorf("recorded coder %s declares model %s; retry with --model %s --expect-n %d, or use --expect-n %d to add a different coder: %w", agent.Handle, declaredModel, declaredModel, request.RecordedCoders, request.RecordedCoders+1, err)
 			}
 			return SeatAddPlan{}, fmt.Errorf("%s %s: %w", label, agent.Handle, err)
 		}
-		return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: request.Config, WakeOnly: wakeRetry != nil}, nil
+		return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: request.Config, WakeOnly: wakeRetry != nil, PositionalN: selectedN}, nil
 	}
 	agent, err := newSeatAddAgent(request, candidates, selectedN)
 	if err != nil {
@@ -185,7 +193,7 @@ func PlanSeatAdd(request SeatAddRequest) (SeatAddPlan, error) {
 	if err := updated.Validate(); err != nil {
 		return SeatAddPlan{}, fmt.Errorf("new coder declaration is invalid: %w", err)
 	}
-	return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: updated}, nil
+	return SeatAddPlan{Agent: agent, Model: request.Model, ProjectRoot: request.ProjectRoot, Config: updated, PositionalN: selectedN}, nil
 }
 
 func positionalCoderNumber(session, handle string) (int, bool) {

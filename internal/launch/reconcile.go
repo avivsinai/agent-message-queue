@@ -323,7 +323,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
 	boundLauncher := ""
 	boundLaunchNonce := ""
+	boundLayout := false
 	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
+		boundLayout = true
 		boundLauncher = boundary.Backend
 		boundLaunchNonce = boundary.LaunchNonce
 		candidates := ghosttyPresentSeatCandidates(request, boundary, nil)
@@ -337,6 +339,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			defer func() { request.CheckSeatRuntime = originalSeatRuntime }()
 		}
+	}
+	if request.SeatAdd && !hasJournal && !boundLayout {
+		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, ReasonSeatAddLayoutNotLive
+		result.Remedy = "run amq launch first"
+		return result, nil
 	}
 	if hasJournal {
 		if journal.SeatOp != nil {
@@ -754,6 +761,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if reason != "" {
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
+				if reason == ReasonSeatAddLayoutNotLive {
+					result.Remedy = "run amq launch first"
+				}
 				return result, nil
 			}
 			if join {

@@ -55,6 +55,18 @@ func seedJoinJournalContext(t *testing.T, requestContext, baselineContext map[st
 	return request, backend
 }
 
+func TestSeatAddRefusesAbsentLayout(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeFresh})
+	request.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
+	request.CallerContext = map[string]string{"amq_operation": "seat-add"}
+	result, err := Reconcile(request)
+	if err != nil || result.Reason != "seat_add_layout_not_live" || result.Remedy != "run amq launch first" || backend.creates != 0 {
+		t.Fatalf("add without live layout = %+v, creates=%d, %v", result, backend.creates, err)
+	}
+}
+
 func TestJoinCrashRecoveryAllowsDifferentCallerContexts(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

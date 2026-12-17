@@ -69,6 +69,10 @@ func runLaunchSeatAdd(args []string, stdout io.Writer) error {
 			result.ActionRequired = result.ExitCode == ExitActionRequired
 		}
 		_ = writeJSON(stdout, result)
+	} else if result.Outcome == "wake_check_planned" {
+		if _, writeErr := fmt.Fprintf(stdout, "Wake check planned: %s model=%s\nNothing was written.\n", result.Target.Handle, result.Model); writeErr != nil {
+			return writeErr
+		}
 	} else if result.Outcome == "planned" {
 		if _, writeErr := fmt.Fprintf(stdout, "Coder add planned: %s model=%s\nNothing was written.\n", result.Target.Handle, result.Model); writeErr != nil {
 			return writeErr
@@ -145,7 +149,7 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	}
 	binding, err := launch.LoadBinding(pinned)
 	if err != nil {
-		return result, ActionRequiredError("coder add requires a readable live binding: %v", err)
+		return result, ActionRequiredError("coder add requires a readable live binding: %v; run amq launch first", err)
 	}
 	result.Backend = new(string)
 	*result.Backend = binding.Backend
@@ -181,6 +185,9 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	}
 	if dryRun {
 		result.Outcome = "planned"
+		if plan.WakeOnly {
+			result.Outcome = "wake_check_planned"
+		}
 		result.TrustDigest = applyRequest.SubjectDigest
 		return result, nil
 	}
@@ -209,6 +216,9 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 			if err != nil {
 				return result, err
 			}
+			if apply.Disposition == launchapi.MutationDispositionCommittedV1 {
+				return result, ActionRequiredError("coder add committed with %s; rerun the same coder add to finish %s", apply.ReasonCode, plan.Agent.Handle)
+			}
 			return result, ActionRequiredError("coder add was not applied: %s; rerun the same coder add to finish %s, or remove that declaration before ordinary launch or recovery", apply.ReasonCode, plan.Agent.Handle)
 		}
 	}
@@ -231,7 +241,7 @@ func executeLaunchSeatAddContext(ctx context.Context, session, explicitRoot, mod
 	if !ready {
 		result.Outcome, result.Reason = "action_required", "wake_not_ready"
 		result.ExitCode, result.ActionRequired = 6, true
-		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s; rerun with --expect-n %d after answering the seat prompt", plan.Agent.Handle, reason, request.ExpectN)
+		return result, ActionRequiredError("coder %s exists but its wake is not ready: %s; rerun: amq launch seat add --session %s --model %s --expect-n %d", plan.Agent.Handle, reason, session, plan.Model, plan.PositionalN)
 	}
 	result.Outcome = "added"
 	if plan.WakeOnly {
