@@ -27,10 +27,68 @@ legacy exact-plan grant. New confirmations write only the session record.
 
 A session qualifies when its binding records a different boot UUID on this
 host and the backend confirms the layout and every bound terminal are absent.
-Rex can restore pane IDs across server restarts, so its layouts require manual
+AMQ then reopens the layout with each seat's normal resume policy. Rex can
+restore pane IDs across server restarts, so its layouts require manual
 inspection after a reboot. A tmux window or split placed inside an existing
 session needs an operator to select its parent. A tmux layout created in its
 own session can reopen automatically.
+
+A present Ghostty layout, or a strict subset with named missing seats, can
+instead recover in place when execution evidence proves that a seat's holder
+died with the binding's previous boot. This requires
+`"recover_exited_seats": true` in the launch declaration when the layout is
+created. Only Claude Code and Pi support this recovery; Codex is refused.
+Board-created teams do not enable `recover_exited_seats` today. A legacy
+layout without holder evidence or a holder without a boot ID returns
+`seat_recovery_unavailable`; its remedy is to exit the seats, close the
+layout, and launch again with recovery enabled. An unverified holder has the
+same reason, but a retry may clear a transient inspection failure. Otherwise
+the refusal repeats until relaunch. Mixed stale holders from different boots
+return `mixed_boot_stale_seats`; `amq session resume NAME` is the explicit
+remedy and also restarts the other stale seat. A holder from the current boot is
+never revived by `launch resume`. A second resume after recovery is a no-op.
+Dry-run returns `recovery_not_previewed` for this path and does not claim
+`would_recover` or `would_attach`. Apply revalidates the binding generation
+and eligible previous-boot seats under the session and per-seat leases. This
+delegated path is recovery-only: a changed binding, a new current-boot exit,
+or lost eligibility returns `action_required` instead of focusing the window
+or falling through to an ordinary launch. A partial recovery keeps the
+binding's previous boot so the remaining seats can retry. Recovering the last
+previous-boot seat advances the binding to the recovery boot under the
+publication lease. A later same-boot close therefore cannot authorize a new
+layout, and holders that exit on the recovery boot remain eligible on the
+next boot. If the final seat fails before publication, journal cleanup does
+not lose that transition: a later apply heals the binding under the session
+and handle leases when no journal remains and every bound holder is valid or
+stale on the current boot. Any previous-boot stale, foreign-boot, or
+unverified holder blocks the heal, as does an empty seat set. Admission and
+any requested generation check complete before this write. The generation is
+rechecked under the lease, whose binding also supplies the handle set. A
+session that needs no write stays skipped without taking admission. An
+absent layout with any holder recorded on the current boot returns
+`current_boot_seat_closed`, whether that holder is live, stale, or
+unverified. A holder-less replacement ticket with a new recovery nonce gets
+the same refusal. True legacy absence with no holder evidence can reopen on
+a later boot. An unreadable ticket returns `seat_evidence_unreadable`.
+Reopening an absent layout with an existing holder requires a positive boot
+mismatch; a `kern.boottime`-to-UUID comparison returns
+`boot_identity_uncertain` instead of being treated as another boot.
+
+With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
+seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no
+explicitly unresponsive health report, and no Startup or delivery hold. Each
+health probe is bounded by the remaining batch deadline, including connect
+and I/O, and no new probe starts after expiry. On Linux, `ready` means only
+that the wake process is live; wake health is unknown there. Text output
+marks a failed seat `failed (look at the pane)`. Any failed seat makes its session
+`action_required` and the batch exits 6. Dry-run does not wait for wakes.
+
+AMQ reopens a layout only after proving every terminal ID in its old binding
+is absent. Tabs that Ghostty restored under new IDs were never recorded in
+that binding and are not detected. Close those old tabs by hand. A future
+read-only Ghostty inventory step could name them; resume does not claim to do
+so today.
+
 A session closed with `amq launch close` has no binding. An unresolved
 journal, missing boot ID, uncertain inventory, or absent layout on the same
 boot requires operator action. The batch continues through other sessions
