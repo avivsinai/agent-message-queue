@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +112,34 @@ exit 0`, "sh", gate, pidFile}, 1<<20)
 	}
 	if !errors.Is(got.err, context.Canceled) {
 		t.Fatalf("RunLimited = %q, %v; want context.Canceled", got.out, got.err)
+	}
+}
+
+func TestNoGitRepositoryLogsOneCalmNotice(t *testing.T) {
+	noGitRepositoryNotice = sync.Once{}
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		noGitRepositoryNotice = sync.Once{}
+		log.SetOutput(previous)
+		log.SetFlags(flags)
+	})
+
+	err := errors.New("git: fatal: not a git repository (or any of the parent directories): .git")
+	logPrivateCommandError([]string{"git"}, err)
+	logPrivateCommandError([]string{"git"}, err)
+	if got := strings.Count(logs.String(), "amq-board: no git repository here; branch and PR facts are off"); got != 1 {
+		t.Fatalf("no-repository notices = %d, want 1; log = %q", got, logs.String())
+	}
+	if strings.Contains(logs.String(), "git failed") {
+		t.Fatalf("expected no-repository condition not to look like a crash: %q", logs.String())
+	}
+
+	logPrivateCommandError([]string{"git"}, errors.New("git: fatal: bad object HEAD"))
+	if !strings.Contains(logs.String(), `amq-board: git failed: "git: fatal: bad object HEAD"`) {
+		t.Fatalf("real git error was not preserved: %q", logs.String())
 	}
 }
 

@@ -17,7 +17,7 @@ func projectWorktrees(ctx context.Context, env board.Env) (map[string]bool, erro
 	out, err := env.Run.Run(ctx, env.Dir, []string{"git", "worktree", "list", "--porcelain", "-z"})
 	paths := []string{}
 	if err != nil {
-		if !outsideGit(err) {
+		if !OutsideGit(err) {
 			return nil, err
 		}
 		path, err := filepath.Abs(env.Dir)
@@ -46,11 +46,11 @@ func projectWorktrees(ctx context.Context, env board.Env) (map[string]bool, erro
 	return worktrees, nil
 }
 
-// outsideGit reports whether a git error says the directory is in no
+// OutsideGit reports whether a git error says the directory is in no
 // repository. The runner runs git in the C locale, and keeps only the last
 // stderr line, so the two forms are git's English messages for a search that
 // reached the root or stopped at a filesystem boundary.
-func outsideGit(err error) bool {
+func OutsideGit(err error) bool {
 	msg := strings.TrimSpace(err.Error())
 	return strings.HasPrefix(msg, "git: fatal: not a git repository (or any ") ||
 		strings.HasPrefix(msg, "git: Stopping at filesystem boundary")
