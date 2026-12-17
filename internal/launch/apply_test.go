@@ -15,8 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Round seven Codex finding: post-mutation plan identity must not accompany
-// the old authorized subject in an action-required result.
 func TestApplySeatAddDeadLayoutSkipsDeclarationPreflight(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
@@ -49,6 +47,54 @@ func TestApplySeatAddDeadLayoutSkipsDeclarationPreflight(t *testing.T) {
 	}
 }
 
+type seatAddInspectStatusBackend struct {
+	prepareTestBackend
+	status InspectStatus
+}
+
+func (backend *seatAddInspectStatusBackend) Inspect(InspectRequest) (InspectResult, error) {
+	return InspectResult{Status: backend.status}, nil
+}
+
+func TestPrepareSeatAddRefusesMissingLiveLayoutWithBinding(t *testing.T) {
+	for _, status := range []InspectStatus{InspectAbsent, InspectUnknown} {
+		t.Run(string(status), func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "project")
+			session := filepath.Join(root, "mail", "collab")
+			if err := os.MkdirAll(project, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := fsq.EnsureRootDirs(session); err != nil {
+				t.Fatal(err)
+			}
+			writePrepareBinding(t, session, prepareBinding("host:test", "instance:test", "11111111-1111-4111-8111-111111111111"))
+			backend := &seatAddInspectStatusBackend{status: status}
+			dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+				Backends: map[string]Backend{"test": backend}, AdapterFor: func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
+			}}
+			request := ApplyRequest{Prepare: PrepareRequest{
+				Target:        PrepareTarget{ProjectRoot: project, SessionRoot: session, Session: "collab"},
+				SubjectSchema: SubjectSchemaV2, Launcher: "test", IntentDigest: "sha256:" + strings.Repeat("b", 64),
+				CallerContext: map[string]string{"amq_operation": "seat-add"}, Participants: []PrepareParticipant{{Handle: "operator", Runnable: false}},
+			}}
+			prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)
+			if err != nil || prepared.Reason != ReasonSeatAddLayoutNotLive || len(prepared.RequiredActions) != 0 {
+				t.Fatalf("Prepare = %+v, %v", prepared, err)
+			}
+			request.SubjectDigest = prepared.SubjectDigest
+			called := false
+			dependencies.Preflight = func() error { called = true; return nil }
+			result, err := Apply(context.Background(), request, dependencies)
+			if err != nil || result.ReasonCode != ReasonSeatAddLayoutNotLive || called {
+				t.Fatalf("Apply = %+v, preflight=%v, %v", result, called, err)
+			}
+		})
+	}
+}
+
+// Post-mutation plan identity must not accompany the old authorized subject
+// in an action-required result.
 func TestApplyReconciledResultKeepsAuthorizedIdentity(t *testing.T) {
 	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 	authorized := PrepareResult{SubjectSchema: SubjectSchemaV2, SubjectDigest: digest("a"), PlanDigest: digest("b"), TrustDigest: digest("c"), Backend: "authorized", Profile: "before"}
