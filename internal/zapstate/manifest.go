@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -131,6 +132,16 @@ func classify(root Root, name string, data []byte, original string) (Entry, erro
 		}
 		return e, nil
 	}
+	if name == displayid.SidecarPath {
+		if root.Key != "base" {
+			return e, bad
+		}
+		if _, err := displayid.Decode(data); err != nil {
+			return e, fmt.Errorf("UNSUPPORTED_STATE: %s: %v; use an updated reader or restore valid alias state", name, err)
+		}
+		e.Class = "display_alias"
+		return e, nil
+	}
 	parts := strings.Split(name, "/")
 	if len(parts) < 4 || parts[0] != "agents" || fsq.ValidateHandle(parts[1]) != nil {
 		return e, bad
@@ -231,7 +242,11 @@ func (m *Manifest) index() (map[string][]Entry, map[string]Root, error) {
 			return nil, nil, bad
 		}
 		prev = k
-		if e.Path != "meta/config.json" {
+		if e.Path == displayid.SidecarPath {
+			if e.Root != "base" || e.Class != "display_alias" {
+				return nil, nil, bad
+			}
+		} else if e.Path != "meta/config.json" {
 			p := strings.Split(e.Path, "/")
 			if len(p) < 4 {
 				return nil, nil, bad
