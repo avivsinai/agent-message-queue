@@ -452,6 +452,40 @@ func TestRexReplaceSeatCrashPartialAndAbandonFailed(t *testing.T) {
 	})
 }
 
+// Regression (review of #2651): the settlement of a failed replace lost track
+// of the replacement pane in a tab that the layout shares with the user.
+func TestRexAbandonFailedSettlesBesideTheLaunchingPane(t *testing.T) {
+	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
+	tab := f.base.fake.launched()
+	launcher := fakeRexPane{ID: f.base.fake.nextID("block"), Label: "shell", Creator: rexTerminalCreator, PID: os.Getpid()}
+	tab.Panes = append(tab.Panes, launcher)
+	binding := f.base.binding(t)
+	binding.Placement.Effective = Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: launcher.ID}
+	lease, err := AcquireLease(f.replace.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(WriteBinding(f.replace.Root, lease, binding), lease.Release()); err != nil {
+		t.Fatal(err)
+	}
+	f.base.wrapper = func(_, block string) {
+		i := slices.IndexFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == block })
+		code := 1
+		tab.Panes[i].Exit, tab.Panes[i].PID = &code, 0
+	}
+	if res := ReplaceSeat(f.replace); res.Reason != "seat_replace_exited_unconfirmed" {
+		t.Fatalf("failed replace = %+v", res)
+	}
+	abandon := f.replace
+	abandon.AbandonFailed = true
+	if res := ReplaceSeat(abandon); res.ExitCode != 0 || res.Outcome != "abandoned_failed" {
+		t.Fatalf("abandon = %+v", res)
+	}
+	if !tab.holds([]string{f.base.pane(t, "lead"), launcher.ID}, false) {
+		t.Fatalf("tab after abandon = %+v", tab.Panes)
+	}
+}
+
 // Regression: t-rex-local-fail; success fixtures have a generous budget,
 // while the acknowledgement-timeout path remains bounded and observable.
 func TestRexReplaceSeatReportsAcknowledgementTimeout(t *testing.T) {

@@ -14,19 +14,16 @@ func rexSharesTab(binding BindingRecord) bool {
 	return binding.Backend == LauncherRex && binding.Placement.Effective.Target == PlacementTargetCurrentWindow
 }
 
-// layoutWindow returns the tab as the layout of bindings sees it. A tab that
-// the layout shares shows only the panes that bindings name, and is absent
-// when it holds none of them.
-func (inv rexInventory) layoutWindow(id string, bindings ...BindingRecord) (rexListedWindow, bool) {
+// layoutWindow returns the tab as the layout of binding sees it. A tab that
+// the layout shares shows only the panes that binding names and those in also,
+// and is absent when it holds none of them.
+func (inv rexInventory) layoutWindow(id string, binding BindingRecord, also ...string) (rexListedWindow, bool) {
 	window, ok := inv.window(id)
-	if !ok || !rexSharesTab(bindings[0]) {
+	if !ok || !rexSharesTab(binding) {
 		return window, ok
 	}
-	var owned []string
-	for _, binding := range bindings {
-		blocks, _ := rexBoundBlocks(binding)
-		owned = append(owned, blocks...)
-	}
+	owned, _ := rexBoundBlocks(binding)
+	owned = append(owned, also...)
 	keep := func(panes []string) []string {
 		return slices.DeleteFunc(slices.Clone(panes), func(id string) bool { return !slices.Contains(owned, id) })
 	}
@@ -35,10 +32,11 @@ func (inv rexInventory) layoutWindow(id string, bindings ...BindingRecord) (rexL
 }
 
 // rexWindow returns the tab as the seat operation sees it: with the panes of
-// its baseline and of its candidate.
+// its baseline, and the replacement pane once its id is known. A candidate
+// binding names no other pane, and a settlement has no candidate.
 func (s *SeatOpIntent) rexWindow(inv rexInventory, id string) (rexListedWindow, bool) {
-	if s.CandidateBinding != nil {
-		return inv.layoutWindow(id, s.Baseline, *s.CandidateBinding)
+	if replacement, ok := parseRexBlockResource(s.NewResource); ok {
+		return inv.layoutWindow(id, s.Baseline, replacement)
 	}
 	return inv.layoutWindow(id, s.Baseline)
 }
@@ -113,6 +111,9 @@ func (b *RexBackend) createBesideLauncher(req CreateRequest, p rexProbe, before 
 	}
 	if len(panes) != len(req.Plan.Agents) {
 		return CreateResult{}, fmt.Errorf("rex split returned panes %v for %d agents; journal recovery must classify them", panes, len(req.Plan.Agents))
+	}
+	if slices.Contains(panes, launcher) {
+		return CreateResult{}, fmt.Errorf("rex split returned its launcher pane block:%s as a new pane; journal recovery must classify it", launcher)
 	}
 	return b.bindCreated(req, before, detect, preview, instance, window.ID, panes)
 }

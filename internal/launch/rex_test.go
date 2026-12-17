@@ -414,6 +414,22 @@ func (f *fakeRex) processes(stdin string) (string, error) {
 	return f.emit(map[string]any{"instance_id": f.instance, "panes": panes})
 }
 
+// holds is the tab check of the seat scripts: want and nothing else, or with
+// shared, want beside any other panes.
+func (w *fakeRexWindow) holds(want []string, shared bool) bool {
+	var ids []string
+	for _, p := range w.Panes {
+		if shared && !slices.Contains(want, p.ID) {
+			continue
+		}
+		if p.Creator != rexTerminalCreator {
+			return false
+		}
+		ids = append(ids, p.ID)
+	}
+	return sameStringSet(ids, want)
+}
+
 // replace answers the replacement script. session.new_split puts the new pane
 // before its anchor under a new split, and block.close of the anchor removes
 // it and that split, so the new pane takes the old one's place and the tab
@@ -431,6 +447,7 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 		Instance string   `json:"instance"`
 		Session  string   `json:"session"`
 		Window   string   `json:"window"`
+		Shared   bool     `json:"shared"`
 		Blocks   []string `json:"blocks"`
 		Creator  string   `json:"creator"`
 		Old      string   `json:"old"`
@@ -467,14 +484,7 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 	if tab == nil {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
 	}
-	var ids []string
-	for _, p := range tab.Panes {
-		if p.Creator != rexTerminalCreator {
-			return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
-		}
-		ids = append(ids, p.ID)
-	}
-	if !sameStringSet(ids, args.Blocks) {
+	if !tab.holds(args.Blocks, args.Shared) {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
 	}
 	old := slices.IndexFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == args.Old })
@@ -526,6 +536,7 @@ func (f *fakeRex) replaceAbsent(stdin string) (string, error) {
 		Instance string   `json:"instance"`
 		Session  string   `json:"session"`
 		Window   string   `json:"window"`
+		Shared   bool     `json:"shared"`
 		Siblings []string `json:"siblings"`
 		Creator  string   `json:"creator"`
 		Old      string   `json:"old"`
@@ -566,14 +577,7 @@ func (f *fakeRex) replaceAbsent(stdin string) (string, error) {
 	if tab == nil {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
 	}
-	var ids []string
-	for _, p := range tab.Panes {
-		if p.Creator != rexTerminalCreator {
-			return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
-		}
-		ids = append(ids, p.ID)
-	}
-	if !sameStringSet(ids, args.Siblings) {
+	if !tab.holds(args.Siblings, args.Shared) {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
 	}
 	staged := &fakeRexWindow{}
@@ -600,6 +604,7 @@ func (f *fakeRex) removeVacant(stdin string) (string, error) {
 		Instance string   `json:"instance"`
 		Session  string   `json:"session"`
 		Window   string   `json:"window"`
+		Shared   bool     `json:"shared"`
 		Blocks   []string `json:"blocks"`
 		Creator  string   `json:"creator"`
 		Old      string   `json:"old"`
@@ -624,14 +629,7 @@ func (f *fakeRex) removeVacant(stdin string) (string, error) {
 	if tab == nil {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
 	}
-	var ids []string
-	for _, p := range tab.Panes {
-		if p.Creator != rexTerminalCreator {
-			return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
-		}
-		ids = append(ids, p.ID)
-	}
-	if !sameStringSet(ids, args.Blocks) {
+	if !tab.holds(args.Blocks, args.Shared) {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
 	}
 	oldIdx := slices.IndexFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == args.Old })
