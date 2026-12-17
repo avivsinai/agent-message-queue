@@ -986,6 +986,52 @@ func TestReconcileStaleHandleFailsClosedWhilePeerContinues(t *testing.T) {
 }
 
 // agent-message-queue-5485: live5/6 fallback with the old window still present had no next step.
+func TestNoSavedConversationRemedyMatchesRecoveryMode(t *testing.T) {
+	result := ReconcileResult{AggregateCode: 6, Agents: []AgentReconcileResult{{Handle: "codex", ConversationDisposition: DispositionFreshAfterStale, Reason: ReasonStaleConversation}}}
+	setNoSavedConversationResultRemedy(&result, t.TempDir(), "collab", LauncherTMux, true)
+	if result.Remedy != "amq launch seat replace --session collab --handle codex" {
+		t.Fatalf("recovery remedy = %q", result.Remedy)
+	}
+	result.Remedy = ""
+	setNoSavedConversationResultRemedy(&result, t.TempDir(), "collab", LauncherTMux, false)
+	if !strings.Contains(result.Remedy, "--allow-fresh-fallback") {
+		t.Fatalf("ordinary remedy = %q", result.Remedy)
+	}
+}
+
+func TestReconcileCreateStaleSeatUsesRelaunchRemedy(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.ResumeOnly = true
+	req.Config.RecoverExitedSeats = true
+	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "peer", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
+	writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CaptureStale, LaunchNonce: testLaunchNonce, Reason: CaptureReasonEvidenceMissing})
+	writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: "peer", State: CaptureReady,
+		Identity: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce, ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce)})
+	result, err := Reconcile(req)
+	if err != nil || result.Outcome != OutcomeCreated || result.AggregateCode != 6 || result.Plan == nil || len(result.Plan.Agents) != 1 {
+		t.Fatalf("create with stale seat = %+v, %v", result, err)
+	}
+	if !strings.Contains(result.Remedy, "--allow-fresh-fallback") || strings.Contains(result.Remedy, "seat replace") {
+		t.Fatalf("absent-layout remedy = %q", result.Remedy)
+	}
+}
+
+func TestReconcileCreateAllStaleSeatsUseRelaunchRemedy(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.ResumeOnly = true
+	req.Config.RecoverExitedSeats = true
+	writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CaptureStale, LaunchNonce: testLaunchNonce, Reason: CaptureReasonEvidenceMissing})
+	result, err := Reconcile(req)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.AggregateCode != 6 {
+		t.Fatalf("create with all seats stale = %+v, %v", result, err)
+	}
+	if !strings.Contains(result.Remedy, "--allow-fresh-fallback") || strings.Contains(result.Remedy, "seat replace") {
+		t.Fatalf("all-stale absent-layout remedy = %q", result.Remedy)
+	}
+}
+
 func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	pendingFixture := func(t *testing.T) *ghosttyRecoveryFixture {
 		f := newGhosttyRecoveryFixture(t, "first", "codex")
@@ -1055,7 +1101,7 @@ func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	if !reflect.DeepEqual(inner.Agents, expectedRows) {
 		t.Fatalf("live6 rows or unchanged error changed: got %+v; want %+v", inner.Agents, expectedRows)
 	}
-	innerWant := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run cd " + shellQuote(innerFixture.request.ProjectRoot) + " && amq launch --session " + shellQuote(innerFixture.request.Session) + " --launcher ghostty --allow-fresh-fallback from a separate terminal: saved seats resume and codex start a new conversation"
+	innerWant := "amq launch seat replace --session collab --handle codex"
 	if inner.Remedy != innerWant {
 		t.Fatalf("inner remedy=%q want %q", inner.Remedy, innerWant)
 	}

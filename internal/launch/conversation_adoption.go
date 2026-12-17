@@ -200,9 +200,14 @@ func revalidateAdoptedNativeConversations(ctx context.Context, request Reconcile
 
 // joinAdoptionNeedsRecheck excludes kept seats and seats whose join already
 // has durable progress. Their process belongs to this join, not a new claimant.
+// A Rex seat starts its agent only once the binding is published, so while the
+// join is pending its recorded pane proves no process.
 func joinAdoptionNeedsRecheck(agent plannedAgent, journal LaunchJournal) bool {
 	if !agent.adopted || slices.Contains(journal.JoinKept, agent.plan.Handle) {
 		return false
+	}
+	if journal.Backend == LauncherRex {
+		return true
 	}
 	return !slices.ContainsFunc(journal.JoinDeltas, func(delta JoinDelta) bool {
 		return delta.Handle == agent.plan.Handle

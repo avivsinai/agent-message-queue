@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -26,7 +28,7 @@ var seatStatusOptionalEventFloor = dialogguard.ClaudeVersion{2, 1, 78}
 func coopSeatStatusHooks(bin, store string, version dialogguard.ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
 	bound := func(env string) string { return `[ -e ` + shellQuote(store+"/") + `"${` + env + `-}".json ]` }
 	gate := coopSeatStatusHookMarker + `[ -n "${AM_ME-}" ] || ` + bound(envClaudeSession) + ` || ` + bound(envClaudeHostSession) + ` || exit 0; `
-	command := gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook seat-status") + " || true"
+	command := gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook seat-status --host-pid \"$PPID\"") + " >/dev/null || true"
 	owns := func(command string) bool { return strings.HasPrefix(command, coopSeatStatusHookMarker) }
 	hook := func(event, matcher string) hookfile.CommandHook {
 		return hookfile.CommandHook{Event: event, Matcher: matcher, Marker: coopSeatStatusHookMarker, Command: command, Timeout: 2, Owns: owns}
@@ -64,31 +66,45 @@ func stopBackground(raw json.RawMessage) *bool {
 	return &background
 }
 
-// writeClaudeSeatStatus applies one Claude hook payload to activity. It never
-// changes the manually managed presence status or note.
-func writeClaudeSeatStatus(stdin io.Reader) error {
+// claudeSeatStatusFence keeps native conversation IDs out of released
+// presence and doctor JSON. An empty native ID stays empty.
+func claudeSeatStatusFence(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("claude\x00" + sessionID))
+	return hex.EncodeToString(sum[:16])
+}
+
+// writeClaudeSeatStatus applies one Claude hook payload to activity. A real
+// prompt clears finished; every other event preserves the manual status/note.
+func writeClaudeSeatStatus(stdin io.Reader, hostPID int) error {
 	var in claudeSeatStatusInput
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&in); err != nil {
+		return nil
+	}
+	if in.AgentID != "" {
 		return nil
 	}
 	root, me, _, err := coopHookContext()
 	if err != nil || root == "" || me == "" {
 		return err
 	}
+	if !claudeSeatStatusHostAllowed(root, me, hostPID) {
+		return nil
+	}
 	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
 		return nil
 	}
-	if in.Event == "Stop" && in.AgentID != "" {
-		return nil
-	}
+	fence := claudeSeatStatusFence(in.SessionID)
 	switch in.Event {
 	case "SessionStart":
-		_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, new(bool), true)
+		_, err = presence.SetHookActivity(root, me, "idle", fence, new(bool), true)
 	case "UserPromptSubmit":
-		_, err = presence.SetHookActivity(root, me, "running", in.SessionID, new(bool), true)
+		_, err = presence.SetHookActivity(root, me, "running", fence, new(bool), true)
 	case "Notification":
 		if in.NotificationType == "idle_prompt" {
-			_, err = presence.SetHookActivity(root, me, "", in.SessionID, nil, false)
+			_, err = presence.SetHookActivity(root, me, "", fence, nil, false)
 		}
 	case "Stop":
 		background := stopBackground(in.BackgroundTasks)
@@ -96,9 +112,9 @@ func writeClaudeSeatStatus(stdin io.Reader) error {
 		if background != nil && *background {
 			state = "running"
 		}
-		_, err = presence.SetHookActivity(root, me, state, in.SessionID, background, false)
+		_, err = presence.SetHookActivity(root, me, state, fence, background, false)
 	case "StopFailure":
-		_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, nil, false)
+		_, err = presence.SetHookActivity(root, me, "idle", fence, nil, false)
 	}
 	return err
 }
