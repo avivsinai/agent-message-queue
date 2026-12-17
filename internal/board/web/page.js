@@ -8,8 +8,8 @@
   var live = root.hasAttribute("data-live");
   var announce = document.getElementById("announce");
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
-  var serverViewHTML = {};
-  views.forEach(function (view) { serverViewHTML[view.dataset.view] = view.innerHTML; });
+  var serverViews = {};
+  views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
   var wide = window.matchMedia("(min-width: 960px)");
@@ -1906,7 +1906,7 @@
   }
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
-    page.views.forEach(function (view) { serverViewHTML[view.dataset.view] = view.innerHTML; });
+    page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
     var focusIndex = cards.indexOf(document.activeElement);
@@ -2021,7 +2021,8 @@
     var visible = document.querySelector(".view:not([hidden])");
     if (!visible) { return false; }
     var next = page.views.find(function (view) { return view.dataset.view === visible.dataset.view; });
-    return !!next && serverViewHTML[visible.dataset.view] !== next.innerHTML;
+    var before = serverViews[visible.dataset.view];
+    return !!next && (!before || !before.isEqualNode(next));
   }
   var ownerOverlayCleared = false;
   function clearOwnerOverlay() {

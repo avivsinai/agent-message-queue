@@ -23,6 +23,7 @@ function element(properties = {}) {
   return Object.assign({dataset:{}, hidden:false, textContent:"", value:"", classList:{add(){},remove(){},toggle(){}},
     setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(){return false;}, getAttribute(){return null;},
     addEventListener(){}, getClientRects(){return [1];}, focus(){activeElement = this;},
+    cloneNode(){return this;}, isEqualNode(other){return this === other;},
     matches(){return false;}, closest(){return null;}, querySelector(){return null;}, querySelectorAll(){return [];}}, properties);
 }
 function search(view) {
@@ -506,7 +507,7 @@ const oldForm = {dataset:{dispatchForm:"dispatch.assign", item:"work-1", session
   querySelector(selector){return selector === "[data-dispatch-brief]" ? brief : null;}};
 const nextForm = {dataset:{dispatchForm:"dispatch.assign", item:"work-1", session:""}, replaceWith(node){this.replacement = node;}};
 const oldView = {replaceWith(){}};
-const nextView = {dataset:{view:"flow"}, querySelectorAll(selector){return selector === "[data-dispatch-form]" ? [nextForm] : [];}};
+const nextView = {dataset:{view:"flow"}, cloneNode(){return this;}, querySelectorAll(selector){return selector === "[data-dispatch-form]" ? [nextForm] : [];}};
 const time = {dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}};
 const nextDocument = {
   body:{dataset:{defaultView:"flow"}},
@@ -526,7 +527,7 @@ const context = {
     getElementById(id){return id === "content" ? currentContent : {replaceWith(){}};}
   },
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}, setTimeout(fn){fn();}},
-  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test", serverViewHTML:{},
+  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test", serverViews:{},
   captureSnapshotScrollAnchor(){return {x:12,y:240,id:""};}, restoreSnapshotScrollAnchor(){},
   save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
@@ -781,7 +782,8 @@ const vm = require("vm");
 const assert = require("assert");
 const oldAnchor = {id:"stable-row", offsetTop:220, getBoundingClientRect(){return {top:-20};}};
 const newAnchor = {id:"stable-row", offsetTop:270, getBoundingClientRect(){return {top:30};}};
-const visible = {dataset:{view:"inbox"}, innerHTML:"script changed", querySelectorAll(){return [currentAnchor];}};
+function serverNode(value) {return {value, isEqualNode(other){return other.value === this.value;}};}
+const visible = {dataset:{view:"inbox"}, textContent:"script changed", querySelectorAll(){return [currentAnchor];}};
 let currentAnchor = oldAnchor;
 const scrolls = [];
 const context = {
@@ -793,7 +795,7 @@ const context = {
   },
   window:{scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
     scrollTo(x, y){scrolls.push([x, y]); this.scrollY = y;}},
-  serverViewHTML:{inbox:"current"}, setTimeout(fn){fn();}
+  serverViews:{inbox:serverNode("current")}, setTimeout(fn){fn();}
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
@@ -803,9 +805,9 @@ assert.strictEqual(anchor.top, -20);
 currentAnchor = newAnchor;
 context.restoreSnapshotScrollAnchor(anchor);
 assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 290], "the stable row moved relative to the viewport");
-const sameVisible = {dataset:{view:"inbox"}, innerHTML:"current"};
-const changedVisible = {dataset:{view:"inbox"}, innerHTML:"new"};
-const hiddenChanged = {dataset:{view:"cost"}, innerHTML:"new hidden content"};
+const sameVisible = {dataset:{view:"inbox"}, value:"current"};
+const changedVisible = {dataset:{view:"inbox"}, value:"new"};
+const hiddenChanged = {dataset:{view:"cost"}, value:"new hidden content"};
 assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[sameVisible, hiddenChanged]}), false, "a hidden-only change would announce");
 assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[changedVisible]}), true, "a visible change would not announce");
 `
