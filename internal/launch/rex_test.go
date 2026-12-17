@@ -314,6 +314,26 @@ func (f *fakeRex) guarded(stdin string) (string, error) {
 			ids = append(ids, p.ID)
 		}
 		result = map[string]any{"window_id": window.ID, "block_ids": ids, "revision": 2}
+	case "session.new_split":
+		var split struct {
+			AnchorID string `json:"anchor_id"`
+		}
+		if err := json.Unmarshal(call.Params, &split); err != nil || params.Focus == nil || *params.Focus {
+			f.t.Fatalf("session.new_split must not focus the new panes: %s, %v", call.Params, err)
+		}
+		at := slices.IndexFunc(session.Windows, func(w *fakeRexWindow) bool {
+			return slices.ContainsFunc(w.Panes, func(p fakeRexPane) bool { return p.ID == split.AnchorID })
+		})
+		if at < 0 {
+			return f.emit(map[string]any{"instance_id": f.instance, "error": "session.new_split: block not found (status=404 code=not_found)"})
+		}
+		tab, opened := session.Windows[at], []string{}
+		before := len(tab.Panes)
+		f.addLayout(tab, params.Layout)
+		for _, pane := range tab.Panes[before:] {
+			opened = append(opened, pane.ID)
+		}
+		result = map[string]any{"anchor_id": split.AnchorID, "block_ids": opened, "revision": 3}
 	case "block.close":
 		if !f.removePane(session, params.BlockID) {
 			return f.emit(map[string]any{"instance_id": f.instance, "error": fmt.Sprintf(`block.close: stream response "control-6" failed: block not found: %s (status=404 code=not_found)`, params.BlockID)})
@@ -961,6 +981,7 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		candidate bool
+		beside    bool
 		mutate    func(f *fakeRex, tab *fakeRexWindow)
 		want      ReclaimStatus
 	}{
@@ -982,10 +1003,19 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 		}, want: ReclaimIncomplete},
 		// Seen on a live server: detached panes leave the view and keep running.
 		{name: "detached panes", candidate: true, mutate: func(f *fakeRex, tab *fakeRexWindow) { f.detach(tab) }, want: ReclaimUnknown},
+		// The user owns the tab of a layout beside the launching pane.
+		{name: "beside the launching pane", candidate: true, beside: true, mutate: func(f *fakeRex, tab *fakeRexWindow) {
+			tab.Label = "renamed"
+			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.nextID("block"), Label: "mine", Creator: rexTerminalCreator})
+		}, want: ReclaimAdoptable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, f := newFakeRexBackend(t)
 			req := rexCreateRequest(t)
+			own := f.sessions[0].Windows[0]
+			if tc.beside {
+				req.Placement = &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: own.Panes[0].ID}
+			}
 			created, err := b.Create(req)
 			if err != nil {
 				t.Fatal(err)
@@ -994,7 +1024,11 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 			if tc.candidate {
 				candidate = &created.Binding
 			}
-			tc.mutate(f, f.launched())
+			tab := own
+			if !tc.beside {
+				tab = f.launched()
+			}
+			tc.mutate(f, tab)
 			reclaimed, err := b.Reclaim(ReclaimRequest{Context: context.Background(), Journal: rexJournal(t, req, candidate, JournalIntent), Root: req.Root})
 			if err != nil || reclaimed.Status != tc.want || reclaimed.Evidence == "" {
 				t.Fatalf("Reclaim = %#v, %v; want %s", reclaimed, err, tc.want)
@@ -1412,5 +1446,29 @@ func TestLocateSecondRexSeatFromItsSessionBinding(t *testing.T) {
 	server.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", "")
 	if stale := LocateSeat(req.Root, "codex", backends); stale.Status != "unknown" || stale.Pane != "" || stale.Reason == "" {
 		t.Fatalf("replaced server location = %+v", stale)
+	}
+}
+
+func TestRexOpensAndClosesSeatsBesideTheLaunchingPane(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	tab := fake.sessions[0].Windows[0]
+	own := slices.Clone(tab.Panes)
+	req := rexCreateRequest(t)
+	req.Placement = &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: own[0].ID}
+	created, err := b.Create(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.sessions[0].Windows) != 1 || len(tab.Panes) != len(own)+len(req.Plan.Agents) {
+		t.Fatalf("tabs = %d, panes = %+v", len(fake.sessions[0].Windows), tab.Panes)
+	}
+	if got, err := b.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root}); err != nil || got.Status != InspectPresent {
+		t.Fatalf("inspect = %+v, %v", got, err)
+	}
+	if got, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root}); err != nil || got.Outcome == OutcomeActionRequired {
+		t.Fatalf("close = %+v, %v", got, err)
+	}
+	if !reflect.DeepEqual(tab.Panes, own) || tab.Label != "existing" {
+		t.Fatalf("tab after close = %+v", tab)
 	}
 }

@@ -753,6 +753,10 @@ and `rex`.
   none. A pane stays open, with its output, after its agent exits. Without
   `recover_exited_seats` the launch still reads as running: close those panes
   before you launch the agents again. Rex does not support `stagger_ms`.
+- With the target `current_window` and a `launcher_pane` (`block:<id>`, the
+  value of `REX_BLOCK` in that pane), Rex Create opens the seats beside that
+  pane instead, as `columns` or `rows`. It refuses a pane in a tab that another
+  launch opened.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - New tmux windows and Ghostty terminals receive a static
