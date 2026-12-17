@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,11 +18,11 @@ func TestAllocateKeepsExistingAliasesStable(t *testing.T) {
 	writeWriterDocument(t, root, `{"schema":1,"aliases":{}}`)
 	firstTarget := Target{Root: "base", ID: testMessageID}
 	first := allocateForTest(t, root, KindOwnerRecord, firstTarget)
-	if first != "OR-0001" {
+	if first != fmt.Sprintf("OR-%04d", 1) {
 		t.Fatalf("first alias = %q", first)
 	}
 	second := allocateForTest(t, root, KindOwnerRecord, Target{Root: "session/work", ID: testMessageID})
-	if second != "OR-0002" {
+	if second != fmt.Sprintf("OR-%04d", 2) {
 		t.Fatalf("second alias = %q", second)
 	}
 	standing := allocateForTest(t, root, KindStandingOrder, Target{Root: "base", ID: "standing"})
@@ -54,7 +55,7 @@ func TestAllocatePreservesWriterAndUnknownFields(t *testing.T) {
 	root := writerRoot(t)
 	data := []byte(`{"schema":1,"import_pending":false,"last_import_abort":{"sha256":"abc","reason":"owner stop", "aborted_at":"2026-01-02T03:04:05Z"},"next":{"owner_record":8,"standing_order":4,"question":99},"aliases":{},"future": { "nested" : [ 1, 2 ] }}`)
 	writeWriterDocument(t, root, string(data))
-	if alias := allocateForTest(t, root, KindOwnerRecord, Target{Root: "base", ID: testMessageID}); alias != "OR-0008" {
+	if alias := allocateForTest(t, root, KindOwnerRecord, Target{Root: "base", ID: testMessageID}); alias != fmt.Sprintf("OR-%04d", 8) {
 		t.Fatalf("alias = %q", alias)
 	}
 	var before, after map[string]json.RawMessage
@@ -117,7 +118,7 @@ func TestAllocateRecordUsesBaseForSession(t *testing.T) {
 	}
 	session := openDisplayRoot(t, sessionPath)
 	alias, err := AllocateRecord(session, KindOwnerRecord, testMessageID)
-	if err != nil || alias != "OR-0001" {
+	if err != nil || alias != fmt.Sprintf("OR-%04d", 1) {
 		t.Fatalf("allocateRecord = %q, %v", alias, err)
 	}
 	index, err := Load(base)

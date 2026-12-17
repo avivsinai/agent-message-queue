@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,7 +64,7 @@ func TestInstructionStartNumbering(t *testing.T) {
 		}
 		sent := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
 			"--kind", "todo", "--body", "first numbered instruction", "--json")
-		assertShow("OR-0001", sent["id"].(string))
+		assertShow(fmt.Sprintf("OR-%04d", 1), sent["id"].(string))
 		standing := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
 			"--kind", "decision", "--labels", "standing-order", "--thread", "standing-orders", "--body", "first standing order", "--json")
 		assertShow("S1", standing["id"].(string))

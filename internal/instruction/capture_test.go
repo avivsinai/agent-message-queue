@@ -2,6 +2,7 @@ package instruction
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,7 +113,7 @@ func TestCaptureAllocatesDisplayAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: input.EventID})
-	if !found || alias != "OR-0001" {
+	if !found || alias != fmt.Sprintf("OR-%04d", 1) {
 		t.Fatalf("capture alias = %q, %v", alias, found)
 	}
 }
