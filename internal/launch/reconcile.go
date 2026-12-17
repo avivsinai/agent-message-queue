@@ -353,7 +353,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			return intent.settle(request, journal, result), nil
 		}
-		foreignJournal = request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity
+		foreignJournal = request.HostIdentity != "" && compareHostIdentity(journal.HostIdentity, currentHostIdentity(request.HostIdentity)) != identityMatch
 		if foreignJournal {
 			moved, moveErr := zaptx.DestinationOwns(request.Root.Base())
 			if moveErr != nil {
@@ -417,7 +417,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err != nil {
 		return result, err
 	}
-	if hasJournal && !foreignJournal && request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity {
+	if hasJournal && !foreignJournal && request.HostIdentity != "" && compareHostIdentity(journal.HostIdentity, currentHostIdentity(request.HostIdentity)) != identityMatch {
 		// Foreign history without a destination ownership proof cannot establish
 		// local layout state. Keep the ordinary foreign-binding refusal instead
 		// of mistaking its non-adoptable conversations for a no-op.
@@ -1255,7 +1255,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 // and join journals. It writes only this invocation's result. The apply path
 // owns the subsequent commit, clear or create; a preview stops here.
 func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
-	if hasBinding && request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity && journal.HostIdentity != request.HostIdentity {
+	if hasBinding && request.HostIdentity != "" && compareHostIdentity(binding.HostIdentity, currentHostIdentity(request.HostIdentity)) != identityMatch && compareHostIdentity(journal.HostIdentity, currentHostIdentity(request.HostIdentity)) != identityMatch {
 		result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
 		return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
 	}
@@ -1301,7 +1301,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
-	if hasBinding && request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity {
+	if hasBinding && request.HostIdentity != "" && compareHostIdentity(binding.HostIdentity, currentHostIdentity(request.HostIdentity)) != identityMatch {
 		owned, err := zaptx.DestinationOwns(request.Root.Base())
 		if err != nil {
 			result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "zap_destination_unreadable", err.Error()
