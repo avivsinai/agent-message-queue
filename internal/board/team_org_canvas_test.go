@@ -237,6 +237,12 @@ card.dispatchEvent(event("pointermove", {pointerId:3, buttons:1, clientX:306, cl
 card.dispatchEvent(event("pointercancel", {pointerId:3, clientX:306, clientY:200}));
 assert(!current.frame.classList.contains("is-dragging") && !current.stage.style.willChange, "pointer cancellation left gesture state");
 assert(!click(card).defaultPrevented, "pointer cancellation armed click suppression");
+current.frame.captured = undefined;
+const beforeOutsideRelease = current.stage.style.transform;
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:5, clientX:300, clientY:200}));
+(windowListeners.pointerup || []).forEach(listener => listener(event("pointerup", {pointerId:5, clientX:500, clientY:300})));
+card.dispatchEvent(event("pointermove", {pointerId:5, buttons:1, clientX:320, clientY:200}));
+assert(current.stage.style.transform === beforeOutsideRelease && current.frame.captured === undefined, "a release outside the frame left the next hover panning");
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, clientY:200}));
 card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
 card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
