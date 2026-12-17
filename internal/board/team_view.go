@@ -23,6 +23,13 @@ func teamRecordSessions(roster []RosterSession, records map[string]teamRecordFac
 	return sessions
 }
 
+func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessionLaunchView) bool {
+	if hasRecord {
+		return record.closed
+	}
+	return launchView.CloseOutcome == "closed" || launchView.CloseOutcome == "already_closed"
+}
+
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
@@ -143,7 +150,8 @@ func (s Snapshot) fillTeam(m *Model) {
 		if launch, ok := launches[group.Session]; ok {
 			applyLaunchState(&launchView, launch, m.Conversations)
 		}
-		if hasRecord && record.closed && launchView.ResumeAction == nil {
+		closed := teamSessionClosed(record, hasRecord, launchView)
+		if closed && launchView.ResumeAction == nil {
 			continue
 		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
@@ -159,13 +167,13 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			closed: record.closed, sessionLaunchView: launchView,
+			Closed: closed, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
+		if !closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]
@@ -323,7 +331,7 @@ func teamRepoLabel(project, root string) string {
 func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
 	open := make([]TeamSessionPage, 0, len(sessions))
 	for _, session := range sessions {
-		if !session.closed {
+		if !session.Closed {
 			open = append(open, session)
 		}
 	}

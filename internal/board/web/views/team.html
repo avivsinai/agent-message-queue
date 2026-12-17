@@ -3,7 +3,7 @@
   <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.ID}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
     {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
   </div></div></div>
-  {{if .Sessions}}<nav class="team-index" aria-label="Teams"><ul>{{range .Sessions}}<li><a href="#{{.ID}}" data-view-link="team">{{.Name}}</a>{{if .ResumeAction}}<span class="team-index-state">Closed</span>{{end}}</li>{{end}}</ul></nav>{{end}}
+  {{if .Sessions}}<nav class="team-index" aria-label="Teams"><ul>{{range .Sessions}}<li><a href="#{{.ID}}" data-view-link="team">{{.Name}}</a>{{if .Closed}}<span class="team-index-state">Closed</span>{{end}}</li>{{end}}</ul></nav>{{end}}
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}No teams are available.{{end}}</p>
   {{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>

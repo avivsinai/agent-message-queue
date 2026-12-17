@@ -281,7 +281,7 @@ func (l *Live) teamRecordsReady() bool {
 	}
 	listedClosed := make(map[string]bool)
 	for _, session := range page.Sessions {
-		if session.closed {
+		if session.Closed {
 			listedClosed[session.Session] = true
 		}
 	}
@@ -302,7 +302,7 @@ func (l *Live) teamRecordsReady() bool {
 		if record, ok := records[session.Session]; ok {
 			repo, created = record.repo, record.created
 		}
-		if session.closed != records[session.Session].closed || session.Repo != repo || session.Created != created || session.RecordReadError != records[session.Session].unreadable {
+		if session.Closed != records[session.Session].closed || session.Repo != repo || session.Created != created || session.RecordReadError != records[session.Session].unreadable {
 			return false
 		}
 	}

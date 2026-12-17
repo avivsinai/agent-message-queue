@@ -1041,6 +1041,7 @@
     "Snapshot.TeamPage.Sessions[0].Conversation.Threads[0].Between[0]": true,
     "Snapshot.TeamPage.Sessions[0].Conversation.Threads[0].Between[1]": true,
     "Snapshot.TeamPage.Sessions[0].Conversation.Threads[0].ID": true,
+    "Snapshot.TeamPage.Sessions[0].Closed": true,
     "Snapshot.TeamPage.Sessions[0].Created": true,
     "Snapshot.TeamPage.Sessions[0].ID": true,
     "Snapshot.TeamPage.Sessions[0].LeadSession.Activity.ObservedAt": false,

@@ -55,7 +55,7 @@ type TeamSessionPage struct {
 	OwnerSendSession string `json:"owner_send_session,omitempty"`
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
-	closed            bool
+	Closed            bool `json:"closed,omitempty"`
 	recordReadNote    string
 	sessionLaunchView `json:"-"`
 }
@@ -141,7 +141,7 @@ func teamSessionFacts(session TeamSessionPage) string {
 		facts = append(facts, "ambiguous team lead")
 	}
 	facts = append(facts, teamCountLabel(teamCoderCount(session.Agents), "coder"))
-	if created != "" && !session.RecordReadError && !session.closed {
+	if created != "" && !session.RecordReadError && !session.Closed {
 		facts = append(facts, "open since "+created)
 	}
 	return strings.Join(facts, " · ")

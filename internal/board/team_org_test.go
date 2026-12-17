@@ -391,7 +391,7 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			resumable = &m.TeamPage.Sessions[i]
 		}
 	}
-	if resumable == nil || !resumable.closed || resumable.ResumeAction == nil || len(resumable.Agents) != 1 || resumable.Agents[0].RoleLabel != "Unknown" {
+	if resumable == nil || !resumable.Closed || resumable.ResumeAction == nil || len(resumable.Agents) != 1 || resumable.Agents[0].RoleLabel != "Unknown" {
 		t.Fatalf("closed resumable role-less team = %+v", resumable)
 	}
 	for _, chartTeam := range m.TeamPage.Org.Teams {
@@ -596,7 +596,7 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 		large.TeamPage.Sessions = append(large.TeamPage.Sessions, session)
 	}
 	large.TeamPage.Sessions = append(large.TeamPage.Sessions, TeamSessionPage{
-		Session: "closed-resumable", closed: true,
+		Session: "closed-resumable", Closed: true,
 		sessionLaunchView: sessionLaunchView{ResumeAction: &pageSessionAction{Enabled: true}},
 		Agents:            []teamAgentFace{{Handle: "coder", Role: "coder", State: "off"}},
 	})

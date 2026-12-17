@@ -90,8 +90,9 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 			{Handle: "coder-1", Role: "coder", RoleLabel: "Coder", Model: "provider/model-a", State: "unknown", StateWord: "unknown", Glyph: "?", Why: "No presence was recorded", Waiting: []TeamOwnerQuestion{question}},
 		},
 		Mission: quote, Conversation: conversation,
+		sessionLaunchView: sessionLaunchView{LaunchState: "Ready to reopen after a restart", ResumeAction: &pageSessionAction{Session: "alpha", Generation: "restart-1", Enabled: true}},
 	}, {
-		Session: "beta", ID: "team/beta", Name: "beta", closed: true,
+		Session: "beta", ID: "team/beta", Name: "beta", Closed: true,
 		Conversation:      TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}},
 		sessionLaunchView: sessionLaunchView{CloseOutcome: "already_closed", LaunchState: "Closed", ResumeAction: &pageSessionAction{Session: "beta", Enabled: true}},
 	}}}
@@ -103,6 +104,9 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
+	if count := strings.Count(out, `<span class="team-index-state">Closed</span>`); count != 1 {
+		t.Fatalf("Closed index markers = %d, want only the closed team", count)
+	}
 	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `<nav class="team-index" aria-label="Teams">`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `<span class="team-index-state">Closed</span>`, `id="team/beta" data-team-name="beta" data-team-session="beta">`, `<h2 class="team-session-heading">beta <span class="station-word station-unknown"`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
