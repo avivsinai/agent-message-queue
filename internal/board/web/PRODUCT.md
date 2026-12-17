@@ -143,12 +143,10 @@ structured identity controls how source records are grouped.
   capture source seat, promoter, lifecycle, assignee and age. A live owner can
   resolve a current open row Done or send its exact words to the assignee again
   with the instruction ref. The message format appends a final newline when the
-  captured words lack one. Drop exposes the same reader-first withdrawn
-  resolution as the CLI; its writer stays off until deployed readers support
-  it, and refuses before any write. Deviated rows retain their reason and
-  acceptance. This release reads acceptance history and refuses both writers
-  before lifecycle or journal writes; accepting turns on in a later release.
-  The live action binds the exact expected ID and owner-action journal. The
+  captured words lack one. Drop records the same owner-only withdrawn
+  resolution as the CLI. Deviated rows retain their reason and acceptance;
+  Accept records the owner's acceptance of the exact current deviation. Both
+  live actions bind the exact expected ID and owner-action journal. The
   overdue clock starts at promotion and resets only to newer assignee progress
   on a request referencing the order; the row says when no such progress is
   indexed. Open records at least 24 hours past that clock carry an Overdue
