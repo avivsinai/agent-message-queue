@@ -45,64 +45,58 @@ func beadScaleModel(n int) Model {
 }
 
 type beadScaleMeasurement struct {
-	writes  int
-	bytes   int
-	elapsed time.Duration
+	writes int
+	bytes  int
 }
 
 func measureBeadHTML(t *testing.T, model Model) beadScaleMeasurement {
 	t.Helper()
-	var best beadScaleMeasurement
-	for run := 0; run < 3; run++ {
-		out := &beadScaleWriter{}
-		start := time.Now()
-		if err := WriteHTML(out, model, "amq-board --html"); err != nil {
-			t.Fatalf("WriteHTML: %v", err)
-		}
-		elapsed := time.Since(start)
-		if run == 0 || elapsed < best.elapsed {
-			best = beadScaleMeasurement{writes: out.writes, bytes: out.bytes, elapsed: elapsed}
-		}
+	out := &beadScaleWriter{}
+	if err := WriteHTML(out, model, "amq-board --html"); err != nil {
+		t.Fatalf("WriteHTML: %v", err)
 	}
-	return best
+	return beadScaleMeasurement{writes: out.writes, bytes: out.bytes}
 }
 
 // The full CLI once spent minutes writing a few thousand beads because each
-// template fragment became a file write. Keep output and allocations bounded;
-// the allocation ratio rejects a quadratic render without CI timing noise.
-// CI run 48945745094 measured 27.2x elapsed with only 8.8x writes.
+// template fragment became a file write. Keep output and allocations bounded:
+// the writes and allocation ratios, both derived from the model size ratio,
+// reject a quadratic render without CI timing noise. There is no wall-clock
+// bound: CI run 50058744855 failed a 5 s cap with linear growth (1k=454ms,
+// 10k=5.42s).
+const smallBeads, largeBeads = 1000, 4000
+
 func TestWriteHTMLBeadScaleStaysBounded(t *testing.T) {
-	smallModel := beadScaleModel(1000)
-	largeModel := beadScaleModel(10000)
+	scale := largeBeads / smallBeads
+	smallModel := beadScaleModel(smallBeads)
+	largeModel := beadScaleModel(largeBeads)
 	small := measureBeadHTML(t, smallModel)
 	large := measureBeadHTML(t, largeModel)
-	t.Logf("1k: writes=%d bytes=%d best=%s; 10k: writes=%d bytes=%d best=%s",
-		small.writes, small.bytes, small.elapsed, large.writes, large.bytes, large.elapsed)
+	t.Logf("%d beads: writes=%d bytes=%d; %d beads: writes=%d bytes=%d",
+		smallBeads, small.writes, small.bytes, largeBeads, large.writes, large.bytes)
 	if small.writes > 1024 {
-		t.Fatalf("1k HTML used %d writes, want at most 1024", small.writes)
+		t.Fatalf("%d-bead HTML used %d writes, want at most 1024", smallBeads, small.writes)
 	}
-	if large.writes > 20*small.writes {
-		t.Fatalf("HTML writes grew from %d at 1k to %d at 10k; want less than 20x", small.writes, large.writes)
-	}
-	if small.elapsed > 5*time.Second || large.elapsed > 5*time.Second {
-		t.Fatalf("HTML render exceeded 5s: 1k=%s 10k=%s", small.elapsed, large.elapsed)
+	if large.writes >= 2*scale*small.writes {
+		t.Fatalf("HTML writes grew from %d at %d beads to %d at %d beads; want less than %dx",
+			small.writes, smallBeads, large.writes, largeBeads, 2*scale)
 	}
 	smallAlloc := measureAllocBytes(func() {
 		if err := WriteHTML(&beadScaleWriter{}, smallModel, "amq-board --html"); err != nil {
-			t.Fatalf("WriteHTML 1k: %v", err)
+			t.Fatalf("WriteHTML %d beads: %v", smallBeads, err)
 		}
 	})
 	largeAlloc := measureAllocBytes(func() {
 		if err := WriteHTML(&beadScaleWriter{}, largeModel, "amq-board --html"); err != nil {
-			t.Fatalf("WriteHTML 10k: %v", err)
+			t.Fatalf("WriteHTML %d beads: %v", largeBeads, err)
 		}
 	})
-	t.Logf("HTML allocations: 1k=%d 10k=%d ratio=%.1f", smallAlloc, largeAlloc, float64(largeAlloc)/float64(smallAlloc))
+	t.Logf("HTML allocations: %d=%d %d=%d ratio=%.1f", smallBeads, smallAlloc, largeBeads, largeAlloc, float64(largeAlloc)/float64(smallAlloc))
 	if smallAlloc == 0 {
 		smallAlloc = 1
 	}
-	if ratio := float64(largeAlloc) / float64(smallAlloc); ratio >= 20 {
-		t.Fatalf("HTML allocation grew %.1fx for 10x beads, want less than 20x", ratio)
+	if ratio := float64(largeAlloc) / float64(smallAlloc); ratio >= 2*float64(scale) {
+		t.Fatalf("HTML allocation grew %.1fx for %dx beads, want less than %dx", ratio, scale, 2*scale)
 	}
 }
 

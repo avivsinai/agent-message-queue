@@ -8,6 +8,8 @@
   var live = root.hasAttribute("data-live");
   var announce = document.getElementById("announce");
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
+  var serverViews = {};
+  views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
   var wide = window.matchMedia("(min-width: 960px)");
@@ -1446,8 +1448,8 @@
       var untilField = current.querySelector("[data-away-until]");
       if (startField && untilField && !startField.value && !untilField.value) {
         var now = new Date();
-        startField.value = localDateTime(now);
-        untilField.value = localDateTime(new Date(now.getTime() + 24 * 60 * 60 * 1000));
+        startField.defaultValue = startField.value = localDateTime(now);
+        untilField.defaultValue = untilField.value = localDateTime(new Date(now.getTime() + 24 * 60 * 60 * 1000));
       }
     }
     async function changeAway(button) {
@@ -1903,6 +1905,8 @@
     if (currentOrders) { currentOrders.querySelectorAll("form").forEach(function (form) { form.hidden = false; }); }
   }
   function applyFreshPage(page) {
+    var scrollAnchor = captureSnapshotScrollAnchor();
+    page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
     var focusIndex = cards.indexOf(document.activeElement);
@@ -1990,11 +1994,43 @@
     restoreReplacedControls();
     restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
+    restoreSnapshotScrollAnchor(scrollAnchor);
+    // selectView also restores the saved viewport on the next turn.
+    window.setTimeout(function () { restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
     syncOwnerNoticeButton();
     notifyOwnerItems();
     tick();
     stateError(false);
     stateText("");
+  }
+  function captureSnapshotScrollAnchor() {
+    var anchor = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0, id:"", top:0};
+    var best = null;
+    document.querySelectorAll(".view:not([hidden]) [id]").forEach(function (node) {
+      if (!node.id || typeof node.getBoundingClientRect !== "function") { return; }
+      if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
+      var top = node.getBoundingClientRect().top;
+      if (top <= 0 && (!best || top > best.top)) { best = {node:node, top:top}; }
+    });
+    if (best) { anchor.id = best.node.id; anchor.top = best.top; }
+    return anchor;
+  }
+  function restoreSnapshotScrollAnchor(anchor) {
+    if (!anchor || !anchor.id) { return; }
+    var visible = document.querySelector(".view:not([hidden])");
+    var node = visible && Array.prototype.find.call(visible.querySelectorAll("[id]"), function (candidate) { return candidate.id === anchor.id; });
+    if (!node || typeof node.getBoundingClientRect !== "function") { return; }
+    if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
+    var y = window.scrollY || window.pageYOffset || 0;
+    window.scrollTo(anchor.x, y + node.getBoundingClientRect().top - anchor.top);
+  }
+  function snapshotVisibleContentChanged(page) {
+    if (document.title !== page.document.title) { return true; }
+    var visible = document.querySelector(".view:not([hidden])");
+    if (!visible) { return false; }
+    var next = page.views.find(function (view) { return view.dataset.view === visible.dataset.view; });
+    var before = serverViews[visible.dataset.view];
+    return !!next && (!before || !before.isEqualNode(next));
   }
   var ownerOverlayCleared = false;
   function clearOwnerOverlay() {
@@ -2002,42 +2038,141 @@
     var section = document.getElementById("view-instructions");
     if (section) { section.textContent = "Owner instructions not read."; }
   }
-  function updateSnapshot(model) {
-    stateError(false); stateText("Updating snapshot…");
+  var deferredSnapshot = null;
+  var lastSnapshotInteraction = 0, snapshotPointerActive = false;
+  var snapshotResumeTimer = null, snapshotRecheck = false, snapshotRecheckAutomatic = true;
+  var lastSnapshotAnnouncement = -60000;
+  function setSnapshotUpdateWaiting(waiting) {
+    refreshButtons.forEach(function (button) { button.textContent = waiting ? "Update" : "Refresh"; });
+  }
+  function deferSnapshot(model) {
+    deferredSnapshot = model;
+    setSnapshotUpdateWaiting(true);
+    stateText("");
+  }
+  function snapshotOwnerActionPending() {
+    if (window.amqInboxKeys && window.amqInboxKeys.pending()) { return true; }
+    var rows = document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]");
+    if (Array.prototype.some.call(rows, function (row) {
+      return row.dataset.armedOption || row.dataset.reselectRequired || row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
+        (!row.dataset.delivery && !!row.querySelector('[data-audit-disposition][aria-pressed="true"]'));
+    })) { return true; }
+    return !!document.querySelector('[aria-busy="true"]:not(#refresh):not(#sidebar-refresh)');
+  }
+  function snapshotFormDirty() {
+    return Array.prototype.some.call(document.querySelectorAll("input, textarea, select"), function (field) {
+      // Restored view state and generated copy commands are not drafts.
+      if (field.id === "appearance" || field.id === "navigation" || field.id === "include-older" || field.readOnly || field.disabled ||
+          (field.classList && field.classList.contains("view-search"))) { return false; }
+      if (field.type === "checkbox" || field.type === "radio") { return field.checked !== field.defaultChecked; }
+      if (field.tagName === "SELECT") {
+        var options = Array.prototype.slice.call(field.options || []);
+        if (!options.some(function (option) { return option.defaultSelected; })) { return field.selectedIndex > 0; }
+        return options.some(function (option) { return option.selected !== option.defaultSelected; });
+      }
+      return field.value !== field.defaultValue;
+    });
+  }
+  function snapshotUpdateBlocked(automatic) {
+    automatic = automatic !== false;
+    if (!automatic) { return !!(window.amqInboxKeys && window.amqInboxKeys.pending()); }
+    if (document.hidden || snapshotOwnerActionPending()) { return true; }
+    if (document.querySelector("dialog[open], .card-sheet[open]") || snapshotFormDirty()) { return true; }
+    var selection = window.getSelection && window.getSelection();
+    if (selection && selection.isCollapsed === false) { return true; }
+    var focused = document.activeElement;
+    if (focused && focused !== document.body && focused.closest && !focused.closest('#refresh, #sidebar-refresh') &&
+        focused.closest('main#content, nav.navigation')) { return true; }
+    return snapshotPointerActive || Date.now() - lastSnapshotInteraction < 1000;
+  }
+  function noteSnapshotInteraction(event) {
+    if (event.type === "pointermove" && !snapshotPointerActive && !event.buttons) { return; }
+    if (event.type === "pointerdown") { snapshotPointerActive = true; }
+    if (event.type === "pointerup" || event.type === "pointercancel") { snapshotPointerActive = false; }
+    lastSnapshotInteraction = Date.now();
+  }
+  function scheduleSnapshotResume() {
+    if (!deferredSnapshot || snapshotResumeTimer) { return; }
+    snapshotResumeTimer = window.setTimeout(function () {
+      snapshotResumeTimer = null;
+      resumeSnapshotUpdate();
+    }, 1000);
+  }
+  function resumeSnapshotUpdate() {
+    if (!deferredSnapshot) { return Promise.resolve(); }
+    if (checking) { snapshotRecheck = true; return Promise.resolve(); }
+    if (snapshotUpdateBlocked()) {
+      if (snapshotPointerActive || Date.now() - lastSnapshotInteraction < 1000) { scheduleSnapshotResume(); }
+      return Promise.resolve();
+    }
+    return check(true);
+  }
+  function updateSnapshot(model, automatic) {
+    automatic = automatic !== false;
+    stateError(false);
+    if (!automatic) { stateText("Updating snapshot…"); }
     return freshPage(model).then(function (page) {
-      if (window.amqInboxKeys && window.amqInboxKeys.pending()) { stateText(""); return; }
+      if (snapshotUpdateBlocked(automatic) || snapshotRecheck) {
+        if (!automatic) { snapshotRecheckAutomatic = false; }
+        deferSnapshot(model); return false;
+      }
+      var changed = snapshotVisibleContentChanged(page);
       applyFreshPage(page, model);
+      deferredSnapshot = null;
+      setSnapshotUpdateWaiting(false);
+      var now = Date.now();
+      if (automatic && changed && now - lastSnapshotAnnouncement >= 60000) {
+        say("Board updated");
+        lastSnapshotAnnouncement = now;
+      }
+      return true;
     });
   }
   var checking = false;
-  function check() {
-    if (checking) { return Promise.resolve(); }
+  function check(automatic) {
+    automatic = automatic !== false;
+    if (checking) {
+      snapshotRecheck = true;
+      snapshotRecheckAutomatic = snapshotRecheckAutomatic && automatic;
+      return Promise.resolve();
+    }
     checking = true;
     return fetch("pane.json", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("read failed"); }
       return response.json();
     }).then(function (model) {
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
+      if (typeof model.generation === "number" && typeof snapshot.generation === "number" && model.generation < snapshot.generation) { return; }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
-      // A pending answer keeps its card; the overlay still hides at once.
-      if (window.amqInboxKeys && window.amqInboxKeys.pending()) { stateText(""); return; }
-      if (publicationError) {
-        if (overlayChanged) {
-          return updateSnapshot(model).then(function () { stateError(true); stateText(publicationError.detail); });
-        }
-        stateError(true); stateText(publicationError.detail); return;
-      }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
       var holdChanged = typeof model.answer_hold_ms === "number" && model.answer_hold_ms !== Number(document.body.dataset.answerHoldMs);
       var newer = overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
-      if (newer) { return updateSnapshot(model); }
+      if (newer && snapshotUpdateBlocked(automatic)) {
+        deferSnapshot(model);
+        if (publicationError) { stateError(true); stateText(publicationError.detail); }
+        return;
+      }
+      if (publicationError) {
+        if (!overlayChanged) { deferredSnapshot = null; setSnapshotUpdateWaiting(false); }
+        if (overlayChanged) {
+          return updateSnapshot(model, automatic).then(function () { stateError(true); stateText(publicationError.detail); });
+        }
+        stateError(true); stateText(publicationError.detail); return;
+      }
+      if (newer) { return updateSnapshot(model, automatic); }
       stateError(false); stateText("");
     }).catch(function () {
       stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
-    }).finally(function () { checking = false; });
+    }).finally(function () {
+      checking = false;
+      var recheck = snapshotRecheck;
+      var recheckAutomatic = snapshotRecheckAutomatic;
+      snapshotRecheck = false; snapshotRecheckAutomatic = true;
+      if (recheck && deferredSnapshot && !snapshotUpdateBlocked(recheckAutomatic)) { check(recheckAutomatic); }
+    });
   }
   refreshButtons.forEach(function (button) { button.addEventListener("click", function () {
     if (window.amqInboxKeys && window.amqInboxKeys.pending()) {
@@ -2049,14 +2184,19 @@
       return response.json();
     }).then(function () {
       stateText("");
-      return check();
+      return check(false);
     }).catch(function () {
       stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
     }).finally(function () { refreshBusy(false); });
   }); });
+  ["pointerdown", "pointermove", "pointerup", "pointercancel", "wheel", "keydown", "keyup", "input", "change", "selectionchange", "toggle", "close"].forEach(function (name) {
+    document.addEventListener(name, function (event) { noteSnapshotInteraction(event); scheduleSnapshotResume(); }, true);
+  });
+  document.addEventListener("focusout", scheduleSnapshotResume, true);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { resumeSnapshotUpdate(); } });
   window.addEventListener("pagehide", function () {
     if (typeof amqSignoffCancelAll === "function") { amqSignoffCancelAll(); }
   });
-  window.setInterval(check, 15000);
-  window.addEventListener("amq-hold-end", check);
+  window.setInterval(function () { return check(true); }, 15000);
+  window.addEventListener("amq-hold-end", function () { return check(true); });
 })();
