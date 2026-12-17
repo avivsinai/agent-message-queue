@@ -1,13 +1,17 @@
 .team-org { border-block: 1px solid var(--line); padding: 18px 0 22px; margin-bottom: 18px; }
-.team-org h2 { font-size: 16px; margin-bottom: 16px; }
+.team-org h2 { font-size: 16px; margin-bottom: 6px; }
+.team-org-summary { margin-bottom: 16px; color: var(--body); }
+.team-org-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; color: var(--body); font-size: 13px; }
+.team-org-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.team-org-legend-path::before { content: ""; width: 18px; border-top: 3px solid var(--wait); }
 .team-org-tree, .team-org-tree ul { list-style: none; margin: 0; padding: 0; }
 .team-org-tree { display: flex; flex-wrap: wrap; align-items: stretch; gap: 28px; }
 .team-org-tree > .team-org-root, .team-org-tree > .team-org-missing { flex-basis: 100%; }
-.team-org-root::before { content: ""; position: absolute; top: 100%; left: 0; right: 0; border-top: 1px solid var(--line); }
-.team-org-root::after, .team-org-team::before { content: ""; position: absolute; left: 4px; border-left: 1px solid var(--line); }
+.team-org-root::before { content: ""; position: absolute; top: 100%; left: 0; right: 0; border-top: 2px solid var(--control); }
+.team-org-root::after, .team-org-team::before { content: ""; position: absolute; left: 4px; border-left: 2px solid var(--control); }
 .team-org-root::after { top: 100%; height: 28px; }
 .team-org-team::before { top: -28px; bottom: 0; }
-.team-org-team::after { content: ""; position: absolute; top: -28px; left: -14px; right: -14px; border-top: 1px solid var(--line); }
+.team-org-team::after { content: ""; position: absolute; top: -28px; left: -14px; right: -14px; border-top: 2px solid var(--control); }
 .team-org-team { flex: 0 1 420px; min-width: 0; position: relative; }
 .team-org-name { display: block; padding-left: 16px; font-weight: 650; margin-bottom: 12px; }
 .team-org-team > .read-error { padding-left: 16px; }
@@ -17,18 +21,40 @@
 .team-org-coders, .team-org-others { flex: 0 1 100%; }
 .team-org-tree li { position: relative; min-width: 0; }
 .team-org-tree li li { padding-left: 18px; }
-.team-org-tree li li::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; border-left: 1px solid var(--line); }
-.team-org-tree li li::after { content: ""; position: absolute; left: 4px; top: 16px; width: 10px; border-top: 1px solid var(--line); }
+.team-org-tree li li::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; border-left: 2px solid var(--control); }
+.team-org-tree li li::after { content: ""; position: absolute; left: 4px; top: 16px; width: 10px; border-top: 2px solid var(--control); }
 .team-org-tree li li:last-child::before { bottom: calc(100% - 16px); }
 .team-org-role { display: block; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
-.team-org-node { display: block; min-width: 0; overflow-wrap: break-word; color: inherit; text-decoration: none; line-height: 1.45; }
+.team-org-node { display: block; min-width: 0; padding: 8px 10px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 10px; background: var(--plate, var(--surface)); color: inherit; text-decoration: none; line-height: 1.45; }
+.team-org-node.station-waits { --plate: var(--warning-bg); border-color: var(--wait); }
+.team-org-node[data-waiting-count]:not([data-waiting-count="0"]) .team-org-state { color: var(--wait); font-weight: 650; }
 a.team-org-node:hover .team-org-handle, a.team-org-node:focus-visible .team-org-handle { text-decoration: underline; }
 .team-org-handle { font-weight: 600; }
 .team-org-model, .team-org-waiting { color: var(--muted); }
+.team-org-state { display: inline-flex; align-self: flex-start; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--tone-ink, var(--body)); font-size: 12px; font-weight: 600; }
 .team-org-missing { color: var(--muted); font-size: 13px; }
 .team-org-consultants > ul { display: flex; flex-wrap: wrap; gap: 10px 18px; }
 .team-org-consultants > ul > li { flex: 0 1 100%; }
 .team-org-coders > ul, .team-org-others > ul { display: flex; flex-direction: column; gap: 10px; }
+/* Wait wires stay in the gaps, never over a state-tinted card. */
+.team-org[data-team-org-waits="true"] .team-org-root::before,
+.team-org[data-team-org-waits="true"] .team-org-root::after,
+.team-org-team[data-team-org-waits="true"]::before,
+.team-org-team[data-team-org-waits="true"]::after,
+.team-org-team[data-team-org-path="true"]::after,
+.team-org-tree li li[data-team-org-waits="true"]::before,
+.team-org-tree li li[data-team-org-waits="true"]::after,
+.team-org-tree li li[data-team-org-path="true"]::before,
+.team-org-tree li li[data-team-org-path="true"]::after { border-color: var(--wait); }
+.team-org[data-team-org-waits="true"] .team-org-root::before,
+.team-org-team[data-team-org-waits="true"]::after,
+.team-org-team[data-team-org-path="true"]::after,
+.team-org-tree li li[data-team-org-waits="true"]::after,
+.team-org-tree li li[data-team-org-path="true"]::after { border-top-width: 3px; }
+.team-org[data-team-org-waits="true"] .team-org-root::after,
+.team-org-team[data-team-org-waits="true"]::before,
+.team-org-tree li li[data-team-org-waits="true"]::before,
+.team-org-tree li li[data-team-org-path="true"]::before { border-left-width: 3px; }
 @media (max-width: 600px) {
   .team-org-tree { display: block; }
   .team-org-root, .team-org-team { margin-bottom: 28px; }

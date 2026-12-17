@@ -24,9 +24,15 @@
     );
     return node;
   }
+  function waiting(face) { return !!face && face.waiting_count > 0; }
+  function anyWaiting(faces) { return (faces || []).some(waiting); }
   function seats(faces) {
-    return (faces || []).map(function (face) {
+    var lastWait = -1;
+    (faces || []).forEach(function (face, index) { if (waiting(face)) { lastWait = index; } });
+    return (faces || []).map(function (face, index) {
       var item = element("li");
+      if (waiting(face)) { item.setAttribute("data-team-org-waits", "true"); }
+      if (index < lastWait) { item.setAttribute("data-team-org-path", "true"); }
       item.append(seat(face));
       return item;
     });
@@ -34,6 +40,7 @@
   function group(label, faces, className) {
     if (!faces || !faces.length) { return null; }
     var item = element("li", className);
+    if (anyWaiting(faces)) { item.setAttribute("data-team-org-waits", "true"); }
     item.append(element("span", "team-org-role", label));
     var list = element("ul");
     seats(faces).forEach(function (entry) { list.append(entry); });
@@ -43,6 +50,8 @@
   function team(face) {
     var item = element("li", "team-org-team");
     item.setAttribute("data-team-org-session", face.session);
+    var members = (face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []);
+    if (anyWaiting(members)) { item.setAttribute("data-team-org-waits", "true"); }
     item.append(element("span", "team-org-name", face.name));
     if (face.record_read_error) {
       var error = element("p", "read-error", "record unreadable; hierarchy unavailable.");
@@ -53,14 +62,57 @@
     var branches = element("ul");
     if (face.lead_note) { branches.append(element("li", "team-org-missing", face.lead_note)); }
     if (face.seat_note) { branches.append(element("li", "team-org-missing", face.seat_note)); }
-    [group("Team lead", face.leads, "team-org-leads"),
+    var groups = [group("Team lead", face.leads, "team-org-leads"),
       group("Consultants", face.consultants, "team-org-consultants"),
       group("Coders", face.coders, "team-org-coders"),
-      group("Role not declared", face.others, "team-org-others")].forEach(function (entry) {
-      if (entry) { branches.append(entry); }
+      group("Role not declared", face.others, "team-org-others")].filter(Boolean);
+    var lastWaitGroup = -1;
+    groups.forEach(function (entry, index) { if (entry.getAttribute("data-team-org-waits")) { lastWaitGroup = index; } });
+    groups.forEach(function (entry, index) {
+      if (index < lastWaitGroup) { entry.setAttribute("data-team-org-path", "true"); }
+      branches.append(entry);
     });
     item.append(branches);
     return item;
+  }
+  function uniqueSeats(model) {
+    var seen = {}, result = [];
+    function add(face) {
+      if (!face) { return; }
+      var key = face.session + "/" + face.handle;
+      if (seen[key]) { return; }
+      seen[key] = true;
+      result.push(face);
+    }
+    add(model.root);
+    model.teams.forEach(function (face) {
+      [face.leads, face.consultants, face.coders, face.others].forEach(function (faces) {
+        (faces || []).forEach(add);
+      });
+    });
+    return result;
+  }
+  function renderSummary(model, view) {
+    var seats = uniqueSeats(model.team_org), waiting = 0, running = 0, unreadable = 0, words = [];
+    seats.forEach(function (face) {
+      waiting += face.waiting_count;
+      if (face.state_word === "running") { running += 1; }
+      if (face.state_word && words.indexOf(face.state_word) < 0) { words.push(face.state_word); }
+    });
+    model.team_org.teams.forEach(function (face) { if (face.record_read_error) { unreadable += 1; } });
+    var summary = view.querySelector("[data-team-org-summary]");
+    if (summary) {
+      var text = seats.length + (seats.length === 1 ? " agent in " : " agents in ") + model.team_org.teams.length + (model.team_org.teams.length === 1 ? " team. " : " teams. ");
+      text += (waiting === 1 ? "1 question waits for you" : waiting + " questions wait for you") + ", " + running + " running.";
+      if (unreadable) { text += " " + unreadable + (unreadable === 1 ? " team unreadable." : " teams unreadable."); }
+      summary.textContent = text;
+    }
+    var legend = view.querySelector("[data-team-org-legend]");
+    if (legend) {
+      legend.textContent = "";
+      words.forEach(function (word) { legend.append(element("span", "team-org-legend-item", word)); });
+      legend.append(element("span", "team-org-legend-item team-org-legend-path", "path to who waits for you"));
+    }
   }
   function readModel() {
     var encoded = document.getElementById("model");
@@ -80,14 +132,25 @@
       return;
     }
     container.hidden = false;
+    renderSummary(model, view);
+    var lastWaitTeam = -1;
+    model.team_org.teams.forEach(function (face, index) {
+      if (anyWaiting((face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []))) { lastWaitTeam = index; }
+    });
+    container.removeAttribute("data-team-org-waits");
+    if (lastWaitTeam >= 0 || waiting(model.team_org.root)) { container.setAttribute("data-team-org-waits", "true"); }
     if (model.team_org.root) {
       var root = element("li", "team-org-root");
-      root.append(element("span", "team-org-role", "Coordinator"), seat(model.team_org.root));
+      root.append(element("span", "team-org-role", "Coordinator · Head of the org"), seat(model.team_org.root));
       tree.append(root);
     } else {
       tree.append(element("li", "team-org-missing", model.team_org.coordinator_note || "no coordinator recorded"));
     }
-    model.team_org.teams.forEach(function (face) { tree.append(team(face)); });
+    model.team_org.teams.forEach(function (face, index) {
+      var item = team(face);
+      if (index < lastWaitTeam) { item.setAttribute("data-team-org-path", "true"); }
+      tree.append(item);
+    });
   }
   window.amqRenderTeamOrg = render;
 }());

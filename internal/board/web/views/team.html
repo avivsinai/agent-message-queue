@@ -6,8 +6,9 @@
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}This is not a team name. Pick a team in the sidebar.{{end}}</p>
   {{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>
+    <p class="team-org-summary" data-team-org-summary></p>
     <ul class="team-org-tree" aria-label="Team chart" data-team-org-tree>
-      {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator</span>{{template "team-org-node" .}}</li>{{end}}
+      {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator · Head of the org</span>{{template "team-org-node" .}}</li>{{end}}
       {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
       {{range .Teams}}<li class="team-org-team" data-team-org-session="{{.Session}}">
         <span class="team-org-name">{{.Name}}</span>
@@ -23,6 +24,7 @@
         {{end}}
       </li>{{end}}
     </ul>
+    <div class="team-org-legend" aria-label="Chart legend" data-team-org-legend></div>
   </section>{{end}}
   {{range $index, $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}"{{if $index}} hidden{{end}}>

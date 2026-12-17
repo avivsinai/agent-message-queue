@@ -270,3 +270,7 @@ The terminal opens with the owner’s Inbox, fleet Floor, a compact Flow, list-p
 - Don't use font glyphs for flag and observation marks; draw them in CSS with one 1.5px stroke so they match the stage marks and CI shapes. Floor station glyphs are the exception.
 - Don't add flight-strip cells or condensed micro-labels. Cards appear only on the owner-ratified Flow board, where each stage holds a sorted card grid, and plates only on the owner-ratified Floor; other views stay as reading rows.
 - Don't hide the keyboard focus outline.
+
+## Team Chart
+
+The chart uses one nested list on desktop, phone, print, and without script. Its summary counts unique session-and-handle seats, waiting questions, running seats, and unreadable teams. The legend uses only state words present in the model. Existing station tones style the cards. Neutral connectors use the control tone; waiting connectors use the wait tone and stay in the gaps between cards. Written waits remain when color is unavailable.

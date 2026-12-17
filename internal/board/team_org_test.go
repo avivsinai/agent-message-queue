@@ -160,7 +160,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	for _, want := range []string{
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`, `data-team-session="alpha"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
-		"record unreadable; hierarchy unavailable.", "data-team-org-error>", `href="#` + inboxAnchor("q1") + `"`,
+		"record unreadable; hierarchy unavailable.", "data-team-org-error>", "data-team-org-summary", "data-team-org-legend", `href="#` + inboxAnchor("q1") + `"`,
 		".team-org-tree li li::before", ".team-org-root::before", ".team-org-team::after", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
 	} {
 		if !strings.Contains(html, want) {
@@ -585,6 +585,8 @@ function element(tag) {
     set textContent(value) { this._text = String(value); this.children = []; },
     get textContent() { return this._text + this.children.map(text).join(""); },
     setAttribute(name, value) { this.attrs[name] = String(value); },
+    getAttribute(name) { return this.attrs[name]; },
+    removeAttribute(name) { delete this.attrs[name]; },
     append(...nodes) { this.children.push(...nodes); }
   };
 }
@@ -592,8 +594,16 @@ function text(node) { return node.nodeType === 3 ? node.value : node.textContent
 function walk(node, visit) { visit(node); (node.children || []).forEach(child => { if (child.tag) walk(child, visit); }); }
 function shape(node) { return {tag:node.tag, attrs:node.attrs, children:node.children.filter(child => child.tag).map(shape)}; }
 const tree = element("ul");
-const container = {hidden:false};
-const view = {querySelector(selector) { return selector === "[data-team-org-tree]" ? tree : selector === ".team-org" ? container : null; }};
+const container = element("section");
+const summary = element("p");
+const legend = element("div");
+const view = {querySelector(selector) {
+  if (selector === "[data-team-org-tree]") return tree;
+  if (selector === ".team-org") return container;
+  if (selector === "[data-team-org-summary]") return summary;
+  if (selector === "[data-team-org-legend]") return legend;
+  return null;
+}};
 const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"working",waiting_count:0,target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
   leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"quiet",waiting_count:0}],
   consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:1,target:"inbox-q"}],
@@ -619,12 +629,22 @@ if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("nati
 if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
 if (text(tree).indexOf("consultant · gpt — waits for you — 1 question") < 0) throw new Error("seat line is incomplete");
 if (tree.children.length !== 2 || lists < 4) throw new Error("chart is not one coordinator and team tree");
+if (summary.textContent !== "23 agents in 1 team. 1 question waits for you, 0 running.") throw new Error("wrong summary: " + summary.textContent);
+if (text(legend) !== "workingquietwaits for youpath to who waits for you") throw new Error("legend is not the model vocabulary: " + text(legend));
+if (container.attrs["data-team-org-waits"] !== "true") throw new Error("waiting root path is not marked");
+let waitMarks = 0, pathMarks = 0;
+walk(tree, node => {
+  if (node.attrs["data-team-org-waits"] === "true") waitMarks++;
+  if (node.attrs["data-team-org-path"] === "true") pathMarks++;
+});
+if (waitMarks !== 3 || pathMarks !== 1) throw new Error("wrong wait path marks: " + waitMarks + "/" + pathMarks);
 model.teams.push({session:"beta", name:"beta", coders:[{session:"beta",handle:"beta-1",model:"pi",state:"working",state_word:"working",waiting_count:0}]});
 encoded.textContent = JSON.stringify({team_org:model});
 context.window.amqRenderTeamOrg(view, "alpha");
 let selectedTeams = [];
 walk(tree, node => { if (node.attrs["data-team-org-session"] !== undefined) selectedTeams.push(node.attrs["data-team-org-session"]); });
 if (selectedTeams.join(",") !== "alpha,beta") throw new Error("valid team did not render the full chart: " + selectedTeams);
+if (summary.textContent !== "24 agents in 2 teams. 1 question waits for you, 0 running.") throw new Error("summary did not follow the model: " + summary.textContent);
 const full = JSON.stringify(shape(tree));
 context.window.amqRenderTeamOrg(view, null);
 if (!container.hidden || tree.children.length !== 0 || text(tree) !== "") throw new Error("missing team retained chart content");
@@ -636,6 +656,10 @@ context.window.amqRenderTeamOrg(view, "base");
 if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("open team named base hid the chart");
 context.window.amqRenderTeamOrg(view, "delta");
 if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("closed resumable team produced an empty chart");
+model.teams[0].others = [model.root];
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (summary.textContent !== "24 agents in 2 teams. 1 question waits for you, 0 running.") throw new Error("duplicate seat was counted twice: " + summary.textContent);
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
 	cmd := exec.Command(node, "-")
