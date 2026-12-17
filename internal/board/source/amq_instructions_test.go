@@ -304,6 +304,26 @@ func TestUnrecordedInstructionTimesRefuseUnreadableRecord(t *testing.T) {
 	}
 }
 
+func TestUnrecordedInstructionTimesRefuseCaptureWithConflictedLifecycle(t *testing.T) {
+	// Defect hunt 2026-12-17: a readable capture with a conflicted lifecycle
+	// must not disappear into a successful zero-count summary.
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	capture := verifiedCaptureProjection("capture-conflict", created, "conflicted words")
+	capture.ErrorCode = "conflict"
+	data, err := json.Marshal([]instruction.Projection{capture})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readUnrecordedInstructionTimes(data, now)
+	if err == nil {
+		t.Fatalf("conflicted capture became a successful summary: rows=%#v", rows)
+	}
+	if got, want := err.Error(), "owner capture capture-conflict lifecycle: conflict"; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
 func TestAMQReadsUnrecordedTimesSeparately(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
