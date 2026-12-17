@@ -440,7 +440,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	m := Model{
 		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(),
 		Roster: []RosterSession{
-			{Session: "hq", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "hq", Handle: "coord-a", Role: "coordinator", Model: "opus"}}}},
+			{Session: "base", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "base", Handle: "coord-a", Role: "coordinator", Model: "opus"}}}},
 			{Session: "alpha", Agents: []RosterAgent{
 				{RosterEntry: RosterEntry{Session: "alpha", Handle: "guide-a", Role: "lead"}},
 				{RosterEntry: RosterEntry{Session: "alpha", Handle: "worker-a", Role: "coder"}},
@@ -448,11 +448,11 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 			{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "guide-a", Role: "lead"}}}},
 		},
 		Stations: []Station{
-			{Session: "hq", Handle: "coord-a", State: StationWorking},
+			{Session: "base", Handle: "coord-a", State: StationWorking},
 			{Session: "alpha", Handle: "worker-a", State: StationWorking},
 		},
 		Asks: []Ask{
-			{Key: "/base#q25", Kind: "question", Human: true, From: Participant{Session: "hq", Handle: "coord-a"}, Opened: now},
+			{Key: "/base#q25", Kind: "question", Human: true, From: Participant{Session: "base", Handle: "coord-a"}, Opened: now},
 			{Key: "qa", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "worker-a"}, Opened: now},
 		},
 	}
@@ -465,7 +465,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: id, Kind: "question"})
 	}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
-		"/base#q25": {Key: "/base#q25", ID: "q25", Session: "hq", From: "coord-a", Kind: "question"},
+		"/base#q25": {Key: "/base#q25", ID: "q25", Session: "base", From: "coord-a", Kind: "question"},
 		"qa":        {Key: "qa", ID: "qa", Session: "alpha", From: "worker-a", Kind: "question"},
 	}}
 	snapshot.fillTeam(&m)
