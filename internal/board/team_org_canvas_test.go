@@ -1,0 +1,288 @@
+package board
+
+import (
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestTeamOrgCanvasInputAndPublication(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("Node.js is required to exercise the chart canvas")
+	}
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := os.ReadFile("web/team_org.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"@media screen and (min-width: 601px)", "height: clamp(420px,65vh,760px)", "overflow: clip", "touch-action: none", "background: var(--surface)", "@media screen and (max-width: 600px)", "@media print", "transform: none !important"} {
+		if !strings.Contains(string(css), rule) {
+			t.Fatalf("chart canvas CSS lacks %q", rule)
+		}
+	}
+	template, err := os.ReadFile("web/views/team.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(template), "style=") || !strings.Contains(string(template), `id="team-org-canvas"`) {
+		t.Fatal("chart canvas mount lost its stable id or gained inline style")
+	}
+	if !strings.Contains(string(template), `<div class="team-org-controls" role="group" aria-label="Team chart controls">`) {
+		t.Fatal("chart controls lost their named group role")
+	}
+	harness := `
+const vm = require("vm");
+function style() {
+  const values = {};
+  return {values, transform:"", willChange:"", width:"", height:"",
+    setProperty(name, value) { values[name] = String(value); },
+    removeProperty(name) { delete values[name]; if (name === "transform") this.transform = ""; if (name === "will-change") this.willChange = ""; }};
+}
+function classes(node) { return node.className.split(/\s+/).filter(Boolean); }
+class FakeElement {
+  constructor(tag) { this.tag = tag; this.className = ""; this.attrs = {}; this.children = []; this._text = ""; this.style = style(); this.listeners = {}; this.parentElement = null; this.offsetParent = null; this.id = ""; }
+  get classList() { const node = this; return {contains(name) { return classes(node).includes(name); }, add(name) { if (!classes(node).includes(name)) node.className += " " + name; }, remove(name) { node.className = classes(node).filter(x => x !== name).join(" "); }, toggle(name, on) { on ? this.add(name) : this.remove(name); }}; }
+  set textContent(value) { this._text = String(value); this.children = []; }
+  get textContent() { return this._text + this.children.map(text).join(""); }
+  setAttribute(name, value) { this.attrs[name] = String(value); if (name === "id") this.id = String(value); }
+  getAttribute(name) { return this.attrs[name]; }
+  removeAttribute(name) { delete this.attrs[name]; }
+  append(...nodes) { nodes.forEach(node => { if (node.tag) { node.parentElement = this; node.offsetParent = this; } this.children.push(node); }); }
+  contains(node) { for (let p = node; p; p = p.parentElement) if (p === this) return true; return false; }
+  matches(selector) {
+    if (selector.includes(",")) return selector.split(",").some(part => this.matches(part.trim()));
+    if (selector.startsWith(".")) return this.classList.contains(selector.slice(1));
+    const match = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+    if (match) return this.attrs[match[1]] !== undefined && (match[2] === undefined || this.attrs[match[1]] === match[2]);
+    return this.tag === selector;
+  }
+  closest(selector) { for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node; return null; }
+  querySelectorAll(selector) {
+    if (selector.includes(" > ")) {
+      const parts = selector.split(" > ");
+      let nodes = this.querySelectorAll(parts[0]);
+      for (let i = 1; i < parts.length; i++) nodes = nodes.flatMap(parent => parent.children.filter(child => child.tag && child.matches(parts[i])));
+      return nodes;
+    }
+    const result = [];
+    this.children.forEach(child => { if (!child.tag) return; if (child.matches(selector)) result.push(child); result.push(...child.querySelectorAll(selector)); });
+    return result;
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+  dispatchEvent(event) {
+    event.target ||= this;
+    for (let node = this; node && !event.stopped; node = node.parentElement) (node.listeners[event.type] || []).forEach(listener => listener(event));
+    return !event.defaultPrevented;
+  }
+  setPointerCapture(id) { this.captured = id; }
+  getBoundingClientRect() { return {left:0, top:0, width:this.clientWidth || 0, height:this.clientHeight || 0}; }
+  focus() { document.activeElement = this; this.dispatchEvent({type:"focusin", target:this}); }
+  get clientWidth() { if (hiddenView) return 0; return this.attrs["data-team-org-frame"] !== undefined ? (this._clientWidth || 1000) : this.offsetWidth; }
+  set clientWidth(value) { this._clientWidth = value; }
+  get clientHeight() { if (hiddenView) return 0; return this.attrs["data-team-org-frame"] !== undefined ? 600 : this.offsetHeight; }
+  get offsetWidth() {
+    if (hiddenView) return 0;
+    if (this.classList.contains("team-org-root")) return 260;
+    const team = this.closest(".team-org-team");
+    if (this.classList.contains("team-org-team")) return Number((this.style.values["--team-width"] || "260px").slice(0, -2));
+    if (this.classList.contains("team-org-node")) {
+      if (!team) return 260;
+      const columns = Number(team.style.values["--columns"] || 1), width = Number(team.style.values["--team-width"].slice(0, -2));
+      return (width - (columns - 1) * 10) / columns;
+    }
+    return team ? Number(team.style.values["--team-width"].slice(0, -2)) : 260;
+  }
+  get offsetHeight() {
+    if (hiddenView) return 0;
+    if (this.classList.contains("team-org-node")) return 42 + Math.floor(this.textContent.length / 55) * 12;
+    if (this.classList.contains("team-org-role")) return 0;
+    if (this.classList.contains("team-org-name")) return 24;
+    if (this.classList.contains("read-error")) return 36;
+    const children = this.children.filter(child => child.tag);
+    if (!children.length) return this._text ? 24 : 0;
+    if (this.tag === "ul" && this.parentElement && (this.parentElement.classList.contains("team-org-coders") || this.parentElement.classList.contains("team-org-others"))) {
+      const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
+      let height = 0;
+      for (let i = 0; i < children.length; i += columns) height += Math.max(...children.slice(i, i + columns).map(child => child.offsetHeight)) + 10;
+      return Math.max(0, height - 10);
+    }
+    return children.reduce((sum, child) => sum + child.offsetHeight, 0) + Math.max(0, children.length - 1) * 12;
+  }
+  get offsetLeft() {
+    if (hiddenView) return 0;
+    if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
+    if (this.tag !== "li" || !this.parentElement || this.parentElement.tag !== "ul") return 0;
+    const group = this.parentElement.parentElement;
+    if (!group || (!group.classList.contains("team-org-coders") && !group.classList.contains("team-org-others"))) return 0;
+    const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1), index = this.parentElement.children.indexOf(this);
+    return (index % columns) * (this.children[0].offsetWidth + 10);
+  }
+  get offsetTop() {
+    if (hiddenView) return 0;
+    if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
+    if (this.classList.contains("team-org-node")) return 0;
+    if (this.tag === "ul") {
+      if (this.parentElement.classList.contains("team-org-team")) return 24;
+      if (this.parentElement.classList.contains("team-org-root")) return 0;
+      return 0;
+    }
+    if (this.tag === "li" && this.parentElement && this.parentElement.tag === "ul") {
+      const group = this.parentElement.parentElement, index = this.parentElement.children.indexOf(this);
+      let top = 0;
+      if (group && (group.classList.contains("team-org-coders") || group.classList.contains("team-org-others"))) {
+        const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
+        for (let i = 0; i < index; i += columns) top += Math.max(...this.parentElement.children.slice(i, i + columns).map(child => child.offsetHeight)) + 10;
+        return top;
+      }
+      for (let i = 0; i < index; i++) top += this.parentElement.children[i].offsetHeight + 12;
+      return top;
+    }
+    return 0;
+  }
+}
+function text(node) { return node.nodeType === 3 ? node.value : node.textContent; }
+function element(tag) { return new FakeElement(tag); }
+function attr(name, value) { const node = element("div"); node.setAttribute(name, value); return node; }
+function makeView() {
+  const view = element("div"), container = element("section"); container.className = "team-org"; view.append(container);
+  const summary = element("p"); summary.setAttribute("data-team-org-summary", ""); container.append(summary);
+  ["canvas", "list"].forEach(mode => { const button = element("button"); button.setAttribute("data-team-org-mode", mode); container.append(button); });
+  ["out", "in"].forEach(zoom => { const button = element("button"); button.setAttribute("data-team-org-zoom", zoom); container.append(button); });
+  container.append(attr("data-team-org-fit", ""));
+  const percent = element("span"); percent.setAttribute("data-team-org-percent", ""); container.append(percent);
+  const frame = attr("data-team-org-frame", ""); frame.id = "team-org-canvas"; const stage = attr("data-team-org-stage", ""), edges = attr("data-team-org-edges", ""), tree = element("ul");
+  tree.setAttribute("data-team-org-tree", ""); stage.append(edges, tree); frame.append(stage); container.append(frame);
+  const legend = attr("data-team-org-legend", ""); container.append(legend);
+  return {view, container, frame, stage, edges, tree, percent};
+}
+function seat(session, handle, waiting = 0) { return {session, handle, model:"fake-model", state:waiting ? "waits" : "working", state_word:waiting ? "waits for you" : "running", waiting_count:waiting}; }
+function makeModel() {
+  const teams = [];
+  for (let t = 0; t < 6; t++) {
+    const session = "session-" + t;
+    teams.push({session, name:session, lead_note:"No guide declared", consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
+  }
+  return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
+}
+let hiddenView = false, phone = false;
+const encoded = {textContent:""};
+const storage = {}, frames = [], windowListeners = {};
+const document = {activeElement:null, createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { if (id === "model") return encoded; return current ? current.view.querySelectorAll("[data-team-org-node]").find(node => node.id === id) || null : null; }};
+const window = {sessionStorage:{getItem(key) { return storage[key] || null; }, setItem(key, value) { storage[key] = String(value); }},
+  getComputedStyle(node) { return {overflow:!phone && node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible"}; },
+  requestAnimationFrame(callback) { frames.push(callback); return frames.length; }, cancelAnimationFrame(id) { frames[id - 1] = null; },
+  addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); }};
+const context = {window, document, console};
+vm.createContext(context);
+vm.runInContext(SCRIPT, context);
+let model = makeModel(), current = makeView();
+encoded.textContent = JSON.stringify(model);
+function render() { context.window.amqRenderTeamOrg(current.view, "session-0"); }
+function flushFrames() { const pending = frames.splice(0); pending.forEach(callback => callback && callback()); }
+function event(type, properties = {}) { return Object.assign({type, defaultPrevented:false, stopped:false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }}, properties); }
+function transform() { const match = current.stage.style.transform.match(/translate\(([-\d.]+)px,([-\d.]+)px\) scale\(([\d.]+)\)/); if (!match) throw new Error("missing transform: " + current.stage.style.transform); return {dx:Number(match[1]), dy:Number(match[2]), k:Number(match[3])}; }
+function click(target, properties = {}) { const e = event("click", properties); target.dispatchEvent(e); return e; }
+function wheel(properties = {}) { const e = event("wheel", Object.assign({deltaY:0, deltaMode:0, clientX:300, clientY:200}, properties)); current.frame.dispatchEvent(e); return e; }
+function point(node) {
+  let x = 0, y = 0, top = null;
+  for (let part = node; part && part !== current.tree; part = part.offsetParent) { x += part.offsetLeft || 0; y += part.offsetTop || 0; if (part.classList.contains("team-org-root") || part.classList.contains("team-org-team")) top = part; }
+  if (top) { x += Number(top.style.values["--x"].slice(0, -2)); y += Number(top.style.values["--y"].slice(0, -2)); }
+  const view = transform(); return {x:(x + node.offsetWidth / 2) * view.k + view.dx, y:(y + node.offsetHeight / 2) * view.k + view.dy};
+}
+function assert(ok, message) { if (!ok) throw new Error(message); }
+hiddenView = true; render(); hiddenView = false; render();
+{ const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
+render();
+assert(current.container.classList.contains("is-canvas"), "default canvas mode was not applied");
+assert(current.tree.querySelectorAll("[data-team-org-node]").length === 122, "one DOM lost seats or notes");
+assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
+assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
+assert(current.tree.querySelectorAll("[data-team-org-session]")[0].style.values["--columns"] === "3", "coders did not use three columns");
+assert(transform().k >= 0.75, "initial fit is unreadable");
+const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
+const edgeCount = current.edges.children.length;
+render();
+assert(JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values)) === layoutBefore && current.edges.children.length === edgeCount, "layout changed on identical render");
+assert((current.frame.listeners.wheel || []).length === 1 && (current.container.listeners.click || []).length === 1, "render duplicated listeners");
+const longHandle = "long-" + "x".repeat(160), oldHeight = current.stage.style.height;
+model.team_org.teams[0].coders[0].handle = longHandle;
+encoded.textContent = JSON.stringify(model); render();
+assert(Number(current.stage.style.height.slice(0, -2)) > Number(oldHeight.slice(0, -2)), "wrapped card did not change measured layout");
+const beforePlain = current.stage.style.transform, plain = wheel({deltaY:100});
+assert(!plain.defaultPrevented && current.stage.style.transform === beforePlain && frames.length === 0, "plain wheel did not scroll the page");
+const beforeZoom = transform(), modified = wheel({deltaY:-10, ctrlKey:true});
+assert(modified.defaultPrevented, "modified wheel was not captured"); flushFrames();
+const afterZoom = transform(), worldX = (300 - beforeZoom.dx) / beforeZoom.k, worldY = (200 - beforeZoom.dy) / beforeZoom.k;
+assert(Math.abs(worldX * afterZoom.k + afterZoom.dx - 300) < 0.001 && Math.abs(worldY * afterZoom.k + afterZoom.dy - 200) < 0.001, "zoom moved the pointer anchor");
+wheel({deltaY:-10000, metaKey:true}); flushFrames(); assert(transform().k === 2, "zoom maximum is not 2");
+wheel({deltaY:10000, ctrlKey:true}); flushFrames(); assert(transform().k === 0.5, "zoom minimum is not 0.5");
+click(current.container.querySelector("[data-team-org-fit]")); assert(transform().k >= 0.5 && current.percent.textContent !== "", "Fit did not update the view");
+const card = current.tree.querySelector('[data-session="session-5"]');
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:1, clientX:300, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:1, buttons:1, clientX:303, clientY:200}));
+card.dispatchEvent(event("pointerup", {pointerId:1, clientX:303, clientY:200}));
+assert(!click(card).defaultPrevented, "3 px click was swallowed");
+assert(current.frame.captured === undefined, "T1 a click captured the pointer, so the browser sends its click to the frame, not the link");
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:2, clientX:300, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:2, buttons:1, clientX:305, clientY:200}));
+card.dispatchEvent(event("pointerup", {pointerId:2, clientX:305, clientY:200}));
+assert(click(card).defaultPrevented, "5 px drag-end click was not swallowed");
+assert(current.frame.captured === 2, "T1 a drag did not capture the pointer");
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:3, clientX:300, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:3, buttons:1, clientX:306, clientY:200}));
+card.dispatchEvent(event("pointercancel", {pointerId:3, clientX:306, clientY:200}));
+assert(!current.frame.classList.contains("is-dragging") && !current.stage.style.willChange, "pointer cancellation left gesture state");
+assert(!click(card).defaultPrevented, "pointer cancellation armed click suppression");
+current.frame.captured = undefined;
+const beforeOutsideRelease = current.stage.style.transform;
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:5, clientX:300, clientY:200}));
+(windowListeners.pointerup || []).forEach(listener => listener(event("pointerup", {pointerId:5, clientX:500, clientY:300})));
+card.dispatchEvent(event("pointermove", {pointerId:5, buttons:1, clientX:320, clientY:200}));
+assert(current.stage.style.transform === beforeOutsideRelease && current.frame.captured === undefined, "a release outside the frame left the next hover panning");
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, clientY:200}));
+card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
+card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
+{ const v = transform(), stageHeight = Number(current.stage.style.height.slice(0, -2)); assert(v.dx === 24 && Math.abs(v.dy - (600 - 24 - stageHeight * v.k)) < 0.001, "T4 a drag moved the chart out of its frame bounds: " + JSON.stringify(v)); }
+click(current.container.querySelector('[data-team-org-mode="list"]'));
+assert(!current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "list" && !current.stage.style.transform, "List did not restore the nested list or persist only mode");
+click(current.container.querySelector('[data-team-org-mode="canvas"]'));
+assert(current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "canvas", "Canvas did not resume");
+click(current.container.querySelector("[data-team-org-fit]"));
+const focusCard = current.tree.querySelectorAll('[data-session="session-5"]')[19], beforeFocusK = transform().k;
+focusCard.focus();
+assert(transform().k >= Math.max(0.75, beforeFocusK), "focus reveal did not restore readable zoom");
+const focusedPoint = point(focusCard);
+assert(focusedPoint.x >= 0 && focusedPoint.x <= 1000 && focusedPoint.y >= 0 && focusedPoint.y <= 600, "focused card stayed off screen");
+model.team_org.teams.unshift({session:"session-new", name:"session-new", coders:[seat("session-new", "coder-new")]});
+encoded.textContent = JSON.stringify(model);
+const replacement = makeView(); current = replacement; render();
+const restored = current.tree.querySelectorAll('[data-session="session-5"]')[19], restoredPoint = point(restored);
+assert(Math.abs(restoredPoint.x - focusedPoint.x) < 0.001 && Math.abs(restoredPoint.y - focusedPoint.y) < 0.001, "publication moved the focused anchor");
+assert((current.frame.listeners.wheel || []).length === 1, "replacement frame bound duplicate input");
+const beforeResize = transform().k; current.frame.clientWidth = 700;
+(windowListeners.resize || []).forEach(listener => listener()); assert(transform().k === beforeResize, "resize unexpectedly refit the canvas");
+click(current.container.querySelector("[data-team-org-fit]"));
+{ const fitView = current.stage.style.transform; const again = makeView(); current = again; render();
+  assert(current.stage.style.transform === fitView, "T5 a publication undid Fit: " + fitView + " -> " + current.stage.style.transform); }
+model.team_org.root = null; encoded.textContent = JSON.stringify(model); render();
+const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
+{ phone = true; const narrow = makeView(); current = narrow; render(); phone = false;
+  (windowListeners.resize || []).forEach(listener => listener());
+  const teams = current.tree.querySelectorAll("[data-team-org-session]");
+  assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
+assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
+`
+	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("chart canvas DOM: %v\n%s", err, out)
+	}
+}

@@ -190,8 +190,11 @@ unreadable teams. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
 lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
-the Inbox view. The same nested list works at desktop and phone widths,
-without execution controls or another data read.
+the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
+Drag pans, Control or Command with the wheel zooms, and buttons provide zoom,
+Fit, Canvas, and List. Focus reveals an off-screen card, and page replacement
+restores its frame position. Phone, print, and no-script views retain the list.
+The chart adds no execution controls or another data read.
 
 ## New team
 

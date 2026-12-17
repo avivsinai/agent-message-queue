@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -78,6 +80,10 @@ type TeamCreateChoice struct {
 // answer envelope. It rejects duplicate keys, unknown keys, non-canonical
 // field types, empty instructions, and coders outside the configured bounds.
 func DecodeTeamCreatePayload(payload string) (TeamCreateRequest, error) {
+	return decodeTeamCreatePayload(payload, false)
+}
+
+func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreateRequest, error) {
 	var request TeamCreateRequest
 	if !utf8.ValidString(payload) || len(payload) > teamCreatePayloadMaxBytes {
 		return request, errors.New("invalid team request size or encoding")
@@ -144,7 +150,7 @@ func DecodeTeamCreatePayload(payload string) (TeamCreateRequest, error) {
 		return TeamCreateRequest{}, errors.New("invalid team name or repository")
 	}
 	if len(request.Name) > newTeamNameMaxBytes || utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
-		!utf8.ValidString(request.Mission) || strings.TrimSpace(request.Mission) == "" || strings.ContainsRune(request.Mission, '\x00') {
+		!utf8.ValidString(request.Mission) || !allowEmptyMission && strings.TrimSpace(request.Mission) == "" || strings.ContainsRune(request.Mission, '\x00') {
 		return TeamCreateRequest{}, errors.New("invalid team instructions")
 	}
 	for _, coder := range request.Coders {
@@ -227,22 +233,43 @@ func teamCreateObject(raw string) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
-// isTeamCreateProgress recognizes the action-owned progress payload through
-// its existing request fingerprint. Other action journals must not enter the
-// coder-removal decoder, while an invalid removal reservation still fails closed.
-// Keep this decoder compatible with every retained team-create request schema.
+// isTeamCreateProgress recognizes the durable plan shape without rebuilding
+// the request fingerprint: saved plans deliberately omit the owner's Mission.
+// Other action journals must not enter the coder-removal decoder, while an
+// invalid removal reservation still fails closed. Keep this decoder compatible
+// with every retained team-create request schema.
 func isTeamCreateProgress(record OwnerActionRecord) bool {
-	var progress map[string]json.RawMessage
-	if err := json.Unmarshal(record.Payload, &progress); err != nil {
+	if !validOwnerActionID(record.ActionID) {
 		return false
 	}
-	request, found := progress["request"]
-	if !found {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(record.Payload, &fields); err != nil {
 		return false
 	}
-	fingerprint, err := teamCreateFingerprint(AnswerRequest{Action: ActionTeamCreate,
-		ActionID: record.ActionID, Payload: string(request)})
-	return err == nil && fingerprint == record.Fingerprint
+	decode := func(name string, target any) bool {
+		raw, found := fields[name]
+		return found && json.Unmarshal(raw, target) == nil
+	}
+	var version int
+	var sessionRoot, fleetPath, configDigest, created string
+	var repository TeamRepository
+	var fleetData []byte
+	if !decode("version", &version) || version != 1 ||
+		!decode("session_root", &sessionRoot) || !filepath.IsAbs(sessionRoot) ||
+		!decode("fleet_path", &fleetPath) || fleetPath != filepath.Join(sessionRoot, "extensions", "teams", "fleet.json") ||
+		!decode("hub_config_sha256", &configDigest) || !decode("repository", &repository) ||
+		!decode("fleet_data", &fleetData) || len(fleetData) == 0 || !decode("created", &created) {
+		return false
+	}
+	digest, err := hex.DecodeString(configDigest)
+	if err != nil || len(digest) != sha256.Size {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, created); err != nil {
+		return false
+	}
+	request, err := decodeTeamCreatePayload(string(fields["request"]), true)
+	return err == nil && request.Mission == "" && repository.Name == request.Repository && filepath.IsAbs(repository.ProjectRoot)
 }
 
 func teamCreateFingerprint(q AnswerRequest) (string, error) {
