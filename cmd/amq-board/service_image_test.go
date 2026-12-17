@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,9 +108,15 @@ func buildVersionedImage(t *testing.T, path, version string) {
 	if err := os.WriteFile(source, []byte("package main\nvar version string\nfunc main() {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", path, "-ldflags", "-X main.version="+version, source)
+	env := amqTestBuildCommandEnv()
+	for _, entry := range env {
+		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
+			t.Setenv("PATH", path)
+		}
+	}
+	cmd := exec.Command("go", "build", "-o", path, "-ldflags", "-X main.version="+version, source)
 	cmd.Dir = dir
-	cmd.Env = amqTestBuildCommandEnv()
+	cmd.Env = env
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build versioned candidate: %v: %s", err, output)
 	}
