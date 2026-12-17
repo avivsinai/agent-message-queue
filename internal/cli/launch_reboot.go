@@ -324,8 +324,20 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	host, _ := launchHostname()
 	out.state = launch.InspectReboot(root, host, backends)
+	if !dry && out.state.Reason != "no_binding" {
+		admission, err := admitZapGate(root.Base())
+		if err != nil {
+			return out, err
+		}
+		defer admission.Release()
+	}
 	if !dry {
-		healed, err := launch.HealRecoveredBoot(root, host)
+		healed, err := launch.HealRecoveredBoot(root, host, expectedGeneration)
+		if errors.Is(err, launch.ErrRecoveryBindingChanged) {
+			out.state = launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: out.state.Generation,
+				Remedy: "Run amq session list --json and retry with the current eligible generation."}
+			return out, nil
+		}
 		if err != nil {
 			return out, err
 		}
@@ -388,12 +400,6 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	if dry {
 		reconcile = launch.PreviewReboot
-	} else {
-		admission, err := admitZapGate(root.Base())
-		if err != nil {
-			return out, err
-		}
-		defer admission.Release()
 	}
 	result, reconcileErr := reconcile(req)
 	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)

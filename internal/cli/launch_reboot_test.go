@@ -284,7 +284,8 @@ func TestLaunchResumeAllRejectsFocusOnlyDelegatedRecovery(t *testing.T) {
 	}
 }
 
-func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
+func prepareLiveRecoveredBootCLI(t *testing.T) (*rebootFixtureBackend, *fsq.DeliveryRoot, launch.BindingRecord, launch.HolderIdentity) {
+	t.Helper()
 	_, backend, rootPath := prepareDelegatedResumeCLI(t)
 	id, err := fsq.SnapshotDeliveryRoot(rootPath)
 	if err != nil {
@@ -294,7 +295,7 @@ func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = root.Close() }()
+	t.Cleanup(func() { _ = root.Close() })
 	ticket, err := launch.LoadExecutionTicket(root, "claude")
 	if err != nil {
 		t.Fatal(err)
@@ -321,6 +322,11 @@ func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return backend, root, before, holder
+}
+
+func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
+	backend, root, before, holder := prepareLiveRecoveredBootCLI(t)
 	out, _, err := captureEnvOutput(t, func() error { return runLaunchResumeAll([]string{"--all", "--dry-run", "--json"}) })
 	if GetExitCode(err) != 0 {
 		t.Fatalf("dry-run = %s, %v", out, err)
@@ -334,6 +340,39 @@ func TestLaunchResumeAllHealsRecoveredBootOnApplyOnly(t *testing.T) {
 	}
 	if got, _ := launch.LoadBinding(root); got.BootID != holder.BootID {
 		t.Fatalf("apply binding boot = %q, want %q", got.BootID, holder.BootID)
+	}
+}
+
+func TestLaunchResumeClosedGateDoesNotHeal(t *testing.T) {
+	_, root, before, _ := prepareLiveRecoveredBootCLI(t)
+	if err := zapgate.SlotAdd(root.Base(), t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(root.Base()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	if GetExitCode(err) == 0 {
+		t.Fatalf("closed gate resume = %s, %v; want refusal", out, err)
+	}
+	if strings.Contains(out, "ZAP_UNADMITTED") {
+		t.Fatalf("heal reached the binding write before admission: %s", out)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("closed gate changed binding boot to %q", got.BootID)
+	}
+}
+
+func TestLaunchResumeStaleGenerationDoesNotHeal(t *testing.T) {
+	_, root, before, _ := prepareLiveRecoveredBootCLI(t)
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"resume", "--session", "collab", "--if-generation", "00000000-0000-0000-0000-000000000099", "--json"})
+	})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("stale-generation resume = %s, %v; want exit 6", out, err)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("stale generation changed binding boot to %q", got.BootID)
 	}
 }
 

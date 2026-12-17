@@ -18,6 +18,8 @@ const (
 	RebootReasonMixedBootStaleSeats       = "mixed_boot_stale_seats"
 )
 
+var ErrRecoveryBindingChanged = errors.New("recovery binding generation changed")
+
 type RebootState struct {
 	Status     string `json:"status"`
 	Reason     string `json:"reason"`
@@ -127,13 +129,41 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if boot != BootIDMismatch {
 		return refuse("layout_absent_same_boot")
 	}
+	if b.Backend == LauncherGhostty {
+		if handle := currentBootClosedGhosttySeat(root, b, holder.BootID); handle != "" {
+			state := refuse("current_boot_seat_closed")
+			state.Remedy = "Seat " + handle + " exited on the current boot after recovering on it. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
+			return state
+		}
+	}
 	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
+}
+
+func currentBootClosedGhosttySeat(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) string {
+	seen := map[string]bool{}
+	for _, resource := range binding.Resources.Resources {
+		handle := resource.Agent
+		if handle == "" || seen[handle] {
+			continue
+		}
+		seen[handle] = true
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+			continue
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, _ := InspectHolder(holder)
+		if state == LeaseStale && CompareBootID(holder.BootID, currentBoot) == BootIDMatch {
+			return handle
+		}
+	}
+	return ""
 }
 
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
 // cleanup lost the final seat's candidate. Every bound holder must be valid
 // or stale on the current boot; other or unverified evidence leaves it unchanged.
-func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, returned error) {
+func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) (healed bool, returned error) {
 	binding, err := LoadBinding(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -161,6 +191,16 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, return
 		return false, err
 	}
 	defer func() { returned = errors.Join(returned, lease.Release()) }()
+	binding, err = LoadBinding(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
+		return false, ErrRecoveryBindingChanged
+	}
 	handles := make([]string, 0, len(binding.Resources.Resources))
 	seen := map[string]bool{}
 	for _, resource := range binding.Resources.Resources {
@@ -185,6 +225,9 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, return
 	}
 	if err != nil {
 		return false, err
+	}
+	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
+		return false, ErrRecoveryBindingChanged
 	}
 	current, err = currentHolder()
 	if err != nil {

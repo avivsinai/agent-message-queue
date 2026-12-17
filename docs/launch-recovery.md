@@ -61,7 +61,12 @@ next boot. If the final seat fails before publication, journal cleanup does
 not lose that transition: a later apply heals the binding under the session
 and handle leases when no journal remains and every bound holder is valid or
 stale on the current boot. Any previous-boot stale, foreign-boot, or
-unverified holder blocks the heal, as does an empty seat set.
+unverified holder blocks the heal, as does an empty seat set. Admission and
+any requested generation check complete before this write. The generation is
+rechecked under the lease, whose binding also supplies the handle set. An
+absent layout with a current-boot stale holder returns
+`current_boot_seat_closed` instead of recreating a seat closed after a
+partial recovery.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no

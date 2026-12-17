@@ -146,7 +146,7 @@ func TestRecoveryGenerationRecordsBootAfterPartialRetry(t *testing.T) {
 	if got := f.binding(t).BootID; got != previous {
 		t.Fatalf("partial recovery advanced binding boot to %q, want %q", got, previous)
 	}
-	if healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity); err != nil || healed {
+	if healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, ""); err != nil || healed {
 		t.Fatalf("heal with previous-boot stale seat = %v, %v; want no transition", healed, err)
 	}
 
@@ -206,6 +206,57 @@ func TestRecoveryGenerationRecordsBootAfterPartialRetry(t *testing.T) {
 	}
 }
 
+func TestPartialRecoveryDoesNotRecreateCurrentBootClose(t *testing.T) {
+	previous := previousRebootBootID
+	f := newGhosttyRecoveryFixture(t, "first", "second")
+	for _, handle := range []string{"first", "second"} {
+		setGhosttyRebootHolderForSeat(t, f, handle, &previous, "previous process start")
+	}
+	f.useIdleShell(t, "9999 1 9999 9999 -/bin/zsh\n")
+	original := f.request.CheckSeatRuntime
+	f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if ticket.Handle == "second" && state == SeatExited {
+			return "", errors.New("leave second seat on boot A")
+		}
+		return original(ticket, state)
+	}
+	f.request.ResumeOnly = true
+	f.request.RecoveryGeneration = f.binding(t).LaunchNonce
+	if result, err := Reconcile(f.request); err != nil || result.Outcome != OutcomeActionRequired || !slices.Equal(f.dispatched, []string{"first"}) {
+		t.Fatalf("partial recovery = %+v, %v; dispatched=%v", result, err, f.dispatched)
+	}
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.GhosttySeat.Holder.ProcessStart = "first seat closed on recovery boot"
+	raw, err := json.Marshal(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.request.Root.WriteFileAtomic(executionDirectory, "first.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.closeSeatTerminal(t, "first")
+	f.closeSeatTerminal(t, "second")
+	if healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, ""); err != nil || healed {
+		t.Fatalf("mixed-holder heal = %v, %v; want no transition", healed, err)
+	}
+	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
+	if state.Status != "action_required" || state.Reason != "current_boot_seat_closed" {
+		t.Fatalf("partial current-boot close = %+v; want current_boot_seat_closed", state)
+		return
+	}
+	f.request.RecoveryGeneration = ""
+	f.request.RebootGeneration = f.binding(t).LaunchNonce
+	f.dispatched = nil
+	windows := f.fake.windowCount()
+	result, err := Reconcile(f.request)
+	if err != nil || result.Outcome != OutcomeActionRequired || f.fake.windowCount() != windows || len(f.dispatched) != 0 {
+		t.Fatalf("partial current-boot close recreated layout = %+v, %v; windows=%d dispatched=%v", result, err, f.fake.windowCount(), f.dispatched)
+	}
+}
+
 func TestHealRecoveredBootAfterFinalSeatFailure(t *testing.T) {
 	previous := previousRebootBootID
 	f := newGhosttyRecoveryFixture(t, "first")
@@ -246,7 +297,7 @@ func TestHealRecoveredBootAfterFinalSeatFailure(t *testing.T) {
 	if result.Outcome != OutcomeActionRequired || len(f.dispatched) != 1 {
 		t.Fatalf("final-seat publication failure = %+v, %v", result, err)
 	}
-	if healed, healErr := HealRecoveredBoot(f.request.Root, f.request.HostIdentity); healErr != nil || healed {
+	if healed, healErr := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, ""); healErr != nil || healed {
 		t.Fatalf("heal with journal present = %v, %v; want no transition", healed, healErr)
 	}
 	journal, raw, present, err := loadOptionalJournalWithBytes(f.request.Root)
@@ -266,7 +317,7 @@ func TestHealRecoveredBootAfterFinalSeatFailure(t *testing.T) {
 	if got := f.binding(t).BootID; got != previous {
 		t.Fatalf("failed publication advanced boot to %q", got)
 	}
-	if healed, healErr := HealRecoveredBoot(f.request.Root, "foreign-host"); healErr != nil || healed {
+	if healed, healErr := HealRecoveredBoot(f.request.Root, "foreign-host", ""); healErr != nil || healed {
 		t.Fatalf("heal for foreign host = %v, %v; want no transition", healed, healErr)
 	}
 	// The owner closes the window on recovery boot B. The holder is stale on B,
@@ -284,7 +335,7 @@ func TestHealRecoveredBootAfterFinalSeatFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.closeSeatTerminal(t, "first")
-	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity)
+	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, "")
 	if err != nil || !healed {
 		t.Fatalf("heal after cleanup = %v, %v; want transition", healed, err)
 	}
@@ -344,7 +395,7 @@ func TestHealRecoveredBootAllowsOneCurrentBootExit(t *testing.T) {
 	if got := ghosttyRecoveredBoot(f.request, binding, "second"); got != current.BootID {
 		t.Fatalf("transition with earlier current-boot exit = %q, want %q", got, current.BootID)
 	}
-	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity)
+	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, "")
 	if err != nil || !healed {
 		t.Fatalf("heal with one current-boot exit = %v, %v; want transition", healed, err)
 	}
@@ -361,7 +412,7 @@ func TestHealRecoveredBootRefusesEmptySeatSet(t *testing.T) {
 		binding.Resources.Resources[i].Agent = ""
 	}
 	writeGhosttyMissingSeatBinding(t, f.request, binding)
-	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity)
+	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, "")
 	if err != nil || healed {
 		t.Fatalf("heal without seats = %v, %v; want no transition", healed, err)
 	}
