@@ -30,6 +30,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 const (
@@ -150,12 +151,6 @@ func ensureBoardServeLog(path string) (err error) {
 // serviceExecutable is the running binary, as os.Executable reports it. It
 // is a variable because a test binary is never the binary a service runs.
 var serviceExecutable = os.Executable
-
-// boardRunningImageMatches binds status to the manager-owned process image.
-// TestMain installs a fixture because its process is not an installed unit.
-var boardRunningImageMatches = func(u loginservice.Unit, installedExe string) (bool, error) {
-	return u.RunningImageMatches(installedExe)
-}
 
 // boardStableExecutable is this binary's path as the service should run it
 // (loginservice.StableBinary): the PATH entry when it names this binary, so
@@ -588,7 +583,13 @@ func runServiceStatus(asJSON bool) int {
 	}
 	fmt.Printf("Login service %s: %s (running: %v).\n", board.ProjectLabel("", st.Path), st.State, st.Running)
 	if st.Reason != "" {
-		fmt.Printf("%s. Run %s.\n", st.Reason, st.Fix)
+		fmt.Printf("%s.", st.Reason)
+		if st.Fix != "" {
+			fmt.Printf(" Run %s.", st.Fix)
+		}
+		fmt.Println()
+	} else if st.Fix != "" {
+		fmt.Printf("Run %s.\n", st.Fix)
 	}
 	if st.Exe != "" {
 		fmt.Printf("Runs %s (%s).\n", board.ProjectLabel("", st.Exe), st.Version)
@@ -632,22 +633,67 @@ func printBoardServeStatus(st serveServiceState) {
 	}
 }
 
-// servicePublisherNotice reads the store that the unit's marker names and
+// servicePublisherEvidence reads the store that the unit's marker names and
 // never substitutes the installed executable for the publisher's evidence.
-func servicePublisherNotice(st serviceState, marker string) string {
-	env, err := servicePreflightEnv(st.Dir, st.PathEnv)
+func servicePublisherEvidence(dir, pathEnv, session, marker string) (string, bool, bool) {
+	env, err := servicePreflightEnv(dir, pathEnv)
 	if err != nil {
-		return "publisher version unavailable"
+		return "", false, false
 	}
-	store, _, err := resolveBoardSession(context.Background(), env, st.Session)
-	if err != nil || marker != boardUnitMarker+storeDigest(store.Dir) {
-		return "publisher version unavailable"
+	store, _, err := resolveBoardSession(context.Background(), env, session)
+	if err != nil {
+		return "", false, false
+	}
+	digest := storeDigest(store.Dir)
+	if marker != boardUnitMarker+digest && marker != boardServeUnitMarker+digest {
+		return "", false, false
 	}
 	state, err := store.ReadView(context.Background())
 	if err != nil {
-		return "publisher version unavailable"
+		return "", false, false
 	}
-	return OlderPublisherNoticeWithCapability(state.Input.Version, version, state.Input.SelfRefresh)
+	return state.Input.Version, state.Input.SelfRefresh, true
+}
+
+func boardNoSelfUpgrade(args []string) bool {
+	for _, arg := range args {
+		if arg == "--no-self-upgrade" {
+			return true
+		}
+	}
+	return false
+}
+
+func runningImageRemedy(u loginservice.Unit, installedExe, stateDir, processKey string, noSelfUpgrade bool, publisher func() (string, bool, bool)) (string, string) {
+	matched, probeErr := u.RunningImageMatches(installedExe)
+	if probeErr == nil && matched {
+		return "", ""
+	}
+	publisherVersion, publisherCapable, publisherKnown := publisher()
+	decision := selfupgrade.Decision{}
+	if publisherKnown {
+		decision = selfupgrade.CheckInstalledRefresh(selfupgrade.Config{
+			ProcessKey: processKey, Locator: installedExe, RunningVersion: publisherVersion,
+			StateDir: stateDir, NoSelfUpgrade: noSelfUpgrade,
+		}, publisherCapable, time.Now())
+	}
+	return imageDriftRemedy(probeErr, matched, decision)
+}
+
+func imageDriftRemedy(probeErr error, matched bool, refresh selfupgrade.Decision) (string, string) {
+	if probeErr == nil && matched {
+		return "", ""
+	}
+	if refresh.State == selfupgrade.StateReady {
+		if probeErr != nil {
+			return "refresh pending: running binary unverified", ""
+		}
+		return "refresh pending: running binary differs from disk", ""
+	}
+	if probeErr != nil {
+		return "running binary unverified", "amq-board service restart"
+	}
+	return "restart needed: running binary differs from disk", "amq-board service restart"
 }
 
 func boardBinaryVersion(runner board.Runner, dir, exe string) string {
@@ -833,7 +879,7 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 		return st, err
 	}
 	if !inst.HasPathEnv {
-		st.State = "stale"
+		st.State, st.Fix = "stale", "amq-board service install"
 		return st, nil
 	}
 	configureWatch(&u, st.Dir, exe, st.Session, st.Notify, st.As, st.LogPath)
@@ -845,18 +891,21 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	if bytes.Equal(inst.Raw, content) {
 		st.State = "current"
 	} else {
-		st.State = "stale"
+		st.State, st.Fix = "stale", "amq-board service install"
 	}
-	if notice := servicePublisherNotice(st, u.Marker); notice != "" {
-		st.Notice = notice
+	publisherVersion, publisherCapable, publisherKnown := servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
+	st.Notice = "publisher version unavailable"
+	if publisherKnown {
+		st.Notice = OlderPublisherNoticeWithCapability(publisherVersion, version, publisherCapable)
 	}
-	if st.Running {
-		matched, probeErr := boardRunningImageMatches(u, st.Exe)
-		switch {
-		case probeErr != nil:
-			st.State, st.Reason, st.Fix, st.Notice = "stale", "running binary unverified", "amq-board service restart", ""
-		case !matched:
-			st.State, st.Reason, st.Fix, st.Notice = "stale", "restart needed: running binary differs from disk", "amq-board service restart", ""
+	if st.Running && st.State == "current" {
+		publisher := func() (string, bool, bool) { return publisherVersion, publisherCapable, publisherKnown }
+		reason, fix := runningImageRemedy(u, exe, st.Dir, "board-watch", boardNoSelfUpgrade(inst.Args), publisher)
+		if reason != "" {
+			st.State, st.Reason, st.Fix = "stale", reason, fix
+			if fix != "" {
+				st.Notice = ""
+			}
 		}
 	}
 	return st, nil
@@ -946,13 +995,15 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"
 	}
-	if st.Running {
-		matched, probeErr := boardRunningImageMatches(u, st.Exe)
-		switch {
-		case probeErr != nil:
-			st.State, st.Reason, st.Fix = "stale", "running binary unverified", "amq-board service restart"
-		case !matched:
-			st.State, st.Reason, st.Fix = "stale", "restart needed: running binary differs from disk", "amq-board service restart"
+	if st.Running && st.State == "current" {
+		publisher := func() (string, bool, bool) {
+			return servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
+		}
+		pid, _ := u.ProcessID()
+		processKey := fmt.Sprintf("board-serve.%d", pid)
+		reason, fix := runningImageRemedy(u, exe, st.Dir, processKey, boardNoSelfUpgrade(inst.Args), publisher)
+		if reason != "" {
+			st.State, st.Reason, st.Fix = "stale", reason, fix
 		}
 	}
 	return st, nil

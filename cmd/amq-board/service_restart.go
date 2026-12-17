@@ -10,15 +10,14 @@ import (
 
 const boardRestartWait = 5 * time.Second
 
-var boardServeReady = func(u loginservice.Unit, digest string, pid int) bool {
-	record, _, found := serveRecordForStore(digest, pid)
-	return found && boardServeProcessMatches(u, record)
-}
-
 func runServiceRestart(asJSON bool) int {
 	watch, err := inspectBoardService(execRunner{})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitActionRequired
+	}
+	if watch.requestedStoreDigest == "" {
+		fmt.Fprintln(os.Stderr, "amq-board: restart refused: the project store is unresolved")
 		return exitActionRequired
 	}
 	serve, err := inspectBoardServeForStore(execRunner{}, watch.requestedStoreDigest)
@@ -51,7 +50,10 @@ func runServiceRestart(asJSON bool) int {
 	}
 	if serve.State != "missing" {
 		unit := boardServeUnit(serve.StoreDigest)
-		ready := func(pid int) bool { return boardServeReady(unit, serve.StoreDigest, pid) }
+		ready := func(pid int) bool {
+			record, _, found := serveRecordForStore(serve.StoreDigest, pid)
+			return found && boardServeProcessMatches(unit, record)
+		}
 		if err := restartBoardUnit(unit, serve.Path, serve.Exe, serve.Running, ready); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board: page restart failed:", err)
 			_ = runServiceStatus(asJSON)
@@ -77,7 +79,7 @@ func restartBoardUnit(u loginservice.Unit, path, exe string, wasRunning bool, re
 	for {
 		pid, ok := u.ProcessID()
 		if ok && pid != oldPID {
-			matched, probeErr := boardRunningImageMatches(u, exe)
+			matched, probeErr := u.RunningImageMatches(exe)
 			current, currentOK := u.ProcessID()
 			if probeErr == nil && matched && currentOK && current == pid && (ready == nil || ready(pid)) {
 				return nil

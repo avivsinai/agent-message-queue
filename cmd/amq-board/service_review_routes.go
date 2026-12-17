@@ -70,7 +70,7 @@ func inspectReviewRoutes(dir string, st serviceState, session string, sessionKno
 		default:
 			row.State, row.Detail = "notifying", "The managed watch is running with notices enabled in the configured session."
 		}
-		if row.State == "stale" && st.Fix == "amq-board service restart" {
+		if row.State == "stale" && st.Reason != "" {
 			row.Detail, row.Fix = st.Reason, st.Fix
 		} else {
 			switch row.State {

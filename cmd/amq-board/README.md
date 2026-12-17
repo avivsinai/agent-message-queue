@@ -2355,10 +2355,15 @@ its listener handover.
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
 and observer. For a running unit it also compares the manager-owned process
-image with the installed image, including a macOS version-store copy. A
-mismatch says `restart needed: running binary differs from disk`; an
-unreadable or replaced process identity says `running binary unverified`.
-Neither state is reported as current. Both name `amq-board service restart`. Text status prints the token URL only after resolving the
+image with the installed image, including a macOS version-store copy. When
+self-refresh is ready to take a strictly newer installed release, a mismatch
+says `refresh pending: running binary differs from disk` and needs no action.
+Otherwise it says `restart needed: running binary differs from disk` and names
+`amq-board service restart`. An unreadable or replaced process identity uses
+the same refresh-pending or restart remedy and says `running binary
+unverified`. Neither case is reported as current. A stale unit definition
+keeps `amq-board service install` as its remedy. Text status prints the token
+URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly
 `http://127.0.0.1:<port>` (or `http://localhost:<port>` from a transitional
@@ -2377,9 +2382,11 @@ Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
 Serve log files are removed the same way.
 
-After upgrading the binary, run `amq-board service restart` from the
-project directory. It reloads each owned installed unit without rewriting
-its definition and requires a new manager-owned PID with a verified image.
+When status names `amq-board service restart`, run it from the project
+directory. A refresh-pending status needs no action; the running process takes
+the release at its next quiet pass. Restart reloads each owned installed unit
+without rewriting its definition and requires a new manager-owned PID with a
+verified image.
 For the page it also waits for a discovery record that matches that PID, then
 prints status with the new URL. Reinstalling with the desired
 notice flags and `--serve` choice also restarts the services. A failed start

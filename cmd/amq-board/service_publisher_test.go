@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,7 +20,6 @@ import (
 )
 
 func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
-	stubServiceImageMatch(t)
 	dir := evalSymlinksFatal(t, t.TempDir())
 	ctx := context.Background()
 	// HOME is isolated before any amqhome identity file is created.
@@ -51,8 +51,8 @@ func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 	})
 	version = installedVersion
 	serviceExecutable = func() (string, error) { return exe, nil }
-	loginservice.RunOutput = func(string, ...string) (string, error) { return "\tstate = running\n\tpid = 73\n", nil }
-	loginservice.Run = func(string, ...string) error { return nil }
+	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("inactive") }
+	loginservice.Run = func(string, ...string) error { return errors.New("inactive") }
 	unit := boardServiceUnit(storeDigest(store.Dir))
 	configureWatch(&unit, dir, exe, "sample", "", "", filepath.Join(store.Dir, "watch.log"))
 	content, err := unit.Content()

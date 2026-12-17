@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,13 +10,24 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
-func stubServiceImageMatch(t *testing.T) {
+func linkCurrentProcessImage(t *testing.T, path string) {
 	t.Helper()
-	previous := boardRunningImageMatches
-	t.Cleanup(func() { boardRunningImageMatches = previous })
-	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return true, nil }
+	current, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.Link(current, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(path), "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func installImageStatusFixture(t *testing.T, serve bool) (string, string) {
@@ -30,12 +42,10 @@ func installImageStatusFixture(t *testing.T, serve bool) (string, string) {
 	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
 	t.Setenv("PATH", dir)
 	exe := filepath.Join(dir, "amq-board")
-	if err := os.WriteFile(exe, nil, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	previousExe, previousProbe, previousRun, previousOutput := serviceExecutable, boardRunningImageMatches, loginservice.Run, loginservice.RunOutput
+	linkCurrentProcessImage(t, exe)
+	previousExe, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
 	t.Cleanup(func() {
-		serviceExecutable, boardRunningImageMatches, loginservice.Run, loginservice.RunOutput = previousExe, previousProbe, previousRun, previousOutput
+		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
 	})
 	serviceExecutable = func() (string, error) { return exe, nil }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(os.Getpid()) }
@@ -80,14 +90,46 @@ func managerOutputForBoardPID(pid int) (string, error) {
 	return strconv.Itoa(pid) + "\n", nil
 }
 
-func TestStoppedServiceDoesNotProbeImage(t *testing.T) {
-	_, exe := installImageStatusFixture(t, false)
-	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("inactive") }
-	calls := 0
-	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { calls++; return true, nil }
-	st, err := inspectBoardService(versionRunner{exe: exe})
-	if err != nil || st.Running || calls != 0 {
-		t.Fatalf("stopped status = %+v, probe calls %d, error %v", st, calls, err)
+func TestImageDriftRemedyWaitsForReadyRefresh(t *testing.T) {
+	reason, fix := imageDriftRemedy(nil, false, selfupgrade.Decision{State: selfupgrade.StateReady})
+	if reason != "refresh pending: running binary differs from disk" || fix != "" {
+		t.Fatalf("ready refresh remedy = %q, %q", reason, fix)
+	}
+}
+
+func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
+	for _, serve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("serve_%t", serve), func(t *testing.T) {
+			digest, exe := installImageStatusFixture(t, serve)
+			u := boardServiceUnit(digest)
+			wantFix := "amq-board service install"
+			if serve {
+				u = boardServeUnit(digest)
+				wantFix += " --serve=true"
+			}
+			path, err := u.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if serve {
+				st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
+				if err != nil || st.State != "stale" || st.Fix != wantFix {
+					t.Fatalf("stale serve = %+v, %v; want fix %q", st, err, wantFix)
+				}
+			} else {
+				st, err := inspectBoardService(versionRunner{exe: exe})
+				if err != nil || st.State != "stale" || st.Fix != wantFix {
+					t.Fatalf("stale watch = %+v, %v; want fix %q", st, err, wantFix)
+				}
+			}
+		})
 	}
 }
 
@@ -113,20 +155,30 @@ func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
 
 func TestServiceStatusChecksRunningImage(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		serve      bool
-		probeError error
-		matched    bool
-		reason     string
+		name    string
+		serve   bool
+		changed bool
+		dead    bool
+		reason  string
 	}{
-		{name: "watch binary changed", matched: false, reason: "restart needed: running binary differs from disk"},
-		{name: "serve binary changed", serve: true, matched: false, reason: "restart needed: running binary differs from disk"},
-		{name: "dead process identity", probeError: errors.New("process does not exist"), reason: "running binary unverified"},
-		{name: "serve identity error", serve: true, probeError: errors.New("process does not exist"), reason: "running binary unverified"},
+		{name: "watch binary changed", changed: true, reason: "restart needed: running binary differs from disk"},
+		{name: "serve binary changed", serve: true, changed: true, reason: "restart needed: running binary differs from disk"},
+		{name: "dead process identity", dead: true, reason: "running binary unverified"},
+		{name: "serve identity error", serve: true, dead: true, reason: "running binary unverified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			digest, exe := installImageStatusFixture(t, tc.serve)
-			boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return tc.matched, tc.probeError }
+			if tc.changed {
+				if err := os.Remove(exe); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(exe, []byte("different image"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.dead {
+				loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(99999999) }
+			}
 			if tc.serve {
 				st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
 				if err != nil || st.State != "stale" || st.Reason != tc.reason || st.Fix != "amq-board service restart" {

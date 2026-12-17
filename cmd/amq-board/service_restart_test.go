@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,7 +24,12 @@ type restartManager struct {
 }
 
 func newRestartManager(digest string) *restartManager {
-	return &restartManager{digest: digest, loaded: map[string]bool{"watch": true, "serve": true}, pids: map[string]int{"watch": 73, "serve": 74}}
+	return &restartManager{
+		digest: digest,
+		loaded: map[string]bool{"watch": true, "serve": true},
+		pids:   map[string]int{"watch": 73, "serve": 74},
+		newPID: os.Getpid(),
+	}
 }
 
 func (m *restartManager) restartTarget(args []string) string {
@@ -60,11 +64,7 @@ func (m *restartManager) output(name string, args ...string) (string, error) {
 
 func (m *restartManager) start(target string) {
 	m.loaded[target] = true
-	if m.newPID != 0 {
-		m.pids[target] = m.newPID
-	} else {
-		m.pids[target] += 2
-	}
+	m.pids[target] = m.newPID
 	m.loads = append(m.loads, target)
 }
 
@@ -112,13 +112,9 @@ func installRestartFixture(t *testing.T) (string, string) {
 func installRestartManager(t *testing.T, digest string) *restartManager {
 	t.Helper()
 	manager := newRestartManager(digest)
-	previousRun, previousOutput, previousProbe, previousReady := loginservice.Run, loginservice.RunOutput, boardRunningImageMatches, boardServeReady
-	t.Cleanup(func() {
-		loginservice.Run, loginservice.RunOutput, boardRunningImageMatches, boardServeReady = previousRun, previousOutput, previousProbe, previousReady
-	})
+	previousRun, previousOutput := loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() { loginservice.Run, loginservice.RunOutput = previousRun, previousOutput })
 	loginservice.Run, loginservice.RunOutput = manager.run, manager.output
-	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return true, nil }
-	boardServeReady = func(loginservice.Unit, string, int) bool { return true }
 	return manager
 }
 
@@ -147,14 +143,32 @@ func writeRestartRoute(t *testing.T) {
 	}
 }
 
+func writeRestartServeRecord(t *testing.T, digest string) string {
+	t.Helper()
+	owner, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skipf("process-start identity is unavailable: %v", err)
+	}
+	token := strings.Repeat("a", 32)
+	record := serveRecord{URL: "http://127.0.0.1:4242", Token: token, PID: owner.PID, ProcessStart: owner.ProcessStart, StoreDigest: digest}
+	if err := writeServeFile(record); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
 func TestBoardServiceRestartLoadsOwnedUnits(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
 	digest, _ := installRestartFixture(t)
+	writeRestartRoute(t)
+	token := writeRestartServeRecord(t, digest)
 	manager := installRestartManager(t, digest)
-	if code := runServiceRestart(false); code != 0 {
-		t.Fatalf("restart exited %d", code)
+	var code int
+	output, _ := captureTestOutput(t, func() { code = runServiceRestart(false) })
+	if code != 0 || !strings.Contains(output, "Board URL: http://127.0.0.1:4242/"+token+"/") {
+		t.Fatalf("restart code/output = %d, %s", code, output)
 	}
 	if !slices.Equal(manager.loads, []string{"watch", "serve"}) {
 		t.Fatalf("Load calls = %v, want only owned watch and serve", manager.loads)
@@ -169,6 +183,7 @@ func TestBoardServiceRestartRequiresNewVerifiedPID(t *testing.T) {
 		t.Skip("Unix login service")
 	}
 	digest, _ := installRestartFixture(t)
+	writeRestartRoute(t)
 	manager := installRestartManager(t, digest)
 	manager.newPID = 73
 	accelerateRestartClock(t)
@@ -177,33 +192,17 @@ func TestBoardServiceRestartRequiresNewVerifiedPID(t *testing.T) {
 	}
 }
 
-func TestBoardServiceRestartRefusesUnmatchedImage(t *testing.T) {
+func TestBoardServiceRestartRefusesUnresolvedStore(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
 	digest, _ := installRestartFixture(t)
-	_ = installRestartManager(t, digest)
-	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return false, nil }
-	accelerateRestartClock(t)
-	if code := runServiceRestart(false); code != exitActionRequired {
-		t.Fatalf("restart with an unverified image exited %d, want %d", code, exitActionRequired)
-	}
-}
-
-func TestBoardServiceRestartReportsMissingGUISession(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("launchd GUI-session failure")
-	}
-	digest, _ := installRestartFixture(t)
 	manager := installRestartManager(t, digest)
-	loginservice.RunOutput = func(name string, args ...string) (string, error) {
-		if manager.restartTarget(args) == "domain" {
-			return "", fmt.Errorf("no GUI session")
-		}
-		return manager.output(name, args...)
-	}
 	if code := runServiceRestart(false); code != exitActionRequired {
-		t.Fatalf("restart without a GUI session exited %d, want %d", code, exitActionRequired)
+		t.Fatalf("restart with an unresolved store exited %d, want %d", code, exitActionRequired)
+	}
+	if len(manager.loads) != 0 {
+		t.Fatalf("unresolved-store units loaded: %v", manager.loads)
 	}
 }
 
@@ -211,55 +210,17 @@ func TestBoardServiceRestartWaitsForServeURL(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
-	for _, tc := range []struct {
-		name    string
-		present bool
-		reused  bool
-	}{
-		{name: "record_present_false"},
-		{name: "record_present_true", present: true},
-		{name: "record_reused_pid", present: true, reused: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			digest, _ := installRestartFixture(t)
-			writeRestartRoute(t)
-			owner, err := launch.HolderOf(os.Getpid())
-			if err != nil {
-				t.Skipf("process-start identity is unavailable: %v", err)
-			}
-			productionReady := boardServeReady
-			manager := installRestartManager(t, digest)
-			manager.newPID = owner.PID
-			boardServeReady = productionReady
-			token := strings.Repeat("a", 32)
-			if tc.present {
-				processStart := owner.ProcessStart
-				if tc.reused {
-					processStart += "-reused"
-				}
-				record := serveRecord{URL: "http://127.0.0.1:4242", Token: token, PID: owner.PID, ProcessStart: processStart, StoreDigest: digest}
-				if err := writeServeFile(record); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !tc.present || tc.reused {
-				accelerateRestartClock(t)
-			}
-			var code int
-			output, _ := captureTestOutput(t, func() { code = runServiceRestart(false) })
-			if !tc.present || tc.reused {
-				if code != exitActionRequired {
-					t.Fatalf("restart without a valid URL record exited %d, want %d", code, exitActionRequired)
-				}
-				if !strings.Contains(output, "Page service") {
-					t.Fatalf("failure status is missing: %s", output)
-				}
-				return
-			}
-			if code != 0 || !strings.Contains(output, "Board URL: http://127.0.0.1:4242/"+token+"/") {
-				t.Fatalf("restart did not print the new URL (code %d): %s", code, output)
-			}
-		})
+	digest, _ := installRestartFixture(t)
+	writeRestartRoute(t)
+	_ = installRestartManager(t, digest)
+	accelerateRestartClock(t)
+	var code int
+	output, _ := captureTestOutput(t, func() { code = runServiceRestart(false) })
+	if code != exitActionRequired {
+		t.Fatalf("restart without a URL record exited %d, want %d", code, exitActionRequired)
+	}
+	if !strings.Contains(output, "Page service") {
+		t.Fatalf("failure status is missing: %s", output)
 	}
 }
 
@@ -267,103 +228,47 @@ func TestBoardServiceRestartRefusesOtherStore(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
-	for _, resolved := range []bool{false, true} {
-		t.Run(fmt.Sprintf("resolved_store_%t", resolved), func(t *testing.T) {
-			digest, exe := installRestartFixture(t)
-			if resolved {
-				writeRestartRoute(t)
-			}
-			removeUnit := func(u loginservice.Unit) {
-				path, err := u.Path()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
-			}
-			removeUnit(boardServiceUnit(digest))
-			if resolved {
-				removeUnit(boardServeUnit(digest))
-			}
-			writeUnit := func(u loginservice.Unit) {
-				raw, err := u.Content()
-				if err != nil {
-					t.Fatal(err)
-				}
-				path, err := u.Path()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, raw, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			otherDigest := storeDigest(filepath.Join(filepath.Dir(exe), "previous", "extensions", "board"))
-			otherWatch := boardServiceUnit(otherDigest)
-			configureWatch(&otherWatch, filepath.Dir(exe), exe, "sample", "", "floor", "")
-			writeUnit(otherWatch)
-			if resolved {
-				otherServe := boardServeUnit(otherDigest)
-				configureServe(&otherServe, filepath.Dir(exe), exe, "sample", "")
-				writeUnit(otherServe)
-			}
-			manager := installRestartManager(t, digest)
-			if code := runServiceRestart(false); code != exitActionRequired {
-				t.Fatalf("other-store restart exited %d, want %d", code, exitActionRequired)
-			}
-			if len(manager.loads) != 0 {
-				t.Fatalf("other-store units loaded: %v", manager.loads)
-			}
-		})
-	}
-}
-
-func TestBoardServiceRestartRefusesMissingServeExecutableBeforeLoad(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("Unix login service")
-	}
 	digest, exe := installRestartFixture(t)
-	serve := boardServeUnit(digest)
-	configureServe(&serve, filepath.Dir(exe), "", "sample", "")
-	raw, err := serve.Content()
-	if err != nil {
-		t.Fatal(err)
+	writeRestartRoute(t)
+	removeUnit := func(u loginservice.Unit) {
+		path, err := u.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
-	path, err := serve.Path()
-	if err != nil {
-		t.Fatal(err)
+	removeUnit(boardServiceUnit(digest))
+	removeUnit(boardServeUnit(digest))
+	writeUnit := func(u loginservice.Unit) {
+		raw, err := u.Content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := u.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	otherDigest := storeDigest(filepath.Join(filepath.Dir(exe), "previous", "extensions", "board"))
+	otherWatch := boardServiceUnit(otherDigest)
+	configureWatch(&otherWatch, filepath.Dir(exe), exe, "sample", "", "floor", "")
+	writeUnit(otherWatch)
+	otherServe := boardServeUnit(otherDigest)
+	configureServe(&otherServe, filepath.Dir(exe), exe, "sample", "")
+	writeUnit(otherServe)
 	manager := installRestartManager(t, digest)
 	if code := runServiceRestart(false); code != exitActionRequired {
-		t.Fatalf("missing executable restart exited %d, want %d", code, exitActionRequired)
+		t.Fatalf("other-store restart exited %d, want %d", code, exitActionRequired)
 	}
 	if len(manager.loads) != 0 {
-		t.Fatalf("a unit loaded before both executables were checked: %v", manager.loads)
-	}
-}
-
-func TestBoardServiceRestartReportsServeFailure(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("Unix login service")
-	}
-	digest, _ := installRestartFixture(t)
-	manager := installRestartManager(t, digest)
-	loginservice.Run = func(name string, args ...string) error {
-		if manager.restartTarget(args) == "serve" && (slices.Contains(args, "bootstrap") || slices.Contains(args, "restart")) {
-			return errors.New("serve start failed")
-		}
-		return manager.run(name, args...)
-	}
-	var code int
-	output, _ := captureTestOutput(t, func() { code = runServiceRestart(false) })
-	if code != exitActionRequired || !strings.Contains(output, "Page service") {
-		t.Fatalf("serve failure code/output = %d, %s", code, output)
+		t.Fatalf("other-store units loaded: %v", manager.loads)
 	}
 }

@@ -50,6 +50,37 @@ func TestKillSwitchDefaultAndLastGoodOff(t *testing.T) {
 	}
 }
 
+func TestCheckInstalledRefreshDecidesReadOnly(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	f := newControllerFixture(t, "1.0.0", "1.1.0")
+	config := Config{ProcessKey: "remote", RunningVersion: "1.0.0", Locator: f.locator, StateDir: filepath.Join(f.dir, "state")}
+	if decision := CheckInstalledRefresh(config, true, now); decision.State != StateReady {
+		t.Fatalf("newer installed decision = %#v, want ready", decision)
+	}
+	if _, err := os.Stat(config.StateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only check created state: %v", err)
+	}
+	config.RunningVersion = "1.1.0"
+	if decision := CheckInstalledRefresh(config, true, now); decision.State != StateNone {
+		t.Fatalf("same-version decision = %#v, want none", decision)
+	}
+	config.RunningVersion = "1.0.0"
+	if decision := CheckInstalledRefresh(config, false, now); decision.State != StateNone {
+		t.Fatalf("incapable publisher decision = %#v, want none", decision)
+	}
+	t.Setenv(EnvNoSelfUpgrade, "1")
+	if decision := CheckInstalledRefresh(config, true, now); decision.State != StateDisabled {
+		t.Fatalf("disabled decision = %#v, want disabled", decision)
+	}
+	t.Setenv(EnvNoSelfUpgrade, "")
+	if err := f.controller.Arm(f.candidate("1.1.0"), now); err != nil {
+		t.Fatal(err)
+	}
+	if decision := CheckInstalledRefresh(config, true, now.Add(time.Second)); decision.State != StateHeld {
+		t.Fatalf("held decision = %#v, want held", decision)
+	}
+}
+
 func TestControllerStartThroughSymlinkAndPIDKey(t *testing.T) {
 	dir := t.TempDir()
 	running := captureControllerTestImage(t, filepath.Join(dir, "amq-board"), "1.0.0")

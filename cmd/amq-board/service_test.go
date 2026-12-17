@@ -118,7 +118,6 @@ func (r versionRunner) RunLimited(_ context.Context, _ string, argv []string, _ 
 }
 
 func TestBoardServiceStatus(t *testing.T) {
-	stubServiceImageMatch(t)
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Unix login service")
 	}
@@ -149,9 +148,7 @@ func TestBoardServiceStatus(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
 	t.Setenv("PATH", dir)
 	exe := filepath.Join(dir, "amq-board")
-	if err := os.WriteFile(exe, nil, 0700); err != nil {
-		t.Fatal(err)
-	}
+	linkCurrentProcessImage(t, exe)
 	previous, prevRun, prevOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
 	t.Cleanup(func() { serviceExecutable, loginservice.Run, loginservice.RunOutput = previous, prevRun, prevOutput })
 	serviceExecutable = func() (string, error) { return exe, nil }
@@ -170,7 +167,7 @@ func TestBoardServiceStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			loginservice.RunOutput = func(_ string, _ ...string) (string, error) {
 				if tc.running {
-					return "\tstate = running\n\tpid = 73\n", nil
+					return managerOutputForBoardPID(os.Getpid())
 				}
 				return "", errors.New("inactive")
 			}
@@ -233,7 +230,6 @@ func TestBoardServiceStatus(t *testing.T) {
 
 // bp1h: status ignores the inspecting shell's PATH and reports the unit's PATH.
 func TestBoardServiceStatusUsesInstalledPath(t *testing.T) {
-	stubServiceImageMatch(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
@@ -291,7 +287,6 @@ func TestBoardServiceStatusUsesInstalledPath(t *testing.T) {
 // Serve installation is opt-in: plain reinstall keeps it, explicit false
 // removes it, and uninstall finds it without the publication store.
 func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
-	stubServiceImageMatch(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
@@ -526,6 +521,9 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 		t.Fatalf("plain reinstall after executable move exited %d", code)
 	}
 	assertServe(true)
+	runningRun, runningOutput := loginservice.Run, loginservice.RunOutput
+	loginservice.Run = func(string, ...string) error { return errors.New("inactive") }
+	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("inactive") }
 	st, err := inspectBoardServe(versionRunner{exe: exe})
 	if err != nil || st.State != "current" || !filepath.IsAbs(st.Record) || st.StoreDigest != storeDigest(run.store.Dir) {
 		t.Fatalf("serve status = %+v, %v", st, err)
@@ -541,6 +539,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if err != nil || st.State != "stale" || !strings.Contains(st.Fix, "--serve=true") {
 		t.Fatalf("stale serve status = %+v, %v", st, err)
 	}
+	loginservice.Run, loginservice.RunOutput = runningRun, runningOutput
 	allowStop = true
 	install(false)
 	assertServe(false)
@@ -642,7 +641,6 @@ func TestServiceStatusDoesNotCreateAMQHome(t *testing.T) {
 }
 
 func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
-	stubServiceImageMatch(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
@@ -672,6 +670,7 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
 	})
 	serviceExecutable = func() (string, error) { return exe, nil }
+	linkCurrentProcessImage(t, exe)
 	servicePID := os.Getpid()
 	loginservice.Run = func(string, ...string) error { return nil }
 	loginservice.RunOutput = func(string, ...string) (string, error) {
