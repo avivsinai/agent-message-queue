@@ -159,6 +159,100 @@ func TestGhosttyJoinRetryReopensClosedAcknowledgedTerminal(t *testing.T) {
 	}
 }
 
+// Holder proof: Ghostty may forget a terminal while its agent process remains
+// live. Reopening requires proof that the recorded process is gone.
+func TestGhosttyJoinRetryRequiresStaleHolderBeforeReopening(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		state      ExecutionState
+		stale      bool
+		wantCode   int
+		wantSplits int
+		wantInputs int
+	}{
+		{name: "live acknowledged holder", state: ExecutionAcknowledged, wantCode: 6, wantSplits: 2, wantInputs: 1},
+		{name: "live spawn-attempted holder", state: ExecutionSpawnAttempted, wantCode: 6, wantSplits: 2, wantInputs: 1},
+		{name: "stale acknowledged holder", state: ExecutionAcknowledged, stale: true, wantCode: 0, wantSplits: 3, wantInputs: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, request, _ := seedGhosttyJoinRequest(t)
+			request.CrashHook = func(stage string) error {
+				if stage == "backend_created" {
+					return errors.New("injected crash before binding commit")
+				}
+				return nil
+			}
+			if _, err := Reconcile(request); err == nil {
+				t.Fatal("join did not stop after backend creation")
+			}
+			request.CrashHook = nil
+			recordGhosttyJoinHolder(t, request.Root, "demo-2", test.state, test.stale)
+			fake.mu.Lock()
+			fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
+			fake.mu.Unlock()
+			result, err := Reconcile(request)
+			if err != nil || result.AggregateCode != test.wantCode {
+				t.Fatalf("holder retry = %+v, %v", result, err)
+			}
+			if test.wantCode != 0 && !strings.Contains(result.Reason, "not proven gone") {
+				t.Fatalf("live holder refusal lacks process evidence: %q", result.Reason)
+			}
+			splits, inputs := 0, 0
+			for _, call := range fake.ops() {
+				if call[0] == "split" {
+					splits++
+				}
+				if call[0] == "input-text" && len(call) > 2 && strings.Contains(call[2], "demo-2") {
+					inputs++
+				}
+			}
+			if splits != test.wantSplits || inputs != test.wantInputs {
+				t.Fatalf("holder retry splits=%d inputs=%d, want %d and %d", splits, inputs, test.wantSplits, test.wantInputs)
+			}
+			if test.wantCode != 0 {
+				ticket, loadErr := LoadExecutionTicket(request.Root, "demo-2")
+				if loadErr != nil || ticket.State != test.state || ticket.SeatExecHolder() == nil {
+					t.Fatalf("live holder ticket was rewritten: %+v, %v", ticket, loadErr)
+				}
+			}
+		})
+	}
+}
+
+func recordGhosttyJoinHolder(t *testing.T, root *fsq.DeliveryRoot, handle string, state ExecutionState, stale bool) {
+	t.Helper()
+	acknowledgeGhosttyJoinTicket(t, root, handle)
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale {
+		holder.PID = 1 << 30
+	}
+	ticket.State = state
+	if state == ExecutionSpawnAttempted {
+		ticket.Reason = "spawn_attempted"
+	}
+	ticket.GhosttySeat = &ghosttyExecution{Layout: ticket.LaunchNonce, Holder: &holder}
+	lease, err := AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func acknowledgeGhosttyJoinTicket(t *testing.T, root *fsq.DeliveryRoot, handle string) {
 	t.Helper()
 	ticket, err := LoadExecutionTicket(root, handle)

@@ -92,6 +92,18 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 			return fail(fmt.Errorf("the agent for %s did not start because an earlier launch was interrupted; close Ghostty terminal %s, then run amq launch again", agent.Handle, terminalID))
 		}
 	} else {
+		if journaled != "" {
+			// A missing terminal is not proof that its process exited.
+			prior, err := LoadExecutionTicket(req.Root, agent.Handle)
+			if err != nil {
+				return fail(err)
+			}
+			if holder := prior.SeatExecHolder(); holder != nil {
+				if state, detail := InspectHolder(*holder); state != LeaseStale {
+					return fail(fmt.Errorf("seat %s lost Ghostty terminal %s but process %d is not proven gone (%s); after it exits, run amq launch again", agent.Handle, journaled, holder.PID, detail))
+				}
+			}
+		}
 		opened = true
 		parent := bound[len(bound)-1]
 		raw, err := b.run(context.Background(), "split", parent, req.ProjectRoot, paneSplitDirection(baseline.Placement.Effective.Layout))

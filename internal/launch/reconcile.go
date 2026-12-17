@@ -900,7 +900,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					if err != nil && !errors.Is(err, os.ErrNotExist) {
 						return result, err
 					}
-					acknowledged = err == nil && ticket.State == ExecutionAcknowledged && ticket.LaunchNonce == agent.plan.LaunchNonce
+					acknowledged = err == nil && ticket.LaunchNonce == agent.plan.LaunchNonce && (ticket.State == ExecutionAcknowledged || ticket.SeatExecHolder() != nil)
 				}
 				if !acknowledged {
 					ticketAgents = append(ticketAgents, agent)

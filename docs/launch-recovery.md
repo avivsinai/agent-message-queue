@@ -504,7 +504,10 @@ the refusal and run `amq launch --on-live keep` again. If the recorded layout
 is gone, inspect `amq cleanup --launch-journal --root ROOT --dry-run`, then
 launch again. A binding without a generation token, or a generation probe that
 fails, is unknown rather than absent; close the old Ghostty window before
-launching a new generation.
+launching a new generation. With `recover_exited_seats`, a recorded terminal is
+reopened only after its holder process is proven stale. Without that recovery
+evidence, retry trusts the terminal list and cannot prove that the old process
+exited.
 
 In Rex, each new seat opens beside the last pane of the bound tab.
 
