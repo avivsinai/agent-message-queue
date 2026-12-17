@@ -23,7 +23,8 @@ var embeddedCodexRecoveryReleased = false
 
 // ResumeProven reports whether a ticket's provider confirms which saved
 // conversation it resumed. Daemon Codex remains outside the embedded proof.
-// The agy limit and its follow-up adoption-proof slice are unchanged.
+// Temporary limit: agy has no resume proof yet; it returns false until the
+// agy adoption proof lands (follow-up).
 func ResumeProven(ticket ExecutionTicket) bool {
 	if ticket.Provider == ClaudeProvider || ticket.Provider == PiProvider {
 		return true
