@@ -557,8 +557,9 @@ const assert = require("assert");
 let rows = [], fields = [], opened = null, busy = null, held = false;
 let hidden = false, selection = {isCollapsed:true}, now = 10000;
 function row(dataset, audit) {return {dataset, querySelector(){return audit || null;}};}
-const control = {closest(selector){return selector.includes("input") ? this : null;}};
-const refreshControl = {closest(selector){return selector === "#refresh, #sidebar-refresh" || selector.includes("button") ? this : null;}};
+const control = {closest(selector){return selector === "main#content, nav.navigation" || selector.includes("input") ? this : null;}};
+const focusedButton = {id:"", closest(selector){return selector === "main#content, nav.navigation" ? this : null;}};
+const refreshControl = {closest(selector){return selector === "#refresh, #sidebar-refresh" || selector === "main#content, nav.navigation" ? this : null;}};
 const document = {
   get hidden(){return hidden;}, activeElement:null,
   querySelector(selector){
@@ -638,6 +639,9 @@ idle();
 rows = [row({delivery:"sent"}, {})];
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "a sent audit stayed blocked");
 idle();
+document.activeElement = focusedButton;
+assert.strictEqual(context.snapshotUpdateBlocked(), true, "a focused button without an id lost keyboard focus");
+idle();
 document.activeElement = refreshControl;
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "the refresh button blocked its own update");
 `
@@ -652,7 +656,7 @@ const assert = require("assert");
 let generation = 1, hidden = false, rows = [], fields = [], onPage = null, holdPage = null;
 let now = 10000, publicationSources = [];
 function row(dataset) {return {dataset, querySelector(){return null;}};}
-const focusedControl = {closest(selector){return selector.includes("input") ? this : null;}};
+const focusedControl = {closest(selector){return selector === "main#content, nav.navigation" || selector.includes("input") ? this : null;}};
 const applied = [], fetches = [], announcements = [];
 const refresh = {textContent:"Refresh"};
 const ownerSection = {textContent:""};
@@ -770,6 +774,13 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const degradedReads = fetches.length;
   for (let i = 0; i < 5; i++) {await context.resumeSnapshotUpdate();}
   assert.strictEqual(fetches.length, degradedReads, "a cleared deferral kept re-reading the publication");
+
+  publicationSources = [];
+  generation = 11;
+  const beforeOlder = fetches.length;
+  await context.check(true);
+  assert.deepStrictEqual(applied, [3, 4, 5, 6, 8, 10, 11, 12], "a late older publication replaced the newer page");
+  assert.strictEqual(fetches.length, beforeOlder + 1, "an older publication fetched the HTML page");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, block)

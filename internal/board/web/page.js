@@ -2073,8 +2073,8 @@
     var selection = window.getSelection && window.getSelection();
     if (selection && selection.isCollapsed === false) { return true; }
     var focused = document.activeElement;
-    if (focused && focused.closest && !focused.closest('#refresh, #sidebar-refresh') &&
-        focused.closest('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=hidden]):not([readonly]), textarea:not([readonly]), select, [contenteditable]')) { return true; }
+    if (focused && focused !== document.body && focused.closest && !focused.closest('#refresh, #sidebar-refresh') &&
+        focused.closest('main#content, nav.navigation')) { return true; }
     return snapshotPointerActive || Date.now() - lastSnapshotInteraction < 1000;
   }
   function noteSnapshotInteraction(event) {
@@ -2134,6 +2134,7 @@
       return response.json();
     }).then(function (model) {
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
+      if (typeof model.generation === "number" && typeof snapshot.generation === "number" && model.generation < snapshot.generation) { return; }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
