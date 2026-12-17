@@ -320,10 +320,10 @@ func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req Create
 	if len(req.Titles) == 0 {
 		return nil
 	}
-	args := []string{"name-overrides", windowID, tabID, req.Session}
+	args := []string{"name-overrides", windowID, tabID, safeSessionTitle(req.Session, boundedTitlePart(req.Plan.Agents[0].Handle))}
 	for i, agent := range req.Plan.Agents {
 		title := req.Titles[agent.Handle]
-		if title == "" {
+		if !validSeatTitle(title) {
 			continue
 		}
 		args = append(args, terminalIDs[i], title)
