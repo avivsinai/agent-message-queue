@@ -35,7 +35,7 @@ func KnownLaunchers() []string {
 
 type ProjectConfig struct {
 	External           []string                  `json:"external,omitempty"`
-	RecoverExitedSeats bool                      `json:"recover_exited_seats,omitempty"`
+	RecoverExitedSeats bool                      `json:"recover_exited_seats"`
 	Schema             int                       `json:"schema"`
 	DefaultSession     string                    `json:"default_session"`
 	Named              *bool                     `json:"named,omitempty"`
@@ -126,10 +126,11 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		return ProjectConfig{}, fmt.Errorf("decode launch config: %w", err)
 	}
 	var fields struct {
-		DefaultSession json.RawMessage              `json:"default_session"`
-		Agents         []map[string]json.RawMessage `json:"agents"`
-		Layout         json.RawMessage              `json:"layout"`
-		Consultants    json.RawMessage              `json:"consultants"`
+		DefaultSession     json.RawMessage              `json:"default_session"`
+		RecoverExitedSeats json.RawMessage              `json:"recover_exited_seats"`
+		Agents             []map[string]json.RawMessage `json:"agents"`
+		Layout             json.RawMessage              `json:"layout"`
+		Consultants        json.RawMessage              `json:"consultants"`
 	}
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return ProjectConfig{}, fmt.Errorf("inspect launch config fields: %w", err)
@@ -139,6 +140,9 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 	}
 	if fields.Layout == nil {
 		cfg.Layout.Type = LayoutColumns
+	}
+	if fields.RecoverExitedSeats == nil {
+		cfg.RecoverExitedSeats = true
 	}
 	for i, agentFields := range fields.Agents {
 		if _, ok := agentFields["role"]; ok {

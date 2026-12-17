@@ -23,6 +23,10 @@ declaration requires confirmation once in each session that uses it. A change
 of AMQ executable identity, session root identity, or Codex daemon endpoint
 also requires confirmation. A session without a local record can use a matching
 legacy exact-plan grant. New confirmations write only the session record.
+Changing `recover_exited_seats` changes the declaration digest and requires
+this one-time confirmation in each session. `resume --all` cannot confirm a new
+subject and returns `untrusted_config_digest` until that session's plan is
+trusted through the normal launch flow.
 
 
 A session qualifies when its binding records a different boot UUID on this
@@ -35,10 +39,10 @@ own session can reopen automatically.
 
 A present Ghostty layout, or a strict subset with named missing seats, can
 instead recover in place when execution evidence proves that a seat's holder
-died with the binding's previous boot. This requires
-`"recover_exited_seats": true` in the launch declaration when the layout is
-created. Only Claude Code and Pi support this recovery; Codex is refused.
-Board-created teams do not enable `recover_exited_seats` today. A legacy
+died with the binding's previous boot. `recover_exited_seats` defaults to true
+when its key is absent; board-created teams also write and prepare it as true.
+Only Claude Code and Pi support this recovery; Codex is refused. Enabling the
+default does not create missing evidence in an old layout. A legacy
 layout without holder evidence or a holder without a boot ID returns
 `seat_recovery_unavailable`; its remedy is to exit the seats, close the
 layout, and launch again with recovery enabled. An unverified holder has the
@@ -52,8 +56,13 @@ Dry-run returns `recovery_not_previewed` for this path and does not claim
 and eligible previous-boot seats under the session and per-seat leases. This
 delegated path is recovery-only: a changed binding, a new current-boot exit,
 or lost eligibility returns `action_required` instead of focusing the window
-or falling through to an ordinary launch. A partial recovery keeps the
-binding's previous boot so the remaining seats can retry. Recovering the last
+or falling through to an ordinary launch. In a mixed legacy layout, seats with
+valid evidence recover and a holder-less seat still refuses; the result is
+`action_required` with exit 6 and completed recoveries preserved. A partial
+recovery keeps the binding's previous boot so the remaining seats can retry.
+Closing a pane does not retire its seat. Remove the seat declaration and use
+`amq launch seat remove`, or set `recover_exited_seats` to false for the old
+close-and-relaunch workflow. Recovering the last
 previous-boot seat advances the binding to the recovery boot under the
 publication lease. A later same-boot close therefore cannot authorize a new
 layout, and holders that exit on the recovery boot remain eligible on the
@@ -471,11 +480,12 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 
 ## Recover an exited tmux seat
 
-Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
-new managed tmux panes after their foreground job exits. The default is false.
-For Rex see [Recover an exited Rex seat](#recover-an-exited-rex-seat).
-Each seat’s execution ticket records its pane, launch nonce and managed process.
-Existing layouts need this evidence before they can be recovered.
+`recover_exited_seats` defaults to true, including when the key is absent.
+Set it to false to retain the old tmux close-on-exit behavior. For Rex see
+[Recover an exited Rex seat](#recover-an-exited-rex-seat). Each seat’s execution
+ticket records its pane, launch nonce and managed process. Existing layouts
+need this evidence before they can be recovered: the default flip cannot
+backfill evidence for a seat that was never replaced or recovered.
 
 With no dead pane or pending attempt, explicit `amq launch` focuses the layout
 as usual. Otherwise it recovers retained dead seats one at a time, in declaration

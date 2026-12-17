@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -80,6 +81,37 @@ func TestProjectConfigRejectsDuplicateJSONKeys(t *testing.T) {
 	}
 	if firstDigest != secondDigest {
 		t.Fatalf("valid config digest changed: %q != %q", firstDigest, secondDigest)
+	}
+}
+
+// Recovery-default review B2: a full canonical rewrite must preserve an explicit opt-out.
+func TestProjectConfigRecoveryDefaultAndOptOutRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name, document string
+		want           bool
+	}{
+		{name: "missing defaults on", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`, want: true},
+		{name: "explicit false stays off", document: `{"schema":1,"recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`, want: false},
+		{name: "explicit true stays on", document: `{"schema":1,"recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseProjectConfig(".amq/launch.json", []byte(tc.document))
+			if err != nil || cfg.RecoverExitedSeats != tc.want {
+				t.Fatalf("ParseProjectConfig recovery = %t, %v; want %t", cfg.RecoverExitedSeats, err, tc.want)
+			}
+			encoded, err := MarshalProjectConfig(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil || fields["recover_exited_seats"] == nil {
+				t.Fatalf("canonical declaration lacks recovery key: %s, %v", encoded, err)
+			}
+			replayed, err := ParseProjectConfig(".amq/launch.json", encoded)
+			if err != nil || replayed.RecoverExitedSeats != tc.want {
+				t.Fatalf("round-trip recovery = %t, %v; want %t", replayed.RecoverExitedSeats, err, tc.want)
+			}
+		})
 	}
 }
 

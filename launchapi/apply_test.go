@@ -277,6 +277,61 @@ func TestApplyUnreadableStateIsSchemaValidEarlyRefusal(t *testing.T) {
 	}
 }
 
+func TestApplyRecoveryFlagChangeRefusesSubjectChange(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		prepared, applied bool
+	}{
+		{name: "true stays true", prepared: true, applied: true},
+		{name: "true then false refuses", prepared: true, applied: false},
+		{name: "false then true refuses", prepared: false, applied: true},
+		{name: "false stays false", prepared: false, applied: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newPublicPrepareFixture(t, false)
+			fixture.request.RecoverExitedSeats = tc.prepared
+			prepared, err := Prepare(context.Background(), fixture.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := func() map[string]bool {
+				out := map[string]bool{}
+				_ = filepath.WalkDir(fixture.root, func(path string, entry fs.DirEntry, err error) error {
+					if err == nil && entry.Type().IsRegular() {
+						out[path] = true
+					}
+					return err
+				})
+				return out
+			}
+			before := paths()
+			fixture.request.RecoverExitedSeats = tc.applied
+			result, err := Apply(context.Background(), ApplyRequestV1{
+				RequestVersion: RequestVersionV1, Prepare: fixture.request,
+				SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest,
+				Decisions: decisionsForPreparedActions(prepared),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.prepared != tc.applied {
+				if result.ReasonCode != "subject_changed" {
+					t.Fatalf("changed recovery flag result = %#v", result)
+				}
+				for path := range paths() {
+					if !before[path] && filepath.Ext(path) != ".lock" {
+						t.Fatalf("changed recovery flag wrote execution state at %s", path)
+					}
+				}
+				return
+			}
+			if result.ReasonCode != "commands_emitted" || result.PlanDigest != prepared.PlanDigest {
+				t.Fatalf("unchanged recovery flag result = %#v", result)
+			}
+		})
+	}
+}
+
 // #1159: an embedder of launchapi is not amq, so managed panes must run the
 // AMQ executable the request names instead of the embedding binary.
 func TestApplyRunsTheRequestedAMQExecutable(t *testing.T) {

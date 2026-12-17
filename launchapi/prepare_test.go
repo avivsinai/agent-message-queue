@@ -334,6 +334,40 @@ type publicPrepareFixture struct {
 	request    PrepareRequestV1
 }
 
+func TestPrepareRequestRecoveryEncodingIsCompatible(t *testing.T) {
+	fixture := newPublicPrepareFixture(t, false)
+	encoded, err := json.Marshal(fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["recover_exited_seats"]; present {
+		t.Fatalf("false recovery request changed released encoding: %s", encoded)
+	}
+	releasedRequest := struct {
+		RequestVersion int               `json:"request_version"`
+		Target         TargetV1          `json:"target"`
+		Launcher       string            `json:"launcher"`
+		ApprovePi      bool              `json:"approve_pi,omitempty"`
+		Placement      *PlacementV1      `json:"placement,omitempty"`
+		CallerContext  map[string]string `json:"caller_context,omitempty"`
+		Intent         LaunchIntentV1    `json:"intent"`
+		AMQExecutable  string            `json:"amq_executable,omitempty"`
+	}{fixture.request.RequestVersion, fixture.request.Target, fixture.request.Launcher, fixture.request.ApprovePi, fixture.request.Placement, fixture.request.CallerContext, fixture.request.Intent, fixture.request.AMQExecutable}
+	released, err := json.Marshal(releasedRequest)
+	if err != nil || !bytes.Equal(encoded, released) {
+		t.Fatalf("false request differs from released bytes: %s vs %s", encoded, released)
+	}
+	fixture.request.RecoverExitedSeats = true
+	encoded, err = json.Marshal(fixture.request)
+	if err != nil || !bytes.Contains(encoded, []byte(`"recover_exited_seats":true`)) {
+		t.Fatalf("true recovery request is not explicit: %s, %v", encoded, err)
+	}
+}
+
 func newPublicPrepareFixture(t *testing.T, existingSession bool) publicPrepareFixture {
 	t.Helper()
 	root := t.TempDir()

@@ -39,6 +39,17 @@ type teamCreateTestEnv struct {
 	applyCall int
 }
 
+func TestTeamFleetEnablesRecovery(t *testing.T) {
+	repository := board.TeamRepository{ProjectRoot: t.TempDir(), Harness: "claude", Models: map[string]string{"standard": "model-coder"}}
+	fleet, encoded, err := teamFleet(board.TeamCreateRequest{Name: "demo"}, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fleet.RecoverExitedSeats || !bytes.Contains(encoded, []byte(`"recover_exited_seats": true`)) {
+		t.Fatalf("team declaration recovery = %t, %s", fleet.RecoverExitedSeats, encoded)
+	}
+}
+
 func TestTeamCreateFakeCommand(t *testing.T) {
 	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
 		return
@@ -119,7 +130,7 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 			panic(err)
 		}
 		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
-			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named,
+			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
 			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
 		if slices.Contains(argv, "--preview") {
 			write(teamSetupResult{Status: "preview", Preview: preview, Written: []string{}})
@@ -332,6 +343,9 @@ func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall
 			}
 			if request.Target.SessionRoot != filepath.Join(base, request.Target.Session) || request.Target.BaseRoot != base || request.Launcher != "tmux" {
 				return launchapi.PrepareResultV1{}, errors.New("wrong authenticated team target")
+			}
+			if !request.RecoverExitedSeats {
+				return launchapi.PrepareResultV1{}, errors.New("team launch dropped recovery evidence")
 			}
 			actions := []launchapi.RequiredActionV1{action}
 			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,

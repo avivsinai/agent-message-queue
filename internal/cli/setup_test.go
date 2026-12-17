@@ -107,6 +107,9 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	if got := projectAgentHandles(projectConfig.Agents); !slices.Equal(got, []string{"claude", "codex", "grok"}) {
 		t.Fatalf("roster = %v", got)
 	}
+	if !first.Preview.RecoverExitedSeats || !projectConfig.RecoverExitedSeats || !bytes.Contains(projectRaw, []byte(`"recover_exited_seats": true`)) {
+		t.Fatalf("setup did not write explicit recovery: preview=%t declaration=%s", first.Preview.RecoverExitedSeats, projectRaw)
+	}
 	if projectConfig.DefaultSession != "work" {
 		t.Fatalf("default session = %q", projectConfig.DefaultSession)
 	}

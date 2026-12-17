@@ -63,7 +63,7 @@ func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, int
 			SessionRoot: request.Target.SessionRoot,
 			Session:     request.Target.Session,
 		},
-		Launcher: request.Launcher, ApprovePi: request.ApprovePi, IntentDigest: intentDigest, SubjectSchema: internallaunch.SubjectSchemaV2,
+		Launcher: request.Launcher, RecoverExitedSeats: request.RecoverExitedSeats, ApprovePi: request.ApprovePi, IntentDigest: intentDigest, SubjectSchema: internallaunch.SubjectSchemaV2,
 		Placement: toInternalPlacement(request.Placement), CallerContext: cloneStringMap(request.CallerContext),
 		AMQExecutable: request.AMQExecutable,
 		Participants:  make([]internallaunch.PrepareParticipant, 0, len(request.Intent.Participants)),

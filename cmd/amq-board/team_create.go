@@ -129,7 +129,7 @@ func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository)
 		return internallaunch.ProjectConfig{}, nil, errors.New("a lead model is required by the repository configuration")
 	}
 	named := true
-	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named,
+	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: true,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: []internallaunch.ProjectAgentConfig{{
 			Handle: request.Name + "-lead", Command: []string{repository.Harness, "--model", leadModel}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
 		}}}
@@ -720,7 +720,7 @@ func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (
 	}
 	preview := result.Preview
 	if preview.ProjectRoot != plan.Repository.ProjectRoot || preview.QueueRoot != plan.SessionRoot || preview.DefaultSession != plan.Request.Name ||
-		preview.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
+		!preview.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
 		return teamSetupPreviewResult{}, "", errors.New("team setup identity differs from the approved request")
 	}
 	_, err := hex.DecodeString(strings.TrimPrefix(preview.Digest, "sha256:"))
@@ -813,7 +813,7 @@ func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (
 	}
 	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
 		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, BaseRoot: store.BaseRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
-		Launcher: plan.Launcher, AMQExecutable: amqExecutable,
+		Launcher: plan.Launcher, RecoverExitedSeats: plan.Fleet.RecoverExitedSeats, AMQExecutable: amqExecutable,
 		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
 		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil
 }

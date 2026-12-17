@@ -101,7 +101,7 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 		return runPublicPrepareThenApply(ctx, prepareRequest, prepareOnly)
 	}
 
-	target, err := resolvePublicLaunchTarget(common, session)
+	target, recoverExitedSeats, err := resolvePublicLaunchTarget(common, session)
 	if err != nil {
 		return launchCLIError(err)
 	}
@@ -114,11 +114,12 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 		return UsageError("%v", err)
 	}
 	request := launchapi.PrepareRequestV1{
-		RequestVersion: launchapi.RequestVersionV1,
-		Target:         target,
-		Launcher:       strings.TrimSpace(launcher),
-		ApprovePi:      approvePi,
-		Intent:         intent,
+		RequestVersion:     launchapi.RequestVersionV1,
+		Target:             target,
+		Launcher:           strings.TrimSpace(launcher),
+		RecoverExitedSeats: recoverExitedSeats,
+		ApprovePi:          approvePi,
+		Intent:             intent,
 	}
 	if flagWasVisited(fs, "placement") {
 		placement, err := decodePublicPlacement(placementJSON)
@@ -185,17 +186,17 @@ func runPublicPrepareThenApply(ctx context.Context, request launchapi.PrepareReq
 	return publicApplyExit(result)
 }
 
-func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.TargetV1, error) {
+func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.TargetV1, bool, error) {
 	cfg, present, err := loadProjectLaunchConfig()
 	if err != nil {
-		return launchapi.TargetV1{}, err
+		return launchapi.TargetV1{}, false, err
 	}
 	if !present {
-		return launchapi.TargetV1{}, NotFoundError("committed launch config not found; run 'amq setup'")
+		return launchapi.TargetV1{}, false, NotFoundError("committed launch config not found; run 'amq setup'")
 	}
 	configPath, _, err := findProjectLaunchJSONPath()
 	if err != nil {
-		return launchapi.TargetV1{}, err
+		return launchapi.TargetV1{}, false, err
 	}
 	projectRoot := filepath.Dir(filepath.Dir(configPath))
 	if resolved, resolveErr := filepath.EvalSymlinks(projectRoot); resolveErr == nil {
@@ -203,7 +204,7 @@ func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.T
 	}
 	projectRoot, err = filepath.Abs(projectRoot)
 	if err != nil {
-		return launchapi.TargetV1{}, err
+		return launchapi.TargetV1{}, false, err
 	}
 	session = strings.TrimSpace(session)
 	if session == "" && !common.rootExplicit() {
@@ -211,15 +212,15 @@ func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.T
 	}
 	if common.rootExplicit() {
 		if flagWasVisited(common.flagSet, "session") {
-			return launchapi.TargetV1{}, UsageError("--session and --root are mutually exclusive")
+			return launchapi.TargetV1{}, false, UsageError("--session and --root are mutually exclusive")
 		}
 		session = resolveSessionName(common.Root)
 		if session == "" {
-			return launchapi.TargetV1{}, UsageError("--root must select a named session root")
+			return launchapi.TargetV1{}, false, UsageError("--root must select a named session root")
 		}
 	}
 	if err := validateSessionName(session); err != nil {
-		return launchapi.TargetV1{}, UsageError("--session: %v", err)
+		return launchapi.TargetV1{}, false, UsageError("--session: %v", err)
 	}
 	routeSession := session
 	if common.rootExplicit() {
@@ -227,16 +228,17 @@ func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.T
 	}
 	root, routed, err := resolveMailboxRoot(common, routeSession)
 	if err != nil {
-		return launchapi.TargetV1{}, err
+		return launchapi.TargetV1{}, false, err
 	}
 	if err := guardMailboxContext("launch", root, routed, false, common.rootExplicit()); err != nil {
-		return launchapi.TargetV1{}, err
+		return launchapi.TargetV1{}, false, err
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
-		return launchapi.TargetV1{}, err
+		return launchapi.TargetV1{}, false, err
 	}
-	return launchapi.TargetV1{ProjectRoot: filepath.Clean(projectRoot), SessionRoot: filepath.Clean(root), Session: session}, nil
+	target := launchapi.TargetV1{ProjectRoot: filepath.Clean(projectRoot), SessionRoot: filepath.Clean(root), Session: session}
+	return target, cfg.RecoverExitedSeats, nil
 }
 
 func decodePublicPlacement(raw string) (*launchapi.PlacementV1, error) {
