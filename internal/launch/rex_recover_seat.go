@@ -762,7 +762,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 			return refuse(err.Error(), nil)
 		}
-		if t.State != ExecutionAcknowledged {
+		if !ticketConversationConfirmed(t, target.record) {
 			return refuse("previous exec did not acknowledge the saved session", nil)
 		}
 		if t.RexSeat.Holder == nil {
@@ -1043,7 +1043,14 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 	if err != nil {
 		return "", err
 	}
-	if t.State != ExecutionAcknowledged || t.RexSeat == nil || t.RexSeat.Holder == nil {
+	var record ConversationRecord
+	if t.Provider == CodexProvider && t.State != ExecutionAcknowledged {
+		record, err = LoadConversation(r.Root, sent.Handle)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !ticketConversationConfirmed(t, record) || t.RexSeat == nil || t.RexSeat.Holder == nil {
 		return "", errors.New("replacement provider is not acknowledged")
 	}
 	// The wrapper advances the state, adds its holder, and timestamps Pi dispatch.
@@ -1052,7 +1059,7 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 	seat.Holder = t.RexSeat.Holder
 	sent.RexSeat = &seat
 	sent.State, sent.Reason = t.State, t.Reason
-	if t.PiAlias() != "" {
+	if t.PiAlias() != "" || t.Provider == CodexProvider {
 		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
 	}
 	if !reflect.DeepEqual(sent, t) {

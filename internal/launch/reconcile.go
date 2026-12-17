@@ -2302,7 +2302,7 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 		if reason, _ := rexStoredSeatRefusal(request, handle, binding.Profile, ticket); reason != "" {
 			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
 		}
-		if !ResumeProven(ticket.Provider) {
+		if !ResumeProven(ticket) {
 			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
 		}
 		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {

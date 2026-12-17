@@ -383,7 +383,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errGhosttyHolderUnavailable
 	}
 	inPane := slices.Contains(live, old)
-	unsupported := !ResumeProven(t.Provider)
+	unsupported := !ResumeProven(t)
 	if !inPane && unsupported {
 		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		return refuseUnprovenSeatRecovery(t, r.Session)
@@ -404,7 +404,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s; start fresh with %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider, seatReplaceRecoveryRemedy(r.Session, handle))
 	}
-	if t.State != ExecutionAcknowledged || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
+	if !ticketConversationConfirmed(t, target.record) || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
 		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
 	}
 	if presentSeat {
@@ -718,14 +718,21 @@ func (b *GhosttyBackend) proveReplacement(ctx context.Context, r ReconcileReques
 	if err != nil {
 		return "", err
 	}
-	if t.State != ExecutionAcknowledged || t.GhosttySeat == nil || t.GhosttySeat.Holder == nil {
+	var record ConversationRecord
+	if t.Provider == CodexProvider && t.State != ExecutionAcknowledged {
+		record, err = LoadConversation(r.Root, sent.Handle)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !ticketConversationConfirmed(t, record) || t.GhosttySeat == nil || t.GhosttySeat.Holder == nil {
 		return "", errors.New("replacement provider is not acknowledged")
 	}
 	// The wrapper advances the state, adds its holder, and timestamps Pi dispatch.
 	// Everything else must still describe the command that went to this terminal.
 	sent.GhosttySeat = &ghosttyExecution{Layout: sent.GhosttySeat.Layout, Terminal: sent.GhosttySeat.Terminal, Holder: t.GhosttySeat.Holder}
 	sent.State, sent.Reason = t.State, t.Reason
-	if t.PiAlias() != "" {
+	if t.PiAlias() != "" || t.Provider == CodexProvider {
 		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
 	}
 	if !reflect.DeepEqual(sent, t) {
