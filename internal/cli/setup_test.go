@@ -55,24 +55,35 @@ func (a setupFixtureAdapter) ValidateCommittedConfig(launch.CommittedConfigReque
 }
 
 func TestSetupRootBaseAndExistingSession(t *testing.T) {
-	for _, existingSession := range []bool{false, true} {
-		t.Run(fmt.Sprintf("existing_session_%t", existingSession), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, hub        string
+		existing, direct bool
+	}{
+		{name: "base", hub: "hub"},
+		{name: "known_session", hub: ".agent-mail", existing: true, direct: true},
+		{name: "generic_session", hub: "hub", existing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			setupProjectFixture(t, "claude")
-			base := filepath.Join(t.TempDir(), "hub")
+			base := filepath.Join(t.TempDir(), tc.hub)
 			root := base
-			if existingSession {
+			wantSession := filepath.Join(base, "team")
+			if tc.existing {
 				if err := fsq.EnsureRootDirs(base); err != nil {
 					t.Fatal(err)
 				}
 				var err error
-				root, err = provisionNewNamedSession(base, "hq", nil, []string{"worker"})
+				root, err = provisionNewNamedSession(base, "team", nil, []string{"worker"})
 				if err != nil {
 					t.Fatal(err)
 				}
+				wantSession = filepath.Join(root, "team")
+				if tc.direct {
+					wantSession = root
+				}
 			}
-			output, err := captureEnvStdout(t, func() error {
-				return runSetup([]string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "hq", "--launcher-preference", "commands", "--json"})
-			})
+			args := []string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "team", "--launcher-preference", "commands", "--json"}
+			output, err := captureEnvStdout(t, func() error { return runSetup(args) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,7 +91,11 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 			if err := json.Unmarshal([]byte(output), &result); err != nil {
 				t.Fatal(err)
 			}
-			wantSession := filepath.Join(base, "hq")
+			launchOut, _, launchErr := captureEnvOutput(t, func() error { return runLaunch([]string{"--dry-run", "--json"}) })
+			var launchResult launch.ReconcileResult
+			if GetExitCode(launchErr) != ExitActionRequired || json.Unmarshal([]byte(launchOut), &launchResult) != nil || launchResult.Reason != "untrusted_config_digest" {
+				t.Fatalf("launch after setup: %v %s", launchErr, launchOut)
+			}
 			foundProvision := false
 			for _, change := range result.Preview.Changes {
 				if change.Action == "ensure queue and roster mailboxes" {
@@ -93,11 +108,21 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 			if !foundProvision {
 				t.Fatalf("missing provision change: %#v", result.Preview.Changes)
 			}
-			if _, err := os.Lstat(filepath.Join(wantSession, "hq")); !os.IsNotExist(err) {
-				t.Fatalf("nested session exists at %s", filepath.Join(wantSession, "hq"))
+			if _, err := os.Lstat(filepath.Join(wantSession, "team")); !os.IsNotExist(err) {
+				t.Fatalf("nested session exists at %s", filepath.Join(wantSession, "team"))
 			}
 			if err := validateSetupMailbox(wantSession, "worker"); err != nil {
 				t.Fatal(err)
+			}
+			if tc.direct {
+				secondOutput, err := captureEnvStdout(t, func() error { return runSetup(args) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				var second setupResult
+				if err := json.Unmarshal([]byte(secondOutput), &second); err != nil || second.Status != "unchanged" {
+					t.Fatalf("second setup = %#v, err=%v", second, err)
+				}
 			}
 		})
 	}

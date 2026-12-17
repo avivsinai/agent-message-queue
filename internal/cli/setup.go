@@ -152,7 +152,7 @@ func runSetup(args []string) (returnErr error) {
 		"Configure this project after previewing every change.",
 		"Detects Claude, Codex, Cursor, Grok, and pi through their adapter capability probes.",
 		"Launcher detection is probe-only; setup never calls a launcher backend.",
-		"When --root names an existing session root, setup provisions it without appending the default session again.")
+		"When --root names an existing session root and AMQ knows its parent as the base (.agent-mail, an .amqrc ancestor, or AM_BASE_ROOT), setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -1318,12 +1318,12 @@ func projectAgentHandles(agents []launch.ProjectAgentConfig) []string {
 }
 
 func setupExistingSessionRoot(root, session string) bool {
-	root = filepath.Clean(root)
-	if filepath.Base(root) != session {
+	resolved := absPath(resolveRoot(root))
+	if filepath.Base(resolved) != session {
 		return false
 	}
-	_, _, skip := classifySessionChild(filepath.Dir(root), session)
-	return !skip
+	_, _, skip := classifySessionChild(filepath.Dir(resolved), session)
+	return !skip && sameCleanPath(absPath(baseRootOf(root)), filepath.Dir(resolved))
 }
 
 func setupNeedsProvisioning(root, session string, agents []string, sessionRootDirect bool) (bool, error) {
