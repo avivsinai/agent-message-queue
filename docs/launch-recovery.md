@@ -78,8 +78,9 @@ With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no
 explicitly unresponsive health report, and no Startup or delivery hold. Each
 health probe is bounded by the remaining batch deadline, including connect
-and I/O, and no new probe starts after expiry. Text output marks a
-failed seat `failed (look at the pane)`. Any failed seat makes its session
+and I/O, and no new probe starts after expiry. On Linux, `ready` means only
+that the wake process is live; wake health is unknown there. Text output
+marks a failed seat `failed (look at the pane)`. Any failed seat makes its session
 `action_required` and the batch exits 6. Dry-run does not wait for wakes.
 
 AMQ reopens a layout only after proving every terminal ID in its old binding

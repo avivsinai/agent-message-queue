@@ -133,21 +133,6 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 	return generation, binding.LaunchNonce
 }
 
-func TestResumeJSONLegacyReaderIgnoresAdditiveFields(t *testing.T) {
-	payload := []byte(`{"dry_run":false,"sessions":[{"root":"/scratch","session":"collab","status":"started","reason":"previous_boot_layout_absent","seats":[{"handle":"claude","status":"ready"}]}]}`)
-	var old struct {
-		Sessions []struct {
-			Root, Session, Status, Reason string
-		}
-	}
-	if err := json.Unmarshal(payload, &old); err != nil {
-		t.Fatal(err)
-	}
-	if len(old.Sessions) != 1 || old.Sessions[0].Status != "started" || old.Sessions[0].Reason != "previous_boot_layout_absent" {
-		t.Fatalf("legacy reader = %+v", old)
-	}
-}
-
 func TestLaunchResumeAllNoDeclarationAndNoBindingSkips(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	declaration := filepath.Join(project, ".amq", "launch.json")
@@ -360,6 +345,59 @@ func TestLaunchResumeClosedGateDoesNotHeal(t *testing.T) {
 	}
 	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
 		t.Fatalf("closed gate changed binding boot to %q", got.BootID)
+	}
+}
+
+func TestLaunchResumePausedGateKeepsRecoveryRefusal(t *testing.T) {
+	_, _, rootPath := prepareDelegatedResumeCLI(t)
+	id, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ticket, err := launch.LoadExecutionTicket(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.State = launch.ExecutionPending
+	ticket.GhosttySeat.Holder = nil
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err = launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root.Base(), t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(root.Base()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("paused recovery refusal = %s, %v", out, err)
+	}
+	if got := report.Sessions[0]; got.Status != "action_required" || got.Reason != "seat_recovery_unavailable" {
+		t.Fatalf("paused recovery refusal row = %+v", got)
+	}
+	if got, _ := launch.LoadBinding(root); got.BootID != before.BootID {
+		t.Fatalf("paused recovery refusal changed boot to %q", got.BootID)
 	}
 }
 

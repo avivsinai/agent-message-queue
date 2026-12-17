@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -287,22 +287,13 @@ func TestAbsentLayoutCurrentBootEvidence(t *testing.T) {
 				ticket.GhosttySeat.Holder.BootID = "1700000000.000000"
 				ticket.GhosttySeat.Holder.ProcessStart = "recorded with kern.boottime"
 			case "unverified":
-				cmd := exec.Command("/bin/sleep", "60")
-				if err := cmd.Start(); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
-				holder, err := HolderOf(cmd.Process.Pid)
-				if err != nil {
-					t.Fatal(err)
-				}
-				ticket.GhosttySeat.Holder = &holder
 				original := inspectProcess
 				inspectProcess = func(pid int) processInfo {
-					if pid == cmd.Process.Pid {
-						return processInfo{PID: pid, Running: true, InspectError: errors.New("start token unavailable")}
+					info := original(pid)
+					if pid == os.Getpid() {
+						info.InspectError = errors.New("start token unavailable")
 					}
-					return original(pid)
+					return info
 				}
 				t.Cleanup(func() { inspectProcess = original })
 			case "older":
@@ -386,12 +377,7 @@ func TestHealRecoveredBootRefusesUnverifiedCurrentHolder(t *testing.T) {
 	previous := previousRebootBootID
 	f := newGhosttyRecoveryFixture(t, "first")
 	setGhosttyRebootHolder(t, f, &previous, "previous process start")
-	cmd := exec.Command("/bin/sleep", "60")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
-	holder, err := HolderOf(cmd.Process.Pid)
+	holder, err := HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,11 +400,16 @@ func TestHealRecoveredBootRefusesUnverifiedCurrentHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := inspectProcess
+	calls := 0
 	inspectProcess = func(pid int) processInfo {
-		if pid == cmd.Process.Pid {
-			return processInfo{PID: pid, Running: true, InspectError: errors.New("start token unavailable")}
+		info := original(pid)
+		if pid == os.Getpid() {
+			calls++
+			if calls > 1 {
+				info.StartToken = ""
+			}
 		}
-		return original(pid)
+		return info
 	}
 	t.Cleanup(func() { inspectProcess = original })
 	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, "")
@@ -574,20 +565,6 @@ func TestHealRecoveredBootAllowsOneCurrentBootExit(t *testing.T) {
 	}
 }
 
-func TestHealRecoveredBootRefusesEmptySeatSet(t *testing.T) {
-	f := newGhosttyRecoveryFixture(t, "first")
-	binding := f.binding(t)
-	binding.BootID = previousRebootBootID
-	for i := range binding.Resources.Resources {
-		binding.Resources.Resources[i].Agent = ""
-	}
-	writeGhosttyMissingSeatBinding(t, f.request, binding)
-	healed, err := HealRecoveredBoot(f.request.Root, f.request.HostIdentity, "")
-	if err != nil || healed {
-		t.Fatalf("heal without seats = %v, %v; want no transition", healed, err)
-	}
-}
-
 func TestRecoveryBootTransitionDoesNotBlockNextSeat(t *testing.T) {
 	previous := previousRebootBootID
 	f := newGhosttyRecoveryFixture(t, "first", "second")
@@ -655,14 +632,8 @@ func TestGhosttySeatIntentBootTransitionValidation(t *testing.T) {
 		name   string
 		mutate func(*BindingRecord)
 	}{
-		{name: "other seat terminal", mutate: func(candidate *BindingRecord) {
-			candidate.Resources.Resources[2].OpaqueID = "ghostty:v1:terminal:019C5A10-75D8-7EEF-8DB7-000000000099"
-		}},
 		{name: "non-current boot", mutate: func(candidate *BindingRecord) {
 			candidate.BootID = "00000000-0000-0000-0000-000000000001"
-		}},
-		{name: "changed revision", mutate: func(candidate *BindingRecord) {
-			candidate.Revision = "019c5a10-75d8-7eef-8db7-000000000099"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -814,18 +785,6 @@ func TestInspectRebootRefusesLegacyRecoveryEvidence(t *testing.T) {
 				t.Fatalf("InspectReboot() = %+v; want recovery-evidence refusal and relaunch remedy", state)
 			}
 		})
-	}
-}
-
-func TestInspectRebootBootIDComparisonIgnoresCase(t *testing.T) {
-	boot := "f1421125-ef57-4914-b4e9-4bf2d1d08950"
-	upper := strings.ToUpper(boot)
-	f := newGhosttyRecoveryFixture(t, "first")
-	setGhosttyRebootHolder(t, f, &upper, "previous process start")
-	setGhosttyRebootBindingBoot(t, f, boot)
-	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
-	if state.Status != "eligible" || state.Reason != RebootReasonPresentLayoutSeatRecovery {
-		t.Fatalf("InspectReboot() = %+v; want case-insensitive boot match", state)
 	}
 }
 

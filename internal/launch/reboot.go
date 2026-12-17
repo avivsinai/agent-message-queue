@@ -177,35 +177,61 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 	return "", ""
 }
 
-// NeedsRecoveredBootHeal reports whether an apply may need to write a
-// recovered boot transition. It is read-only and keeps no-write skips unadmitted.
-func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) (bool, error) {
-	binding, err := LoadBinding(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+func ghosttyBindingHandles(binding BindingRecord) []string {
+	handles := make([]string, 0, len(binding.Resources.Resources))
+	seen := map[string]bool{}
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent != "" && !seen[resource.Agent] {
+			seen[resource.Agent] = true
+			handles = append(handles, resource.Agent)
+		}
 	}
+	slices.Sort(handles)
+	return handles
+}
+
+func recoveredBootHolders(root *fsq.DeliveryRoot, handles []string, currentBoot string) bool {
+	if len(handles) == 0 {
+		return false
+	}
+	for _, handle := range handles {
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
+			return false
+		}
+		holder := *ticket.GhosttySeat.Holder
+		state, _ := InspectHolder(holder)
+		if state == LeaseUnverified || CompareBootID(holder.BootID, currentBoot) != BootIDMatch {
+			return false
+		}
+	}
+	return true
+}
+
+// NeedsRecoveredBootHeal reports whether an apply can write a recovered boot
+// transition. Read failures return false and preserve InspectReboot's refusal.
+func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) bool {
+	binding, err := LoadBinding(root)
 	if err != nil {
-		return false, err
+		return false
 	}
 	current, err := currentHolder()
-	if err != nil {
-		return false, err
-	}
-	if binding.Backend != LauncherGhostty || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch ||
+	if err != nil || binding.Backend != LauncherGhostty || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch ||
 		CompareBootID(binding.BootID, current.BootID) != BootIDMismatch {
-		return false, nil
+		return false
 	}
-	_, present, err := loadOptionalJournal(root)
-	return !present, err
+	if _, present, err := loadOptionalJournal(root); err != nil || present {
+		return false
+	}
+	return recoveredBootHolders(root, ghosttyBindingHandles(binding), current.BootID)
 }
 
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
 // cleanup lost the final seat's candidate. Every bound holder must be valid
 // or stale on the current boot; other or unverified evidence leaves it unchanged.
 func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) (healed bool, returned error) {
-	needed, err := NeedsRecoveredBootHeal(root, host)
-	if err != nil || !needed {
-		return false, err
+	if !NeedsRecoveredBootHeal(root, host) {
+		return false, nil
 	}
 	nonce, err := generateNonce()
 	if err != nil {
@@ -226,15 +252,7 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) 
 	if expectedGeneration != "" && binding.EffectiveGeneration() != expectedGeneration {
 		return false, ErrRecoveryBindingChanged
 	}
-	handles := make([]string, 0, len(binding.Resources.Resources))
-	seen := map[string]bool{}
-	for _, resource := range binding.Resources.Resources {
-		if resource.Agent != "" && !seen[resource.Agent] {
-			seen[resource.Agent] = true
-			handles = append(handles, resource.Agent)
-		}
-	}
-	slices.Sort(handles)
+	handles := ghosttyBindingHandles(binding)
 	if len(handles) == 0 {
 		return false, nil
 	}
@@ -262,16 +280,8 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) 
 		CompareBootID(binding.BootID, current.BootID) != BootIDMismatch {
 		return false, nil
 	}
-	for _, handle := range handles {
-		ticket, err := LoadExecutionTicket(root, handle)
-		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
-			return false, nil
-		}
-		holder := *ticket.GhosttySeat.Holder
-		state, _ := InspectHolder(holder)
-		if state == LeaseUnverified || CompareBootID(holder.BootID, current.BootID) != BootIDMatch {
-			return false, nil
-		}
+	if !recoveredBootHolders(root, handles, current.BootID) {
+		return false, nil
 	}
 	binding.BootID = current.BootID
 	if err := WriteBinding(root, lease, binding); err != nil {

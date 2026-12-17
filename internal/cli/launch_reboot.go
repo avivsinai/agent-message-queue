@@ -326,11 +326,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	out.state = launch.InspectReboot(root, host, backends)
 	needsHeal := false
 	if !dry {
-		var err error
-		needsHeal, err = launch.NeedsRecoveredBootHeal(root, host)
-		if err != nil {
-			return out, err
-		}
+		needsHeal = launch.NeedsRecoveredBootHeal(root, host)
 	}
 	if !dry && (out.state.Status == "eligible" || needsHeal) {
 		admission, err := admitZapGate(root.Base())
