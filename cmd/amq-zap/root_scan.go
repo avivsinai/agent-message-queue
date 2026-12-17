@@ -96,6 +96,15 @@ func readRecord(b *fsq.DeliveryRoot, name string) ([]byte, error) {
 	return data, nil
 }
 
+func archiveClassify(root zapstate.Root, name string, data []byte) (zapstate.Entry, error) {
+	if name == "agents/user/outbox/sent/"+path.Base(name) {
+		if original, ok := instruction.RetainedConflictOriginalName(path.Base(name)); ok {
+			return zapstate.ClassifyRetainedConflict(root, name, data, original)
+		}
+	}
+	return zapstate.Classify(root, name, data)
+}
+
 func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstate.Manifest, error) {
 	manifest := &zapstate.Manifest{Schema: zapstate.Schema, Env: m.Env, Incarnation: m.Incarnation}
 	roots := map[string]*zapstate.Root{"base": {Key: "base", Namespace: b.Base()}}
@@ -151,7 +160,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 		if err != nil {
 			return err
 		}
-		e, err := zapstate.Classify(*root, name, data)
+		e, err := archiveClassify(*root, name, data)
 		if err != nil {
 			return err
 		}
