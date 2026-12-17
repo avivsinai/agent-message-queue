@@ -316,9 +316,10 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 				return
 			}
 			expectedApprovals, expectedDenials := 0, 0
-			if test.userFlag == "--approve" {
+			switch test.userFlag {
+			case "--approve":
 				expectedApprovals = 1
-			} else if test.userFlag == "--no-approve" {
+			case "--no-approve":
 				expectedDenials = 1
 			}
 			if result.AggregateCode != 0 || countArg(replayed.Argv, "--approve") != expectedApprovals || countArg(replayed.Argv, "--no-approve") != expectedDenials {
