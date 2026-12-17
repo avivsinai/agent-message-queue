@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,6 +154,8 @@ type AgentReconcileResult struct {
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
 	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
+	// Terminal is set only on a returned result, never on a journaled row.
+	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
 
 const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
@@ -681,6 +684,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, err
 				}
 				result.Backend, result.Outcome = journal.Backend, OutcomeCreated
+				setAgentTerminals(&result, binding)
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
@@ -731,6 +735,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					return result, err
 				}
 				result.Backend, result.Outcome = journal.Backend, OutcomeCreated
+				setAgentTerminals(&result, binding)
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
@@ -898,6 +903,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if !journalActive {
 			candidateHook = nil
 		}
+		titles, err := titlesForPlanned(request.Session, planned)
+		if err != nil {
+			log.Printf("seat title construction failed; using handle-only titles: %v", err)
+			titles = nil
+		}
 		outcomeReported = true
 		createPlacement := request.Placement
 		resolvedPlacement = journal.Placement
@@ -909,7 +919,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		create, err = backend.Create(CreateRequest{
-			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
+			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan, Titles: titles,
 			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
@@ -1039,6 +1049,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := WriteBinding(request.Root, lease, *candidate); err != nil {
 			return result, err
 		}
+		setAgentTerminals(&result, *candidate)
 		if err := callCrashHook(request.CrashHook, "binding_written"); err != nil {
 			return result, err
 		}
@@ -2141,6 +2152,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				return selected, backend, detect, false, nil
 			}
 			result.Backend, result.Outcome, result.AggregateCode = selected, OutcomeAttached, 0
+			setAgentTerminals(result, binding)
 			result.Evidence = focused.Evidence
 			return selected, backend, detect, false, nil
 		}

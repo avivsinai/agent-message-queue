@@ -20,21 +20,22 @@ import (
 )
 
 type pathBSeatFixture struct {
-	t           *testing.T
-	mu          sync.Mutex
-	req         SeatReplaceRequest
-	backend     *TmuxBackend
-	holder      HolderIdentity
-	siblingPID  int
-	binding     BindingRecord
-	panes       map[string]*tmuxSeatView
-	retain      map[string]bool
-	sessionUp   bool
-	nextPaneNum int
-	created     []string
-	closedPanes []string
-	ackWG       sync.WaitGroup
-	onNewWindow func(pane, handle, nonce string)
+	t             *testing.T
+	mu            sync.Mutex
+	req           SeatReplaceRequest
+	backend       *TmuxBackend
+	holder        HolderIdentity
+	siblingPID    int
+	binding       BindingRecord
+	panes         map[string]*tmuxSeatView
+	retain        map[string]bool
+	sessionUp     bool
+	nextPaneNum   int
+	created       []string
+	createdTitles []string
+	closedPanes   []string
+	ackWG         sync.WaitGroup
+	onNewWindow   func(pane, handle, nonce string)
 }
 
 func newPathBSeatFixture(t *testing.T, recoverExited bool) *pathBSeatFixture {
@@ -207,6 +208,7 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 				serverPID: f.holder.PID, panePID: f.siblingPID, epoch: "1",
 			}
 			f.created = append(f.created, paneID)
+			f.createdTitles = append(f.createdTitles, handle)
 			return winID + tmuxFieldSeparator + paneID + "\n", nil
 		case "set-option":
 			pane := argValue(args, "-t")
@@ -293,6 +295,9 @@ func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 	}
 	if len(f.created) != 1 || f.created[0] != "%31" {
 		t.Fatalf("created windows = %v, want [%%31]", f.created)
+	}
+	if !slices.Equal(f.createdTitles, []string{"collab/coder"}) {
+		t.Fatalf("created window titles = %v, want [collab/coder]", f.createdTitles)
 	}
 	if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
 		t.Fatalf("journal still present after Path B apply: present=%t err=%v", present, err)

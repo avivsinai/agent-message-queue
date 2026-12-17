@@ -11,6 +11,7 @@ import (
 type TeamOrgPage struct {
 	Root            *TeamOrgNode  `json:"root,omitempty"`
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
+	QuestionNote    string        `json:"question_note,omitempty"`
 	Teams           []TeamOrgTeam `json:"teams"`
 }
 
@@ -102,6 +103,12 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		})
 	}
 	out := &TeamOrgPage{Teams: make([]TeamOrgTeam, 0, len(sessions))}
+	for _, session := range sessions {
+		if len(session.QuestionErrors) > 0 {
+			out.QuestionNote = "Questions could not be fully read."
+			break
+		}
+	}
 	out.Root, out.CoordinatorNote = teamOrgCoordinator(index, sessions)
 	for _, session := range sessions {
 		team := TeamOrgTeam{
@@ -221,7 +228,11 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	}
 	if index.inboxView {
 		for _, question := range face.Waiting {
-			if target, ok := index.inboxLinks[question.ID]; ok {
+			key := question.key
+			if key == "" {
+				key = question.ID
+			}
+			if target, ok := index.inboxLinks[key]; ok {
 				node.Target = target
 				break
 			}

@@ -546,6 +546,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if _, err = b.run(r.Context, "send-key-enter", newID); err != nil {
 		return err
 	}
+	if !inPane {
+		b.nameReplacementTerminal(r.Session, target, newID)
+	}
 	if err = lease.Release(); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"strconv"
 	"strings"
@@ -161,14 +162,14 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 
 // createReplacementWindow opens one replacement window in an existing
 // session-owned tmux layout and stamps its ownership and replacement nonce.
-func (b *TmuxBackend) createReplacementWindow(ctx context.Context, binding BindingRecord, sessionID, sessionName string, agent AgentPlan, seatNonce, cmd string, recoverExited bool, crashHook func(string) error) (string, string, error) {
+func (b *TmuxBackend) createReplacementWindow(ctx context.Context, binding BindingRecord, sessionID, sessionName string, agent AgentPlan, title, seatNonce, cmd string, recoverExited bool, crashHook func(string) error) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
 	defer cancel()
 	if err := b.validateJoinSession(ctx, binding, sessionID, sessionName); err != nil {
 		return "", "", err
 	}
 	created, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-		"-t", sessionID, "-n", agent.Handle, cmd)...)
+		"-t", sessionID, "-n", title, cmd)...)
 	if err != nil {
 		return "", "", fmt.Errorf("create replacement tmux window for %s: %w", agent.Handle, err)
 	}
@@ -522,6 +523,12 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		return r
 	}
 
+	replacementTitle, titleErr := titleForPlanned(req.Session, targetPlanned)
+	if titleErr != nil {
+		log.Printf("seat title construction failed; using handle-only title: %v", titleErr)
+		replacementTitle = boundedTitlePart(targetPlanned.plan.Handle)
+	}
+
 	// Mark dispatch in the intent journal BEFORE invoking tmux new-window so a
 	// crash during or after creation cannot be mistaken for a pre-dispatch no-op
 	// even if an unmarked pane was moved outside the bound session.
@@ -533,7 +540,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 
 	// Create and mark the replacement window in the bound tmux session.
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
-	_, newPaneID, createErr := tmuxBackend.createReplacementWindow(req.Context, binding, sessionID, sessionName, targetPlanned.plan, seatNonce, cmd, reloadedCfg.RecoverExitedSeats, req.CrashHook)
+	_, newPaneID, createErr := tmuxBackend.createReplacementWindow(req.Context, binding, sessionID, sessionName, targetPlanned.plan, replacementTitle, seatNonce, cmd, reloadedCfg.RecoverExitedSeats, req.CrashHook)
 	if createErr != nil {
 		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm replacement window creation for %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", req.Handle, createErr, req.Session, req.Handle))
 		return r
