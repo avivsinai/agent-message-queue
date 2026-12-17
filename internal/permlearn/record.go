@@ -301,7 +301,10 @@ func validateRecordedState(state recordedState) error {
 			}
 			proof := record.Decision.Proof
 			if (proof.Channel == "buzz" || proof.Channel == "board") && (record.Question == nil || !record.Published || proof.QuestionID != record.Question.ID) {
-				return fmt.Errorf("phone decision does not match its question")
+				return fmt.Errorf("owner question decision does not match its question")
+			}
+			if proof.Channel == "board" && proof.QuestionDigest != record.Question.Digest {
+				return fmt.Errorf("owner question decision digest does not match its question")
 			}
 		}
 	}

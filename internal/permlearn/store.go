@@ -144,6 +144,11 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 			return false, ErrInvalidDecision
 		}
 	}
+	if decision.Proof.Channel == "board" {
+		if record.Question.Digest != decision.Proof.QuestionDigest {
+			return false, ErrInvalidDecision
+		}
+	}
 	if decision.Proof.Channel == "buzz" {
 		for _, other := range state.Records {
 			if other.Key != record.Key && other.Decision != nil &&

@@ -162,19 +162,35 @@ func TestStoreBoardBlockAccepted(t *testing.T) {
 	}
 }
 
-func TestStoreBoardAllowRefused(t *testing.T) {
-	store, key, question := setupPhoneRecord(t, "board-allow")
-	before := stateBytes(t, store)
-	decision := Decision{Key: key, Kind: KindAllow,
-		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
-			Channel: "board", QuestionID: question.ID, QuestionDigest: question.Digest,
-			OptionLabel: LabelAllow,
-		}}
-	if err := store.Record(decision); !errors.Is(err, ErrInvalidDecision) {
-		t.Fatalf("board allow = %v", err)
-	}
-	if after := stateBytes(t, store); string(before) != string(after) {
-		t.Fatal("board allow changed state")
+func TestStoreBoardRefusals(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		kind   Kind
+		label  string
+		digest string
+	}{
+		{name: "allow", kind: KindAllow, label: LabelAllow},
+		{name: "wrong-digest", kind: KindBlock, label: LabelBlock, digest: "0000000000000000000000000000000000000000000000000000000000000000"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, key, question := setupPhoneRecord(t, "board-"+test.name)
+			before := stateBytes(t, store)
+			digest := question.Digest
+			if test.digest != "" {
+				digest = test.digest
+			}
+			decision := Decision{Key: key, Kind: test.kind,
+				At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+					Channel: "board", QuestionID: question.ID, QuestionDigest: digest,
+					OptionLabel: test.label,
+				}}
+			if err := store.Record(decision); !errors.Is(err, ErrInvalidDecision) {
+				t.Fatalf("board %s = %v", test.name, err)
+			}
+			if after := stateBytes(t, store); string(before) != string(after) {
+				t.Fatal("board " + test.name + " changed state")
+			}
+		})
 	}
 }
 
