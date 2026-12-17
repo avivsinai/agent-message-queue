@@ -233,8 +233,9 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	ownerReplies := ownerReplyIndex(s.Messages)
 	for _, ask := range asks {
 		member := memberFor(ask.From.Session, ask.From.Handle)
-		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session ||
-			(member.Role != "lead" && member.Role != "consultant" && !teamCoder(member.Role)) {
+		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role)
+		if !ask.Human || ask.Kind != "question" || ask.From.Project != "" || member.Session != ask.From.Session ||
+			(!timelineMember && member.Role != "coordinator") {
 			continue
 		}
 		envelope := s.messageEnvelope(ask.Key)
@@ -244,6 +245,9 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 		if question.Waiting {
 			out.waiting = append(out.waiting, question)
+		}
+		if !timelineMember {
+			continue
 		}
 		out.WaitingForOwner = out.WaitingForOwner || question.Waiting
 		candidates = append(candidates, teamMessageCandidate{

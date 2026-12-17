@@ -28,12 +28,13 @@ func seedInstructionPromiseCLI(t *testing.T) (string, string, string) {
 	if err := json.Unmarshal([]byte(stdout), &promoted); err != nil {
 		t.Fatal(err)
 	}
-	actionID := "zz-promise-add"
+	// Keep the seed between the promotion and later real-time writer IDs in filename order.
+	actionID := promoted.ActionID + "-promise-add"
 	created, err := time.Parse(time.RFC3339Nano, promoted.Lifecycle.PromotedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeInstructionPromiseRecord(t, root, actionID, created.Add(time.Minute), []string{input.EventID, promoted.ActionID},
+	writeInstructionPromiseRecord(t, root, actionID, created.Add(time.Nanosecond), []string{input.EventID, promoted.ActionID},
 		map[string]any{"schema": instruction.LifecycleSchema, "operation": instruction.ActionPromiseAdd, "actor": "lead", "channel": instruction.ChannelAgentSession,
 			"instruction_id": input.EventID, "expected_id": promoted.ActionID, "promise": 1, "due": "2026-12-16T18:00:00Z", "trigger": "after review"}, "deliver the exact result")
 	return root, input.EventID, actionID
@@ -103,7 +104,7 @@ func TestInstructionPromiseOwnerCannotWrite(t *testing.T) {
 	}
 }
 
-func TestInstructionPromiseWritesClosed(t *testing.T) {
+func TestInstructionPromiseWrites(t *testing.T) {
 	for _, operation := range []string{"add", "redate", "close"} {
 		t.Run(operation, func(t *testing.T) {
 			root, id, current := seedInstructionPromiseCLI(t)
@@ -116,14 +117,31 @@ func TestInstructionPromiseWritesClosed(t *testing.T) {
 					args = append(args, "--due", "2026-12-17T18:00:00Z", "--reason", "the dependency moved")
 				}
 			}
-			// The reader release returns action-required without changing the projected promise.
-			err := runInstruction(args)
-			if GetExitCode(err) != ExitActionRequired {
-				t.Fatalf("write error = %v (exit %d)", err, GetExitCode(err))
+			stdout, stderr, err := captureEnvOutput(t, func() error { return runInstruction(args) })
+			if err != nil {
+				t.Fatalf("write: %v\nstderr: %s", err, stderr)
+			}
+			var result instructionMutationResult
+			if jsonErr := json.Unmarshal([]byte(stdout), &result); jsonErr != nil {
+				t.Fatalf("unmarshal write: %v\nstdout: %s", jsonErr, stdout)
 			}
 			_, lifecycle, projectErr := instruction.Project(openInstructionTestRoot(t, root), "", id)
-			if projectErr != nil || lifecycle.CurrentID != current || len(lifecycle.Promises) != 1 {
-				t.Fatalf("project after refused write = %#v, %v", lifecycle, projectErr)
+			if projectErr != nil || lifecycle.CurrentID != result.Lifecycle.CurrentID {
+				t.Fatalf("project after write = %#v, %v; applied = %#v", lifecycle, projectErr, result.Lifecycle)
+			}
+			switch operation {
+			case "add":
+				if result.Operation != instruction.ActionPromiseAdd || len(lifecycle.Promises) != 2 {
+					t.Fatalf("add result = %s, promises = %#v", stdout, lifecycle.Promises)
+				}
+			case "redate":
+				if result.Operation != instruction.ActionPromiseRedate || len(lifecycle.Promises) != 1 || lifecycle.Promises[0].Due != "2026-12-17T18:00:00Z" || len(lifecycle.Promises[0].History) != 1 {
+					t.Fatalf("redate result = %s, promises = %#v", stdout, lifecycle.Promises)
+				}
+			case "close":
+				if result.Operation != instruction.ActionPromiseClose || len(lifecycle.Promises) != 1 || lifecycle.Promises[0].State != instruction.PromiseStateDone {
+					t.Fatalf("close result = %s, promises = %#v", stdout, lifecycle.Promises)
+				}
 			}
 		})
 	}

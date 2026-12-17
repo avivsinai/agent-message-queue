@@ -739,6 +739,16 @@ func TestReconcileOnLiveKeepJoinWritesTicketsUnderLeaseNonce(t *testing.T) {
 	if published.LaunchNonce != testLaunchNonce {
 		t.Fatalf("join rebound generation to %s", published.LaunchNonce)
 	}
+	// Regression: observed on a live tmux server, close and the seat commands
+	// refused the joined seat because its ticket named only its own launch.
+	joined := ResourceIdentity{OpaqueID: tmuxPaneResource("%2"), Agent: "codex"}
+	target := LayoutCloseTarget{Handle: "codex", Resource: joined.OpaqueID}
+	if reason, err := (LayoutCloseRequest{Root: req.Root}).checkSeat(published, target); err != nil {
+		t.Fatalf("close joined seat = %s, %v", reason, err)
+	}
+	if err := validateSeatTicketForBinding(req.Root, published, joined, ticket); err != nil {
+		t.Fatalf("seat command on joined seat = %v", err)
+	}
 	if err := held.Release(); err != nil {
 		t.Fatal(err)
 	}
