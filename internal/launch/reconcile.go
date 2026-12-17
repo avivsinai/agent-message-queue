@@ -84,7 +84,10 @@ type ReconcileRequest struct {
 	RetainedConversationCarrier bool
 	AllowFreshFallback          bool
 	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
-	ResumeOnly                  bool
+	// RecoveryGeneration limits reconciliation to the previous-boot Ghostty seats
+	// admitted by InspectReboot. It is revalidated under each seat lease.
+	RecoveryGeneration string
+	ResumeOnly         bool
 	// ApprovePi is an operator-only request for pi's per-process --approve flag.
 	ApprovePi bool
 	// DryRun performs planning and read-only validation without leases,
@@ -304,7 +307,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
 		return result, nil
 	}
-	if request.RebootGeneration != "" && hasJournal {
+	if (request.RebootGeneration != "" || request.RecoveryGeneration != "") && hasJournal {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_present"
 		return result, nil
 	}
@@ -628,6 +631,19 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, nil
 		}
 		// Use the bound backend and the ordinary session resume path.
+		request.Launcher = binding.Backend
+	}
+	if request.RecoveryGeneration != "" {
+		if !hasBinding || request.RecoveryGeneration != binding.EffectiveGeneration() || binding.Backend != LauncherGhostty {
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
+			return result, nil
+		}
+		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		if state.Status != "eligible" || state.Generation != request.RecoveryGeneration || state.Reason != RebootReasonPresentLayoutSeatRecovery {
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, state.Reason
+			result.Remedy = state.Remedy
+			return result, nil
+		}
 		request.Launcher = binding.Backend
 	}
 	var backendName string
@@ -2048,6 +2064,10 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	if err != nil {
 		return selected, backend, detect, false, err
 	}
+	if request.RecoveryGeneration != "" && inspection.Status == InspectAbsent {
+		result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, "layout_changed"
+		return selected, backend, detect, false, nil
+	}
 	if request.RebootGeneration != "" && (inspection.ActionRequired || inspection.Status != InspectAbsent) {
 		result.Outcome, result.Reason = OutcomeActionRequired, "layout_changed"
 		return selected, backend, detect, false, nil
@@ -2076,6 +2096,14 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
 			*outcomeReported = true
+			return selected, backend, detect, false, nil
+		}
+		if request.RecoveryGeneration != "" {
+			markPlannedAgents(result, planned, 6, RebootReasonSeatRecoveryUnavailable)
+			for _, agent := range planned {
+				result.Agents[agent.index].ConversationDisposition = DispositionActionRequired
+			}
+			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, RebootReasonSeatRecoveryUnavailable
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
