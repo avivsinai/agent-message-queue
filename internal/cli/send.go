@@ -687,7 +687,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		jsonExtra:                  map[string]any{"source_root": sourceRoot},
 		propagateOutboxReportError: true,
 	}
-	pictures, err := preparePictures(m, body, pictureFlags)
+	pictures, err := preparePictures(m, "", body, pictureFlags)
 	if err != nil {
 		return err
 	}

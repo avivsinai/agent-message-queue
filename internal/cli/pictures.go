@@ -51,13 +51,13 @@ func legacyReferencesOnRoot(root, body string) bool {
 	return true
 }
 
-func preparePictures(m outgoingMessage, body string, paths []string) ([]picture.Picture, error) {
+func preparePictures(m outgoingMessage, originalKind, body string, paths []string) ([]picture.Picture, error) {
 	m.pictures = make([]picture.Picture, len(paths))
 	if len(paths) == 0 {
 		return nil, authorizeOutgoingBody(m, body)
 	}
 	allowed := len(m.recipients) == 1 && m.recipients[0] == thread.HumanHandle &&
-		(m.kind == format.KindQuestion || m.kind == format.KindAnswer) &&
+		(m.kind == format.KindQuestion || (m.kind == format.KindAnswer && originalKind == format.KindQuestion)) &&
 		m.targetHost == "" && m.targetProject == "" && m.targetSession == "" &&
 		os.SameFile(m.sourceFS.FileInfo(), m.deliveryFS.FileInfo())
 	if !allowed {
