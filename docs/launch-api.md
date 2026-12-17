@@ -899,7 +899,8 @@ only the exact `project_root/.amqrc` authorizes it.
 binding when a seat is live and stay digest-stable. `keep` on a proven-owned
 live seat keeps that process and lets Apply create missing seats in the same
 tmux omitted-placement session. Hostile live resources refuse even with
-`keep`.
+`keep`. `amq launch --on-live keep`, alone or with `--plan`, sets `keep` for
+every participant.
 
 `caller_context` is an opaque correlation map.
 

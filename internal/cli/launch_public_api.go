@@ -13,7 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
-func runPublicLaunch(common *commonFlags, session, launcher, planSource string, prepareOnly bool, applySource, placementJSON, requestSource string, approvePi bool, fs *flag.FlagSet) error {
+func runPublicLaunch(common *commonFlags, session, launcher, planSource string, prepareOnly bool, applySource, placementJSON, requestSource, onLive string, approvePi bool, fs *flag.FlagSet) error {
 	planExplicit, applyExplicit := flagWasVisited(fs, "plan"), flagWasVisited(fs, "apply")
 	requestExplicit := flagWasVisited(fs, "request")
 	if prepareOnly && !common.JSON {
@@ -45,6 +45,9 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 	}
 	if applyExplicit && flagWasVisited(fs, "placement") {
 		return UsageError("--apply takes placement from ApplyRequestV1")
+	}
+	if flagWasVisited(fs, "on-live") && !planExplicit {
+		return UsageError("--on-live requires --plan; --request and --apply set on_live per participant")
 	}
 	if flagWasVisited(fs, "placement") && !planExplicit {
 		return UsageError("--placement requires --plan")
@@ -112,6 +115,13 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 	intent, err := launchapi.DecodeLaunchIntentV1(data)
 	if err != nil {
 		return UsageError("%v", err)
+	}
+	if flagWasVisited(fs, "on-live") {
+		for i := range intent.Participants {
+			if intent.Participants[i].Runnable {
+				intent.Participants[i].OnLive = launchapi.OnLivePolicyV1(onLive)
+			}
+		}
 	}
 	request := launchapi.PrepareRequestV1{
 		RequestVersion: launchapi.RequestVersionV1,

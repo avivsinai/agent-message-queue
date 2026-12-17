@@ -122,6 +122,7 @@ type Station struct {
 	Status           string                 `json:"status,omitempty"`
 	HookActivity     *presence.HookActivity `json:"hook_activity,omitempty"`
 	DoorbellDelivery *DoorbellDelivery      `json:"doorbell_delivery,omitempty"`
+	Doorbell         *SeatDoorbell          `json:"doorbell,omitempty"`
 	// StatusAgeSeconds is how long ago the status was set, dated from
 	// when AMQ was read; absent when the record carries no age.
 	StatusAgeSeconds float64 `json:"status_age_seconds,omitempty"`
@@ -341,7 +342,7 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 			// The notifier handle stays on the Floor when it is a seat by
 			// evidence: it owns a card, has usage, a live wake, or unread
 			// mail. Only an observer that is no seat anywhere folds out.
-			if notifier != "" && a.Handle == notifier && !ownsWork && len(a.Usage) == 0 && a.PresenceSource != "notifier_live" && a.UnreadCount == 0 {
+			if notifier != "" && a.Handle == notifier && !ownsWork && len(a.Usage) == 0 && a.PresenceSource != "notifier_live" && a.UnreadCount == 0 && (a.Doorbell == nil || a.Doorbell.State != "no_wake") {
 				continue
 			}
 			sort.SliceStable(work, func(i, j int) bool {
@@ -433,6 +434,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
 		Wake:      StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},
+		Doorbell:  a.Doorbell,
 		ModelStop: a.modelStop,
 	}
 	// The published station keeps the seat's own status and note whatever
@@ -543,7 +545,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		st.eligibleArrived = eligibleArrived
 	}
 	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
-	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
+	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) && (a.Doorbell == nil || a.Doorbell.State != "no_wake") {
 		st.State = stationDormant
 		return st
 	}

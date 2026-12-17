@@ -89,7 +89,45 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 func replyToLearningWritePost(t *testing.T, f *standaloneFixture, root *fsq.DeliveryRoot, event permlearn.Event, post nostr.Event, at time.Time) {
 	t.Helper()
 	replyToDecisionPost(t, f, post, "2", at)
-	reconcileLearningWriteForTest(t, f, root, event, at, true)
+	record := learningRecord(t, root, event)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	held, found, err := readAskPost(f.s.askDir(route.Name), record.Question.ID)
+	if err != nil || !found || held.LearningAfter.IsZero() {
+		done, doneFound, doneErr := readAskPost(filepath.Join(f.s.askDir(route.Name), "done"), record.Question.ID)
+		if doneErr != nil || !doneFound {
+			t.Fatalf("write hold = %t %v / %t %v", found, err, doneFound, doneErr)
+		}
+		held = done
+	}
+	advanceLearningWriteCommit(t, f, root, event, held)
+}
+
+func advanceLearningWriteCommit(t *testing.T, f *standaloneFixture, root *fsq.DeliveryRoot, event permlearn.Event, held askPost) {
+	t.Helper()
+	commitAt := held.LearningAfter.Add(learningWriteGrace)
+	for now := held.Answer.At; now.Before(commitAt); now = now.Add(machineScanInterval) {
+		reconcileLearningWriteForTest(t, f, root, event, now, false)
+		state := learningClaimState(t, f, held.TaskRef)
+		if state.LearningAttempts > 0 || state.LearningRecorded || state.LearningFailed {
+			return
+		}
+	}
+	reconcileLearningWriteForTest(t, f, root, event, commitAt, false)
+}
+
+func replyToLearningDenyPost(t *testing.T, f *standaloneFixture, post nostr.Event, at time.Time) {
+	t.Helper()
+	replyToDecisionPost(t, f, post, "3", at)
+	for _, message := range f.agentMessages(machineChanA) {
+		if message.Content == learningDenyConfirmText {
+			replyToDecisionPost(t, f, message, "3", at.Add(time.Second))
+			return
+		}
+	}
+	t.Fatal("Deny confirmation notice is missing")
 }
 
 func reconcileLearningWriteForTest(t *testing.T, f *standaloneFixture, root *fsq.DeliveryRoot, event permlearn.Event, now time.Time, initial bool) {
@@ -157,11 +195,11 @@ func shortLearningConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event per
 		}
 		write := format.DecisionOption{Label: permlearn.WriteDecisionLabel(), Summary: permlearn.WriteDecisionSummary(question)}
 		decision.Options = []format.DecisionOption{
-			{Label: permlearn.LabelRemember, Summary: "Default. Record the choice and write no settings."},
+			{Label: permlearn.RememberOnlyDecisionLabel(), Summary: "Default. Record the choice and write no settings."},
 			write,
-			{Label: permlearn.LabelBlock, Summary: "Deny. Write no settings."},
+			{Label: permlearn.DenyDecisionLabel(), Summary: "Deny. Write no settings."},
 		}
-		decision.Recommended = permlearn.LabelRemember
+		decision.Recommended = permlearn.RememberOnlyDecisionLabel()
 		decision.Why = "Remember only is the default. Settings change requires the separate explicit write option."
 		message.Header.Context[format.DecisionKey] = decision
 		message.Body += "\nProposed auto-mode rule: " + question.AutoAllowRule + "\nUser settings file: " + question.SettingsPath + "\n"
@@ -268,11 +306,15 @@ func TestLearningNonWriteAnswersLeaveSettingsUntouched(t *testing.T) {
 		name   string
 		answer string
 		kind   permlearn.Kind
-	}{{name: "remember only", answer: "1", kind: permlearn.KindRemember}, {name: "deny", answer: "3", kind: permlearn.KindBlock}} {
+	}{{name: "remember only", answer: "1", kind: permlearn.Kind("remember")}, {name: "deny", answer: "3", kind: permlearn.KindBlock}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, root, event, post, claim := learningQuestion(t)
 			startAskOwner(t, f)
-			replyToDecisionPost(t, f, post, tc.answer, time.Now())
+			if tc.kind == permlearn.KindBlock {
+				replyToLearningDenyPost(t, f, post, time.Now())
+			} else {
+				replyToDecisionPost(t, f, post, tc.answer, time.Now())
+			}
 			record := learningRecord(t, root, event)
 			decision := record.Decision
 			if decision == nil || decision.Kind != tc.kind || decision.Applied || decision.RuleAdded ||
@@ -490,6 +532,9 @@ func TestLearningApplyReplaysAfterWriteDuringStateLock(t *testing.T) {
 	}
 	route, _ := f.s.channelRoute(machineChanA)
 	dir := f.s.askDir(route.Name)
+	if _, found, err := readAskPost(dir, questionID); err != nil || !found {
+		dir = filepath.Join(dir, "done")
+	}
 	state := learningClaimState(t, f, claim.TaskRef)
 	state.LearningAfter = time.Time{}
 	if err := f.s.writeAskPostState(dir, questionID, state); err != nil {
@@ -553,7 +598,7 @@ func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	}
 	defer func() { _ = amqlock.Unlock(held) }()
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "3", time.Now())
+	replyToLearningDenyPost(t, f, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil {
 		t.Fatal("answer claim is missing")
@@ -695,14 +740,16 @@ func TestLearningQuestionTerminalConflictSendsOneNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = store.Close()
-	f.s.askTick(time.Now().Add(2 * time.Second))
+	next := learningClaimState(t, f, claim.TaskRef).LearningAfter
+	reconcileLearningWriteForTest(t, f, root, event, next, false)
+	f.s.askTick(next)
 	state := learningClaimState(t, f, claim.TaskRef)
 	if !state.LearningFailed || !state.LearningConflict || !state.LearningNotice || state.LearningAttempts != 2 {
 		t.Fatalf("conflict state = %+v", state)
 	}
 	conflicts, generic := 0, 0
 	for _, message := range f.agentMessages(machineChanA) {
-		if message.Content == "Not recorded: already decided in the terminal." {
+		if message.Content == "Not recorded: already decided elsewhere." {
 			conflicts++
 		}
 		if message.Content == "Not recorded. Answer in the terminal." {

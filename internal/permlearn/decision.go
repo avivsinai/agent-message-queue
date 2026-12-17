@@ -60,6 +60,12 @@ func WriteDecisionLabel() string {
 	return LabelWrite
 }
 
+// RememberOnlyDecisionLabel is the explicit no-settings choice in the new consent shape.
+func RememberOnlyDecisionLabel() string { return labelRememberNew }
+
+// DenyDecisionLabel is the explicit no-settings denial in the new consent shape.
+func DenyDecisionLabel() string { return labelBlockNew }
+
 // WriteDecisionSummary carries the exact rule, final path, durability and scope
 // inside the signed option; the short label fits the phone's 40-codepoint cap.
 func WriteDecisionSummary(question *Question) string {

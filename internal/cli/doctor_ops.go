@@ -122,6 +122,7 @@ type opsAgent struct {
 	DoorbellParked       bool                     `json:"doorbell_parked,omitempty"`
 	PiBridge             string                   `json:"pi_bridge,omitempty"`
 	DoorbellDelivery     *wakeDoorbellDelivery    `json:"doorbell_delivery,omitempty"`
+	Doorbell             *managedDoorbell         `json:"doorbell,omitempty"`
 	DoorbellAttempts     uint                     `json:"doorbell_attempts,omitempty"`
 	NotificationAttempts []opsNotificationAttempt `json:"notification_attempts,omitempty"`
 	// Dialog is the seat's harness dialog state, read through the wake's
@@ -154,6 +155,7 @@ type opsHint struct {
 	Backlog                 *opsBacklog                     `json:"backlog,omitempty"`
 	WakeBinary              *opsWakeBinaryHint              `json:"wake_binary,omitempty"`
 	UnreadBacklogNoNotifier *opsUnreadBacklogNoNotifierHint `json:"unread_backlog_no_notifier,omitempty"`
+	ManagedDoorbell         *opsManagedDoorbellHint         `json:"doorbell,omitempty"`
 }
 
 type opsBacklog struct {
@@ -168,6 +170,12 @@ type opsWakeBinaryHint struct {
 	Agent  string `json:"agent"`
 	PID    int    `json:"pid"`
 	Reason string `json:"reason,omitempty"`
+	Remedy string `json:"remedy"`
+}
+
+type opsManagedDoorbellHint struct {
+	Agent  string `json:"agent"`
+	Reason string `json:"reason"`
 	Remedy string `json:"remedy"`
 }
 
@@ -233,7 +241,29 @@ func runOpsChecksWithSchema(
 	jsonSchema int,
 	explicitBaseRoot ...string,
 ) *doctorOpsResult {
+	return runOpsChecksWithDeliveryRoot(root, rootSource, fixWakeLocks, jsonSchema, nil, explicitBaseRoot...)
+}
+
+func runOpsChecksWithDeliveryRoot(
+	root string,
+	rootSource string,
+	fixWakeLocks bool,
+	jsonSchema int,
+	deliveryRoot *fsq.DeliveryRoot,
+	explicitBaseRoot ...string,
+) *doctorOpsResult {
 	result := &doctorOpsResult{}
+	if deliveryRoot == nil {
+		identity, err := fsq.SnapshotDeliveryRoot(root)
+		if err == nil {
+			deliveryRoot, err = fsq.OpenDeliveryRoot(root, identity)
+		}
+		if err != nil {
+			result.Hints = append(result.Hints, opsHint{Code: "doorbell_unavailable", Status: "warn", Message: fmt.Sprintf("Cannot inspect managed-seat doorbells: %v", err)})
+		} else {
+			defer func() { _ = deliveryRoot.Close() }()
+		}
+	}
 	now := time.Now()
 
 	result.Root = opsRoot{
@@ -301,6 +331,19 @@ func runOpsChecksWithSchema(
 			result.Hints = append(result.Hints, opsHint{Code: "codex_terminal_approvals", Status: "warn", Message: fmt.Sprintf("%s: Buzz approvals: terminal only: %s", handle, reason)})
 		}
 		agent, hint := readOpsAgentFacts(root, row, now)
+		agent.Doorbell = inspectManagedSeatDoorbell(deliveryRoot, handle)
+		if agent.Doorbell != nil && agent.Doorbell.State == doorbellNoWake {
+			remedy := managedDoorbellRemedyFor(handle)
+			result.Hints = append(result.Hints, opsHint{
+				Code:   "no_wake",
+				Status: "warn",
+				Message: fmt.Sprintf(
+					"Agent %s is running without a doorbell (%s); %s",
+					handle, agent.Doorbell.Reason, remedy,
+				),
+				ManagedDoorbell: &opsManagedDoorbellHint{Agent: handle, Reason: agent.Doorbell.Reason, Remedy: remedy},
+			})
+		}
 		if hint != nil {
 			result.Hints = append(result.Hints, *hint)
 		}
