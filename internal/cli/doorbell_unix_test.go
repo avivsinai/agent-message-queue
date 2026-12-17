@@ -56,13 +56,34 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	writeWakeLockForTest(t, root, "coder", lock)
 	assertState(doorbellOK)
 
-	// A legacy default-tmux ticket falls back to its retained pane only when
-	// that exact exec generation is still live; a dead holder stays unknown.
+	// Capture-mode spawn_attempted is an executed seat; mint mode still needs
+	// its acknowledgement before it can be called running.
+	spawned := ticket
+	spawned.State = launch.ExecutionSpawnAttempted
+	spawned.Mode = launch.AdapterModeCapture
+	if err := os.Remove(filepath.Join(fsq.AgentBase(root, "coder"), ".wake.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectManagedTicketDoorbell(spawned); got.State != doorbellNoWake {
+		t.Fatalf("capture spawn_attempted = %+v, want no_wake", got)
+	}
+	spawned.Mode = launch.AdapterModeMint
+	if got := inspectManagedTicketDoorbell(spawned); got.State != doorbellNotRunning {
+		t.Fatalf("mint spawn_attempted = %+v, want not_running", got)
+	}
+
+	// Legacy default-tmux tickets use the same typed holder lookup as recovery.
 	legacy := ticket
 	legacy.RecoverExitedSeat = false
-	legacy.TmuxPane.Exec = launch.HolderIdentity{}
-	if got := inspectManagedTicketDoorbell(legacy); got.State != doorbellUnknown {
-		t.Fatalf("dead legacy exec holder = %+v, want unknown", got)
+	legacy.TmuxPane = nil
+	legacy.ProviderProcess = &self
+	if got := inspectManagedTicketDoorbell(legacy); got.State != doorbellNoWake {
+		t.Fatalf("live default-tmux fallback = %+v, want no_wake", got)
+	}
+	dead := deadSeatHolderForTest(t)
+	legacy.ProviderProcess = &dead
+	if got := inspectManagedTicketDoorbell(legacy); got.State != doorbellNotRunning {
+		t.Fatalf("exited default-tmux fallback = %+v, want not_running", got)
 	}
 
 	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
@@ -198,7 +219,7 @@ func TestDoctorOpsReportsManagedDoorbell(t *testing.T) {
 
 func TestCoopOptionalWakeWarningNamesRemedy(t *testing.T) {
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return handleCoopWakeSetupFailureForAgent(false, wakeLockInspection{}, "start wake", "coder", errors.New("exited"))
+		return handleCoopWakeSetupFailure(false, wakeLockInspection{}, "start wake", "coder", errors.New("exited"))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +229,7 @@ func TestCoopOptionalWakeWarningNamesRemedy(t *testing.T) {
 			t.Fatalf("stderr = %q, missing %q", stderr, want)
 		}
 	}
-	if err := handleCoopWakeSetupFailure(true, wakeLockInspection{}, "start wake", errors.New("exited")); err == nil {
+	if err := handleCoopWakeSetupFailure(true, wakeLockInspection{}, "start wake", "coder", errors.New("exited")); err == nil {
 		t.Fatal("--require-wake accepted an unavailable wake")
 	}
 }
@@ -220,7 +241,7 @@ func TestCoopOptionalWakeLateReadyWarningNamesRemedy(t *testing.T) {
 		if readyErr == nil {
 			t.Fatal("late wake was ready")
 		}
-		_ = writeStderr("warning: failed to prepare amq wake: %v; %s\n", readyErr, managedDoorbellRemedyFor("coder"))
+		warnOptionalWakeLateReady("coder", readyErr)
 		return nil
 	})
 	if err != nil || !strings.Contains(stderr, "warning: failed to prepare amq wake") || !strings.Contains(stderr, managedDoorbellRemedyFor("coder")) {

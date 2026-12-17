@@ -44,36 +44,33 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 
 func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell {
 	executed := ticket.State == launch.ExecutionAcknowledged ||
-		ticket.State == launch.ExecutionSpawnAttempted && !ticket.PreSpawnAcquire
+		ticket.State == launch.ExecutionSpawnAttempted && ticket.Mode == launch.AdapterModeCapture && !ticket.PreSpawnAcquire
 	if !executed {
 		return managedDoorbell{State: doorbellNotRunning, Reason: "the harness has not started"}
 	}
-	exec, err := liveManagedSeatExecHolder(ticket)
-	if err != nil {
-		return managedDoorbell{State: doorbellUnknown, Reason: err.Error()}
-	}
-	switch state, reason := launch.InspectHolder(exec); state {
-	case launch.LeaseValid:
-	case launch.LeaseMissing, launch.LeaseStale:
-		return managedDoorbell{State: doorbellNotRunning, Reason: reason}
+	_, observation := inspectManagedSeatExecHolder(ticket)
+	switch observation.state {
+	case managedExecLive:
+	case managedExecNotRunning:
+		return managedDoorbell{State: doorbellNotRunning, Reason: observation.reason}
 	default:
-		return managedDoorbell{State: doorbellUnknown, Reason: reason}
+		return managedDoorbell{State: doorbellUnknown, Reason: observation.reason}
 	}
 	if launch.CanonicalExecutionOptions(ticket.Execution).WakeMode != "enabled" {
 		return managedDoorbell{State: doorbellNotApplicable, Reason: "wake is disabled"}
 	}
-	observation := inspectWakeLock(ticket.SessionRoot, ticket.Handle)
-	if observation.Status == wakeLockValid && observation.IdentityConfirmed && observation.Process.Running {
+	wakeObservation := inspectWakeLock(ticket.SessionRoot, ticket.Handle)
+	if wakeObservation.Status == wakeLockValid && wakeObservation.IdentityConfirmed && wakeObservation.Process.Running {
 		return managedDoorbell{State: doorbellOK}
 	}
-	if !observation.Exists && observation.Status == wakeLockMissing {
+	if !wakeObservation.Exists && wakeObservation.Status == wakeLockMissing {
 		return managedDoorbell{State: doorbellNoWake, Reason: "no wake lock"}
 	}
-	if wakeLockStaleFromProcessExamination(observation) {
-		return managedDoorbell{State: doorbellNoWake, Reason: observation.Reason}
+	if wakeLockStaleFromProcessExamination(wakeObservation) {
+		return managedDoorbell{State: doorbellNoWake, Reason: wakeObservation.Reason}
 	}
-	if observation.Reason == "" {
-		observation.Reason = fmt.Sprintf("wake lock is %s", observation.Status)
+	if wakeObservation.Reason == "" {
+		wakeObservation.Reason = fmt.Sprintf("wake lock is %s", wakeObservation.Status)
 	}
-	return managedDoorbell{State: doorbellUnknown, Reason: observation.Reason}
+	return managedDoorbell{State: doorbellUnknown, Reason: wakeObservation.Reason}
 }

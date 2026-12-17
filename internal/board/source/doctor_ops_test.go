@@ -25,7 +25,7 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(entries) != 3 {
-		t.Fatalf("entries = %+v, want 2", entries)
+		t.Fatalf("entries = %+v, want 3", entries)
 	}
 	d := entries[0].Dialog
 	if d == nil || d.State != "open" || d.OpenedAt != "2026-11-28T11:48:00Z" || d.AgeSeconds != 720 || d.Harness != "claude" || d.What != "Bash" || d.PromptID != "550e8400-e29b-41d4-a716-446655440000" {

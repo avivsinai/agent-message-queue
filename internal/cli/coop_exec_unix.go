@@ -287,7 +287,7 @@ func runCoopExec(args []string) error {
 		readyPath, cleanupReady, readyErr := newWakeReadyFile()
 		if readyErr != nil {
 			inspection := inspectWakeLock(c.root, c.agentHandle)
-			if err := handleCoopWakeSetupFailureForAgent(*c.requireWakeFlag, inspection, "create wake readiness file", c.agentHandle, readyErr); err != nil {
+			if err := handleCoopWakeSetupFailure(*c.requireWakeFlag, inspection, "create wake readiness file", c.agentHandle, readyErr); err != nil {
 				return err
 			}
 		} else {
@@ -868,7 +868,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 			)
 		}
 		inspection := inspectWakeLock(c.root, c.agentHandle)
-		if setupErr := handleCoopWakeSetupFailureForAgent(
+		if setupErr := handleCoopWakeSetupFailure(
 			*c.requireWakeFlag,
 			inspection,
 			"prepare exact-owner amq wake supervision",
@@ -890,7 +890,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 			)
 		}
 		inspection := inspectWakeLock(c.root, c.agentHandle)
-		if err := handleCoopWakeSetupFailureForAgent(*c.requireWakeFlag, inspection, "start exact-owner amq wake helper", c.agentHandle, err); err != nil {
+		if err := handleCoopWakeSetupFailure(*c.requireWakeFlag, inspection, "start exact-owner amq wake helper", c.agentHandle, err); err != nil {
 			return err
 		}
 	} else {
@@ -934,7 +934,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 			if otherWake || *c.requireWakeFlag {
 				return startupErr
 			}
-			_ = writeStderr("warning: failed to prepare amq wake: %v; %s\n", readyErr, managedDoorbellRemedyFor(c.agentHandle))
+			warnOptionalWakeLateReady(c.agentHandle, readyErr)
 			c.wakeProc = nil
 			c.wakeWaiter = nil
 			c.wakeChildCapability = nil
@@ -1465,11 +1465,11 @@ func confirmedLiveWake(inspection wakeLockInspection) bool {
 		inspection.Process.Running
 }
 
-func handleCoopWakeSetupFailure(requireWake bool, inspection wakeLockInspection, action string, cause error) error {
-	return handleCoopWakeSetupFailureForAgent(requireWake, inspection, action, "<agent>", cause)
+func warnOptionalWakeLateReady(handle string, cause error) {
+	_ = writeStderr("warning: failed to prepare amq wake: %v; %s\n", cause, managedDoorbellRemedyFor(handle))
 }
 
-func handleCoopWakeSetupFailureForAgent(requireWake bool, inspection wakeLockInspection, action, handle string, cause error) error {
+func handleCoopWakeSetupFailure(requireWake bool, inspection wakeLockInspection, action, handle string, cause error) error {
 	if requireWake || confirmedLiveWake(inspection) {
 		return fmt.Errorf("%s: %w", action, cause)
 	}
