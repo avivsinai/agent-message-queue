@@ -103,7 +103,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `<nav class="team-index" aria-label="Teams">`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `<span class="team-index-state">Closed</span>`, `id="team/beta" data-team-name="beta" data-team-session="beta">`} {
+	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `<nav class="team-index" aria-label="Teams">`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `<span class="team-index-state">Closed</span>`, `id="team/beta" data-team-name="beta" data-team-session="beta">`, `<h2 class="team-session-heading">beta <span class="station-word station-unknown"`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}

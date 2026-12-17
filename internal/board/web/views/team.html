@@ -29,6 +29,7 @@
   </section>{{end}}
   {{range $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}">
+    <h2 class="team-session-heading">{{$team.Name}} {{with teamState $team}}<span class="station-word station-{{.State}}"><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}</h2>
     <p class="team-facts">{{teamFacts $team}}</p>
     {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
       <span class="session-launch-state">{{.LaunchState}}</span>{{if and (eq .CloseOutcome "action_required") (not .ResumeAction)}} <span class="session-launch-reason">waiting for the team to exit</span>{{end}}
