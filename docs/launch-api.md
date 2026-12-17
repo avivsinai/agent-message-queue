@@ -40,9 +40,9 @@ implementation that the build can call:
 | Native Windows | `launch_intent_v1` and `plan_only_commands_v1` only. Negotiation rejects `prepare_apply_v1` and `managed_tmux_v1`. |
 
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
-a feature that is not in the current build's advertised set. Require
-`agy_adapter_v1` before preparing an agy participant; older builds refuse that
-participant because they have no board Prepare adapter for it. Agy previews
+a feature that is not in the current build's advertised set. A server without
+`agy_adapter_v1` refuses an agy participant with `provider "agy" has no adapter`.
+Agy previews
 use `${conversation_id}`; commands emitted by Apply use
 `__AMQ_CONVERSATION_ID__` for the managed wrapper to fill before spawn.
 

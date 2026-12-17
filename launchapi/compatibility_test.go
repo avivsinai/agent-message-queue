@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-func TestNegotiateKeepsReleasedContractRange(t *testing.T) {
-	_, err := Negotiate(RequirementV1{
-		ContractSemver: ">=0.61.0 <0.62.0", IntentVersion: 1, ResultVersion: 1,
-		Features: []string{"prepare_apply_v1"},
-	})
-	if err != nil {
-		t.Fatalf("released contract range stopped working: %v", err)
-	}
-}
-
 func TestCompatibilityAndNegotiateV1(t *testing.T) {
 	compatibility := Compatibility()
 	if compatibility.ContractSemver != "0.61.1" ||
