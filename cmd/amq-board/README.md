@@ -242,7 +242,9 @@ applies its own fleet through
 prepared request both enable `recover_exited_seats`, so new board seats record
 holder and conversation evidence for later in-place recovery. A saved team
 action keeps its original recovery choice when it resumes. An existing
-declaration for another team is preserved and refused. A different prepared
+declaration without the key keeps recovery off; adding the key opts in with one
+trust confirmation per session. An existing declaration for another team is
+preserved and refused. A different prepared
 subject also stops the existing choice before Apply. Only a real stale,
 rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.

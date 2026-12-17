@@ -160,8 +160,6 @@ func TestProjectConfigConsultantRoleKeepsMainDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The roster digest excludes recovery policy, just as projectConfigDigest does.
-	encoded = bytes.Replace(encoded, []byte(`"recover_exited_seats":false,`), nil, 1)
 	want := fmt.Sprintf("%x", sha256.Sum256(encoded))
 	got, err := projectConfigDigest(parsed)
 	if err != nil {

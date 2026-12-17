@@ -26,10 +26,8 @@ legacy exact-plan grant. New confirmations write only the session record.
 Changing `recover_exited_seats` changes the declaration digest and requires
 this one-time confirmation in each session. `resume --all` cannot confirm a new
 subject and returns `untrusted_config_digest` until that session's plan is
-trusted through the normal launch flow. Roster hashes exclude recovery policy,
-so interrupted journals keep their roster identity when the key was absent or
-false. An older interrupted journal with explicit true can instead return
-`launch_journal_context_mismatch` and needs its existing journal recovery path.
+trusted through the normal launch flow. Roster hashes exclude recovery policy;
+plan and trust digests bind it.
 
 
 A session qualifies when its binding records a different boot UUID on this
@@ -42,10 +40,13 @@ own session can reopen automatically.
 
 A present Ghostty layout, or a strict subset with named missing seats, can
 instead recover in place when execution evidence proves that a seat's holder
-died with the binding's previous boot. `recover_exited_seats` defaults to true
-when its key is absent; board-created teams also write and prepare it as true.
-Only Claude Code and Pi support this recovery; Codex is refused. Enabling the
-default does not create missing evidence in an old layout. A legacy
+died with the binding's previous boot. New setup declarations and board-created
+teams write `recover_exited_seats: true` explicitly. An existing declaration
+without the key keeps recovery off; add the key to opt in and confirm the new
+trust subject once per session. Only Claude Code and Pi support this recovery.
+Codex resume proof and agy adoption proof are follow-up work, so those seats
+refuse before respawn. Enabling recovery does not create missing evidence in an
+old layout. A legacy
 layout without holder evidence or a holder without a boot ID returns
 `seat_recovery_unavailable`; its remedy is to exit the seats, close the
 layout, and launch again with recovery enabled. An unverified holder has the
@@ -529,12 +530,13 @@ In Rex, each new seat opens beside the last pane of the bound tab.
 
 ## Recover an exited tmux seat
 
-`recover_exited_seats` defaults to true, including when the key is absent.
-Set it to false to retain the old tmux close-on-exit behavior. For Rex see
+New setup declarations and board-created teams write `recover_exited_seats`
+as true. Existing declarations without the key keep recovery off; add the key
+to opt in, or set it to false to retain the old tmux close-on-exit behavior. For Rex see
 [Recover an exited Rex seat](#recover-an-exited-rex-seat). Each seat’s execution
 ticket records its pane, launch nonce and managed process. Existing layouts
-need this evidence before they can be recovered: the default flip cannot
-backfill evidence for a seat that was never replaced or recovered.
+need this evidence before they can be recovered: opting in cannot backfill
+evidence for a seat that was never replaced or recovered.
 
 With no dead pane or pending attempt, explicit `amq launch` focuses the layout
 as usual. Otherwise it recovers retained dead seats one at a time, in declaration

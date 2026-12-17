@@ -84,15 +84,15 @@ func TestProjectConfigRejectsDuplicateJSONKeys(t *testing.T) {
 	}
 }
 
-// A full canonical rewrite must preserve an explicit opt-out.
+// A canonical rewrite preserves the released value and omits the key when off.
 func TestProjectConfigRecoveryDefaultAndOptOutRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name, document string
-		want           bool
+		want, wantKey  bool
 	}{
-		{name: "missing defaults on", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`, want: true},
-		{name: "explicit false stays off", document: `{"schema":1,"recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`, want: false},
-		{name: "explicit true stays on", document: `{"schema":1,"recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`, want: true},
+		{name: "missing stays off", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`},
+		{name: "explicit false stays off", document: `{"schema":1,"recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`},
+		{name: "explicit true stays on", document: `{"schema":1,"recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`, want: true, wantKey: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := ParseProjectConfig(".amq/launch.json", []byte(tc.document))
@@ -104,8 +104,8 @@ func TestProjectConfigRecoveryDefaultAndOptOutRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(encoded, &fields); err != nil || fields["recover_exited_seats"] == nil {
-				t.Fatalf("canonical declaration lacks recovery key: %s, %v", encoded, err)
+			if err := json.Unmarshal(encoded, &fields); err != nil || (fields["recover_exited_seats"] != nil) != tc.wantKey {
+				t.Fatalf("canonical recovery key = %v, want %t: %s, %v", fields["recover_exited_seats"] != nil, tc.wantKey, encoded, err)
 			}
 			replayed, err := ParseProjectConfig(".amq/launch.json", encoded)
 			if err != nil || replayed.RecoverExitedSeats != tc.want {

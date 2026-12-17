@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -160,10 +161,6 @@ func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRep
 	if err != nil {
 		return internallaunch.ProjectConfig{}, nil, errors.New("the resolved harness or worktree declaration is invalid")
 	}
-	if legacy {
-		// Plan-v1 compatibility treats the omitted-key encoding as recovery=false.
-		encoded = bytes.Replace(encoded, []byte("  \"recover_exited_seats\": false,\n"), nil, 1)
-	}
 	return fleet, append(encoded, '\n'), nil
 }
 
@@ -280,6 +277,9 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
 		fleet, data, err = legacyTeamFleet(request, plan.Repository)
 		legacy = true
+		if err == nil && bytes.Equal(data, plan.FleetData) {
+			log.Printf("team create: resumed released omitted-false declaration")
+		}
 	}
 	if err != nil || !bytes.Equal(data, plan.FleetData) {
 		return plan, errors.New("team progress declaration is invalid")
@@ -720,29 +720,10 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 		return "", errors.New("the team setup preflight could not prepare its declaration")
 	}
 	_, launcher, err := prepareTeamSetup(ctx, env, plan)
+	if err != nil {
+		err = teamCreatePathFreeError(err, plan.FleetPath)
+	}
 	return launcher, err
-}
-
-func teamSetupInput(plan teamCreatePlan) (teamCreatePlan, func(), error) {
-	if !plan.LegacyRecovery {
-		return plan, func() {}, nil
-	}
-	dir, err := os.MkdirTemp("", "amq-team-legacy-fleet-")
-	if err != nil {
-		return plan, func() {}, err
-	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	encoded, err := json.MarshalIndent(plan.Fleet, "", "  ")
-	if err != nil {
-		cleanup()
-		return plan, func() {}, err
-	}
-	plan.FleetPath = filepath.Join(dir, "fleet.json")
-	if err := os.WriteFile(plan.FleetPath, append(encoded, '\n'), 0o600); err != nil {
-		cleanup()
-		return plan, func() {}, err
-	}
-	return plan, cleanup, nil
 }
 
 func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (teamSetupPreviewResult, string, error) {
@@ -782,14 +763,10 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if record.State == teamSetupApplied {
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
-	setupPlan, cleanup, err := teamSetupInput(plan)
-	if err != nil {
-		return teamCreateFailure(result, teamSetupPreview, "team setup could not prepare its private declaration", err)
-	}
-	defer cleanup()
+	setupPlan := plan
 	preview, launcher, err := prepareTeamSetup(ctx, env, setupPlan)
 	if err != nil {
-		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
+		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, setupPlan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
 		return teamCreateFailure(result, teamSetupPreview, "team setup preview failed; inspect the board log", cause)
 	}
 	if launcher != plan.Launcher {

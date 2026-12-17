@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -102,36 +101,30 @@ func teamDeclarationSnapshot(plan teamCreatePlan) ([]teamDeclarationFileState, b
 	return files, created, nil
 }
 
-func teamDeclarationHashes(plan teamCreatePlan) (map[string]string, map[string]string, error) {
+func teamDeclarationHashes(plan teamCreatePlan) (map[string]string, error) {
 	expected, err := teamDeclarationBytes(plan)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	current := make(map[string]string, len(expected))
 	for name, data := range expected {
 		current[name] = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
-	legacy := map[string]string{}
-	if plan.LegacyRecovery {
-		data := bytes.Replace(expected[".amq/launch.json"], []byte("  \"recover_exited_seats\": false,\n"), nil, 1)
-		legacy[".amq/launch.json"] = fmt.Sprintf("%x", sha256.Sum256(data))
-	}
-	return current, legacy, nil
+	return current, nil
 }
 
 func validateTeamDeclarationFiles(plan teamCreatePlan) error {
 	if plan.DeclarationFiles == nil {
 		return nil
 	}
-	current, legacy, err := teamDeclarationHashes(plan)
+	current, err := teamDeclarationHashes(plan)
 	if err != nil || len(plan.DeclarationFiles) != len(teamDeclarationPaths) {
 		return errors.New("team progress declaration rollback state is invalid")
 	}
 	seen := make(map[string]bool, len(current))
 	for _, file := range plan.DeclarationFiles {
 		_, ok := current[file.Path]
-		hashMatches := file.SHA256 == current[file.Path] || file.SHA256 != "" && file.SHA256 == legacy[file.Path]
-		if !ok || seen[file.Path] || file.Existing && file.SHA256 != "" || !file.Existing && !hashMatches {
+		if !ok || seen[file.Path] || file.Existing && file.SHA256 != "" || !file.Existing && file.SHA256 != current[file.Path] {
 			return errors.New("team progress declaration rollback state is invalid")
 		}
 		seen[file.Path] = true
@@ -193,7 +186,7 @@ func rollbackTeamDeclaration(plan teamCreatePlan) teamRollbackResult {
 	}
 	defer func() { _ = root.Close() }()
 	var result teamRollbackResult
-	current, legacy, expectedErr := teamDeclarationHashes(plan)
+	_, expectedErr := teamDeclarationHashes(plan)
 	if expectedErr != nil {
 		for _, file := range plan.DeclarationFiles {
 			if file.Existing {
@@ -219,13 +212,7 @@ func rollbackTeamDeclaration(plan teamCreatePlan) teamRollbackResult {
 			continue
 		}
 		actualHash := fmt.Sprintf("%x", sha256.Sum256(data))
-		hashMatches := actualHash == file.SHA256
-		if !hashMatches && file.Path == ".amq/launch.json" {
-			// A resume may change only the canonical recovery encoding, never the content.
-			hashMatches = file.SHA256 == current[file.Path] && actualHash == legacy[file.Path] ||
-				file.SHA256 == legacy[file.Path] && actualHash == current[file.Path]
-		}
-		if !hashMatches {
+		if actualHash != file.SHA256 {
 			result.Kept = append(result.Kept, file.Path)
 		} else {
 			if teamRollbackBeforeDelete != nil {
