@@ -85,7 +85,7 @@ exec /bin/sleep 60
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	runner := f.env.Run.(execRunner)
-	runner.amqEnv = append(runner.amqEnv, "XDG_STATE_HOME="+xdg, "TMUX_TMPDIR="+socketDir)
+	runner.amqEnv = append(runner.amqEnv, "PATH="+bin+string(os.PathListSeparator)+boardTestPathWithoutProviders(t), "XDG_STATE_HOME="+xdg, "TMUX_TMPDIR="+socketDir)
 	f.env.Run = runner
 	f.run = func(args ...string) []byte {
 		t.Helper()
