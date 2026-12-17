@@ -157,20 +157,28 @@ func TestInstructionWritesRefuseAliasInput(t *testing.T) {
 	}
 }
 
-func TestInstructionResolveRefusesWhitespaceAliasWithoutWrite(t *testing.T) {
-	root := writeDisplayFixture(t, "base", " OR-12")
-	path := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), " OR-12.md")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = runDisplayInstruction(t, "resolve", " OR-12", "--state", "done", "--expected", "current", "--root", root, "--me", "user", "--json")
-	if GetExitCode(err) != ExitUsage {
-		t.Fatalf("whitespace alias error = %v", err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("planted file changed: %v", err)
+func TestInstructionResolveRefusesWhitespaceIDsWithoutWrite(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{name: "alias", id: " OR-12"},
+		{name: "canonical leading space", id: " capture"},
+		{name: "canonical trailing space", id: "capture "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDisplayFixture(t, "base", tc.id)
+			path := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), tc.id+".md")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = runDisplayInstruction(t, "resolve", tc.id, "--state", "done", "--expected", "current", "--root", root, "--me", "user", "--json")
+			if GetExitCode(err) != ExitUsage {
+				t.Fatalf("whitespace ID error = %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("planted file changed: %v", err)
+			}
+		})
 	}
 }
 
