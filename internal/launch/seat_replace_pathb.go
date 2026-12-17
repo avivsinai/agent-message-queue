@@ -768,7 +768,7 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)
 	}
-	titleCtx, titleCancel := context.WithTimeout(req.Context, backendTitleTimeout)
+	titleCtx, titleCancel := titleContext(req.Context)
 	defer titleCancel()
 	windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID)
 	if titleErr != nil {
