@@ -102,6 +102,12 @@ func TestTeamUsesSharedRecordsAndHidesClosedTeamsWithoutManagedResume(t *testing
 	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Repo != "checkout" || model.TeamPage.Sessions[0].Created != created || model.TeamPage.Sessions[0].OwnerSendHandle != "alpha-lead" {
 		t.Fatalf("shared record projection = %+v", model.TeamPage)
 	}
+	model.LaunchSessions = []SessionInfo{{Name: "alpha", Reboot: &LaunchRebootState{Status: "eligible", Generation: "restart-1"}}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Closed || model.TeamPage.Sessions[0].ResumeAction == nil {
+		t.Fatalf("reboot-eligible open team was marked closed or lost Resume: %+v", model.TeamPage.Sessions)
+	}
+	model.LaunchSessions = nil
 	setTeamRecordState(t, root, "alpha", "closed")
 	(Snapshot{BaseRoot: root}).fillTeam(&model)
 	if len(model.TeamPage.Sessions) != 0 || model.TeamPage.RecordReadError {
@@ -119,7 +125,7 @@ func TestTeamUsesSharedRecordsAndHidesClosedTeamsWithoutManagedResume(t *testing
 		t.Fatalf("closed managed team lost Resume: %+v", model.TeamPage)
 	}
 	closed := model.TeamPage.Sessions[0]
-	if !closed.closed || closed.OwnerSendHandle != "" || closed.LeadSession != nil {
+	if !closed.Closed || closed.OwnerSendHandle != "" || closed.LeadSession != nil {
 		t.Fatalf("closed managed team retained lead authority: %+v", closed)
 	}
 	if facts := teamSessionFacts(closed); strings.Contains(facts, "open since") {
@@ -204,7 +210,7 @@ func TestLiveClosedResumableTeamReusesUnchangedPublication(t *testing.T) {
 		model := build(ctx, cfg, force)
 		model.BaseRoot, model.Project = root, "test"
 		model.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Role: "coder"}}}}}
-		model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "s1", Repo: "repo", Created: created, closed: true}}}
+		model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "s1", Repo: "repo", Created: created, Closed: true}}}
 		return model
 	}
 	writeTeamRecordAt(t, root, "s1", "", created)
