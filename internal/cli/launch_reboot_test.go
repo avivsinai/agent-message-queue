@@ -363,6 +363,30 @@ func TestLaunchResumeClosedGateDoesNotHeal(t *testing.T) {
 	}
 }
 
+func TestLaunchResumePausedNoWriteSessionSkips(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
+	launchBackends = func() map[string]launch.Backend {
+		return map[string]launch.Backend{launch.LauncherTMux: backend, launch.LauncherGhostty: backend}
+	}
+	prepareRebootSession(t, project, "collab", "current")
+	base := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(base); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
+	var report struct{ Sessions []resumeRow }
+	if GetExitCode(err) != 0 || json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("paused no-write resume = %s, %v", out, err)
+	}
+	if report.Sessions[0].Status != "skipped" || report.Sessions[0].Reason != "layout_present" || backend.focused != 0 {
+		t.Fatalf("paused no-write row = %+v, focuses=%d", report.Sessions[0], backend.focused)
+	}
+}
+
 func TestLaunchResumeStaleGenerationDoesNotHeal(t *testing.T) {
 	_, root, before, _ := prepareLiveRecoveredBootCLI(t)
 	out, _, err := captureEnvOutput(t, func() error {
