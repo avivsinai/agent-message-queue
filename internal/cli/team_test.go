@@ -126,7 +126,7 @@ func TestTeamListWarnsOnlyOnPinnedBaseMismatch(t *testing.T) {
 			}
 			if test.wantWarning {
 				if !strings.Contains(stderr, "warning: session context mismatch") ||
-					!strings.Contains(stderr, test.pinned) {
+					!strings.Contains(stderr, test.root) || !strings.Contains(stderr, test.pinned) {
 					t.Fatalf("team list did not warn about actual and pinned roots: %s", stderr)
 				}
 			} else if stderr != "" {
