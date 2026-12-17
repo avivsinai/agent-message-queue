@@ -452,9 +452,9 @@ func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 			t.Fatalf("evidence %q omits %q", got.Evidence, part)
 		}
 	}
-	command := "cd " + shellQuote(r.ProjectRoot) + " && amq launch --session " + shellQuote(r.Session) + " --launcher ghostty"
-	if !strings.Contains(got.Remedy, "close this window") || !strings.Contains(got.Remedy, command) {
-		t.Fatalf("remedy = %q", got.Remedy)
+	wantRemedy := "amq launch seat replace --session collab --handle codex"
+	if got.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", got.Remedy, wantRemedy)
 	}
 	for _, op := range fake.ops()[beforeOps:] {
 		switch op[0] {
@@ -462,17 +462,61 @@ func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 			t.Fatalf("exited Codex seat received input: %v", op)
 		}
 	}
+}
 
-	// Follow the remedy against the bound window, then attach to the replacement.
-	if _, err := fake.run(context.Background(), "close-window", fake.windows[0].id); err != nil {
+func TestGhosttyRecoveryRefusesUnprovenProviderBeforeSplit(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.request.Config.Agents[0].Adapter = GrokProvider
+	f.request.Config.Agents[0].Command = []string{GrokProvider}
+	f.request.Adapters[GrokProvider] = reconcileAdapter{name: GrokProvider, mode: AdapterModeMint, available: true}
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if created, err := Reconcile(r); err != nil || created.Outcome != OutcomeCreated || created.AggregateCode != 0 || created.Plan.Agents[0].ConversationID != testConversationID {
-		t.Fatalf("recreate = %+v, %v", created, err)
+	ticket.Provider = GrokProvider
+	record, err := LoadConversation(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
 	}
-	f.acknowledge(t, "codex")
-	if live, err := Reconcile(r); err != nil || live.Outcome != OutcomeAttached || live.AggregateCode != 0 {
-		t.Fatalf("attach after recreation = %+v, %v", live, err)
+	record.Identity.Provider = GrokProvider
+	lease, err := AcquireLease(f.request.Root, record.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(f.request.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(f.request.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.markSeatProcessExited(t, "first")
+	f.closeSeatTerminal(t, "first")
+	before, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOps := len(f.fake.ops())
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Remedy != "amq launch seat replace --session collab --handle first" {
+		t.Fatalf("closed-terminal refusal = %+v, %v", got, err)
+	}
+	for _, op := range f.fake.ops()[beforeOps:] {
+		if op[0] == "split" || op[0] == "input-text" {
+			t.Fatalf("unproven recovery used the terminal: %v", f.fake.ops()[beforeOps:])
+		}
+	}
+	after, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("ticket changed: before=%+v after=%+v, %v", before, after, err)
+	}
+	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+		t.Fatalf("refusal wrote a journal: present=%v err=%v", present, err)
 	}
 }
 

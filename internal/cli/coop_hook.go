@@ -95,7 +95,7 @@ func runCoopHook(args []string) error {
 	} else if handled {
 		return nil
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() == 0 || fs.Arg(0) != "seat-status" && fs.NArg() != 1 {
 		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, seat-status, wait, codex-wait, codex-prompt, codex-stop")
 	}
 	switch fs.Arg(0) {
@@ -108,7 +108,14 @@ func runCoopHook(args []string) error {
 	case "prompt":
 		return writeCoopPrompt(os.Stdin, os.Stdout)
 	case "seat-status":
-		return writeClaudeSeatStatus(os.Stdin)
+		statusFlags := flag.NewFlagSet("coop hook seat-status", flag.ContinueOnError)
+		statusHostPID := statusFlags.Int("host-pid", 0, "PID of the process that ran the hook ($PPID)")
+		if handled, err := parseFlags(statusFlags, fs.Args()[1:], usage); err != nil {
+			return err
+		} else if handled {
+			return nil
+		}
+		return writeClaudeSeatStatus(os.Stdin, *statusHostPID)
 	case "wait":
 		return runCoopWait(context.Background())
 	case "codex-wait":

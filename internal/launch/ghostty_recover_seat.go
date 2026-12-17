@@ -385,7 +385,8 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	inPane := slices.Contains(live, old)
 	unsupported := !ResumeProven(t.Provider)
 	if !inPane && unsupported {
-		return fmt.Errorf("runtime conversation evidence unavailable for %s", t.Provider)
+		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		return refuseUnprovenSeatRecovery(t, r.Session)
 	}
 	if t.GhosttySeat.Holder == nil {
 		return errGhosttyHolderUnavailable
@@ -400,8 +401,8 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	presentSeat := inPane && state == LeaseStale
 	if presentSeat && unsupported {
 		result.Reason = "ghostty_seat_recovery_unsupported"
-		result.Remedy = ghosttyRecreateWindowRemedy(r.ProjectRoot, r.Session)
-		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider)
+		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s; start fresh with %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider, seatReplaceRecoveryRemedy(r.Session, handle))
 	}
 	if t.State != ExecutionAcknowledged || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
 		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
@@ -545,9 +546,6 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if _, err = b.run(r.Context, "send-key-enter", newID); err != nil {
 		return err
 	}
-	if !inPane {
-		b.nameReplacementTerminal(r.Session, target, newID)
-	}
 	if err = lease.Release(); err != nil {
 		return err
 	}
@@ -609,7 +607,13 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 			result.Agents[i].ResumedID = target.record.Identity.ID
 		}
 	}
-	return ClearJournal(r.Root, publish, j)
+	if err = ClearJournal(r.Root, publish, j); err != nil {
+		return err
+	}
+	if !inPane {
+		b.nameReplacementTerminal(r.Context, r.Session, target, newID)
+	}
+	return nil
 }
 
 func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult, handle, nonce string, result *ReconcileResult) (plannedAgent, LaunchJournal, error) {
@@ -624,11 +628,7 @@ func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectRe
 		// 5485: live6 rebuilt over a declared pending Codex conversation.
 		// The row and reason stay as before; only the remedy must be useful.
 		if handles := staleConversationHandles(staged.Agents); len(handles) > 0 {
-			launcher := r.Launcher
-			if launcher == "" || launcher == LauncherAuto {
-				launcher = base.Backend
-			}
-			result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, launcher)
+			result.Remedy = seatReplaceRecoveryRemedies(r.Session, handles)
 		}
 		return target, LaunchJournal{}, errors.New("ghostty recovery requires the complete declared fleet")
 	}

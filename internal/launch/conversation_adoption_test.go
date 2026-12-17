@@ -422,15 +422,19 @@ func TestJoinAdoptionNeedsRecheck(t *testing.T) {
 	journal := LaunchJournal{JoinKept: []string{"kept"}, JoinDeltas: []JoinDelta{{Handle: "joined"}}}
 	for _, test := range []struct {
 		handle  string
+		backend string
 		adopted bool
 		want    bool
 	}{
 		{handle: "added", adopted: true, want: true},
 		{handle: "joined", adopted: true},
+		// Pre-merge review of the Rex join: the recorded pane may be reopened.
+		{handle: "joined", backend: LauncherRex, adopted: true, want: true},
 		{handle: "kept", adopted: true},
 		{handle: "added"},
 	} {
 		agent := plannedAgent{adopted: test.adopted, plan: AgentPlan{Handle: test.handle}}
+		journal.Backend = test.backend
 		if got := joinAdoptionNeedsRecheck(agent, journal); got != test.want {
 			t.Fatalf("join adoption progress for %q = %t, want %t", test.handle, got, test.want)
 		}

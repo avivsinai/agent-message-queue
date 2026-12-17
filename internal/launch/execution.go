@@ -1558,6 +1558,17 @@ func acquireExecutionLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error)
 	}
 }
 
+// AwaitParentLaunch waits for the launch that started this process to release
+// its lease. A seat operation opens the pane first and writes its ticket after,
+// under that lease, so the ticket is final only once this returns.
+func AwaitParentLaunch(root *fsq.DeliveryRoot, nonce string) error {
+	lease, err := acquireExecutionLease(root, nonce)
+	if err != nil {
+		return err
+	}
+	return lease.Release()
+}
+
 // RevertExecution records a provider exec failure. It demotes only a ready
 // mint generation created by this exact ticket; an older resumed identity is
 // retained.
