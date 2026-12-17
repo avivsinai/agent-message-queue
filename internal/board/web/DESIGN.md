@@ -268,5 +268,9 @@ The terminal opens with the owner’s Inbox, fleet Floor, a compact Flow, list-p
 - Don't use color alone to identify status.
 - Don't spend cobalt on stage tones; it marks what needs you, links, and navigation.
 - Don't use font glyphs for flag and observation marks; draw them in CSS with one 1.5px stroke so they match the stage marks and CI shapes. Floor station glyphs are the exception.
-- Don't add flight-strip cells or condensed micro-labels. Cards appear only on the owner-ratified Flow board, where each stage holds a sorted card grid, and plates only on the owner-ratified Floor; other views stay as reading rows.
+- Don't add flight-strip cells or condensed micro-labels. Cards appear on the owner-ratified Flow board, where each stage holds a sorted card grid, and on the Team chart, where each seat keeps its native link. Plates appear on the owner-ratified Floor and Team chart; other views stay as reading rows.
 - Don't hide the keyboard focus outline.
+
+## Team Chart
+
+The chart uses one nested list on desktop, phone, print, and without script. With script, its summary counts unique session-and-handle seats, waiting questions, running seats, and unreadable teams. The legend uses only state words present in the model. Existing station tones style the cards. Neutral connectors use the control tone; waiting connectors use the wait tone and stay in the gaps between cards on the page background. Wait connectors have 4.72:1 contrast in the light theme and 3.55:1 in the dark theme. Written waits remain when color is unavailable. An unreadable team scopes the count to readable teams and says that its questions are not counted. An incomplete question read adds an explicit note and uses an at-least count rather than a bare zero.
