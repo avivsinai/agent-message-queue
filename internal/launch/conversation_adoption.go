@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 const (
@@ -55,6 +56,8 @@ type NativeConversationInspection struct {
 	Cwd          string
 	CwdIdentity  string
 	LaunchNonce  string
+	// ProviderVersion is the verified installed provider release.
+	ProviderVersion string
 	// EnvOverlay is the declared target provider environment. Inspectors use
 	// only provider data-directory settings; source environments are never copied.
 	EnvOverlay map[string]string
@@ -85,19 +88,20 @@ func nativeAdoptionReason(err error) string {
 // planAdoptedNativeConversation uses the adapter's ordinary resume plan after
 // provider-owned ownership and completion proof. The synthetic conversation is
 // only planning input; the ordinary ticket/journal/commit path owns persistence.
-func planAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID string, inspectors map[string]NativeConversationInspector) (AgentPlan, error) {
-	if err := verifyAdoptedNativeConversation(ctx, root, adapter, base, nativeID, inspectors); err != nil {
+func planAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, providerVersion string, inspectors map[string]NativeConversationInspector) (AgentPlan, error) {
+	if err := verifyAdoptedNativeConversation(ctx, root, adapter, base, nativeID, providerVersion, inspectors); err != nil {
 		return AgentPlan{}, err
 	}
 	return planResume(adapter, root, base, ConversationRecord{Identity: ConversationIdentity{Provider: adapter.Name(), ID: nativeID}})
 }
 
-func verifyAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID string, inspectors map[string]NativeConversationInspector) error {
-	return verifyAdoptedNativeConversationRecovery(ctx, root, adapter, base, nativeID, "", false, inspectors)
+func verifyAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, providerVersion string, inspectors map[string]NativeConversationInspector) error {
+	return verifyAdoptedNativeConversationRecovery(ctx, root, adapter, base, nativeID, providerVersion, "", false, inspectors)
 }
 
-func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, recoveryNonce string, recoveredBackend bool, inspectors map[string]NativeConversationInspector) error {
-	if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, providerVersion, recoveryNonce string, recoveredBackend bool, inspectors map[string]NativeConversationInspector) error {
+	// Codex remains a temporary missing-inspector limit until its resume-proof work adds one.
+	if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 		return NewNativeConversationRefusal(NativeAdoptionUnsupported, fmt.Errorf("provider %q cannot adopt native conversations", adapter.Name()))
 	}
 	identity := ConversationIdentity{Provider: adapter.Name(), ID: nativeID}
@@ -133,7 +137,7 @@ func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.Deli
 	} else if ticketErr != nil && !errors.Is(ticketErr, os.ErrNotExist) {
 		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("inspect seat %s execution ticket: %w", base.Handle, ticketErr))
 	}
-	if err := checkNativeConversationOwners(root, base.Handle, identity); err != nil {
+	if err := checkNativeConversationOwners(root, base.Session, base.nativeAdoptionBase, base.Handle, identity); err != nil {
 		return err
 	}
 	cwd := base.Cwd
@@ -158,7 +162,7 @@ func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.Deli
 	return inspector.InspectNativeConversation(ctx, NativeConversationInspection{
 		Root: root, Handle: base.Handle, Conversation: identity,
 		ProjectRoot: base.ProjectRoot, Cwd: resolvedCwd, CwdIdentity: cwdIdentity,
-		LaunchNonce: base.LaunchNonce, EnvOverlay: cloneEnv(base.EnvOverlay),
+		LaunchNonce: base.LaunchNonce, ProviderVersion: providerVersion, EnvOverlay: cloneEnv(base.EnvOverlay),
 	})
 }
 
@@ -190,8 +194,9 @@ func revalidateAdoptedNativeConversations(ctx context.Context, request Reconcile
 		base := PlanRequest{
 			Handle: agent.plan.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot,
 			Cwd: agent.plan.Cwd, LaunchNonce: agent.plan.LaunchNonce, EnvOverlay: cloneEnv(agent.plan.EnvOverlay),
+			nativeAdoptionBase: request.nativeAdoptionBase,
 		}
-		if err := verifyAdoptedNativeConversationRecovery(ctx, request.Root, agent.adapter, base, agent.plan.ConversationID, recoveryNonce, recoveredBackend, request.NativeConversationInspectors); err != nil {
+		if err := verifyAdoptedNativeConversationRecovery(ctx, request.Root, agent.adapter, base, agent.plan.ConversationID, agent.providerVersion, recoveryNonce, recoveredBackend, request.NativeConversationInspectors); err != nil {
 			return i, err
 		}
 	}
@@ -224,14 +229,118 @@ func freshNativeDeclarationRemedy(handle string, record ConversationRecord, want
 	return fmt.Sprintf("remove adopt_conversation for %s from .amq/launch.json before an intentional fresh start", handle)
 }
 
-func checkNativeConversationOwners(root *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
+func checkNativeConversationOwners(root *fsq.DeliveryRoot, session string, base *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
+	baseRoot, closeBase, err := openNativeAdoptionBase(root, session, base)
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, err)
+	}
+	defer func() { _ = closeBase() }()
+	if err := checkNativeConversationOwnersInRoot(baseRoot, handle, identity, os.SameFile(baseRoot.FileInfo(), root.FileInfo())); err != nil {
+		return err
+	}
+	entries, err := baseRoot.ReadDir(".")
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("list native adoption base root: %w", err))
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		child, err := baseRoot.OpenDirectChild(entry.Name())
+		if err != nil {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("open sibling root %s: %w", filepath.Join(baseRoot.Base(), entry.Name()), err))
+		}
+		agents, statErr := child.Stat("agents")
+		if errors.Is(statErr, os.ErrNotExist) {
+			_ = child.Close()
+			continue
+		}
+		if statErr != nil {
+			_ = child.Close()
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("inspect sibling root %s agents: %w", child.Base(), statErr))
+		}
+		if !agents.IsDir() {
+			_ = child.Close()
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("sibling root %s agents is not a directory", child.Base()))
+		}
+		selected := os.SameFile(child.FileInfo(), root.FileInfo())
+		scanRoot := child
+		if selected {
+			scanRoot = root
+		}
+		checkErr := checkNativeConversationOwnersInRoot(scanRoot, handle, identity, selected)
+		closeErr := child.Close()
+		if checkErr != nil {
+			return checkErr
+		}
+		if closeErr != nil {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("close sibling root %s: %w", child.Base(), closeErr))
+		}
+	}
+	return nil
+}
+
+func openNativeAdoptionBase(root *fsq.DeliveryRoot, session string, opened *fsq.DeliveryRoot) (*fsq.DeliveryRoot, func() error, error) {
+	if opened != nil {
+		return opened, func() error { return nil }, nil
+	}
+	basePath := root.Base()
+	if session != "" {
+		basePath = filepath.Dir(basePath)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(basePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, err := fsq.OpenDeliveryRoot(basePath, identity)
+	if err != nil {
+		return nil, nil, err
+	}
+	return base, base.Close, nil
+}
+
+// acquireNativeAdoptionBaseLock runs innermost, after the session lease and
+// handle locks. It never waits for a session-creation or session lease lock.
+// The same opened base root guards the final scan through ticket durability.
+func acquireNativeAdoptionBaseLock(request *ReconcileRequest, planned []plannedAgent) (func() error, error) {
+	adopted := slices.ContainsFunc(planned, func(agent plannedAgent) bool { return agent.adopted })
+	if !adopted {
+		return nil, nil
+	}
+	base, _, err := openNativeAdoptionBase(request.Root, request.Session, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.nativeAdoptionBase = base
+	file, err := openAdvisoryLock(base, "meta/launch/native-adoption.lock")
+	if err != nil {
+		_ = base.Close()
+		return nil, err
+	}
+	if err := lockExclusive(file); err != nil {
+		_ = file.Close()
+		_ = base.Close()
+		return nil, err
+	}
+	released := false
+	return func() error {
+		if released {
+			return nil
+		}
+		released = true
+		request.nativeAdoptionBase = nil
+		return errors.Join(lock.Unlock(file), file.Close(), base.Close())
+	}, nil
+}
+
+func checkNativeConversationOwnersInRoot(root *fsq.DeliveryRoot, handle string, identity ConversationIdentity, selected bool) error {
 	entries, err := root.ReadDir(conversationDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("list owned conversations: %w", err))
 	}
 	for _, entry := range entries {
 		otherHandle, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || otherHandle == handle {
+		if !ok || (selected && otherHandle == handle) {
 			continue
 		}
 		record, err := LoadConversation(root, otherHandle)
@@ -255,7 +364,7 @@ func checkNativeConversationOwners(root *fsq.DeliveryRoot, handle string, identi
 	}
 	for _, entry := range tickets {
 		otherHandle, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || otherHandle == handle {
+		if !ok || (selected && otherHandle == handle) {
 			continue
 		}
 		ticket, err := LoadExecutionTicket(root, otherHandle)

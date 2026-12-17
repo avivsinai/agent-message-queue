@@ -1095,9 +1095,17 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		if err != nil {
 			return ticket, fmt.Errorf("identify provider process: %w", err)
 		}
-		return compareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
+		if ticket.State == ExecutionSpawnAttempted && ticket.Provider == AgyProvider && ticket.ConversationID != "" {
+			ticket.ProviderProcess = &provider
+			return acknowledgeAgyResume(root, lease, ticket)
+		}
+		ticket, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = &provider
 		})
+		if err != nil || ticket.Provider != AgyProvider || ticket.ConversationID == "" {
+			return ticket, err
+		}
+		return acknowledgeAgyResume(root, lease, ticket)
 	case AdapterModeMint:
 		if ticket.PiAlias() != "" {
 			return dispatchPiAlias(root, lease, ticket)
@@ -1143,9 +1151,32 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	}
 }
 
+func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket) (ExecutionTicket, error) {
+	if ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Provider != AgyProvider || ticket.ConversationID == "" || ticket.ProviderProcess == nil {
+		return ticket, errors.New("agy resume acknowledgement requires an embedded ticket with a bound provider process")
+	}
+	record, err := LoadConversation(root, ticket.Handle)
+	if err != nil {
+		return ticket, err
+	}
+	if record.State == CapturePending {
+		if record.LaunchNonce != ticket.LaunchNonce || !validUUID(ticket.ConversationID) {
+			return ticket, errors.New("pending conversation does not match agy resume generation")
+		}
+		markMintReady(&record, ticket)
+		if err := WriteConversation(root, lease, record); err != nil {
+			return ticket, err
+		}
+	} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
+		return ticket, errors.New("ready conversation does not match agy resume target")
+	}
+	return compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", func(next *ExecutionTicket) {
+		next.ProviderProcess = ticket.ProviderProcess
+	})
+}
+
 func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
-	// A mint ticket without a backend identity keeps the commands
-	// identity.
+	// A ticket without a backend identity keeps the commands identity.
 	backend, profile := ticket.Backend, ticket.Profile
 	if backend == "" {
 		backend, profile = CommandsBackendName, CommandsProfile().Identity()
@@ -1570,7 +1601,7 @@ func AwaitParentLaunch(root *fsq.DeliveryRoot, nonce string) error {
 }
 
 // RevertExecution records a provider exec failure. It demotes only a ready
-// mint generation created by this exact ticket; an older resumed identity is
+// generation created by this exact ticket; an older resumed identity is
 // retained.
 func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
@@ -1588,7 +1619,7 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 		}
 		return fmt.Errorf("execution ticket nonce mismatch")
 	}
-	if ticket.Mode == AdapterModeMint {
+	if ticket.Mode == AdapterModeMint || (ticket.Mode == AdapterModeCapture && ticket.Provider == AgyProvider && !ticket.PreSpawnAcquire && ticket.State == ExecutionAcknowledged) {
 		record, loadErr := LoadConversation(root, handle)
 		if loadErr != nil {
 			return loadErr

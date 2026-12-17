@@ -344,6 +344,9 @@ var executables = map[string]string{
 	"grok":         Grok,
 	"pi":           Pi,
 	"agy":          Agy,
+	// Homebrew agy execs the native antigravity image. The kernel reports
+	// this basename, not the agy wrapper. Desktop matches fail closed here.
+	"antigravity": Agy,
 }
 
 // ForExecutable returns the facts for an executable path or basename, with
