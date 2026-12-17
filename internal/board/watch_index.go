@@ -146,6 +146,7 @@ type watchIndex struct {
 	rawHashes           map[uint32]string
 	rawCreated          map[uint32]string
 	rawFirstSeen        map[uint32]time.Time
+	contextErrors       map[uint32]string
 	reviews             watchReviewIndex
 }
 
@@ -353,6 +354,14 @@ func (x *watchIndex) putMessageMeta(m Message) uint32 {
 		x.nsPrefixes[r.namespace] = r.keyPrefix
 	}
 	r.copies = x.internCopies(m.Copies)
+	if m.ContextError == "" {
+		delete(x.contextErrors, n)
+	} else {
+		if x.contextErrors == nil {
+			x.contextErrors = make(map[uint32]string)
+		}
+		x.contextErrors[n] = strings.Clone(m.ContextError)
+	}
 	return n
 }
 
@@ -474,7 +483,8 @@ func (x *watchIndex) meta(n uint32) Message {
 	key := x.rowKey(r)
 	return Message{Key: key, ID: key[len(ns)+1:], Namespace: ns, Thread: x.texts[r.thread],
 		From: x.texts[r.from], Kind: x.texts[r.kind], Root: x.texts[r.root], Session: x.texts[r.session],
-		Created: x.rowCreated(n, r), EvidenceHash: x.rowHash(n, r), Copies: x.copySets[r.copies]}
+		Created: x.rowCreated(n, r), EvidenceHash: x.rowHash(n, r), Copies: x.copySets[r.copies],
+		ContextError: x.contextErrors[n]}
 }
 
 // HistoryMeta returns read-only listing and digest fields for an exact private key.
@@ -797,6 +807,7 @@ func (x *watchIndex) dropRows(keys map[string]bool) {
 		moveUint32Map(x.rawHashes, n, last)
 		moveUint32Map(x.rawCreated, n, last)
 		moveUint32Map(x.rawFirstSeen, n, last)
+		moveUint32Map(x.contextErrors, n, last)
 		if n != last {
 			*r = *x.row(last)
 			x.byKey[watchRowKey{prefix: r.keyPrefix, suffix: r.keySuffix}] = n
