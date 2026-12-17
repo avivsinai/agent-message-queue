@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,6 +195,7 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "trust prompt") || !strings.Contains(err.Error(), wantRemedy) || held.Reason != "wake_not_ready" {
 		t.Fatalf("wake hold = %+v, %v", held, err)
 	}
+	wakeErr := err
 	updated, err := team.ReadRecord(base, "demo")
 	if err != nil || len(updated.Coders) != 3 || updated.Coders[2].Handle != "demo-3" {
 		t.Fatalf("wake hold lost the team record: %+v, %v", updated, err)
@@ -215,9 +217,21 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 		return launchapi.ApplyResultV1{}, nil
 	}
 	seatAddWakeWait = func(context.Context, string, string, time.Time) (bool, string) { return true, "" }
-	result, err := executeLaunchSeatAdd("demo", rootPath, "third-model", "", 3, false, os.Stdout)
-	if err != nil || result.Target.WakeState != "running" {
-		t.Fatalf("ready retry = %+v, %v", result, err)
+	commandAt := strings.Index(wakeErr.Error(), "amq launch seat add ")
+	if commandAt < 0 {
+		t.Fatalf("wake retry is not a full runnable command: %v", wakeErr)
+	}
+	command := strings.Fields(wakeErr.Error()[commandAt:])
+	t.Setenv(envSession, "demo")
+	t.Setenv(envBaseRoot, base)
+	t.Setenv(envRoot, rootPath)
+	t.Setenv(envMe, "demo-lead")
+	if err := runLaunchSeatAdd(command[4:], io.Discard); err != nil {
+		t.Fatalf("printed wake retry failed: %v (command %q)", err, command)
+	}
+	updated, err = team.ReadRecord(base, "demo")
+	if err != nil || len(updated.Coders) != 3 {
+		t.Fatalf("printed wake retry changed the roster: %+v, %v", updated, err)
 	}
 
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
@@ -234,7 +248,8 @@ func TestLaunchSeatAddWritesOnceAndContinuesRetry(t *testing.T) {
 	if err := os.Chtimes(holdPath, opened, opened); err != nil {
 		t.Fatal(err)
 	}
-	seatAddWakeWait = WaitSeatWakeReady
+	// Use the production wait variable, not another explicit assignment of the desired function.
+	seatAddWakeWait = oldWakeWait
 	wakeCtx, cancelWake := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelWake()
 	held, err = executeLaunchSeatAddContext(wakeCtx, "demo", rootPath, "third-model", "", 3, false, os.Stdout)
