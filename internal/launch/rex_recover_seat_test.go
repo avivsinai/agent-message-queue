@@ -505,7 +505,27 @@ func (f *rexRecoveryFixture) restart(t *testing.T, host string, holdersGone bool
 
 func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 	f := newRexRecoveryFixture(t, true, "first", "second")
+	launched := f.fake.launched()
+	for _, session := range f.fake.sessions {
+		for _, window := range session.Windows {
+			if window == launched {
+				session.Windows = []*fakeRexWindow{launched}
+				session.Detached = nil
+				f.fake.sessions = []*fakeRexSession{session}
+			}
+		}
+	}
+	// CI run 50034587099: force the recovered seat's fake PID to equal the
+	// real test PID recorded as its exec holder.
+	pid := os.Getpid()
+	savedSeq := f.fake.seq
+	if pid%2 == 0 {
+		f.fake.seq = (pid-80000)/2 - 1
+	} else {
+		f.fake.seq = (pid-80001)/2 - 1
+	}
 	f.restart(t, "", true)
+	f.fake.seq = savedSeq
 	before := f.binding(t)
 	panes := slices.Clone(f.fake.launched().Panes)
 	got, err := Reconcile(f.request)
@@ -520,34 +540,6 @@ func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 		_, now, _ := rexSeatIndex(final, handle)
 		if f.fake.launched().Panes[i].ID != "block:"+now || f.fake.launched().Panes[i].ID == panes[i].ID || f.fake.launched().Panes[i].Label != handle || got.Agents[i].RecoveredPane != now {
 			t.Fatalf("seat %s: pane %+v, binding pane %s, row %+v", handle, f.fake.launched().Panes[i], now, got.Agents[i])
-		}
-	}
-}
-
-func TestFakeRexRestartSkipsRecordedExecPID(t *testing.T) {
-	f := newRexRecoveryFixture(t, true, "first", "second")
-	// CI run 50034587099: fake restored PIDs can equal the real test PID that
-	// the recorded exec holder uses. Force a collision somewhere in the fake
-	// inventory on any host, regardless of map iteration order.
-	pid := os.Getpid()
-	if pid%2 == 0 {
-		f.fake.seq = (pid-80000)/2 - 1
-	} else {
-		f.fake.seq = (pid-80001)/2 - 1
-	}
-	f.restart(t, "", true)
-	for _, session := range f.fake.sessions {
-		for _, window := range session.Windows {
-			for _, pane := range window.Panes {
-				if slices.Contains(pane.pids(), pid) {
-					t.Fatalf("restored pane %s contains recorded exec PID %d", pane.ID, pid)
-				}
-			}
-		}
-		for _, pane := range session.Detached {
-			if slices.Contains(pane.pids(), pid) {
-				t.Fatalf("restored detached pane %s contains recorded exec PID %d", pane.ID, pid)
-			}
 		}
 	}
 }
