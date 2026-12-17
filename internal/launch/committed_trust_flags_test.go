@@ -87,6 +87,12 @@ func TestCommittedConfigStillRejectsUnknownAndAMQOwnedFlags(t *testing.T) {
 					t.Fatalf("ValidateStaticProviderInput accepted %q", args)
 				}
 			}
+			if test.provider == ClaudeProvider {
+				args := []string{"--permission-mode", "bypassPermissions", "--permission-mode", "plan"}
+				if _, _, err := PartitionStaticProviderArgs(test.provider, args); err == nil {
+					t.Fatalf("PartitionStaticProviderArgs accepted reordered modes %q", args)
+				}
+			}
 		})
 	}
 }

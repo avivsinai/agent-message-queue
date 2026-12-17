@@ -432,6 +432,11 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	default:
 		return nil, nil, fmt.Errorf("unknown provider %q", provider)
 	}
+	if provider == ClaudeProvider {
+		if err := validateSingleStaticArgument(args, "--permission-mode"); err != nil {
+			return nil, nil, err
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
