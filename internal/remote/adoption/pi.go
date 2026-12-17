@@ -32,9 +32,11 @@ type piInspector struct {
 	processes func(context.Context) ([]piProcess, error)
 }
 
-type piProcess struct {
+type providerProcess struct {
 	PID int
 }
+
+type piProcess = providerProcess
 
 // NewPi supplies the reboot-only native conversation inspector for launch.
 func NewPi() launch.NativeConversationInspector { return &piInspector{} }
@@ -117,6 +119,10 @@ func (i *piInspector) excludeLivePiProcesses(ctx context.Context, _ string, _ la
 }
 
 func listPiProcesses(ctx context.Context) ([]piProcess, error) {
+	return listProviderProcesses(ctx, launch.PiProvider)
+}
+
+func listProviderProcesses(ctx context.Context, wantedProvider string) ([]providerProcess, error) {
 	if err := fullHostProcessVisibility(); err != nil {
 		return nil, err
 	}
@@ -130,7 +136,7 @@ func listPiProcesses(ctx context.Context) ([]piProcess, error) {
 	if err := cmd.Wait(); err != nil {
 		return nil, err
 	}
-	return scanPiProcesses(stdout.String(), collectorPID, piProcessInspection{
+	return scanProviderProcesses(stdout.String(), collectorPID, wantedProvider, piProcessInspection{
 		executable: launch.ProcessExecutable,
 		args:       launch.ProcessArgs,
 		gone:       processGone,
@@ -146,6 +152,10 @@ type piProcessInspection struct {
 }
 
 func scanPiProcesses(output string, collectorPID int, inspect piProcessInspection) ([]piProcess, error) {
+	return scanProviderProcesses(output, collectorPID, launch.PiProvider, inspect)
+}
+
+func scanProviderProcesses(output string, collectorPID int, wantedProvider string, inspect piProcessInspection) ([]providerProcess, error) {
 	var uncertainty error
 	uncertain := func(err error) {
 		if uncertainty == nil {
@@ -190,8 +200,8 @@ func scanPiProcesses(output string, collectorPID int, inspect piProcessInspectio
 			uncertain(fmt.Errorf("identify process %d provider: %w", pid, err))
 			continue
 		}
-		if provider == launch.PiProvider {
-			return []piProcess{{PID: pid}}, nil
+		if provider == wantedProvider {
+			return []providerProcess{{PID: pid}}, nil
 		}
 		base := strings.TrimSuffix(strings.ToLower(filepath.Base(executable)), ".exe")
 		if base != "node" && base != "nodejs" && base != "bun" && base != "deno" {
@@ -215,8 +225,11 @@ func scanPiProcesses(output string, collectorPID int, inspect piProcessInspectio
 			uncertain(fmt.Errorf("identify interpreter process %d entrypoint provider: %w", pid, err))
 			continue
 		}
-		if provider == launch.PiProvider {
-			return []piProcess{{PID: pid}}, nil
+		if provider == wantedProvider {
+			return []providerProcess{{PID: pid}}, nil
+		}
+		if provider != "" {
+			continue
 		}
 		uncertain(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
 	}

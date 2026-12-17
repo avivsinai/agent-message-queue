@@ -753,6 +753,139 @@ func seedPendingAgyExecution(t *testing.T, fixture executionFixture, nonce strin
 		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}}
 }
 
+func seedPendingAgyResumeExecution(t *testing.T, fixture executionFixture, nonce, nativeID string) (ExecutionTicket, ExecutionEnvelope) {
+	t.Helper()
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "agy", LaunchNonce: nonce, Mode: AdapterModeCapture, Provider: AgyProvider,
+		ProviderVersion: AgyInitVerifiedVersion, ConversationID: nativeID,
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
+		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
+		TargetArgv:  []string{fixture.provider, "--conversation", nativeID},
+		DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}}, TargetEnv: map[string]string{"LANG": "C"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(fixture.root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "agy", State: CapturePending,
+		ProviderVersion: AgyInitVerifiedVersion, LaunchNonce: nonce,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
+		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}}
+}
+
+func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil {
+		t.Fatalf("agy resume ticket = %#v, %v", ticket, err)
+	}
+	record, err := LoadConversation(fixture.root, "agy")
+	if err != nil || record.State != CaptureReady || record.LaunchNonce != nonce ||
+		record.Identity != (ConversationIdentity{Provider: AgyProvider, ID: nativeID}) {
+		t.Fatalf("agy resume record = %#v, %v", record, err)
+	}
+}
+
+func TestAgyResumeAcknowledgementCrashReplay(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.PID = 999999
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "agy", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
+		ticket.ProviderProcess = &provider
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markMintReady(&record, ticket)
+	if err := WriteConversation(fixture.root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = PrepareExecution(fixture.root, "agy", nonce, envelope)
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil || ticket.ProviderProcess.PID != os.Getpid() {
+		t.Fatalf("replayed agy acknowledgement = %#v, %v", ticket, err)
+	}
+}
+
+func TestAgyResumeWrongReadyIdentityDoesNotChangeRecord(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	ticket, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := ticket
+	wrong.ConversationID = "22222222-2222-4222-8222-222222222222"
+	markMintReady(&record, wrong)
+	if err := WriteConversation(fixture.root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	before, err := LoadConversation(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareExecution(fixture.root, "agy", nonce, envelope); err == nil {
+		t.Fatal("wrong agy ready identity acknowledged")
+	}
+	after, err := LoadConversation(fixture.root, "agy")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("wrong identity changed record: before=%#v after=%#v, %v", before, after, err)
+	}
+}
+
 func seedPendingCursorExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {
 	t.Helper()
 	lease, err := AcquireLease(fixture.root, nonce)
