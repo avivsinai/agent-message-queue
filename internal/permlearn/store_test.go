@@ -135,6 +135,49 @@ func TestStoreBlockDecisionPersistsAndFirstWriterWins(t *testing.T) {
 	}
 }
 
+func TestStoreBoardBlockAccepted(t *testing.T) {
+	store, key, question := setupPhoneRecord(t, "board-block")
+	decision := Decision{Key: key, Kind: KindBlock,
+		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+			Channel: "board", QuestionID: question.ID, QuestionDigest: question.Digest,
+			OptionLabel: LabelBlock,
+		}}
+	if err := store.Record(decision); err != nil {
+		t.Fatal(err)
+	}
+	seen, ok, err := store.Seen(key)
+	if err != nil || !ok || seen.Kind != KindBlock || seen.Proof.Channel != "board" || seen.Proof.OptionLabel != LabelBlock {
+		t.Fatalf("seen = %+v, %t, %v", seen, ok, err)
+	}
+	if err := store.Record(decision); err != nil {
+		t.Fatalf("identical replay: %v", err)
+	}
+	legacy := Decision{Key: key, Kind: KindBlock,
+		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+			Channel: "board", QuestionID: question.ID, QuestionDigest: question.Digest,
+			OptionLabel: labelBlockNew,
+		}}
+	if err := store.Record(legacy); !errors.Is(err, ErrDecisionExists) {
+		t.Fatalf("different-label replay should conflict: %v", err)
+	}
+}
+
+func TestStoreBoardAllowRefused(t *testing.T) {
+	store, key, question := setupPhoneRecord(t, "board-allow")
+	before := stateBytes(t, store)
+	decision := Decision{Key: key, Kind: KindAllow,
+		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+			Channel: "board", QuestionID: question.ID, QuestionDigest: question.Digest,
+			OptionLabel: LabelAllow,
+		}}
+	if err := store.Record(decision); !errors.Is(err, ErrInvalidDecision) {
+		t.Fatalf("board allow = %v", err)
+	}
+	if after := stateBytes(t, store); string(before) != string(after) {
+		t.Fatal("board allow changed state")
+	}
+}
+
 func TestStoreDecisionReplayCanonicalizesTime(t *testing.T) {
 	store, _ := openTestStore(t)
 	event := recordedEvent(t, "project")

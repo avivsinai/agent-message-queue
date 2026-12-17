@@ -138,16 +138,18 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 		return false, ErrInvalidDecision
 	}
 	copy := decision
+	if decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board" {
+		if record.Status != Pending || record.Question == nil || !record.Published ||
+			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
+			return false, ErrInvalidDecision
+		}
+	}
 	if decision.Proof.Channel == "buzz" {
 		for _, other := range state.Records {
 			if other.Key != record.Key && other.Decision != nil &&
 				(other.Decision.Proof.EventID == decision.Proof.EventID || other.Decision.Proof.AnswerMessageID == decision.Proof.AnswerMessageID) {
 				return false, ErrInvalidDecision
 			}
-		}
-		if record.Status != Pending || record.Question == nil || !record.Published ||
-			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
-			return false, ErrInvalidDecision
 		}
 	}
 	record.Decision = &copy
@@ -170,6 +172,13 @@ func validateDecision(decision Decision) error {
 	case "terminal":
 		if decision.Kind != KindBlock || decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
 			decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+			return ErrInvalidDecision
+		}
+	case "board":
+		labelOK := decision.Proof.OptionLabel == LabelBlock || decision.Proof.OptionLabel == labelBlockNew
+		if decision.Kind != KindBlock || !labelOK ||
+			!validMessageID(decision.Proof.QuestionID) || !validDigest(decision.Proof.QuestionDigest) ||
+			decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
 			return ErrInvalidDecision
 		}
 	case "buzz":
