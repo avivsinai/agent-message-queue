@@ -31,10 +31,6 @@ func startWakeControlListenerInDirWithRestart(
 	return startWakeControlListenerInDir(agentDir, root, me, lock)
 }
 
-func probeWakeHealthPlatform(root, me string, inspection wakeLockInspection) wakeHealthDecision {
-	return probeWakeHealthPlatformContext(context.Background(), root, me, inspection)
-}
-
 func probeWakeHealthPlatformContext(context.Context, string, string, wakeLockInspection) wakeHealthDecision {
 	return wakeHealthDecision{Status: wakeHealthUnknown, Detail: "wake health protocol is unsupported on Linux"}
 }

@@ -378,7 +378,7 @@ func TestDarwinWakeHealthForwardsToLoopAndReturnsStatus(t *testing.T) {
 		request.reply <- wakeHealthHealthy
 	}()
 
-	got := probeWakeHealthPlatform(root, agent, inspectWakeLock(root, agent))
+	got := probeWakeHealthPlatformContext(context.Background(), root, agent, inspectWakeLock(root, agent))
 	if got.Status != wakeHealthHealthy {
 		t.Fatalf("health probe = %#v, want healthy", got)
 	}

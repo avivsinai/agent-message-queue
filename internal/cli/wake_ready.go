@@ -24,10 +24,6 @@ type resumeSeatTarget struct {
 	Result  launch.AgentReconcileResult
 }
 
-func seatWakeReady(root, handle string, now time.Time) (bool, string) {
-	return seatWakeReadyContext(context.Background(), root, handle, now)
-}
-
 func seatWakeReadyContext(ctx context.Context, root, handle string, now time.Time) (bool, string) {
 	holds := inspectWakeHolds(root, handle, now, recipientHoldView)
 	if holds.startup != nil {
