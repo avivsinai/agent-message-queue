@@ -48,11 +48,11 @@ const (
 	WithdrawnResolveWritesDisabledMessage = "instruction drop turns on in a later release; nothing was written"
 )
 
-// SHORTCUT: accept writer gate; enable after deployed readers decode accept and owner-action channel/deviation_id.
-const AcceptWritesEnabled = false
+// AcceptWritesEnabled reports whether released readers decode acceptance history.
+const AcceptWritesEnabled = true
 
-// SHORTCUT: withdrawn-resolution writer gate; enable after deployed readers decode resolve state=withdrawn.
-const WithdrawnResolveWritesEnabled = false
+// WithdrawnResolveWritesEnabled reports whether released readers decode withdrawn resolutions.
+const WithdrawnResolveWritesEnabled = true
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")

@@ -472,20 +472,14 @@ func TestLifecycleReadsWithdrawnResolution(t *testing.T) {
 	}
 }
 
-// Drop remains a no-write refusal until its gated writer is explicitly enabled.
-func TestLifecycleWithdrawnResolutionWriterGate(t *testing.T) {
+func TestLifecycleWithdrawnResolutionWrites(t *testing.T) {
 	root, input, _, promoted := promotedFixture(t, "lead", "coder")
 	action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
 	action.State = StateWithdrawn
 	action.ExpectedID = promoted.CurrentID
-	if _, _, err := Apply(root, action); err == nil || err.Error() != WithdrawnResolveWritesDisabledMessage {
-		t.Fatalf("gated withdrawn apply error = %v", err)
+	if _, _, err := Apply(root, action); err != nil {
+		t.Fatalf("withdrawn apply error = %v", err)
 	}
-	_, unchanged, err := Project(root, "", input.EventID)
-	if err != nil || unchanged.State != StateOpen || unchanged.CurrentID != promoted.CurrentID {
-		t.Fatalf("gated withdrawn apply changed lifecycle = %#v, %v", unchanged, err)
-	}
-	writeActionHistory(t, root, action)
 	_, withdrawn, err := Project(root, "", input.EventID)
 	if err != nil || withdrawn.State != StateWithdrawn || withdrawn.ResolutionID != action.MessageID || withdrawn.Actor != thread.HumanHandle {
 		t.Fatalf("owner-written withdrawn history = %#v, %v", withdrawn, err)
@@ -678,8 +672,7 @@ func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	}
 }
 
-// Released readers must understand acceptance while its writer remains disabled.
-func TestLifecycleReadsAcceptWithWriterDisabled(t *testing.T) {
+func TestLifecycleReadsAccept(t *testing.T) {
 	action := newTestAction(ActionAccept, thread.HumanHandle, "capture-1")
 	action.ExpectedID = "deviation-1"
 	message, err := actionMessage(action)
@@ -749,8 +742,7 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 		root, input, resolution, deviated := deviatedFixture(t)
 		accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
 		accept.ExpectedID = deviated.CurrentID
-		writeActionHistory(t, root, accept)
-		_, accepted, err := Project(root, "", input.EventID)
+		_, accepted, err := Apply(root, accept)
 		if err != nil || accepted.State != StateDeviated || accepted.AcceptedID != accept.MessageID ||
 			accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason || accepted.Actor != "coder" {
 			t.Fatalf("accepted deviation = %#v, %v", accepted, err)
