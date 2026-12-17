@@ -1,13 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -91,9 +94,78 @@ func managerOutputForBoardPID(pid int) (string, error) {
 }
 
 func TestImageDriftRemedyWaitsForReadyRefresh(t *testing.T) {
-	reason, fix := imageDriftRemedy(nil, false, selfupgrade.Decision{State: selfupgrade.StateReady})
-	if reason != "refresh pending: running binary differs from disk" || fix != "" {
-		t.Fatalf("ready refresh remedy = %q, %q", reason, fix)
+	reason, fix, keepNotice := imageDriftRemedy(nil, false, selfupgrade.Decision{State: selfupgrade.StateReady})
+	if reason != "refresh pending: running binary differs from disk" || fix != "" || !keepNotice {
+		t.Fatalf("ready refresh remedy = %q, %q, keep notice %t", reason, fix, keepNotice)
+	}
+}
+
+func buildVersionedImage(t *testing.T, path, version string) {
+	t.Helper()
+	dir := filepath.Dir(path)
+	source := filepath.Join(dir, "candidate.go")
+	if err := os.WriteFile(source, []byte("package main\nvar version string\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", path, "-ldflags", "-X main.version="+version, source)
+	cmd.Dir = dir
+	cmd.Env = amqTestBuildCommandEnv()
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build versioned candidate: %v: %s", err, output)
+	}
+}
+
+func TestRunningImageRemedyUsesPublisherRefreshEvidence(t *testing.T) {
+	digest, exe := installImageStatusFixture(t, false)
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	buildVersionedImage(t, exe, "1.1.0")
+	u := boardServiceUnit(digest)
+	storeDir := filepath.Join(filepath.Dir(exe), "extensions", "board")
+	publisher := func() servicePublisher {
+		return servicePublisher{version: "1.0.0", stateDir: storeDir, capable: true, known: true}
+	}
+	for _, tc := range []struct {
+		name       string
+		capable    bool
+		disabled   bool
+		held       bool
+		wantReason string
+		wantFix    string
+		keepNotice bool
+	}{
+		{name: "ready", capable: true, wantReason: "refresh pending: running binary differs from disk", keepNotice: true},
+		{name: "incapable publisher", wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
+		{name: "disabled", capable: true, disabled: true, wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
+		{name: "held", capable: true, held: true, wantReason: "restart needed: running binary differs from disk", wantFix: "amq-board service restart"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.held {
+				candidate, err := selfupgrade.CaptureImageEvidence(exe, "1.1.0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				state := struct {
+					Schema   int                   `json:"schema"`
+					Attempts []selfupgrade.Attempt `json:"attempts"`
+				}{Schema: 1, Attempts: []selfupgrade.Attempt{selfupgrade.NewAttempt(candidate, time.Now())}}
+				raw, err := json.Marshal(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path, _ := selfupgrade.StatePaths(storeDir, "board-watch")
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			evidence := publisher()
+			evidence.capable = tc.capable
+			reason, fix, keepNotice := runningImageRemedy(u, exe, "board-watch", tc.disabled, func() servicePublisher { return evidence })
+			if reason != tc.wantReason || fix != tc.wantFix || keepNotice != tc.keepNotice {
+				t.Fatalf("remedy = %q, %q, keep notice %t; want %q, %q, %t", reason, fix, keepNotice, tc.wantReason, tc.wantFix, tc.keepNotice)
+			}
+		})
 	}
 }
 
@@ -116,6 +188,12 @@ func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(exe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(exe, []byte("different image"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			if serve {

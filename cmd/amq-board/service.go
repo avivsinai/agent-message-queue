@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -633,26 +634,33 @@ func printBoardServeStatus(st serveServiceState) {
 	}
 }
 
+type servicePublisher struct {
+	version  string
+	stateDir string
+	capable  bool
+	known    bool
+}
+
 // servicePublisherEvidence reads the store that the unit's marker names and
 // never substitutes the installed executable for the publisher's evidence.
-func servicePublisherEvidence(dir, pathEnv, session, marker string) (string, bool, bool) {
+func servicePublisherEvidence(dir, pathEnv, session, marker string) servicePublisher {
 	env, err := servicePreflightEnv(dir, pathEnv)
 	if err != nil {
-		return "", false, false
+		return servicePublisher{}
 	}
 	store, _, err := resolveBoardSession(context.Background(), env, session)
 	if err != nil {
-		return "", false, false
+		return servicePublisher{}
 	}
 	digest := storeDigest(store.Dir)
 	if marker != boardUnitMarker+digest && marker != boardServeUnitMarker+digest {
-		return "", false, false
+		return servicePublisher{}
 	}
 	state, err := store.ReadView(context.Background())
 	if err != nil {
-		return "", false, false
+		return servicePublisher{}
 	}
-	return state.Input.Version, state.Input.SelfRefresh, true
+	return servicePublisher{version: state.Input.Version, stateDir: store.Dir, capable: state.Input.SelfRefresh, known: true}
 }
 
 func boardNoSelfUpgrade(args []string) bool {
@@ -664,36 +672,36 @@ func boardNoSelfUpgrade(args []string) bool {
 	return false
 }
 
-func runningImageRemedy(u loginservice.Unit, installedExe, stateDir, processKey string, noSelfUpgrade bool, publisher func() (string, bool, bool)) (string, string) {
+func runningImageRemedy(u loginservice.Unit, installedExe, processKey string, noSelfUpgrade bool, publisher func() servicePublisher) (string, string, bool) {
 	matched, probeErr := u.RunningImageMatches(installedExe)
 	if probeErr == nil && matched {
-		return "", ""
+		return "", "", true
 	}
-	publisherVersion, publisherCapable, publisherKnown := publisher()
+	evidence := publisher()
 	decision := selfupgrade.Decision{}
-	if publisherKnown {
+	if evidence.known && processKey != "" {
 		decision = selfupgrade.CheckInstalledRefresh(selfupgrade.Config{
-			ProcessKey: processKey, Locator: installedExe, RunningVersion: publisherVersion,
-			StateDir: stateDir, NoSelfUpgrade: noSelfUpgrade,
-		}, publisherCapable, time.Now())
+			ProcessKey: processKey, Locator: installedExe, RunningVersion: evidence.version,
+			StateDir: evidence.stateDir, NoSelfUpgrade: noSelfUpgrade,
+		}, evidence.capable, time.Now())
 	}
 	return imageDriftRemedy(probeErr, matched, decision)
 }
 
-func imageDriftRemedy(probeErr error, matched bool, refresh selfupgrade.Decision) (string, string) {
+func imageDriftRemedy(probeErr error, matched bool, refresh selfupgrade.Decision) (reason, fix string, keepNotice bool) {
 	if probeErr == nil && matched {
-		return "", ""
+		return "", "", true
 	}
 	if refresh.State == selfupgrade.StateReady {
 		if probeErr != nil {
-			return "refresh pending: running binary unverified", ""
+			return "refresh pending: running binary unverified", "", true
 		}
-		return "refresh pending: running binary differs from disk", ""
+		return "refresh pending: running binary differs from disk", "", true
 	}
 	if probeErr != nil {
-		return "running binary unverified", "amq-board service restart"
+		return "running binary unverified", "amq-board service restart", false
 	}
-	return "restart needed: running binary differs from disk", "amq-board service restart"
+	return "restart needed: running binary differs from disk", "amq-board service restart", false
 }
 
 func boardBinaryVersion(runner board.Runner, dir, exe string) string {
@@ -893,17 +901,16 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install"
 	}
-	publisherVersion, publisherCapable, publisherKnown := servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
+	publisher := servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
 	st.Notice = "publisher version unavailable"
-	if publisherKnown {
-		st.Notice = OlderPublisherNoticeWithCapability(publisherVersion, version, publisherCapable)
+	if publisher.known {
+		st.Notice = OlderPublisherNoticeWithCapability(publisher.version, version, publisher.capable)
 	}
 	if st.Running && st.State == "current" {
-		publisher := func() (string, bool, bool) { return publisherVersion, publisherCapable, publisherKnown }
-		reason, fix := runningImageRemedy(u, exe, st.Dir, "board-watch", boardNoSelfUpgrade(inst.Args), publisher)
+		reason, fix, keepNotice := runningImageRemedy(u, exe, "board-watch", boardNoSelfUpgrade(inst.Args), func() servicePublisher { return publisher })
 		if reason != "" {
 			st.State, st.Reason, st.Fix = "stale", reason, fix
-			if fix != "" {
+			if !keepNotice {
 				st.Notice = ""
 			}
 		}
@@ -996,12 +1003,21 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"
 	}
 	if st.Running && st.State == "current" {
-		publisher := func() (string, bool, bool) {
-			return servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
+		publisher := func() servicePublisher {
+			evidence := servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
+			home, err := amqhome.Dir()
+			if err != nil {
+				evidence.known = false
+				return evidence
+			}
+			evidence.stateDir = filepath.Join(home, "board")
+			return evidence
 		}
-		pid, _ := u.ProcessID()
-		processKey := fmt.Sprintf("board-serve.%d", pid)
-		reason, fix := runningImageRemedy(u, exe, st.Dir, processKey, boardNoSelfUpgrade(inst.Args), publisher)
+		processKey := ""
+		if pid, ok := u.ProcessID(); ok {
+			processKey = fmt.Sprintf("board-serve.%d", pid)
+		}
+		reason, fix, _ := runningImageRemedy(u, exe, processKey, boardNoSelfUpgrade(inst.Args), publisher)
 		if reason != "" {
 			st.State, st.Reason, st.Fix = "stale", reason, fix
 		}
