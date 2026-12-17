@@ -297,10 +297,7 @@ type viewSection struct {
 // from the original model through to the writer, including live write tokens.
 func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template.Template) error {
 	p.PageSet = len(m.Config.Pages) > 0
-	p.Navigation = m.Config.NavLayout
-	if p.Navigation == "" {
-		p.Navigation = "top"
-	}
+	p.Navigation = "sidebar"
 	p.views = map[string]bool{}
 	for _, v := range views {
 		if v.nav == cliOnly {
