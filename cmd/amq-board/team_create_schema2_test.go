@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -185,6 +186,28 @@ func TestTeamCreateSchemaTwoSnapshotWithinJournalLimit(t *testing.T) {
 	raw, err := json.Marshal(plan)
 	if err != nil || len(raw) > 16<<10 {
 		t.Fatalf("maximum schema-2 snapshot is %d bytes, %v", len(raw), err)
+	}
+}
+
+func TestTeamFleetSchemaTwoAgySeats(t *testing.T) {
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "mixed", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "agy", Model: "gemini-3-pro"}, {Type: "coder", Harness: "agy", Model: "gemini-3-flash"}}}
+	repository := board.TeamRepository{Name: "demo", Harness: "agy", Models: map[string]string{"pro": "gemini-3-pro", "flash": "gemini-3-flash"}, LauncherPreference: []string{"tmux", "commands"}}
+	fleet, _, err := teamFleet(request, teamActionRepository(request, repository))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fleet.Agents) != 2 {
+		t.Fatalf("agy fleet = %+v", fleet.Agents)
+	}
+	for i, want := range []string{"gemini-3-pro", "gemini-3-flash"} {
+		agent := fleet.Agents[i]
+		if agent.Command[0] != "agy" || agent.Command[1] != "--model" || agent.Command[2] != want {
+			t.Fatalf("agy agent %d command = %v", i, agent.Command)
+		}
+		if err := internallaunch.ValidateCommittedConfig(internallaunch.NewAgyAdapter("agy"), internallaunch.CommittedConfigRequest{Args: agent.Command[1:]}); err != nil {
+			t.Fatalf("agy adapter rejects fleet command %v: %v", agent.Command, err)
+		}
 	}
 }
 

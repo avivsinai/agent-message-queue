@@ -133,7 +133,7 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 	if !filepath.IsAbs(root.ProjectRoot) || !newTeamModelPath(raw.ProjectRoot) {
 		return root, fmt.Errorf("project_root must be absolute")
 	}
-	if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider}, raw.Harness) {
+	if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider, launch.AgyProvider}, raw.Harness) {
 		return root, fmt.Errorf("harness %q is not supported", raw.Harness)
 	}
 	if len(raw.Models) == 0 {

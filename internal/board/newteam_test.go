@@ -28,6 +28,18 @@ func TestTeamRepositoryCatalogCannotInvalidateLegacyRoot(t *testing.T) {
 	}
 }
 
+func TestTeamRepositoryAgyRootLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	raw := []byte(`{"team":{"roots":[{"name":"agy-root","project_root":"/srv/agy","harness":"agy","models":{"pro":"gemini-3-pro"},"launcher_preference":["tmux","commands"]}]}}`)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(path, "")
+	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Harness != "agy" {
+		t.Fatalf("agy root = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
+	}
+}
+
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TeamRoots = newTeamTestRepositories()

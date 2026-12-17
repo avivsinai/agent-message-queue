@@ -62,6 +62,10 @@ func TestTeamCreateSchemaTwoPayload(t *testing.T) {
 	if err != nil || request.SchemaVersion != 2 || request.Launcher != "tmux" || len(request.Seats) != 2 || request.Seats[1].Harness != "pi" {
 		t.Fatalf("schema-2 request = %+v, %v", request, err)
 	}
+	agy, err := DecodeTeamCreatePayload(`{"schema_version":2,"name":"demo","repository":"example","mission":"Read and report.","seats":[{"type":"lead","harness":"agy","model":"gemini-3-pro"},{"type":"coder","harness":"agy","model":"gemini-3-flash"}],"launcher":"tmux"}`)
+	if err != nil || len(agy.Seats) != 2 || agy.Seats[0].Harness != "agy" || agy.Seats[1].Harness != "agy" {
+		t.Fatalf("agy schema-2 request = %+v, %v", agy, err)
+	}
 	encoded, err := json.Marshal(request)
 	if err != nil || strings.Contains(string(encoded), `"coders"`) {
 		t.Fatalf("schema-2 encoding = %s, %v", encoded, err)
@@ -69,7 +73,7 @@ func TestTeamCreateSchemaTwoPayload(t *testing.T) {
 	for _, invalid := range []string{
 		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","coders":[{"model":"sonnet"}],"seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5"}],"launcher":"tmux"}`,
 		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"coder","harness":"claude","model":"claude-opus-5-5"}],"launcher":"tmux"}`,
-		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"agy","model":"gemini-3-pro"}],"launcher":"tmux"}`,
+		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"future","model":"model-1"}],"launcher":"tmux"}`,
 		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":" claude-opus-5-5"}],"launcher":"tmux"}`,
 		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5","role":"coder"}],"launcher":"tmux"}`,
 		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5"}]}`,
