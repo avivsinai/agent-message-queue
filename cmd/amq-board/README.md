@@ -186,7 +186,9 @@ Each team puts consultants beside its declared lead, with coders below. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
 The summary counts unique seats, waiting questions, running seats, and
-unreadable teams. The legend uses recorded state words, and orange connectors
+unreadable teams. Unreadable teams are excluded from the wait count and named;
+incomplete question reads use an at-least count with an explicit read note.
+The legend uses recorded state words, and orange connectors
 lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
 the Inbox view. The same nested list works at desktop and phone widths,
 without execution controls or another data read.

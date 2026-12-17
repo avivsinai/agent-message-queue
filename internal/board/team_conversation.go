@@ -73,6 +73,7 @@ type TeamOwnerQuestion struct {
 	Created     string `json:"created"`
 	StateLabel  string `json:"-"`
 	Waiting     bool   `json:"-"`
+	key         string
 }
 
 // TeamTimelineEntry merges messages and attributed owner questions for the
@@ -232,9 +233,8 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	ownerReplies := ownerReplyIndex(s.Messages)
 	for _, ask := range asks {
 		member := memberFor(ask.From.Session, ask.From.Handle)
-		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role)
 		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session ||
-			(!timelineMember && member.Role != "coordinator") {
+			(member.Role != "lead" && member.Role != "consultant" && !teamCoder(member.Role)) {
 			continue
 		}
 		envelope := s.messageEnvelope(ask.Key)
@@ -244,9 +244,6 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 		if question.Waiting {
 			out.waiting = append(out.waiting, question)
-		}
-		if !timelineMember {
-			continue
 		}
 		out.WaitingForOwner = out.WaitingForOwner || question.Waiting
 		candidates = append(candidates, teamMessageCandidate{
@@ -384,7 +381,7 @@ func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
 	}
 	return TeamOwnerQuestion{
 		ID: message.ID, Title: title, By: ask.From.Handle, FromSession: ask.From.Session,
-		State: state, StateLabel: label, Waiting: waiting, Created: created,
+		State: state, StateLabel: label, Waiting: waiting, Created: created, key: ask.Key,
 	}
 }
 

@@ -103,8 +103,14 @@
     var summary = view.querySelector("[data-team-org-summary]");
     if (summary) {
       var text = seats.length + (seats.length === 1 ? " agent in " : " agents in ") + model.team_org.teams.length + (model.team_org.teams.length === 1 ? " team. " : " teams. ");
-      text += (waiting === 1 ? "1 question waits for you" : waiting + " questions wait for you") + ", " + running + " running.";
-      if (unreadable) { text += " " + unreadable + (unreadable === 1 ? " team unreadable." : " teams unreadable."); }
+      var questionNote = model.team_org.question_note || "";
+      var waitText = (questionNote ? "at least " : "") + (waiting === 1 ? "1 question waits for you" : waiting + " questions wait for you");
+      if (unreadable) { waitText += " in readable teams"; }
+      text += waitText + ", " + running + " running.";
+      if (unreadable) {
+        text += " " + unreadable + (unreadable === 1 ? " team unreadable; its questions are not counted." : " teams unreadable; their questions are not counted.");
+      }
+      if (questionNote) { text += " " + questionNote; }
       summary.textContent = text;
     }
     var legend = view.querySelector("[data-team-org-legend]");
