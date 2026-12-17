@@ -859,6 +859,60 @@ func TestAgyResumeAcknowledgementCrashReplay(t *testing.T) {
 	}
 }
 
+func TestAgyResumeReplayRefusesLiveRecordedProcess(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	// A live recorded agy process is never replaced.
+	provider, err := HolderOf(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "agy", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
+		ticket.ProviderProcess = &provider
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markMintReady(&record, ticket)
+	if err := WriteConversation(fixture.root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	before, err := LoadConversation(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareExecution(fixture.root, "agy", nonce, envelope); err == nil {
+		t.Fatal("replayed agy acknowledgement replaced a live recorded process")
+	}
+	afterTicket, err := LoadExecutionTicket(fixture.root, "agy")
+	if err != nil || afterTicket.State != ExecutionSpawnAttempted || !reflect.DeepEqual(afterTicket.ProviderProcess, ticket.ProviderProcess) {
+		t.Fatalf("live-holder retry changed ticket: before=%#v after=%#v, %v", ticket, afterTicket, err)
+	}
+	afterRecord, err := LoadConversation(fixture.root, "agy")
+	if err != nil || !reflect.DeepEqual(afterRecord, before) {
+		t.Fatalf("live-holder retry changed record: before=%#v after=%#v, %v", before, afterRecord, err)
+	}
+}
+
 func TestAgyResumeWrongReadyIdentityDoesNotChangeRecord(t *testing.T) {
 	fixture := newExecutionFixture(t)
 	nonce := "12121212-1212-4212-8212-121212121212"

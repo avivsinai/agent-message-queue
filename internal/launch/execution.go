@@ -1096,6 +1096,16 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, fmt.Errorf("identify provider process: %w", err)
 		}
 		if ticket.State == ExecutionSpawnAttempted && ticket.Provider == AgyProvider && ticket.ConversationID != "" {
+			// Rebind only this process or a holder proven dead after a crash.
+			prior := ticket.ProviderProcess
+			if prior == nil {
+				return ticket, fmt.Errorf("agy resume replay has no recorded provider process; start a new launch")
+			}
+			if !sameProcessHolder(*prior, provider) {
+				if state, detail := InspectHolder(*prior); state != LeaseStale {
+					return ticket, fmt.Errorf("agy resume is still owned by process %d (%s); stop it, then retry", prior.PID, detail)
+				}
+			}
 			ticket.ProviderProcess = &provider
 			return acknowledgeAgyResume(root, lease, ticket)
 		}
