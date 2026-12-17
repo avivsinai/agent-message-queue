@@ -85,6 +85,38 @@ func TestDoctorCoopHookChecks(t *testing.T) {
 	}
 }
 
+func TestDoctorWarnsWhenSeatStatusHookLacksHostProof(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := findDoctorCheck(t, doctorCoopHooksChecks("", ""), "Claude co-op hooks")
+	if check.Status != "ok" {
+		t.Fatalf("current host-proof hooks are not clean: %+v", check)
+	}
+
+	old := bytes.ReplaceAll(current, []byte(` --host-pid \"$PPID\"`), nil)
+	if bytes.Equal(old, current) {
+		t.Fatal("fixture did not remove host proof")
+	}
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check = findDoctorCheck(t, doctorCoopHooksChecks("", ""), "Claude co-op hooks")
+	if check.Status != "warn" || !strings.Contains(check.Message, "lacks --host-pid") || !strings.Contains(check.Message, "remedy: amq coop install-hooks") {
+		t.Fatalf("doctor did not explain the missing host proof: %+v", check)
+	}
+}
+
 func TestDoctorChecksInstalledSeatStatusHooks(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	home := t.TempDir()
