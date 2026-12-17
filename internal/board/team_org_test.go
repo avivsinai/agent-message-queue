@@ -245,6 +245,55 @@ func TestTeamOrgCoordinatorNotesRetainEverySeat(t *testing.T) {
 	}
 }
 
+func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
+	m := Model{Config: DefaultConfig(), TeamPage: TeamViewPage{recordsPresent: true, Sessions: []TeamSessionPage{{
+		Session: "alpha",
+		Agents: []teamAgentFace{
+			{Handle: "confirmed", Role: "lead", State: "waits_on_dialog"},
+			{Handle: "uncertain", Role: "coder", State: "working"},
+			{Handle: "unmeasured", Role: "coder", State: "working", Waiting: []TeamOwnerQuestion{{ID: "owner-question"}}},
+		},
+	}}}, Stations: []Station{
+		{Session: "alpha", Handle: "confirmed", Dialog: &SeatDialog{}},
+		{Session: "alpha", Handle: "uncertain", DialogMay: "may still show a prompt"},
+		{Session: "alpha", Handle: "unmeasured"},
+	}}
+	org := buildTeamOrg(m)
+	if org == nil || len(org.Teams) != 1 {
+		t.Fatalf("chart = %+v", org)
+	}
+	m.TeamPage.Org = org
+	for _, test := range []struct {
+		node TeamOrgNode
+		want string
+	}{
+		{org.Teams[0].Leads[0], "waits on a prompt"},
+		{org.Teams[0].Coders[0], "prompt state not confirmed"},
+		{org.Teams[0].Coders[1], "prompt state not reported"},
+	} {
+		if test.node.PromptNote != test.want {
+			t.Errorf("%s prompt note = %q, want %q", test.node.Handle, test.node.PromptNote, test.want)
+		}
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	start := strings.Index(html, `<section class="team-org"`)
+	if start < 0 {
+		t.Fatal("chart section is missing")
+	}
+	end := strings.Index(html[start:], `</section>`)
+	if end < 0 {
+		t.Fatal("chart section is missing")
+	}
+	chart := html[start : start+end]
+	if !strings.Contains(chart, "prompt state not reported") || strings.Contains(chart, "no prompt") {
+		t.Fatalf("unmeasured prompt text is untruthful or missing")
+	}
+}
+
 func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {
 	m := Model{TeamPage: TeamViewPage{recordsPresent: true, Sessions: []TeamSessionPage{
 		{Session: "two-leads", Conversation: TeamConversation{LeadStatus: "ambiguous", LeadCount: 2}, Agents: []teamAgentFace{

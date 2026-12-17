@@ -283,7 +283,7 @@ current.frame.captured = undefined;
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, clientY:200}));
 card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
 card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
-{ const v = transform(), stageHeight = Number(current.stage.style.height.slice(0, -2)); assert(v.dx === 24 && Math.abs(v.dy - (600 - 24 - stageHeight * v.k)) < 0.001, "T4 a drag moved the chart out of its frame bounds: " + JSON.stringify(v)); }
+{ const v = transform(); assert(v.dx === 24 && v.dy === 24, "a positive drag did not stop at the upper frame bounds: " + JSON.stringify(v)); }
 { const pinchStart = transform();
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:15, pointerType:"touch", clientX:400, clientY:300}));
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:16, pointerType:"touch", clientX:500, clientY:300}));
