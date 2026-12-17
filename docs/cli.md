@@ -492,7 +492,7 @@ Subcommands:
   configure  Configure capture on an exact owner terminal
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
-  resolve    Record an assignee or owner done/deviated resolution
+  resolve    Record an assignee or owner done/deviated/withdrawn resolution
   accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
   promise    List promises and record doer due-time changes
