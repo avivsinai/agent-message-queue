@@ -215,9 +215,10 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 	if err := validateImportBundle(bundle, time.Now()); err != nil {
 		return ImportPlan{}, err
 	}
-	byLegacyID := make(map[string]ImportRecord, len(bundle.Records))
+	byNumber := make(map[uint64]ImportRecord, len(bundle.Records))
 	for _, record := range bundle.Records {
-		byLegacyID[record.LegacyID] = record
+		number, _ := importOwnerNumber(record)
+		byNumber[number] = record
 	}
 	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
 	for _, record := range bundle.Records {
@@ -226,7 +227,8 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 			return ImportPlan{}, err
 		}
 		if record.SuccessorLegacyID != "" {
-			successor, found := byLegacyID[record.SuccessorLegacyID]
+			number, _ := ownerAliasNumber(record.SuccessorLegacyID)
+			successor, found := byNumber[number]
 			if !found {
 				return ImportPlan{}, fmt.Errorf("successor %s must name a record in the same bundle", record.SuccessorLegacyID)
 			}
@@ -307,8 +309,14 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 		if record.State == StateSuperseded && record.SuccessorLegacyID == "" || record.State != StateSuperseded && record.SuccessorLegacyID != "" {
 			return fmt.Errorf("%s: successor_legacy_id is required only for superseded state", record.LegacyID)
 		}
-		if record.SuccessorLegacyID == record.LegacyID {
-			return fmt.Errorf("%s: cannot supersede itself", record.LegacyID)
+		if record.SuccessorLegacyID != "" {
+			successor, ok := ownerAliasNumber(record.SuccessorLegacyID)
+			if !ok {
+				return fmt.Errorf("%s: successor_legacy_id %q is not an owner-record alias", record.LegacyID, record.SuccessorLegacyID)
+			}
+			if successor == number {
+				return fmt.Errorf("%s: cannot supersede itself", record.LegacyID)
+			}
 		}
 		if record.State == StateDeviated && strings.TrimSpace(record.DeviationReason) == "" || record.State != StateDeviated && record.DeviationReason != "" {
 			return fmt.Errorf("%s: deviation_reason is required only for deviated state", record.LegacyID)
@@ -329,9 +337,14 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 	return nil
 }
 
+func ownerAliasNumber(alias string) (uint64, bool) {
+	kind, number, _, err := displayid.Parse(alias)
+	return number, err == nil && kind == displayid.KindOwnerRecord
+}
+
 func importOwnerNumber(record ImportRecord) (uint64, error) {
-	kind, number, _, err := displayid.Parse(record.LegacyID)
-	if err != nil || kind != displayid.KindOwnerRecord || record.Number < 1 || number != uint64(record.Number) {
+	number, ok := ownerAliasNumber(record.LegacyID)
+	if !ok || record.Number < 1 || number != uint64(record.Number) {
 		return 0, fmt.Errorf("legacy ID %q and number %d disagree", record.LegacyID, record.Number)
 	}
 	return number, nil
@@ -485,6 +498,7 @@ func importFacts(message format.Message) format.Message {
 	if record, ok := evidence["record"].(map[string]any); ok {
 		record = maps.Clone(record)
 		delete(record, "legacy_id")
+		delete(record, "successor_legacy_id")
 		evidence["record"] = record
 	}
 	message.Header.Context[ImportContext] = evidence

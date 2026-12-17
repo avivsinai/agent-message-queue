@@ -356,6 +356,34 @@ func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	}
 }
 
+func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	bundle.Records[0].State = StateSuperseded
+	bundle.Records[0].SuccessorLegacyID = "OR-0" + strconv.Itoa(bundle.Records[1].Number)
+	plan, err := PlanImport(fixture.root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, plan); err != nil {
+		t.Fatal(err)
+	}
+	successorID := CanonicalImportID(bundle.Source.System, bundle.Records[1], importRoleRecord, bundle.Records[1].CreatedAt)
+	_, lifecycle, err := Project(fixture.root, fixture.root.Base(), plan.records[0].message.Header.ID)
+	if err != nil || lifecycle.SuccessorID != successorID {
+		t.Fatalf("successor projection = %#v, %v", lifecycle, err)
+	}
+	replay := bundle
+	replay.Records = append([]ImportRecord(nil), bundle.Records...)
+	replay.Records[0].LegacyID = "OR-0" + strconv.Itoa(replay.Records[0].Number)
+	replay.Records[0].SuccessorLegacyID = testImportLegacyID(replay.Records[1].Number)
+	replay.Records[1].LegacyID = "OR-0" + strconv.Itoa(replay.Records[1].Number)
+	second, err := PlanImport(fixture.root, replay)
+	if err != nil || second.Created != 0 || second.Skipped != 2 {
+		t.Fatalf("re-spelled successor replay = %#v, %v", second, err)
+	}
+}
+
 func TestImportORRejectsMismatchedAliasNumber(t *testing.T) {
 	fixture := newImportFixture(t)
 	mismatch := testImportBundle(t)
@@ -367,9 +395,15 @@ func TestImportORRejectsMismatchedAliasNumber(t *testing.T) {
 	selfSuccessor := testImportBundle(t)
 	selfSuccessor.Records = selfSuccessor.Records[:1]
 	selfSuccessor.Records[0].State = StateSuperseded
-	selfSuccessor.Records[0].SuccessorLegacyID = selfSuccessor.Records[0].LegacyID
+	selfSuccessor.Records[0].SuccessorLegacyID = "OR-0" + strconv.Itoa(selfSuccessor.Records[0].Number)
 	if _, err := PlanImport(fixture.root, selfSuccessor); err == nil || !strings.Contains(err.Error(), "cannot supersede itself") {
 		t.Fatalf("self-supersession error = %v", err)
+	}
+	wrongKind := testImportBundle(t)
+	wrongKind.Records = wrongKind.Records[:1]
+	wrongKind.Records[0].LegacyID = "N" + strconv.Itoa(wrongKind.Records[0].Number)
+	if _, err := PlanImport(fixture.root, wrongKind); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("question alias in owner-record bundle error = %v", err)
 	}
 }
 
