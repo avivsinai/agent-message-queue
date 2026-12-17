@@ -219,12 +219,10 @@ func TestBoardServiceRestartWaitsForServeURL(t *testing.T) {
 			if err != nil {
 				t.Skipf("process-start identity is unavailable: %v", err)
 			}
+			productionReady := boardServeReady
 			manager := installRestartManager(t, digest)
 			manager.newPID = owner.PID
-			boardServeReady = func(u loginservice.Unit, digest string, pid int) bool {
-				record, _, found := serveRecordForStore(digest, pid)
-				return found && boardServeProcessMatches(u, record)
-			}
+			boardServeReady = productionReady
 			token := strings.Repeat("a", 32)
 			if present {
 				record := serveRecord{URL: "http://127.0.0.1:4242", Token: token, PID: owner.PID, ProcessStart: owner.ProcessStart, StoreDigest: digest}
@@ -256,37 +254,58 @@ func TestBoardServiceRestartRefusesOtherStore(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
-	digest, exe := installRestartFixture(t)
-	watch := boardServiceUnit(digest)
-	path, err := watch.Path()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	other := boardServiceUnit(storeDigest(filepath.Join(filepath.Dir(exe), "previous", "extensions", "board")))
-	configureWatch(&other, filepath.Dir(exe), exe, "sample", "", "floor", "")
-	raw, err := other.Content()
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherPath, err := other.Path()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(otherPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(otherPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manager := installRestartManager(t, digest)
-	if code := runServiceRestart(false); code != exitActionRequired {
-		t.Fatalf("other-store restart exited %d, want %d", code, exitActionRequired)
-	}
-	if len(manager.loads) != 0 {
-		t.Fatalf("other-store units loaded: %v", manager.loads)
+	for _, resolved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resolved_store_%t", resolved), func(t *testing.T) {
+			digest, exe := installRestartFixture(t)
+			if resolved {
+				writeRestartRoute(t)
+			}
+			removeUnit := func(u loginservice.Unit) {
+				path, err := u.Path()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			removeUnit(boardServiceUnit(digest))
+			if resolved {
+				removeUnit(boardServeUnit(digest))
+			}
+			writeUnit := func(u loginservice.Unit) {
+				raw, err := u.Content()
+				if err != nil {
+					t.Fatal(err)
+				}
+				path, err := u.Path()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			otherDigest := storeDigest(filepath.Join(filepath.Dir(exe), "previous", "extensions", "board"))
+			otherWatch := boardServiceUnit(otherDigest)
+			configureWatch(&otherWatch, filepath.Dir(exe), exe, "sample", "", "floor", "")
+			writeUnit(otherWatch)
+			if resolved {
+				otherServe := boardServeUnit(otherDigest)
+				configureServe(&otherServe, filepath.Dir(exe), exe, "sample", "")
+				writeUnit(otherServe)
+			}
+			manager := installRestartManager(t, digest)
+			if code := runServiceRestart(false); code != exitActionRequired {
+				t.Fatalf("other-store restart exited %d, want %d", code, exitActionRequired)
+			}
+			if len(manager.loads) != 0 {
+				t.Fatalf("other-store units loaded: %v", manager.loads)
+			}
+		})
 	}
 }
 

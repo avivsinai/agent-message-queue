@@ -33,12 +33,16 @@ func installImageStatusFixture(t *testing.T, serve bool) (string, string) {
 	if err := os.WriteFile(exe, nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	previousExe, previousProbe, previousOutput := serviceExecutable, boardRunningImageMatches, loginservice.RunOutput
+	previousExe, previousProbe, previousRun, previousOutput := serviceExecutable, boardRunningImageMatches, loginservice.Run, loginservice.RunOutput
 	t.Cleanup(func() {
-		serviceExecutable, boardRunningImageMatches, loginservice.RunOutput = previousExe, previousProbe, previousOutput
+		serviceExecutable, boardRunningImageMatches, loginservice.Run, loginservice.RunOutput = previousExe, previousProbe, previousRun, previousOutput
 	})
 	serviceExecutable = func() (string, error) { return exe, nil }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(os.Getpid()) }
+	loginservice.Run = func(name string, args ...string) error {
+		_, err := loginservice.RunOutput(name, args...)
+		return err
+	}
 	store := filepath.Join(dir, "extensions", "board")
 	if err := os.MkdirAll(store, 0o700); err != nil {
 		t.Fatal(err)
