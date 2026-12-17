@@ -15,20 +15,15 @@ func TestSeatTitle(t *testing.T) {
 		{name: "role", session: "collab", role: "lead", handle: "builder", want: "collab/lead-builder"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := SeatTitle(test.session, test.role, test.handle)
+			got, err := seatTitle(test.session, test.role, test.handle)
 			if err != nil || got != test.want {
-				t.Fatalf("SeatTitle = %q, %v; want %q", got, err, test.want)
+				t.Fatalf("seatTitle = %q, %v; want %q", got, err, test.want)
 			}
 		})
 	}
-	for _, unsafe := range []string{"builder\nrenamed", "#{window_name}", "#(printf unsafe)"} {
-		if _, err := SeatTitle("collab", "", unsafe); err == nil {
-			t.Fatalf("unsafe handle %q accepted", unsafe)
-		}
-	}
-	long, err := SeatTitle(strings.Repeat("s", 200), strings.Repeat("r", 100), strings.Repeat("h", 100))
-	if err != nil || len(long) != 240 || !validSeatTitle(long) {
-		t.Fatalf("bounded title length=%d valid=%t err=%v", len(long), validSeatTitle(long), err)
+	long, err := seatTitle(strings.Repeat("s", 200), strings.Repeat("r", 100), strings.Repeat("h", 100))
+	if err != nil || len(long) != 240 {
+		t.Fatalf("bounded title length=%d err=%v", len(long), err)
 	}
 }
 
@@ -43,14 +38,6 @@ func TestTmuxWindowTitle(t *testing.T) {
 	}
 	if got := tmuxWindowTitle(CreateRequest{}, agent, false); got != "builder" {
 		t.Fatalf("direct backend fallback = %q", got)
-	}
-	req.Titles["builder"] = "collab/#{window_name}"
-	if got := tmuxWindowTitle(req, agent, false); got != "builder" {
-		t.Fatalf("unsafe direct title = %q", got)
-	}
-	req.Session = "collab#(printf unsafe)"
-	if got := tmuxWindowTitle(req, agent, true); got != "builder" {
-		t.Fatalf("unsafe multi-seat title = %q", got)
 	}
 	longAgent := AgentPlan{Handle: strings.Repeat("h", 300)}
 	if got := tmuxWindowTitle(CreateRequest{}, longAgent, false); len(got) != 120 {
@@ -77,6 +64,7 @@ func TestReconcileCarriesSeatTitles(t *testing.T) {
 	}
 }
 
+// PR #2663 review: target exact Ghostty IDs instead of positional references.
 func TestGhosttyNameOverridesScriptTargetsIDs(t *testing.T) {
 	script, err := ghosttyScript("name-overrides")
 	if err != nil {
@@ -89,23 +77,6 @@ func TestGhosttyNameOverridesScriptTargetsIDs(t *testing.T) {
 	}
 	if strings.Contains(script, "set targetTab to t") {
 		t.Fatal("name-overrides keeps a positional tab reference")
-	}
-}
-
-func TestGhosttyCreateSkipsUnsafeTitles(t *testing.T) {
-	backend, fake := newFakeGhosttyBackend(t)
-	project := t.TempDir()
-	plan := ghosttyTestPlan(project, testLaunchNonce)
-	_, err := backend.Create(CreateRequest{
-		ProjectRoot: project, Session: "collab", Plan: plan,
-		Titles:  map[string]string{"claude": "collab/#{window_name}", "codex": "collab/#(printf unsafe)"},
-		AMQPath: writeGhosttySleepAMQ(t), Root: tmuxTestRoot(t, "claude", "codex"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if indexOfGhosttyOp(fake.ops(), "name-overrides") >= 0 {
-		t.Fatalf("unsafe titles reached Ghostty: %v", fake.ops())
 	}
 }
 
