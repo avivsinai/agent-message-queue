@@ -171,8 +171,8 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Added team repository %s at %s. Lead model: %s\n", repository.Name, repository.ProjectRoot, repository.LeadModel())
-	return nil
+	_, err = fmt.Fprintf(stdout, "Added team repository %s at %s. Lead model: %s\n", repository.Name, repository.ProjectRoot, repository.LeadModel())
+	return err
 }
 
 func parseTeamRootsArgs(flags *flag.FlagSet, args []string) ([]string, error) {

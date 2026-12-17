@@ -83,20 +83,26 @@ func TestTeamRootsAddKeepsOtherRootBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var document struct {
-		Providers []map[string]any `json:"providers"`
-		Team      struct {
-			Roots  []json.RawMessage `json:"roots"`
-			Future map[string]bool   `json:"future"`
-		} `json:"team"`
-	}
+	var document map[string]json.RawMessage
 	if err := json.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
 	}
-	if len(document.Team.Roots) != 2 || string(document.Team.Roots[0]) != other {
-		t.Fatalf("other root bytes changed: %s", document.Team.Roots[0])
+	var team map[string]json.RawMessage
+	if err := json.Unmarshal(document["team"], &team); err != nil {
+		t.Fatal(err)
 	}
-	if len(document.Providers) != 1 || document.Providers[0]["exec"] != "/bin/keep" || !document.Team.Future["keep"] {
+	var roots []json.RawMessage
+	if err := json.Unmarshal(team["roots"], &roots); err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 2 || string(roots[0]) != other {
+		t.Fatalf("other root bytes changed: %s", roots[0])
+	}
+	var providers []map[string]any
+	if err := json.Unmarshal(document["providers"], &providers); err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || providers[0]["exec"] != "/bin/keep" || !bytes.Contains(team["future"], []byte(`"keep":true`)) {
 		t.Fatalf("other keys changed: %s", data)
 	}
 }
