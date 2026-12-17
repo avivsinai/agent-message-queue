@@ -2048,7 +2048,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
 `http://localhost:<port>`, and uses a random token on every route except the
-tokenless `/loopback-proof` nonce challenge. Host checks refuse DNS rebinding
+tokenless `/loopback-proof` nonce challenge and a static help page at the bare
+`/`. Host checks refuse DNS rebinding
 except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
@@ -2189,7 +2190,10 @@ Inspect the original thread when you need the text of a reply
 referenced by key.
 
 `~/.amq/board/serve.json` (mode 0600) lets local clients find the
-view; shutdown removes its own record. The optional Claude Code panel
+view; shutdown removes its own record. A tokenless GET of the server's bare
+`/` returns a short static page that names this file and `amq-board serve`;
+it never returns the token or board data. Other tokenless board-data routes
+stay unavailable. The optional Claude Code panel
 reads `amq/board-pane/v1` from `pane.json` or `--pane-json`; both
 transports cap at 4 MiB. The panel starts no acquisition, no
 initialization and no worker. Run `amq-board sync --watch` separately
