@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
@@ -165,7 +166,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 		if err != nil {
 			return err
 		}
-		if e.Class != "roster" {
+		if e.Class != "roster" && e.Class != "display_alias" {
 			mail[key][strings.Split(name, "/")[1]] = true
 		}
 		if empty {
@@ -256,6 +257,16 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		}
 	}
 	switch name {
+	case displayid.SidecarPath:
+		if rel != name {
+			return true, unsupported(rel)
+		}
+		return false, nil
+	case displayid.SidecarLockPath:
+		if rel != name {
+			return true, unsupported(rel)
+		}
+		return true, nil
 	case "meta/config.json":
 		return false, nil
 	case "meta/zap-binding":

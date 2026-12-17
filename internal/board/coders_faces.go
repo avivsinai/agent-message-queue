@@ -344,6 +344,7 @@ func readCoders(m Model, teams TeamView, messages map[string]Message) CodersView
 			if seat.Role != "" && !teamCoder(seat.Role) {
 				continue
 			}
+			seat.Activity = currentHookActivity(seat.Activity, m.GeneratedAt, FreshnessWindow(m.Config))
 			key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
 			state, class := coderState(seat, waiting[key])
 			row := CoderRow{

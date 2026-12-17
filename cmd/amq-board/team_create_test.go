@@ -649,13 +649,18 @@ func TestTeamCreateKeepsActionSnapshotWithinJournalLimit(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	repository := f.plan.Repository
 	repository.Models = map[string]string{f.request.Coders[0].Model: "model-coder"}
+	repository.HarnessModels = map[string]map[string]string{"codex": {}}
 	for i := 0; i < 2048; i++ {
 		suffix := fmt.Sprintf("%04d", i)
 		repository.Models["model-"+suffix] = "full-model-" + suffix
+		repository.HarnessModels["codex"]["model-"+suffix] = "full-model-" + suffix
 	}
 	plan, err := makeTeamCreatePlan(f.request, repository, f.store, f.env.Now())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if plan.Repository.HarnessModels != nil {
+		t.Fatalf("schema-1 snapshot retained %d new catalogs", len(plan.Repository.HarnessModels))
 	}
 	if len(plan.Repository.Models) != 1 || plan.Repository.Models["standard"] != "model-coder" {
 		t.Fatalf("snapshot retained unused model choices: %+v", plan.Repository.Models)
@@ -663,6 +668,26 @@ func TestTeamCreateKeepsActionSnapshotWithinJournalLimit(t *testing.T) {
 	raw, err := json.Marshal(plan)
 	if err != nil || len(raw) > 16<<10 {
 		t.Fatalf("snapshot exceeds the action journal limit: %d, %v", len(raw), err)
+	}
+}
+
+func TestTeamCreatePlanRefusesUnknownRepositoryKey(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	raw, err := json.Marshal(f.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["repository"].(map[string]any)["zzz"] = 1
+	raw, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeTeamCreatePlan(raw, f.request, f.store); err == nil {
+		t.Fatal("saved plan accepted an unknown repository key")
 	}
 }
 
