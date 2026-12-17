@@ -61,7 +61,7 @@ func TestReconcileReclaimedFamily(t *testing.T) {
 			}
 			delete(want, path)
 			return nil
-		})
+		}, zapstate.Classify)
 		mustOK(t, err)
 		if got != digest || len(want) != 0 {
 			t.Fatalf("digest %s missing %v", got, want)
