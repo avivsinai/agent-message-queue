@@ -44,6 +44,9 @@ func StoreFromRoot(root *fsq.DeliveryRoot) *Store {
 	return &Store{root: root}
 }
 
+// DeliveryRoot returns the authenticated root capability owned by the store.
+func (s *Store) DeliveryRoot() *fsq.DeliveryRoot { return s.root }
+
 func (s *Store) Close() error {
 	if s == nil || s.root == nil {
 		return nil
@@ -86,6 +89,40 @@ func (s *Store) Show(key PatternKey) (PatternState, error) {
 	return record, nil
 }
 
+// ShowQuestion returns the unique pending published record for one owner question.
+func (s *Store) ShowQuestion(questionID string) (PatternState, error) {
+	return s.showQuestion(questionID, false)
+}
+
+// ShowDeliveredQuestion also admits a decided record so the same owner choice
+// can retry its separate question close.
+func (s *Store) ShowDeliveredQuestion(questionID string) (PatternState, error) {
+	return s.showQuestion(questionID, true)
+}
+
+func (s *Store) showQuestion(questionID string, includeDecided bool) (PatternState, error) {
+	state, err := readRecordedState(s.root)
+	if err != nil {
+		return PatternState{}, err
+	}
+	var found *PatternState
+	for _, record := range state.Records {
+		if record.Question == nil || record.Question.ID != questionID {
+			continue
+		}
+		statusOK := record.Status == Pending || includeDecided && record.Status == Decided
+		if found != nil || !record.Published || !statusOK {
+			return PatternState{}, ErrInvalidDecision
+		}
+		copy := record
+		found = &copy
+	}
+	if found == nil {
+		return PatternState{}, fs.ErrNotExist
+	}
+	return *found, nil
+}
+
 // Seen returns the first decision for a key, if one exists.
 func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
 	record, err := s.Show(key)
@@ -101,7 +138,8 @@ func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
 // Record applies the first verified owner decision. It never claims that a
 // settings fix, allow, or tool was applied.
 func (s *Store) Record(decision Decision) error {
-	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.RuleAddIntent || decision.AutoAllowForgotten || decision.AutoAllowRule != "" {
+	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.RuleAddIntent || decision.AutoAllowForgotten ||
+		decision.AutoAllowRule != "" && decision.Kind != KindWrite {
 		return ErrInvalidDecision
 	}
 	decision.At = decision.At.UTC().Round(0)
@@ -138,14 +176,14 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 		return false, ErrInvalidDecision
 	}
 	copy := decision
-	if decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board" {
+	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board" ||
+		decision.Proof.Channel == "terminal" && decision.Proof.QuestionID != ""
+	if questionProof {
 		if record.Status != Pending || record.Question == nil || !record.Published ||
 			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
 			return false, ErrInvalidDecision
 		}
-	}
-	if decision.Proof.Channel == "board" {
-		if record.Question.Digest != decision.Proof.QuestionDigest {
+		if decision.Proof.Channel != "buzz" && record.Question.Digest != decision.Proof.QuestionDigest {
 			return false, ErrInvalidDecision
 		}
 	}
@@ -175,13 +213,22 @@ func validateDecision(decision Decision) error {
 	}
 	switch decision.Proof.Channel {
 	case "terminal":
-		if decision.Kind != KindBlock || decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
-			decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+		if decision.Kind == KindBlock {
+			if decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
+				decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+				return ErrInvalidDecision
+			}
+			break
+		}
+		if decision.Kind != KindWrite || decision.AutoAllowRule == "" || decision.Proof.OptionLabel != WriteDecisionLabel() ||
+			!validMessageID(decision.Proof.QuestionID) || !validDigest(decision.Proof.QuestionDigest) ||
+			decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
 			return ErrInvalidDecision
 		}
 	case "board":
-		labelOK := decision.Proof.OptionLabel == LabelBlock || decision.Proof.OptionLabel == labelBlockNew
-		if decision.Kind != KindBlock || !labelOK ||
+		labelOK := decision.Kind == KindBlock && (decision.Proof.OptionLabel == LabelBlock || decision.Proof.OptionLabel == labelBlockNew) ||
+			decision.Kind == KindWrite && decision.AutoAllowRule != "" && decision.Proof.OptionLabel == WriteDecisionLabel()
+		if decision.Kind != KindBlock && decision.Kind != KindWrite || !labelOK ||
 			!validMessageID(decision.Proof.QuestionID) || !validDigest(decision.Proof.QuestionDigest) ||
 			decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
 			return ErrInvalidDecision

@@ -660,6 +660,9 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		if st.Wake.Live || st.Wake.Parked || !st.Counted {
 			continue
 		}
+		// A managed seat proven to have no doorbell alerts immediately: it
+		// cannot drain even before its first activity or assigned work.
+		noDoorbell := st.Doorbell != nil && st.Doorbell.State == "no_wake"
 		// Model errors, limits and confirmed dialogs already alert with
 		// their own remedy; the dead-wake fact adds nothing there.
 		switch st.State {
@@ -669,18 +672,18 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		// A just-started seat has not had time to show anything yet; its
 		// absence is not a death. A seat with recent evidence is quiet,
 		// not dark: its wake may be intentionally off.
-		if !st.StartedAt.IsZero() && now.Sub(st.StartedAt) < cfg.LivenessWindow {
+		if !noDoorbell && !st.StartedAt.IsZero() && now.Sub(st.StartedAt) < cfg.LivenessWindow {
 			continue
 		}
 		latest := seatLatestEvidence(st)
-		if !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
+		if !noDoorbell && !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
 			continue
 		}
 		// Only a seat that owns open work or holds unread mail can go dark
 		// on the fleet; an idle seat with no wake is dormant, not an
 		// incident. Unread mail counts even without an open ask: the seat
 		// cannot drain it while its wake is dead.
-		if len(openWorkForSeat(m, st)) == 0 && len(st.Now) == 0 && st.Unread == 0 {
+		if !noDoorbell && len(openWorkForSeat(m, st)) == 0 && len(st.Now) == 0 && st.Unread == 0 {
 			continue
 		}
 		dead = append(dead, st)
@@ -771,8 +774,10 @@ func deadSeatWork(m Model, st Station) string {
 		return "it still owns open work and unread mail"
 	case hasWork:
 		return "it still owns open work"
-	default:
+	case st.Unread > 0:
 		return "it still holds unread mail"
+	default:
+		return "it is running"
 	}
 }
 

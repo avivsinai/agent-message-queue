@@ -223,7 +223,15 @@ func runDoctor(args []string) error {
 	}
 
 	// Check 5: Mailbox permissions
+	var doctorDeliveryRoot *fsq.DeliveryRoot
 	if root != "" {
+		identity, identityErr := fsq.SnapshotDeliveryRoot(root)
+		if identityErr == nil {
+			doctorDeliveryRoot, identityErr = fsq.OpenDeliveryRoot(root, identity)
+		}
+		if identityErr == nil {
+			defer func() { _ = doctorDeliveryRoot.Close() }()
+		}
 		mailboxes, repair, check := inspectDoctorMailboxes(root, baseRoot, *fixMailboxesFlag, *ignoreSessionPinFlag)
 		result.Mailboxes = mailboxes
 		decls := roster.For(root, opsDeclarationBase(root, baseRoot))
@@ -233,6 +241,15 @@ func runDoctor(args []string) error {
 				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: reason})
 			} else if hold := inspectWakeHolds(root, mailbox.Handle, time.Now(), recipientHoldView).delivery; hold != nil && hold.HookDelivery != "" {
 				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: mailbox.Handle + ": " + hold.HookDelivery})
+			}
+			if doctorDeliveryRoot != nil {
+				if doorbell := inspectManagedSeatDoorbell(doctorDeliveryRoot, mailbox.Handle); doorbell != nil && doorbell.State == doorbellNoWake {
+					result.Checks = append(result.Checks, doctorCheck{
+						Name:    "Doorbell",
+						Status:  "warn",
+						Message: fmt.Sprintf("%s: running without a doorbell (%s); %s", mailbox.Handle, doorbell.Reason, managedDoorbellRemedyFor(mailbox.Handle)),
+					})
+				}
 			}
 			registration := roster.ClassifyAt(decls, root, mailbox.Handle).JSON()
 			mailbox.RegistrationStatus = string(registration.RegistrationStatus)
@@ -304,7 +321,7 @@ func runDoctor(args []string) error {
 		if !rootExplicit {
 			source = amqrcSource
 		}
-		result.Ops = runOpsChecksWithSchema(root, string(source), fixWakeLocks, *jsonSchemaFlag, baseRoot)
+		result.Ops = runOpsChecksWithDeliveryRoot(root, string(source), fixWakeLocks, *jsonSchemaFlag, doctorDeliveryRoot, baseRoot)
 	}
 
 	// Plain and ops consume the same guarded roots. Ops is the sole writer,

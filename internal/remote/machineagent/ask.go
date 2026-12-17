@@ -24,6 +24,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
@@ -73,6 +74,11 @@ type askAnswer struct {
 	Delivered bool      `json:"delivered,omitempty"`
 }
 
+type learningDenyArm struct {
+	firstEvent string
+	at         time.Time
+}
+
 type askState struct {
 	quit            <-chan struct{}
 	release         func()
@@ -82,6 +88,10 @@ type askState struct {
 	headers         map[string]askHeaders
 	pruneAt         time.Time
 	tombstoneFailed map[string]bool // ask record path -> failure already logged
+	holdChecks      map[string]time.Time
+	holdNotices     map[string]buzzop.Message
+	noticeEvents    map[string]string
+	denyArms        map[string]learningDenyArm
 }
 
 type askQuiet struct {
@@ -660,12 +670,13 @@ func askNumericLabel(label string) bool {
 }
 
 type askReply struct {
-	post  askPost
-	id    string
-	dir   string
-	done  bool
-	text  string
-	event nostr.Event
+	post              askPost
+	id                string
+	dir               string
+	done              bool
+	text              string
+	event             nostr.Event
+	viaLearningNotice bool
 }
 
 func refuseAsk(m ownerMsg) (decision, bool) {
@@ -699,6 +710,9 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 			}
 			a = askReply{post: post, id: id, done: folder != dir}
 		}
+	}
+	if a.id == "" {
+		a = s.learningNoticeReplyOf(m, dir)
 	}
 	if a.id == "" {
 		return decision{}, false
@@ -822,16 +836,24 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
-	if !found {
+	if found {
+		if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest || fresh.Decision == nil {
+			return "Answer not sent: the question record changed.", nil
+		}
+		a.post = fresh
+	}
+	if handled, location, undoAck, undoErr := s.undoLearningWriteLocked(a); handled {
+		notice, hasNotice, noticeErr := learningNoticeLocked(location, a.id)
+		if noticeErr == nil && hasNotice {
+			s.asks.mu.Unlock()
+			locked = false
+			s.notifyLearningFailure(location, a.id, notice)
+		}
+		return undoAck, undoErr
+	}
+	if !found || fresh.Closing {
 		return "Already answered. No new answer was sent.", nil
 	}
-	if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest || fresh.Decision == nil {
-		return "Answer not sent: the question record changed.", nil
-	}
-	if fresh.Closing {
-		return "Already answered. No new answer was sent.", nil
-	}
-	a.post = fresh
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
 		return "Answer not sent: the question record changed.", nil
 	}
@@ -858,6 +880,13 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 		return askDecisionRefusal(*a.post.Decision), nil
 	}
 	eventID := a.event.ID.Hex()
+	if learningAsk(a.post) {
+		if label != permlearn.DenyDecisionLabel() {
+			delete(s.asks.denyArms, learningDenyKey(a.id, a.post))
+		} else if handled, denyAck, denyErr := s.confirmLearningDenyLocked(a); handled {
+			return denyAck, denyErr
+		}
+	}
 	if answer := a.post.Answer; answer != nil {
 		if !answer.Delivered {
 			return "Answer delivery is uncertain. Answer in the terminal. No new phone answer was sent.", nil
@@ -882,8 +911,12 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 		return ack, err
 	}
 	claim.Answer.MessageID = answerID
-	claim.Answer.At = time.Now().UTC()
+	claim.Answer.At = time.Now().UTC().Round(0)
 	claim.Answer.Delivered = true
+	if learningAsk(claim) && label == permlearn.WriteDecisionLabel() {
+		claim.LearningAfter = claim.Answer.At.Add(learningWriteHold)
+		ack = learningWriteHoldText
+	}
 	if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
 		return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
 	}

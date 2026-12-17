@@ -91,10 +91,10 @@ func warnListSessionMismatchFromRoot(allowOwnBase bool, root, originalRoot strin
 		return nil
 	}
 	if isPinnedBaseRootWithPin(root, pin) {
-		if !allowOwnBase {
+		if !allowOwnBase || !sameTreeIdentity(absPath(resolveRoot(originalRoot)), pin.BaseRoot) {
 			mismatch = &SessionContextError{Message: fmt.Sprintf(
 				"session context mismatch: target root %s differs from pinned root %s (AM_SESSION=%q)",
-				absPath(resolveRoot(root)), pin.ExpectedRoot, pin.Session,
+				absPath(resolveRoot(originalRoot)), pin.ExpectedRoot, pin.Session,
 			)}
 		} else {
 			decision := sessionguard.Decide(sessionguard.Input{
