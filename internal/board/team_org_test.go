@@ -558,6 +558,15 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(js)
+	template, err := os.ReadFile("web/views/team.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mount := range []string{`<p class="team-org-summary" data-team-org-summary></p>`, `<div class="team-org-legend" data-team-org-legend></div>`} {
+		if !strings.Contains(string(template), mount) {
+			t.Fatalf("chart template lacks mount %q", mount)
+		}
+	}
 	css, err := os.ReadFile("web/team_org.css")
 	if err != nil {
 		t.Fatal(err)
