@@ -3,8 +3,9 @@
 ## Words, proof, and permission are separate
 
 AMQ reads owner instructions and native input evidence from immutable owner
-messages. It does not create a second ledger, ID sequence, or rewritten copy
-of their words.
+messages. It does not create a second owner-evidence ledger or rewritten copy
+of their words. Short display aliases live in a separate index and never
+replace canonical message IDs in proof, references, or writes.
 
 Keep these facts separate:
 
@@ -224,7 +225,26 @@ agent seat does not make it an owner terminal.
 
 ```sh
 amq instruction show --root /path/to/queue <message-id> --json --verify-owner
+amq instruction show --root /path/to/queue OR-518 --json
+amq instruction show --root /path/to/queue OR-0518 --json
 ```
+
+The two alias forms resolve the same owner record. Owner aliases print with at
+least four digits. Questions use `N12` and standing orders use `S3`, without
+padding. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
+release reads that index but does not create or update it.
+
+The base root holds the only sequence for itself and its sessions. Each alias
+target stores `root` (`base` or `session/<name>`) and the canonical `id`.
+Lookup never reads across roots. If the record belongs to another session, the
+command refuses with the exact `--session <name>` rerun. For a base record
+viewed from a session, rerun without `--session`. A copied message ID in
+another root does not inherit the alias.
+
+Aliases are display-only. All instruction writes require canonical IDs. A bare
+alias or malformed alias is a usage error, never a same-named file lookup. In
+the rare case that a canonical file itself has an alias-shaped ID, reach it
+only with the qualified `<root>#<id>` form.
 
 The optional returned qualifier is `<root>#<message-id>`. A qualified namespace
 must match the selected queue root. Without one, lookup uses only the root
@@ -233,9 +253,19 @@ explicit root or session.
 
 Lookup acquires a delivery-root capability, reads the matching owner message,
 and requires every retained copy to agree. Raw bytes are not rewritten during
-lookup. It does not claim or move inbox messages, write receipts, or create
-DLQ entries. An unknown record, disagreement between copies, or invalid capture
-metadata fails closed.
+lookup. It does not claim or move inbox messages, write receipts, create DLQ
+entries, or create alias state. An unknown record, disagreement between copies,
+or invalid capture metadata fails closed. An unknown alias exits 3, a
+wrong-root alias exits 5, malformed alias input exits 2, and an unavailable or
+colliding index exits 6. A missing or bad index never blocks canonical lookup.
+
+A process that can write the queue root can swap alias targets. An alias is not
+owner proof. Check the returned canonical `record.id` and act on that ID.
+
+`amq-zap` treats the base-root sidecar as portable state and keeps its lock
+local. Export, import, and reconciliation preserve the sidecar bytes at the
+destination and remove them from the retired source. Moving a family to a host
+with an older `amq-zap` fails closed without deleting the aliases.
 
 Useful JSON fields are:
 
@@ -245,6 +275,9 @@ Useful JSON fields are:
 | `record.words` | The parsed stored message body. |
 | `record.kind` | The actual original AMQ kind; raw native capture is `event`. |
 | `record.body_sha256` | SHA-256 of the exact stored body. |
+| `record.display_number` | The stable display alias for this root and canonical ID, when allocated. |
+| `display_status` | `ok` on success; otherwise `malformed`, `not_found`, `wrong_root`, `unavailable`, or `collision`. Canonical reads also report why no number is shown. |
+| `alias_input` | The exact alias supplied by the caller, when used. |
 | `record.capture` | Optional native capture facts and source locator. |
 | `lifecycle.state` | `unpromoted`, `open`, `done`, `deviated`, `superseded`, or `withdrawn`. |
 | `lifecycle.type` | The promoted instruction type. |

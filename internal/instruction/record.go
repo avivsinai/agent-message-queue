@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -65,15 +66,18 @@ type Capture struct {
 // Capture is evidence until an explicit later promoter changes its instruction
 // classification; it is not an instruction merely because it was captured.
 type Record struct {
-	ID         string   `json:"id"`
-	MessageID  string   `json:"message_id"`
-	Namespace  string   `json:"namespace"`
-	Type       string   `json:"type"`
-	Words      string   `json:"words"`
-	Created    string   `json:"created"`
-	Kind       string   `json:"kind"`
-	BodySHA256 string   `json:"body_sha256"`
-	Capture    *Capture `json:"capture,omitempty"`
+	ID            string   `json:"id"`
+	MessageID     string   `json:"message_id"`
+	Namespace     string   `json:"namespace"`
+	Type          string   `json:"type"`
+	Words         string   `json:"words"`
+	Created       string   `json:"created"`
+	Kind          string   `json:"kind"`
+	BodySHA256    string   `json:"body_sha256"`
+	DisplayNumber string   `json:"display_number,omitempty"`
+	DisplayStatus string   `json:"display_status,omitempty"`
+	DisplayReason string   `json:"display_reason,omitempty"`
+	Capture       *Capture `json:"capture,omitempty"`
 }
 
 // Verification is separate from classification. A legacy typed owner message
@@ -321,6 +325,9 @@ func QualifiedID(namespace, id string) string {
 // ParseID separates the existing root-qualified form without allowing a lone
 // prefix or an alternate root to select the message.
 func ParseID(value string) (namespace, id string, err error) {
+	if displayid.AliasIntent(value) {
+		return "", "", fmt.Errorf("aliases are display-only; pass the canonical ID")
+	}
 	at := strings.LastIndexByte(value, '#')
 	if at < 0 {
 		return "", value, nil
