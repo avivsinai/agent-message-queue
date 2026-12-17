@@ -1222,6 +1222,11 @@ type managedExecutionGuard struct {
 	closed  bool
 }
 
+const (
+	managedTicketWait = 10 * time.Second
+	managedTicketPoll = 25 * time.Millisecond
+)
+
 func acquireManagedExecutionGuard(rootPath, handle, nonce string, options *launch.PrepareExecutionOptions) (*managedExecutionGuard, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
 	if err != nil {
@@ -1236,10 +1241,19 @@ func acquireManagedExecutionGuard(rootPath, handle, nonce string, options *launc
 		return nil, err
 	}
 	guard := &managedExecutionGuard{root: root, handle: handle, nonce: nonce, options: options}
-	if err := guard.Revalidate(); err != nil {
-		return nil, errors.Join(err, guard.Close())
+	// A seat operation opens the pane first and writes its ticket after, under
+	// the lease of this same launch. The lease is read before the ticket, so a
+	// ticket written just before the release is still seen.
+	for deadline := time.Now().Add(managedTicketWait); ; time.Sleep(managedTicketPoll) {
+		pending := launch.LeaseHeldBy(root, nonce) && time.Now().Before(deadline)
+		err := guard.Revalidate()
+		if err == nil {
+			return guard, nil
+		}
+		if !pending {
+			return nil, errors.Join(err, guard.Close())
+		}
 	}
-	return guard, nil
 }
 
 func (guard *managedExecutionGuard) Revalidate() error {
