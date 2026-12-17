@@ -10,7 +10,7 @@
 <link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>
-<body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}" data-answer-hold-ms="{{.AnswerHoldMS}}">
+<body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}" data-appearance="{{.Appearance}}" data-answer-hold-ms="{{.AnswerHoldMS}}">
 <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
@@ -25,15 +25,14 @@
 </div></header>
 <div class="shell">
 <div class="sidebar">
-{{if .PageSet}}<div class="sidebar-brand"><a class="brand" href="#view-{{.BrandView}}"><svg width="30" height="30" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
+<div class="sidebar-brand"><a class="brand" href="#view-{{.BrandView}}"><svg width="30" height="30" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
 <div class="sidebar-meta"><span>Snapshot <time{{if .Generated}} datetime="{{.Generated}}"{{end}}>{{.Clock}}</time><span id="sidebar-page-age" class="current-only"></span>{{if .Health}}<span class="current-only"> · {{.Health}}</span>{{end}}</span>{{if .Live}}<span id="sidebar-live-state" class="live-state" aria-live="polite"></span><button type="button" id="sidebar-refresh">Refresh</button>{{end}}</div>
-{{end}}<nav class="navigation" aria-label="Board views">{{if .NewTeamHook}}{{template "nav-new-team" .}}{{end}}
+<nav class="navigation" aria-label="Board views">{{if .NewTeamHook}}{{template "nav-new-team" .}}{{end}}
   {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}
   <details class="secondary-nav{{if .PageSet}} settings-nav{{end}}"><summary>{{if .PageSet}}Settings{{else}}More{{end}}</summary><div>
     {{if .TeamsHook}}{{template "nav-teams" .}}{{end}}
     {{range .SecondaryNav}}{{template "nav-link" .}}{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-    <label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>
   </div></details>
 </nav>{{if .PageSet}}{{template "nav-owner" .}}{{end}}
 </div>

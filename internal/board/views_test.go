@@ -285,6 +285,24 @@ func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
 	}
 }
 
+func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
+	m := Model{Project: "hq", Dir: "/work/hq", Config: Config{DisplayTitle: "AMQ Headquarters", Appearance: "light"}}
+	page := buildPage(m, "")
+	if page.Project != "AMQ Headquarters" || page.Model.Dir != "hq" || m.Project != "hq" {
+		t.Fatalf("display title changed project identity: page=%q model=%q source=%q", page.Project, page.Model.Dir, m.Project)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	for _, want := range []string{`<title>AMQ Headquarters · AMQ</title>`, `<span class="project">AMQ Headquarters</span>`, `data-appearance="light"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("configured display page lacks %q", want)
+		}
+	}
+}
+
 func TestHomeOmitsHiddenFloorText(t *testing.T) {
 	m := Model{Config: Config{Pages: []string{"home"}}, Stale: true}
 	var out strings.Builder

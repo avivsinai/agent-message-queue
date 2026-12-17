@@ -75,6 +75,8 @@ type rawConfig struct {
 	Pages       *[]string `json:"pages"`
 	LandingView *string   `json:"landing_view"`
 	NavLayout   *string   `json:"nav_layout"`
+	Title       *string   `json:"title"`
+	Appearance  *string   `json:"appearance"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -216,6 +218,21 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 }
 
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	if raw.Title != nil {
+		if !validProjectText(*raw.Title) {
+			warn("%s: key %q: title must be nonempty text without controls; this key ignored", path, "title")
+		} else {
+			cfg.Board.DisplayTitle = strings.TrimSpace(*raw.Title)
+		}
+	}
+	if raw.Appearance != nil {
+		switch *raw.Appearance {
+		case "light", "dark", "system":
+			cfg.Board.Appearance = *raw.Appearance
+		default:
+			warn("%s: key %q: %q is not \"light\", \"dark\", or \"system\"; this key ignored", path, "appearance", *raw.Appearance)
+		}
+	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
@@ -320,6 +337,12 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 }
 
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	if raw.Title != nil {
+		warn("%s: title may be set only in the user file; ignored", path)
+	}
+	if raw.Appearance != nil {
+		warn("%s: appearance may be set only in the user file; ignored", path)
+	}
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)
 	}
@@ -391,6 +414,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		}
 	}
 	if raw.NavLayout != nil {
+		cfg.Deprecations = append(cfg.Deprecations, path+": nav_layout is deprecated; the sidebar is always used")
 		switch *raw.NavLayout {
 		case "top", "sidebar":
 			cfg.Board.NavLayout = *raw.NavLayout

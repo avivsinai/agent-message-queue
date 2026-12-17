@@ -328,8 +328,8 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	}
 }
 
-// The registry supplies one navigation bar. The optional desktop sidebar
-// uses this same tree and leaves the default and the More contract unchanged.
+// The registry supplies one navigation tree. Desktop uses it as a sidebar;
+// narrow screens retain the compact bar and closed More menu.
 func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	m := Model{}
 	var page strings.Builder
@@ -365,7 +365,8 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	if !strings.Contains(bar, `id="appearance"`) {
 		t.Error("Appearance is not in the More menu")
 	}
-	if strings.Count(bar, `class="nav-icon"`) != 5 || strings.Count(bar, `aria-hidden="true"`) != 5 || strings.Contains(bar, "<image") {
+	navOnly := bar[strings.Index(bar, `<nav `):strings.Index(bar, "</nav>")]
+	if strings.Count(navOnly, `class="nav-icon"`) != 5 || strings.Count(navOnly, `aria-hidden="true"`) != 5 || strings.Contains(navOnly, "<image") {
 		t.Error("the five decorative navigation icons must be direct inline SVG")
 	}
 	if !strings.Contains(html[:navStart], `<rect width="16" height="16" rx="3"`) {
@@ -384,20 +385,20 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	}
 }
 
-func TestHTMLNavigationChoiceAndLayout(t *testing.T) {
+func TestHTMLAlwaysUsesSidebarWithoutNavigationChoice(t *testing.T) {
 	var page strings.Builder
 	if err := WriteHTML(&page, Model{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if !strings.Contains(html, `data-default-view="inbox" data-navigation="top"`) {
-		t.Error("the static page does not default to the top bar")
+	if !strings.Contains(html, `data-default-view="inbox" data-navigation="sidebar"`) {
+		t.Error("the static page does not use the sidebar")
 	}
 	if strings.Count(html, "<nav ") != 1 || !strings.Contains(html, `aria-label="Board views"`) {
 		t.Error("the navigation choice must keep one navigation landmark")
 	}
-	if !strings.Contains(html, `<label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>`) {
-		t.Error("both navigation choices must sit in the More menu")
+	if strings.Contains(html, `id="navigation"`) {
+		t.Error("the Navigation control must be removed")
 	}
 	if strings.Contains(html, `<summary>Settings</summary>`) || strings.Contains(html, `class="sidebar-owner"`) {
 		t.Error("default navigation gained configured-page chrome")

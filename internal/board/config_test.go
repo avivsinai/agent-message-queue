@@ -91,6 +91,12 @@ func TestLoadConfigRefusals(t *testing.T) {
 				t.Fatalf("page settings = %+v", cfg.Board)
 			}
 		}},
+		{"display title and appearance apply", `{"title":"AMQ Headquarters","appearance":"light"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.DisplayTitle != "AMQ Headquarters" || cfg.Board.Appearance != "light" || len(warnings) != 0 {
+				t.Fatalf("display settings = %+v, warnings = %v", cfg.Board, warnings)
+			}
+		}},
+		{"appearance is validated", `{"liveness_window":"5m","appearance":"blue"}`, oneBadKeyChecks("appearance")},
 		{"valid provider shape", func() string {
 			b, _ := json.Marshal(map[string]any{"providers": []map[string]any{{"name": "demo", "exec": "/bin/true", "args": []string{"--one"}}}})
 			return string(b)
