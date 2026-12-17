@@ -99,7 +99,7 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"appearance is validated", `{"liveness_window":"5m","appearance":"blue"}`, oneBadKeyChecks("appearance")},
 		{"title rejects a newline", `{"liveness_window":"5m","title":"a\nb"}`, oneBadKeyChecks("title")},
 		{"title rejects more than 80 characters", `{"liveness_window":"5m","title":"` + strings.Repeat("x", 81) + `"}`, oneBadKeyChecks("title")},
-		{"title rejects display controls", `{"liveness_window":"5m","title":"a‮b"}`, oneBadKeyChecks("title")},
+		{"title rejects display controls", `{"liveness_window":"5m","title":"a\u202eb"}`, oneBadKeyChecks("title")},
 		{"valid provider shape", func() string {
 			b, _ := json.Marshal(map[string]any{"providers": []map[string]any{{"name": "demo", "exec": "/bin/true", "args": []string{"--one"}}}})
 			return string(b)
