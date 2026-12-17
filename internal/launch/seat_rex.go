@@ -10,26 +10,29 @@ import (
 	"strings"
 )
 
-// rexReplaceAbsentScript splits a new replacement pane off a surviving sibling
-// in the bound Rex tab when the previous target pane is already globally absent.
-// Everything runs over one control connection so server generation, global
-// absence of the old pane, and exact surviving sibling inventory hold atomically
-// at split time. Any refusal returns before session.new_split runs.
+// rexReplaceAbsentScript splits a new pane off a surviving sibling in the bound
+// Rex tab: a replacement when the previous target pane is already globally
+// absent, or an added seat, which has no previous pane. Everything runs over
+// one control connection so server generation, global absence of the old pane,
+// and exact surviving sibling inventory hold atomically at split time. Any
+// refusal returns before session.new_split runs.
 const rexReplaceAbsentScript = `local a = rex.args
 local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
 local function refuse(kind) return {instance_id = st.instance_id, refused = kind} end
 if st.instance_id ~= a.instance then return refuse("generation") end
-local list, err = rex.call("session.list")
-if not list then return {instance_id = st.instance_id, error = "session.list: " .. tostring(err)} end
-if type(list.sessions) ~= "table" then return refuse("inventory") end
-for _, s in ipairs(list.sessions) do
-  local blocks, berr = rex.call("session.list_blocks", {session_id = s.session_id})
-  if not blocks then return {instance_id = st.instance_id, error = "session.list_blocks: " .. tostring(berr)} end
-  if type(blocks.blocks) ~= "table" then return refuse("inventory") end
-  for _, b in ipairs(blocks.blocks) do
-    if type(b) == "table" and type(b.block_id) == "string" and string.lower(b.block_id) == string.lower(a.old) then
-      return refuse("old_present")
+if a.old then
+  local list, err = rex.call("session.list")
+  if not list then return {instance_id = st.instance_id, error = "session.list: " .. tostring(err)} end
+  if type(list.sessions) ~= "table" then return refuse("inventory") end
+  for _, s in ipairs(list.sessions) do
+    local blocks, berr = rex.call("session.list_blocks", {session_id = s.session_id})
+    if not blocks then return {instance_id = st.instance_id, error = "session.list_blocks: " .. tostring(berr)} end
+    if type(blocks.blocks) ~= "table" then return refuse("inventory") end
+    for _, b in ipairs(blocks.blocks) do
+      if type(b) == "table" and type(b.block_id) == "string" and string.lower(b.block_id) == string.lower(a.old) then
+        return refuse("old_present")
+      end
     end
   end
 end
@@ -38,7 +41,7 @@ if not attached then return {instance_id = st.instance_id, error = "session.atta
 local view = attached.view
 if type(view) ~= "table" or type(view.windows) ~= "table" then return refuse("inventory") end
 local want, bound, left, found = {}, {}, 0, false
-bound[string.lower(a.old)] = true
+if a.old then bound[string.lower(a.old)] = true end
 for _, id in ipairs(a.siblings) do
   want[id] = true
   bound[string.lower(id)] = true
@@ -199,7 +202,9 @@ func verifyRexSeatContext(ctx context.Context, b *RexBackend, binding BindingRec
 	return inv, windowID, nil
 }
 
-func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, window string, shared bool, siblings []string, old, anchor string, block rexLayoutBlock) (string, error) {
+// splitBoundTab adds one pane to the bound tab next to anchor. An empty old
+// means that the new pane replaces none.
+func (b *RexBackend) splitBoundTab(ctx context.Context, instance, session, window string, shared bool, siblings []string, old, anchor, direction string, block rexLayoutBlock) (string, error) {
 	sibs := make([]string, 0, len(siblings))
 	for _, id := range siblings {
 		sibs = append(sibs, "block:"+id)
@@ -207,24 +212,27 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 	split := map[string]any{
 		"session_id": "session:" + session,
 		"anchor_id":  "block:" + anchor,
-		"direction":  "horizontal",
+		"direction":  direction,
 		"side":       "after",
 		"ratio":      0.5,
 		"focus":      false,
 		"layout":     rexLayoutNode{Block: &block},
 	}
-	raw, err := b.script(ctx, rexReplaceAbsentScript, map[string]any{
+	args := map[string]any{
 		"instance": instance,
 		"session":  "session:" + session,
 		"window":   "window:" + window,
 		"shared":   shared,
 		"siblings": sibs,
 		"creator":  rexTerminalCreator,
-		"old":      "block:" + old,
 		"split":    split,
-	})
+	}
+	if old != "" {
+		args["old"] = "block:" + old
+	}
+	raw, err := b.script(ctx, rexReplaceAbsentScript, args)
 	if err != nil {
-		return "", fmt.Errorf("rex absent-pane replacement: %w", err)
+		return "", fmt.Errorf("rex seat split: %w", err)
 	}
 	var parsed struct {
 		InstanceID *string         `json:"instance_id"`
@@ -234,7 +242,7 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 		Result     json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", fmt.Errorf("parse rex absent-pane replacement: %w", err)
+		return "", fmt.Errorf("parse rex seat split: %w", err)
 	}
 	if parsed.Error != nil {
 		message := *parsed.Error
@@ -249,7 +257,7 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 		return "", &rexScriptError{message: message}
 	}
 	if parsed.InstanceID == nil || !validUUID(*parsed.InstanceID) {
-		return "", errors.New("rex absent-pane replacement result has no server generation")
+		return "", errors.New("rex seat split result has no server generation")
 	}
 	live := strings.ToLower(*parsed.InstanceID)
 	if parsed.Refused != nil {
@@ -261,10 +269,10 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 		case "old_present":
 			return "", &rexNoChangeError{reason: "previous pane " + old + " is still present on the server"}
 		}
-		return "", fmt.Errorf("rex absent-pane replacement refused: %s", *parsed.Refused)
+		return "", fmt.Errorf("rex seat split refused: %s", *parsed.Refused)
 	}
 	if live != instance {
-		return "", fmt.Errorf("rex absent-pane replacement ran on server generation %s, want %s", live, instance)
+		return "", fmt.Errorf("rex seat split ran on server generation %s, want %s", live, instance)
 	}
 	return parseRexSplit(parsed.Result)
 }
@@ -735,7 +743,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 	if panePresent {
 		newBlockID, replaceErr = rexBackend.replacePane(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(binding), boundBlocks, oldBlockID, restored, block)
 	} else {
-		newBlockID, replaceErr = rexBackend.replaceAbsentPane(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(binding), siblingBlocks, oldBlockID, siblingBlocks[0], block)
+		newBlockID, replaceErr = rexBackend.splitBoundTab(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(binding), siblingBlocks, oldBlockID, siblingBlocks[0], "horizontal", block)
 	}
 	if replaceErr != nil && newBlockID == "" {
 		if unchanged, ok := errors.AsType[*rexNoChangeError](replaceErr); ok {

@@ -64,7 +64,10 @@ type LaunchJournal struct {
 	JoinDeltas       []JoinDelta            `json:"join_deltas,omitempty"`
 	// JoinKept lists, sorted, the seats a join left untouched; a replay never
 	// rewrites their conversation record or execution ticket.
-	JoinKept            []string          `json:"join_kept,omitempty"`
+	JoinKept []string `json:"join_kept,omitempty"`
+	// JoinNeighbors are the panes that AMQ does not own in a Rex tab that the
+	// joined layout shares, as they were before the join opened its first pane.
+	JoinNeighbors       []string          `json:"join_neighbors,omitempty"`
 	Placement           PlacementPreview  `json:"placement,omitempty"`
 	ConsultantHighWater int               `json:"consultant_high_water,omitempty"`
 	CallerContext       map[string]string `json:"caller_context,omitempty"`
@@ -321,6 +324,9 @@ func (record LaunchJournal) Validate() error {
 	if record.JoinBinding == nil && len(record.JoinKept) != 0 {
 		return fmt.Errorf("launch journal kept seats require a join binding")
 	}
+	if record.JoinBinding == nil && len(record.JoinNeighbors) != 0 {
+		return fmt.Errorf("launch journal join neighbors require a join binding")
+	}
 	if record.JoinBinding != nil {
 		if err := record.JoinBinding.Validate(); err != nil {
 			return fmt.Errorf("launch journal join binding: %w", err)
@@ -329,12 +335,6 @@ func (record LaunchJournal) Validate() error {
 			record.JoinBinding.HostIdentity != record.HostIdentity || record.JoinBinding.InstanceIdentity != record.InstanceIdentity {
 			return fmt.Errorf("launch journal join binding context does not match")
 		}
-		sessionID, sessionName, err := parseTmuxSessionResource(*record.JoinBinding)
-		expectedSessionName, nameErr := tmuxSessionName(record.ProjectIdentity, record.Session)
-		if err != nil || nameErr != nil || sessionName != expectedSessionName {
-			return fmt.Errorf("launch journal join binding session does not match")
-		}
-		epoch := parseTmuxEpoch(*record.JoinBinding)
 		seenJoinHandles := make(map[string]struct{}, len(record.JoinDeltas))
 		for i, delta := range record.JoinDeltas {
 			if err := fsq.ValidateHandle(delta.Handle); err != nil {
@@ -344,10 +344,33 @@ func (record LaunchJournal) Validate() error {
 				return fmt.Errorf("duplicate launch journal join delta handle %q", delta.Handle)
 			}
 			seenJoinHandles[delta.Handle] = struct{}{}
-			if delta.SessionID != sessionID || delta.SessionName != sessionName || delta.SessionNonce != record.JoinBinding.LaunchNonce ||
-				delta.Epoch != epoch || delta.WindowID == "" || !tmuxPaneID(delta.PaneID) {
-				return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
+		}
+		switch record.Backend {
+		case LauncherTMux:
+			sessionID, sessionName, err := parseTmuxSessionResource(*record.JoinBinding)
+			expectedSessionName, nameErr := tmuxSessionName(record.ProjectIdentity, record.Session)
+			if err != nil || nameErr != nil || sessionName != expectedSessionName {
+				return fmt.Errorf("launch journal join binding session does not match")
 			}
+			epoch := parseTmuxEpoch(*record.JoinBinding)
+			for _, delta := range record.JoinDeltas {
+				if delta.SessionID != sessionID || delta.SessionName != sessionName || delta.SessionNonce != record.JoinBinding.LaunchNonce ||
+					delta.Epoch != epoch || delta.WindowID == "" || !tmuxPaneID(delta.PaneID) {
+					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
+				}
+			}
+		case LauncherRex:
+			windowID, nonce, err := parseRexWindowResource(*record.JoinBinding)
+			if err != nil || nonce != record.JoinBinding.LaunchNonce {
+				return fmt.Errorf("launch journal join binding tab does not match")
+			}
+			for _, delta := range record.JoinDeltas {
+				if delta != rexJoinDelta(delta.Handle, nonce, windowID, delta.PaneID) || !validUUID(delta.PaneID) {
+					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
+				}
+			}
+		default:
+			return fmt.Errorf("launch journal join backend %q is unsupported", record.Backend)
 		}
 	}
 	if !validUUID(record.LaunchNonce) {

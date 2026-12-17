@@ -1093,16 +1093,17 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 }
 
 // bindRexSeat records, in the wrapper, the pane it runs in. A seat of the
-// bound layout records the pane, tab and server generation its binding names
-// for the handle. A replacement runs only in the pane its ticket names, while
-// the seat intent that made that pane is pending.
+// bound layout, launched with it or joined to it, records the pane, tab and
+// server generation its binding names for the handle. A replacement runs only
+// in the pane its ticket names, while the seat intent that made that pane is
+// pending.
 func bindRexSeat(root *fsq.DeliveryRoot, lease *Lease, ticket *ExecutionTicket) error {
 	seat := ticket.RexSeat
 	block, err := parseRexID(strings.TrimSpace(os.Getenv("REX_BLOCK")), "block")
 	if err != nil {
 		return fmt.Errorf("seat %s: REX_BLOCK names no Rex pane", ticket.Handle)
 	}
-	if ticket.LaunchNonce != seat.Layout {
+	if ticket.LaunchNonce != seat.Layout && seat.Block != "" {
 		if block != seat.Block {
 			return fmt.Errorf("seat %s runs in Rex pane %s, not in replacement pane %s", ticket.Handle, block, seat.Block)
 		}

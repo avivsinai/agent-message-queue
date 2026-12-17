@@ -494,8 +494,26 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux without an explicit placement supports this; other layouts refuse with
-`placement_unsupported`.
+tmux without an explicit placement and Rex support this; other layouts refuse
+with `placement_unsupported`.
+
+In Rex, each new seat opens beside the last pane of the bound tab.
+
+- The running layout keeps its shape. Changing `layout` from `main` to
+  `columns` applies when the team is next opened; changing it to `main` refuses
+  with `placement_unsupported` until then.
+- If the launch is interrupted, run it again. When it left a pane whose agent
+  did not start, or one that it did not record, it refuses and names that pane.
+  Close the pane and run it again to open the missing seats.
+- In a tab that the team shares with your own panes, such a retry also refuses
+  when you opened a pane there after the interruption, because it cannot tell
+  the two apart. Move your pane to another tab, then run it again.
+- In a tab of its own, the team must be alone: a pane that you split into that
+  tab blocks the join until you close it or move it to another tab.
+- It refuses with `caller_context_differs` when another tool launched the
+  layout with its own caller context.
+- With `recover_exited_seats`, a seat that exited has the reason
+  `exited_rerun_launch`, and the next `amq launch` recovers it.
 
 ## Recover an exited tmux seat
 
