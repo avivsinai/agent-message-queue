@@ -1962,6 +1962,14 @@
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
     document.body.dataset.answerHoldMs = page.document.body.dataset.answerHoldMs;
+    document.body.dataset.appearance = page.document.body.dataset.appearance;
+    var configuredProjects = page.document.querySelectorAll(".project");
+    Array.prototype.slice.call(document.querySelectorAll(".project")).forEach(function (project, i) {
+      if (configuredProjects[i]) { project.textContent = configuredProjects[i].textContent; }
+    });
+    var savedAppearance = null;
+    try { savedAppearance = window.localStorage.getItem("amq-board-appearance"); } catch (e) { /* use the configured theme */ }
+    if (!savedAppearance) { applyTheme(document.body.dataset.appearance || "system"); }
     snapshot = page.model;
     ownerOverlayCleared = false;
     document.title = page.document.title;

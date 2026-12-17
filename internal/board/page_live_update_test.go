@@ -544,3 +544,65 @@ assert.strictEqual(nextForm.replacement, null, "a changed assignment retained an
 `
 	runPageScript(t, harness, block)
 }
+
+// #2643: a hot-reloaded display title and default appearance must reach an
+// already-open page. A saved browser Appearance choice still wins.
+func TestPageScriptReplacementAppliesDisplayConfiguration(t *testing.T) {
+	block := pageScriptBlock(t, "  function applyFreshPage(page) {", "  function updateSnapshot(model)")
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+let savedAppearance = null;
+const themes = [];
+const currentProjects = [{textContent:"Old board"}, {textContent:"Old board"}];
+const nextProjects = [{textContent:"New board"}, {textContent:"New board"}];
+const appearance = {value:"light"};
+const currentContent = {querySelector(){return null;}};
+const nextContent = {querySelector(){return null;}};
+const currentView = {replaceWith(){}};
+const nextView = {querySelectorAll(){return [];}};
+const time = {dateTime:"2026-12-17T10:01:00Z", dataset:{}, replaceWith(){}};
+const nextDocument = {
+  body:{dataset:{defaultView:"flow", appearance:"dark"}},
+  querySelector(selector){
+    if (selector === ".mast-gen time") return time;
+    return null;
+  },
+  querySelectorAll(selector){return selector === ".project" ? nextProjects.slice() : [];},
+  getElementById(id){return id === "content" ? nextContent : {replaceWith(){}};}
+};
+const context = {
+  document:{
+    body:{dataset:{appearance:"light"}},
+    querySelector(){return null;},
+    querySelectorAll(selector){
+      if (selector === "main#content > section.view") return [currentView];
+      if (selector === ".project") return currentProjects.slice();
+      return [];
+    },
+    getElementById(id){if (id === "appearance") return appearance; if (id === "content") return currentContent; return {replaceWith(){}};}
+  },
+  window:{localStorage:{getItem(){return savedAppearance;}, setItem(){}}},
+  applyTheme(value){themes.push(value); appearance.value = value;},
+  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow",
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
+  attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
+  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+function refresh() {
+  context.applyFreshPage({document:nextDocument, model:{generation:2, catalogue:[]}, views:[nextView]});
+}
+refresh();
+assert.strictEqual(context.document.body.dataset.appearance, "dark", "the new default did not reach the open page");
+assert.deepStrictEqual(themes, ["dark"], "the configured appearance was not applied");
+assert.strictEqual(appearance.value, "dark", "the Appearance control kept the old default");
+assert.deepStrictEqual(currentProjects.map(function(project){return project.textContent;}), ["New board", "New board"], "the visible project title did not reload");
+savedAppearance = "light";
+refresh();
+assert.deepStrictEqual(themes, ["dark"], "a saved browser choice did not win after config reload");
+assert.strictEqual(appearance.value, "dark", "the Appearance control still shows the saved choice");
+`
+	runPageScript(t, harness, block)
+}
