@@ -322,9 +322,6 @@ func (l *Live) teamRecordsReady() bool {
 		if session.closed != teamSessionClosed(record, recorded, launchView) {
 			return false
 		}
-		if !recorded && !reflect.DeepEqual(session.sessionLaunchView, launchView) {
-			return false
-		}
 		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.launchUnreadable != (unreadable[session.Session] && !recorded) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
 			return false
 		}
