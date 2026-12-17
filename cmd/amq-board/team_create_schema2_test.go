@@ -74,6 +74,11 @@ func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 			t.Fatalf("coder %d program = %q, want %q", i, stored[0].Coders[i].Program, want)
 		}
 	}
+	scope := board.OwnerModelChange{Session: "alpha", Handle: "alpha-1", Lead: "coordinator",
+		IdentityObservedAt: "2026-01-01T00:00:00Z", RecordCreatedUTC: "2026-01-01T00:00:00Z"}
+	if _, found, err := fixture.store.FindOwnerCoderRemoval(scope); err != nil || found {
+		t.Fatalf("schema-2 team create blocked coder removal: found=%t err=%v", found, err)
+	}
 }
 
 func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {

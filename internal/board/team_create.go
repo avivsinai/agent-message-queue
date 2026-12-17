@@ -254,7 +254,7 @@ func isTeamCreateProgress(record OwnerActionRecord) bool {
 	var sessionRoot, fleetPath, configDigest, created string
 	var repository TeamRepository
 	var fleetData []byte
-	if !decode("version", &version) || version != 1 ||
+	if !decode("version", &version) || version != 1 && version != 2 ||
 		!decode("session_root", &sessionRoot) || !filepath.IsAbs(sessionRoot) ||
 		!decode("fleet_path", &fleetPath) || fleetPath != filepath.Join(sessionRoot, "extensions", "teams", "fleet.json") ||
 		!decode("hub_config_sha256", &configDigest) || !decode("repository", &repository) ||
