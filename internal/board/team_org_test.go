@@ -493,6 +493,41 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	}
 }
 
+func TestTeamOrgWaitingSurvivesQuestionHistoryWindow(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
+		RosterEntry: RosterEntry{Session: "alpha", Handle: "coder-a", Role: "coder"},
+	}}}}}
+	m.Asks = []Ask{{Key: "old-open", Kind: "question", Human: true, Subject: "Old unresolved question", Opened: now.Add(-time.Hour),
+		From: Participant{Session: "alpha", Handle: "coder-a"}}}
+	m.Inbox.Items = []OwnerItem{{ID: "old-open", Kind: "question", Title: "Old unresolved question"}}
+	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
+		"old-open": {Key: "old-open", ID: "old-open", Session: "alpha", From: "coder-a", Kind: "question", Subject: "Old unresolved question", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+	}}
+	for i := 0; i < teamThreadMessages; i++ {
+		key := "answered-" + strconv.Itoa(i)
+		created := now.Add(time.Duration(i) * time.Minute)
+		m.Asks = append(m.Asks, Ask{Key: key, Kind: "question", Human: true, Subject: "Newer answered question", Opened: created, OwnerReplied: true,
+			From: Participant{Session: "alpha", Handle: "coder-a"}})
+		snapshot.Messages[key] = Message{Key: key, ID: key, Session: "alpha", From: "coder-a", Kind: "question", Subject: "Newer answered question", Created: created.Format(time.RFC3339)}
+	}
+	snapshot.fillTeam(&m)
+	conversation := m.TeamPage.Sessions[0].Conversation
+	if !conversation.WaitingForOwner || !conversation.QuestionsCut || len(conversation.Questions) != teamThreadMessages {
+		t.Fatalf("question projection lost its unclipped wait or clipped history: %+v", conversation)
+	}
+	org := m.TeamPage.Org
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart team = %+v", org)
+	}
+	coder := org.Teams[0].Coders[0]
+	if coder.WaitingCount != 1 || coder.State != "waits" || coder.Target != inboxAnchor("old-open") {
+		t.Fatalf("chart dropped the older unresolved wait: %+v", coder)
+	}
+}
+
 func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 	root := t.TempDir()
 	m := Model{BaseRoot: root, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
