@@ -2364,8 +2364,9 @@ Serve log files are removed the same way.
 
 After upgrading the binary, run `amq-board service restart` from the
 project directory. It reloads each owned installed unit without rewriting
-its definition, requires a new manager-owned PID with a verified image, and
-then prints status with the page's new URL. Reinstalling with the desired
+its definition and requires a new manager-owned PID with a verified image.
+For the page it also waits for a discovery record that matches that PID, then
+prints status with the new URL. Reinstalling with the desired
 notice flags and `--serve` choice also restarts the services. A failed start
 or verification prints status and exits 6. On macOS the previous page process
 has 5 seconds to stop, so a long owner answer in flight can be cut. The first

@@ -118,6 +118,7 @@ func (r versionRunner) RunLimited(_ context.Context, _ string, argv []string, _ 
 }
 
 func TestBoardServiceStatus(t *testing.T) {
+	stubServiceImageMatch(t)
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Unix login service")
 	}
@@ -232,6 +233,7 @@ func TestBoardServiceStatus(t *testing.T) {
 
 // bp1h: status ignores the inspecting shell's PATH and reports the unit's PATH.
 func TestBoardServiceStatusUsesInstalledPath(t *testing.T) {
+	stubServiceImageMatch(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
@@ -289,6 +291,7 @@ func TestBoardServiceStatusUsesInstalledPath(t *testing.T) {
 // Serve installation is opt-in: plain reinstall keeps it, explicit false
 // removes it, and uninstall finds it without the publication store.
 func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
+	stubServiceImageMatch(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
@@ -639,6 +642,7 @@ func TestServiceStatusDoesNotCreateAMQHome(t *testing.T) {
 }
 
 func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
+	stubServiceImageMatch(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}

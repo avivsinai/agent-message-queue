@@ -1,6 +1,7 @@
 package loginservice
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,39 @@ func TestRunningImageMatchesCurrentProcess(t *testing.T) {
 	matched, err = u.RunningImageMatches(other)
 	if err != nil || matched {
 		t.Fatalf("different image matched = %v, %v", matched, err)
+	}
+}
+
+func TestRunningImageFailsClosed(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix process image probe")
+	}
+	previous := RunOutput
+	t.Cleanup(func() { RunOutput = previous })
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := Unit{Label: "example", Name: "example.service"}
+	for _, tc := range []struct {
+		name string
+		pid  int
+	}{
+		{name: "manager error"},
+		{name: "dead process", pid: 99999999},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			RunOutput = func(string, ...string) (string, error) {
+				if tc.name == "manager error" {
+					return "", errors.New("manager unavailable")
+				}
+				return managerOutputForPID(tc.pid)
+			}
+			matched, err := u.RunningImageMatches(exe)
+			if err == nil || matched {
+				t.Fatalf("unverified image matched = %v, %v", matched, err)
+			}
+		})
 	}
 }
 

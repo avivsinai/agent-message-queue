@@ -11,6 +11,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
+func stubServiceImageMatch(t *testing.T) {
+	t.Helper()
+	previous := boardRunningImageMatches
+	t.Cleanup(func() { boardRunningImageMatches = previous })
+	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return true, nil }
+}
+
 func installImageStatusFixture(t *testing.T, serve bool) (string, string) {
 	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
@@ -69,6 +76,37 @@ func managerOutputForBoardPID(pid int) (string, error) {
 	return strconv.Itoa(pid) + "\n", nil
 }
 
+func TestStoppedServiceDoesNotProbeImage(t *testing.T) {
+	_, exe := installImageStatusFixture(t, false)
+	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("inactive") }
+	calls := 0
+	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { calls++; return true, nil }
+	st, err := inspectBoardService(versionRunner{exe: exe})
+	if err != nil || st.Running || calls != 0 {
+		t.Fatalf("stopped status = %+v, probe calls %d, error %v", st, calls, err)
+	}
+}
+
+func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
+	dir := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	config := `{"forges":{"github":{"repos":["example/repo"],"review_routes":{"example/repo":"review/reviewer"}}}}`
+	if err := os.MkdirAll(filepath.Join(dir, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".amq", "board.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := storeDigest(filepath.Join(dir, "extensions", "board"))
+	st := serviceState{State: "stale", Reason: "restart needed: running binary differs from disk", Fix: "amq-board service restart",
+		Dir: dir, StoreDigest: digest, requestedStoreDigest: digest, Running: true}
+	routes := inspectReviewRoutes(dir, st, "sample", true)
+	if len(routes) != 1 || routes[0].Fix != "amq-board service restart" || routes[0].Detail != st.Reason {
+		t.Fatalf("drift route = %+v", routes)
+	}
+}
+
 func TestServiceStatusChecksRunningImage(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -80,6 +118,7 @@ func TestServiceStatusChecksRunningImage(t *testing.T) {
 		{name: "watch binary changed", matched: false, reason: "restart needed: running binary differs from disk"},
 		{name: "serve binary changed", serve: true, matched: false, reason: "restart needed: running binary differs from disk"},
 		{name: "dead process identity", probeError: errors.New("process does not exist"), reason: "running binary unverified"},
+		{name: "serve identity error", serve: true, probeError: errors.New("process does not exist"), reason: "running binary unverified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			digest, exe := installImageStatusFixture(t, tc.serve)

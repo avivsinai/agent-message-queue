@@ -315,7 +315,9 @@ func TestMain(m *testing.M) {
 	}
 	clearOwnerActionTestEnvironment()
 	boardRunFromStore = func(string) error { return nil }
-	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) { return true, nil }
+	boardRunningImageMatches = func(loginservice.Unit, string) (bool, error) {
+		return false, errors.New("test: process image not stubbed")
+	}
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
 		notify := func(endpoint string) {
 			client := http.Client{Timeout: 5 * time.Second}

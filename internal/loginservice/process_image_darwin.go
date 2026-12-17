@@ -11,8 +11,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
+var processExecutablePath = selfupgrade.ProcessExecutablePath
+
 func processImageMatches(pid int, installedExe string) (bool, error) {
-	running, err := selfupgrade.ProcessExecutablePath(pid)
+	running, err := processExecutablePath(pid)
 	if err != nil {
 		return false, err
 	}
@@ -23,7 +25,7 @@ func processImageMatches(pid int, installedExe string) (bool, error) {
 		}
 		return matched, nil
 	}
-	mapped, err := selfupgrade.InspectDarwinMappedImage(pid, selfupgrade.ProcessExecutablePath)
+	mapped, err := selfupgrade.InspectDarwinMappedImage(pid, processExecutablePath)
 	if err != nil {
 		return false, err
 	}

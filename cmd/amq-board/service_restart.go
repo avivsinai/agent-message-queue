@@ -10,6 +10,11 @@ import (
 
 const boardRestartWait = 5 * time.Second
 
+var boardServeReady = func(u loginservice.Unit, digest string, pid int) bool {
+	record, _, found := serveRecordForStore(digest, pid)
+	return found && boardServeProcessMatches(u, record)
+}
+
 func runServiceRestart(asJSON bool) int {
 	watch, err := inspectBoardService(execRunner{})
 	if err != nil {
@@ -29,23 +34,25 @@ func runServiceRestart(asJSON bool) int {
 		fmt.Fprintln(os.Stderr, "amq-board: restart refused: the installed units do not belong to one project store")
 		return exitActionRequired
 	}
+	if watch.State != "missing" && watch.Exe == "" {
+		fmt.Fprintln(os.Stderr, "amq-board: restart refused: the watch unit has no executable")
+		return exitActionRequired
+	}
+	if serve.State != "missing" && serve.Exe == "" {
+		fmt.Fprintln(os.Stderr, "amq-board: restart refused: the page unit has no executable")
+		return exitActionRequired
+	}
 	if watch.State != "missing" {
-		if watch.Exe == "" {
-			fmt.Fprintln(os.Stderr, "amq-board: restart refused: the watch unit has no executable")
-			return exitActionRequired
-		}
-		if err := restartBoardUnit(boardServiceUnit(watch.StoreDigest), watch.Path, watch.Exe, watch.Running); err != nil {
+		if err := restartBoardUnit(boardServiceUnit(watch.StoreDigest), watch.Path, watch.Exe, watch.Running, nil); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board: watch restart failed:", err)
 			_ = runServiceStatus(asJSON)
 			return exitActionRequired
 		}
 	}
 	if serve.State != "missing" {
-		if serve.Exe == "" {
-			fmt.Fprintln(os.Stderr, "amq-board: restart refused: the page unit has no executable")
-			return exitActionRequired
-		}
-		if err := restartBoardUnit(boardServeUnit(serve.StoreDigest), serve.Path, serve.Exe, serve.Running); err != nil {
+		unit := boardServeUnit(serve.StoreDigest)
+		ready := func(pid int) bool { return boardServeReady(unit, serve.StoreDigest, pid) }
+		if err := restartBoardUnit(unit, serve.Path, serve.Exe, serve.Running, ready); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board: page restart failed:", err)
 			_ = runServiceStatus(asJSON)
 			return exitActionRequired
@@ -54,7 +61,7 @@ func runServiceRestart(asJSON bool) int {
 	return runServiceStatus(asJSON)
 }
 
-func restartBoardUnit(u loginservice.Unit, path, exe string, wasRunning bool) error {
+func restartBoardUnit(u loginservice.Unit, path, exe string, wasRunning bool, ready func(pid int) bool) error {
 	oldPID := 0
 	if wasRunning {
 		oldPID, _ = u.ProcessID()
@@ -72,7 +79,7 @@ func restartBoardUnit(u loginservice.Unit, path, exe string, wasRunning bool) er
 		if ok && pid != oldPID {
 			matched, probeErr := boardRunningImageMatches(u, exe)
 			current, currentOK := u.ProcessID()
-			if probeErr == nil && matched && currentOK && current == pid {
+			if probeErr == nil && matched && currentOK && current == pid && (ready == nil || ready(pid)) {
 				return nil
 			}
 		}

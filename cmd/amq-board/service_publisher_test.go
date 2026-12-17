@@ -19,6 +19,7 @@ import (
 )
 
 func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
+	stubServiceImageMatch(t)
 	dir := evalSymlinksFatal(t, t.TempDir())
 	ctx := context.Background()
 	// HOME is isolated before any amqhome identity file is created.
