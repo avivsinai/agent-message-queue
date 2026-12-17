@@ -436,7 +436,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if launcher == "" {
 				launcher = boundLauncher
 			}
-			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, request.Config.RecoverExitedSeats)
+			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, false)
 		}
 		return result, nil
 	}
@@ -1092,7 +1092,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if launcher == "" && create.Outcome == OutcomeCreated {
 		launcher = backendName
 	}
-	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, request.Config.RecoverExitedSeats)
+	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, false)
 	return result, nil
 }
 

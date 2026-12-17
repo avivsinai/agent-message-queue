@@ -999,6 +999,24 @@ func TestNoSavedConversationRemedyMatchesRecoveryMode(t *testing.T) {
 	}
 }
 
+func TestReconcileCreateStaleSeatUsesRelaunchRemedy(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.ResumeOnly = true
+	req.Config.RecoverExitedSeats = true
+	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "peer", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
+	writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CaptureStale, LaunchNonce: testLaunchNonce, Reason: CaptureReasonEvidenceMissing})
+	writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: "peer", State: CaptureReady,
+		Identity: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce, ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce)})
+	result, err := Reconcile(req)
+	if err != nil || result.Outcome != OutcomeCreated || result.AggregateCode != 6 || result.Plan == nil || len(result.Plan.Agents) != 1 {
+		t.Fatalf("create with stale seat = %+v, %v", result, err)
+	}
+	if !strings.Contains(result.Remedy, "--allow-fresh-fallback") || strings.Contains(result.Remedy, "seat replace") {
+		t.Fatalf("absent-layout remedy = %q", result.Remedy)
+	}
+}
+
 func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	pendingFixture := func(t *testing.T) *ghosttyRecoveryFixture {
 		f := newGhosttyRecoveryFixture(t, "first", "codex")

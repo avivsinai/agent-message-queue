@@ -169,6 +169,7 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Google CLI (`agy`) | `--effort` | `low`, `medium`, `high`, `xhigh`, or `max` |
 | Google CLI (`agy`) | `--mode` | `accept-edits`, `auto`, or `plan` |
 | Google CLI (`agy`) | `--model` | safe value |
+| Google CLI (`agy`) | `--dangerously-skip-permissions` | none; this exact owner-trusted flag precedes the AMQ-owned conversation argument |
 
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is

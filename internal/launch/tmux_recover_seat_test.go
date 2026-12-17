@@ -577,6 +577,33 @@ func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 	}
 }
 
+func TestUnprovenLiveOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", GrokProvider)
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.RecoveryAttempt = &TmuxSeatAttempt{PreviousGeneration: testLaunchNonce, Previous: *ticket.TmuxPane,
+		ExitedAt: "123", Authority: f.result.SemanticDigest, Neighbors: map[string]string{}}
+	ticket.LaunchNonce = f.lease.LaunchNonce()
+	ticket.TmuxPane.Exec = f.holder
+	ticket.TmuxPane.PaneProcess = f.holder
+	if err := writeExecutionTicket(f.req.Root, f.lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	f.panes["%0"].dead = false
+	f.panes["%0"].deadTime = ""
+	f.panes["%0"].generation = ticket.LaunchNonce
+	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil {
+		t.Fatalf("proceed %v, error %v", proceed, err)
+	}
+	if strings.Contains(f.result.Remedy, "seat replace") || strings.Contains(f.result.Reason, "start fresh with amq launch seat replace") ||
+		!strings.Contains(f.result.Reason, "runtime conversation evidence unavailable for grok") || !strings.Contains(f.result.Reason, "retry amq launch --session collab") {
+		t.Fatalf("live outstanding attempt remedy = %q, reason = %q", f.result.Remedy, f.result.Reason)
+	}
+}
+
 // Review found that a keep-and-join intent mixed a legacy hostname with
 // the machine identity in the journal, preventing the new seat from joining.
 func TestTmuxJoinFreezesMigratedBinding(t *testing.T) {

@@ -484,8 +484,8 @@ Other proven-dead seats wait in their original panes. Launch stops on the first
 refusal and reports completed recoveries and seats still awaiting an attempt.
 Only Pi and Claude Code seats recover in place: Pi supplies its running ID
 through the Pi bridge, and Claude Code supplies it through its process session
-record. This is a temporary proof limit, not a provider policy: S2 adds Codex
-proof and S3 adds agy proof. Any other exited adapter refuses recovery before respawn with
+record. This is a temporary proof limit, not a provider policy: a later change
+adds Codex and agy proof. Any other exited adapter refuses recovery before respawn with
 `runtime conversation evidence unavailable for <adapter>` (reported as
 `seat <handle>: runtime conversation evidence unavailable for <adapter>`) and
 exit 6; live seats of other adapters still qualify as neighbors while a Pi or
