@@ -2171,7 +2171,7 @@ Usage:
 
 Options:
   -from-hook
-        Report harness activity separately from status and note
+        Report harness activity; a turn-start running report clears finished
   -json
         Emit JSON output
   -me string
@@ -2978,7 +2978,10 @@ The hooks run only in sessions that take part: sessions with AM_ME set, which
 amq coop exec and amq launch set, and sessions bound with amq coop join.
 Other Claude Code sessions start no amq.
 With --seat-status, separate Claude hooks record running and idle in presence
-hook_activity. They do not change the manual status, note or last_seen heartbeat.
+hook_activity. A new prompt clears a manual finished status. Other events do
+not change the manual status, note or last_seen heartbeat. After an upgrade,
+rerun install-hooks to refresh host proof; doctor warns about old entries.
+Host proof supports macOS and Linux; other platforms write no activity.
 Without --seat-status the installed entries are unchanged.
 
 With --harness codex, the wait hook runs on SessionStart and Stop as an async
