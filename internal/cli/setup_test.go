@@ -54,6 +54,55 @@ func (a setupFixtureAdapter) ValidateCommittedConfig(launch.CommittedConfigReque
 	return nil
 }
 
+func TestSetupRootBaseAndExistingSession(t *testing.T) {
+	for _, existingSession := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing_session_%t", existingSession), func(t *testing.T) {
+			setupProjectFixture(t, "claude")
+			base := filepath.Join(t.TempDir(), "hub")
+			root := base
+			if existingSession {
+				if err := fsq.EnsureRootDirs(base); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				root, err = provisionNewNamedSession(base, "hq", nil, []string{"worker"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			output, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "hq", "--launcher-preference", "commands", "--json"})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result setupResult
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatal(err)
+			}
+			wantSession := filepath.Join(base, "hq")
+			foundProvision := false
+			for _, change := range result.Preview.Changes {
+				if change.Action == "ensure queue and roster mailboxes" {
+					foundProvision = true
+					if change.Path != wantSession {
+						t.Fatalf("provision path = %q, want %q", change.Path, wantSession)
+					}
+				}
+			}
+			if !foundProvision {
+				t.Fatalf("missing provision change: %#v", result.Preview.Changes)
+			}
+			if _, err := os.Lstat(filepath.Join(wantSession, "hq")); !os.IsNotExist(err) {
+				t.Fatalf("nested session exists at %s", filepath.Join(wantSession, "hq"))
+			}
+			if err := validateSetupMailbox(wantSession, "worker"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	project := setupProjectFixture(t, "claude", "codex", "grok", launch.CursorProvider)
 	const gitignoreBefore = "# user-owned bytes\ncustom/cache\n"
