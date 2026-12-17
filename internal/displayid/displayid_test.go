@@ -91,6 +91,7 @@ func TestSidecarRejectsInvalidDocuments(t *testing.T) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": "base", "id": testMessageID + ".md"}}
 		}},
 		{name: "unknown schema", code: "unavailable", mutate: func(doc map[string]any) { doc["schema"] = 2 }},
+		{name: "aliases missing", code: "unavailable", mutate: func(doc map[string]any) { delete(doc, "aliases") }},
 		{name: "alias in other kind", code: "unavailable", mutate: func(doc map[string]any) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{"S3": map[string]any{"root": "base", "id": testMessageID}}
 		}},

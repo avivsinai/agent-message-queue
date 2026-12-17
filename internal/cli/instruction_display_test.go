@@ -274,7 +274,7 @@ func TestInstructionAliasFailures(t *testing.T) {
 				var out struct {
 					Record instruction.Record `json:"record"`
 				}
-				if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Record.DisplayReason != tc.wantReason {
+				if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != tc.wantReason {
 					t.Fatalf("show = %s, %v", stdout, err)
 				}
 			}
@@ -292,7 +292,7 @@ func TestInstructionAliasFailures(t *testing.T) {
 				var out struct {
 					Record instruction.Record `json:"record"`
 				}
-				if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Record.DisplayReason != tc.canonicalReason {
+				if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != tc.canonicalReason {
 					t.Fatalf("canonical show = %s, %v", stdout, err)
 				}
 			}
