@@ -296,6 +296,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
 	sessionID, windowID, paneID = fields[0], fields[1], fields[2]
+	b.protectWindowTitle(ctx, windowID)
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
@@ -384,6 +385,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid window identities %q", strings.TrimSpace(out))
 	}
 	paneID := fields[1]
+	b.protectWindowTitle(ctx, windowID)
 	if err := b.markOwnedWindow(ctx, windowID, first.LaunchNonce); err != nil {
 		return CreateResult{}, err
 	}

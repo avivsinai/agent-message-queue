@@ -758,10 +758,11 @@ and `rex`.
 - New tmux windows and Ghostty terminals receive a static
   `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
   A tmux layout window containing several seats uses `<session>` instead.
-  Ghostty also names its new tab `<session>`. AMQ never renames an existing
-  pane, tab, window, or conversation. A failed or unsupported Ghostty name
-  override only logs a warning; its persistent name takes precedence over
-  later OSC title changes.
+  Ghostty also names its new tab `<session>`. Labels are bounded to 240
+  bytes. New tmux windows disable automatic and application-driven renames.
+  AMQ never renames an existing pane, tab, window, or conversation. A failed
+  or unsupported Ghostty name override only logs a warning; its persistent
+  name takes precedence over later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
   requires a terminal; non-interactive or `--json` reconcile runs exit `6`
   (`untrusted_config_digest`) until the plan is trusted (structured

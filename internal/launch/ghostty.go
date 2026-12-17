@@ -320,10 +320,10 @@ func (b *GhosttyBackend) nameCreatedTerminals(tabID string, req CreateRequest, t
 	if len(req.Titles) == 0 {
 		return nil
 	}
-	args := []string{"name-overrides", tabID, req.Session}
+	args := []string{"name-overrides", tabID, safeSessionTitle(req.Session, boundedTitlePart(req.Plan.Agents[0].Handle))}
 	for i, agent := range req.Plan.Agents {
 		title := req.Titles[agent.Handle]
-		if title == "" {
+		if !validSeatTitle(title) {
 			continue
 		}
 		args = append(args, terminalIDs[i], title)
@@ -335,6 +335,18 @@ func (b *GhosttyBackend) nameCreatedTerminals(tabID string, req CreateRequest, t
 	defer cancel()
 	_, err := b.run(ctx, args...)
 	return err
+}
+
+func (b *GhosttyBackend) nameReplacementTerminal(session string, seat plannedAgent, terminalID string) {
+	title, err := titleForPlanned(session, seat)
+	if err != nil {
+		b.warnGhosttyTitle(err)
+		return
+	}
+	req := CreateRequest{Session: session, Plan: Plan{Agents: []AgentPlan{seat.plan}}, Titles: map[string]string{seat.plan.Handle: title}}
+	if err := b.nameCreatedTerminals("", req, []string{terminalID}); err != nil {
+		b.warnGhosttyTitle(err)
+	}
 }
 
 const ghosttyEqualizeRefused = "ghostty equalize refused"

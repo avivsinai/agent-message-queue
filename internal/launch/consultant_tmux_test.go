@@ -154,7 +154,13 @@ func TestTmuxSessionWithoutConsultantsDoesNotForceCallerSize(t *testing.T) {
 	backend := NewTmuxBackend("")
 	backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
 	var newSession []string
+	titleOptions := map[string]bool{}
 	backend.run = func(_ context.Context, args ...string) (string, error) {
+		for i, arg := range args {
+			if (arg == "automatic-rename" || arg == "allow-rename") && i+1 < len(args) {
+				titleOptions[arg] = args[i+1] == "off"
+			}
+		}
 		switch args[0] {
 		case "has-session":
 			return "", tmuxTestExitError(1)
@@ -180,6 +186,9 @@ func TestTmuxSessionWithoutConsultantsDoesNotForceCallerSize(t *testing.T) {
 	}
 	if !strings.Contains(joined, " -n collab/lead-collab-lead ") {
 		t.Fatalf("one-seat window title missing: %q", joined)
+	}
+	if !titleOptions["automatic-rename"] || !titleOptions["allow-rename"] {
+		t.Fatalf("title overwrite protection = %v", titleOptions)
 	}
 }
 
