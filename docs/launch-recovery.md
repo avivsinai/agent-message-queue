@@ -502,10 +502,9 @@ In Rex, each new seat opens beside the last pane of the bound tab.
 - The running layout keeps its shape. Changing `layout` from `main` to
   `columns` applies when the team is next opened; changing it to `main` refuses
   with `placement_unsupported` until then.
-- If the launch is interrupted, run it again: it keeps the panes that it
-  recorded and opens the rest. When a pane is left that it did not record, or
-  whose agent did not start, it refuses, names that pane, and continues after
-  you close it.
+- If the launch is interrupted, run it again. When it left a pane whose agent
+  did not start, or one that it did not record, it refuses and names that pane.
+  Close the pane and run it again to open the missing seats.
 - In a tab that the team shares with your own panes, such a retry also refuses
   when you opened a pane there after the interruption, because it cannot tell
   the two apart. Move your pane to another tab, then run it again.

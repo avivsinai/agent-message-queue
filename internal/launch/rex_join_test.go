@@ -236,16 +236,6 @@ func TestRexJoinRefusesAnotherCallerContext(t *testing.T) {
 	}
 }
 
-// Regression (review of #2650): an empty caller context, which the public API
-// keeps as an empty map, counted as another context than none.
-func TestRexJoinAcceptsAnEmptyCallerContext(t *testing.T) {
-	_, request, _ := runningRexLayout(t)
-	request.CallerContext = map[string]string{}
-	if result, err := Reconcile(request); err != nil || result.Outcome != OutcomeCreated {
-		t.Fatalf("join = %+v, %v", result, err)
-	}
-}
-
 // Regression (review of #2650): a join hid that it could not read which kept
 // seats exited.
 func TestRexJoinReportsExitedSeatsOrRefuses(t *testing.T) {

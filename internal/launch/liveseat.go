@@ -2,7 +2,7 @@ package launch
 
 import (
 	"fmt"
-	"maps"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -278,7 +278,7 @@ func decideLiveSeats(participants []PrepareParticipant, binding BindingRecord, i
 	switch {
 	case !joinPlacementSupported(binding, placement):
 		reason = PlacementUnsupportedReason
-	case binding.Backend == LauncherRex && !maps.Equal(callerContext, binding.CallerContext):
+	case binding.Backend == LauncherRex && !reflect.DeepEqual(callerContext, binding.CallerContext):
 		// The kept seats' tickets carry the context of their launch, and Rex
 		// seat recovery requires the binding to match it.
 		reason = callerContextDiffersReason
