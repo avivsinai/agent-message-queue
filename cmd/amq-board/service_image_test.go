@@ -140,7 +140,7 @@ func startVersionedImage(t *testing.T, path, version string) int {
 	return cmd.Process.Pid
 }
 
-// B1a: a new watch publication must not make an older serve process look current.
+// A new watch publication must not make an older serve process look current.
 func TestServeRefreshUsesProcessVersionNotPublication(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
@@ -204,7 +204,7 @@ func TestServeRefreshUsesProcessVersionNotPublication(t *testing.T) {
 	}
 }
 
-// B1: refresh remedies must use the running process release and its own held record.
+// Refresh remedies must use the running process release and its own held record.
 func TestRunningImageRemedyUsesProcessRefreshEvidence(t *testing.T) {
 	digest, exe := installImageStatusFixture(t, false)
 	if err := os.Remove(exe); err != nil {
@@ -256,7 +256,7 @@ func TestRunningImageRemedyUsesProcessRefreshEvidence(t *testing.T) {
 	}
 }
 
-// B2: stale unit content must keep its install remedy when the process image also differs.
+// Stale unit content must keep its install remedy when the process image also differs.
 func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
 	for _, serve := range []bool{false, true} {
 		t.Run(fmt.Sprintf("serve_%t", serve), func(t *testing.T) {
@@ -299,6 +299,7 @@ func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
 	}
 }
 
+// Drift must keep the restart remedy consistent between service status and review routes.
 func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
 	dir := evalSymlinksFatal(t, t.TempDir())
 	t.Chdir(dir)
@@ -322,16 +323,18 @@ func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
 // Process-image drift must be detected, and an unreadable PID or image must fail closed.
 func TestServiceStatusChecksRunningImage(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		serve   bool
-		changed bool
-		dead    bool
-		reason  string
+		name        string
+		serve       bool
+		changed     bool
+		dead        bool
+		unversioned bool
+		reason      string
 	}{
 		{name: "watch binary changed", changed: true, reason: "restart needed: running binary differs from disk"},
 		{name: "serve binary changed", serve: true, changed: true, reason: "restart needed: running binary differs from disk"},
 		{name: "dead process identity", dead: true, reason: "running binary unknown"},
 		{name: "serve identity error", serve: true, dead: true, reason: "running binary unknown"},
+		{name: "image without embedded version", unversioned: true, reason: "running binary unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			digest, exe := installImageStatusFixture(t, tc.serve)
@@ -347,6 +350,14 @@ func TestServiceStatusChecksRunningImage(t *testing.T) {
 			}
 			if tc.dead {
 				loginservice.RunOutput = func(string, ...string) (string, error) { return managerOutputForBoardPID(99999999) }
+			}
+			if tc.unversioned {
+				if err := os.Remove(exe); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(exe, []byte("not a Go image"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.serve {
 				st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)

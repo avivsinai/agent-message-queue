@@ -1013,7 +1013,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 			evidence := servicePublisherEvidence(st.Dir, st.PathEnv, st.Session, u.Marker)
 			home, err := amqhome.Dir()
 			if err != nil {
-				evidence.known = false
+				evidence.stateDir = ""
 				return evidence
 			}
 			evidence.stateDir = filepath.Join(home, "board")

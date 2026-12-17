@@ -11,7 +11,12 @@ import (
 )
 
 func processImageVersion(pid int) (string, error) {
-	return selfupgrade.ReadEmbeddedVersion(fmt.Sprintf("/proc/%d/exe", pid))
+	file, err := os.Open(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	return selfupgrade.ReadEmbeddedVersionFromOpenFile(file)
 }
 
 func processImageMatches(pid int, installedExe string) (bool, error) {
