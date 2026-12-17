@@ -898,6 +898,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if !journalActive {
 			candidateHook = nil
 		}
+		titles, err := titlesForPlanned(request.Session, planned)
+		if err != nil {
+			return result, err
+		}
 		outcomeReported = true
 		createPlacement := request.Placement
 		resolvedPlacement = journal.Placement
@@ -909,7 +913,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		create, err = backend.Create(CreateRequest{
-			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
+			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan, Titles: titles,
 			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,

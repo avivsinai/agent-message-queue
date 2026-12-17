@@ -545,6 +545,17 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if _, err = b.run(r.Context, "send-key-enter", newID); err != nil {
 		return err
 	}
+	if !inPane {
+		title, titleErr := titleForPlanned(r.Session, target)
+		if titleErr != nil {
+			b.warnGhosttyTitle(titleErr)
+		} else {
+			titleReq := CreateRequest{Session: r.Session, Plan: Plan{Agents: []AgentPlan{target.plan}}, Titles: map[string]string{target.plan.Handle: title}}
+			if nameErr := b.nameCreatedTerminals("", titleReq, []string{newID}); nameErr != nil {
+				b.warnGhosttyTitle(nameErr)
+			}
+		}
+	}
 	if err = lease.Release(); err != nil {
 		return err
 	}

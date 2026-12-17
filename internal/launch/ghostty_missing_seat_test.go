@@ -206,7 +206,7 @@ func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 	if recovered.RecoveredPane != replaced || recovered.ResumedID == "" {
 		t.Fatalf("missing resumed terminal or conversation in result: %+v", recovered)
 	}
-	var split, command, enter int
+	var split, command, enter, nameOverrides int
 	for _, op := range f.fake.ops()[beforeOps:] {
 		switch op[0] {
 		case "split":
@@ -221,10 +221,15 @@ func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 			if op[1] != replaced {
 				t.Fatalf("submitted to %s", op[1])
 			}
+		case "name-overrides":
+			nameOverrides++
+			if !reflect.DeepEqual(op, []string{"name-overrides", "", "collab", replaced, "collab/first"}) {
+				t.Fatalf("recovery name override = %v", op)
+			}
 		}
 	}
-	if split != 1 || command != 1 || enter != 1 {
-		t.Fatalf("splits=%d commands=%d submissions=%d", split, command, enter)
+	if split != 1 || command != 1 || enter != 1 || nameOverrides != 1 {
+		t.Fatalf("splits=%d commands=%d submissions=%d name-overrides=%d", split, command, enter, nameOverrides)
 	}
 	after.Resources.Resources[first] = before.Resources.Resources[first]
 	if !reflect.DeepEqual(before, after) {

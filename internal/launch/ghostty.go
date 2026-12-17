@@ -277,6 +277,9 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
 		}
 	}
+	if err := b.nameCreatedTerminals(tabID, req, terminalIDs); err != nil {
+		b.warnGhosttyTitle(err)
+	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
 	live, err := b.run(context.Background(), "app-generation")
 	if err := verifyCloseGeneration(generation, live, err); err != nil {
@@ -303,6 +306,35 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	}
 	b.rememberGeneration(nonce, windowID)
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
+}
+
+func (b *GhosttyBackend) warnGhosttyTitle(err error) {
+	logf := b.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("ghostty name override failed; launch continues without AMQ titles: %v", err)
+}
+
+func (b *GhosttyBackend) nameCreatedTerminals(tabID string, req CreateRequest, terminalIDs []string) error {
+	if len(req.Titles) == 0 {
+		return nil
+	}
+	args := []string{"name-overrides", tabID, req.Session}
+	for i, agent := range req.Plan.Agents {
+		title := req.Titles[agent.Handle]
+		if title == "" {
+			continue
+		}
+		args = append(args, terminalIDs[i], title)
+	}
+	if len(args) == 3 {
+		return nil
+	}
+	ctx, cancel := b.inspectCallContext()
+	defer cancel()
+	_, err := b.run(ctx, args...)
+	return err
 }
 
 const ghosttyEqualizeRefused = "ghostty equalize refused"
@@ -955,6 +987,36 @@ on run argv
 		set matches to terminals whose id is targetID
 		if (count of matches) is not 1 then error "ghostty terminal not unique"
 		input text payload to (item 1 of matches)
+	end tell
+end run
+`, nil
+	case "name-overrides":
+		return `
+on run argv
+	set tabID to item 1 of argv
+	set tabTitle to item 2 of argv
+	tell application "Ghostty"
+		if tabID is not "" then
+			set targetTab to missing value
+			repeat with w in windows
+				repeat with t in tabs of w
+					if id of t is tabID then
+						if targetTab is not missing value then error "ghostty tab not unique"
+						set targetTab to t
+					end if
+				end repeat
+			end repeat
+			if targetTab is missing value then error "ghostty tab not unique"
+			set name override of targetTab to tabTitle
+		end if
+		set i to 3
+		repeat while i < (count of argv)
+			set matches to terminals whose id is (item i of argv)
+			if (count of matches) is not 1 then error "ghostty terminal not unique"
+			set name override of (item 1 of matches) to (item (i + 1) of argv)
+			set i to i + 2
+		end repeat
+		return "ok"
 	end tell
 end run
 `, nil

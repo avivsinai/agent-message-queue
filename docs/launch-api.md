@@ -755,6 +755,13 @@ and `rex`.
   before you launch the agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+- New tmux windows and Ghostty terminals receive a static
+  `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
+  A tmux layout window containing several seats uses `<session>` instead.
+  Ghostty also names its new tab `<session>`. AMQ never renames an existing
+  pane, tab, window, or conversation. A failed or unsupported Ghostty name
+  override only logs a warning; its persistent name takes precedence over
+  later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
   requires a terminal; non-interactive or `--json` reconcile runs exit `6`
   (`untrusted_config_digest`) until the plan is trusted (structured

@@ -263,7 +263,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	}
 	first := req.Plan.Agents[0]
 	args := []string{"new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
-		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
+		"-s", name, "-n", tmuxWindowTitle(req, first, len(req.Plan.Agents) > 1), "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
 	if req.Placement.ConsultantCount() > 0 {
 		if width, height, ok := b.detachedSessionSize(); ok {
 			args = append(args, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
@@ -355,7 +355,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	}
 	first := req.Plan.Agents[0]
 	out, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-		"-t", sessionID, "-n", first.Handle, agentCommand(req, first))...)
+		"-t", sessionID, "-n", tmuxWindowTitle(req, first, len(req.Plan.Agents) > 1), agentCommand(req, first))...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux window: %w", err)
 	}
