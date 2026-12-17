@@ -246,6 +246,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 			return refuse("passkey proof does not match an ordinary answer")
 		}
 	}
+	if q.Action == board.ActionPermlearnBlock || q.Action == board.ActionPermlearnWrite {
+		return submitPermlearnDecision(ctx, store, env, state, q, versionMatches)
+	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
 		return refuse(err.Error())
