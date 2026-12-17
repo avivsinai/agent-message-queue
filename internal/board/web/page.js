@@ -1963,7 +1963,7 @@
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
     document.body.dataset.answerHoldMs = page.document.body.dataset.answerHoldMs;
     document.body.dataset.appearance = page.document.body.dataset.appearance;
-    var configuredProjects = page.document.querySelectorAll(".project");
+    var configuredProjects = page.document.querySelectorAll ? page.document.querySelectorAll(".project") : [];
     Array.prototype.slice.call(document.querySelectorAll(".project")).forEach(function (project, i) {
       if (configuredProjects[i]) { project.textContent = configuredProjects[i].textContent; }
     });

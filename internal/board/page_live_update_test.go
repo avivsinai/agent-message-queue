@@ -603,6 +603,9 @@ savedAppearance = "light";
 refresh();
 assert.deepStrictEqual(themes, ["dark"], "a saved browser choice did not win after config reload");
 assert.strictEqual(appearance.value, "dark", "the Appearance control still shows the saved choice");
+delete nextDocument.querySelectorAll;
+refresh();
+assert.strictEqual(context.document.body.dataset.appearance, "dark", "a minimal replacement document lost the default appearance");
 `
 	runPageScript(t, harness, block)
 }
