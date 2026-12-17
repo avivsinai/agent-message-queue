@@ -51,6 +51,26 @@ func TestPlacementOmittedMatchesV061TmuxWindows(t *testing.T) {
 	}
 }
 
+// Regression: the post-#2678 title-deadline hunt found title protection
+// inherited an operation deadline already spent by required work.
+func TestTmuxCreateTitleProtectionUsesIndependentDeadline(t *testing.T) {
+	backend := NewTmuxBackend("tmux")
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	var calls int
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		calls++
+		if err := ctx.Err(); err != nil {
+			t.Errorf("title call %d inherited expired create context: %v", calls, err)
+		}
+		return "", nil
+	}
+	backend.protectWindowTitle(ctx, "@1")
+	if calls != 2 {
+		t.Fatalf("title calls = %d, want both title protections", calls)
+	}
+}
+
 func TestTmuxCreateTitleStallsDoNotConsumeCreateBudget(t *testing.T) {
 	backend, project, root, plan := newTmuxPlacementFixture(t, "a1", "a2", "a3", "a4", "a5")
 	original := backend.run

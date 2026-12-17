@@ -331,7 +331,7 @@ func (b *GhosttyBackend) nameCreatedTerminals(ctx context.Context, windowID, tab
 	if len(args) == 4 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, backendTitleTimeout)
+	ctx, cancel := titleContext(ctx)
 	defer cancel()
 	_, err := b.run(ctx, args...)
 	return err
