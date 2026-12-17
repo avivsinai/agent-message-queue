@@ -768,6 +768,14 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)
 	}
+	titleCtx, titleCancel := context.WithTimeout(req.Context, backendTitleTimeout)
+	defer titleCancel()
+	windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID)
+	if titleErr != nil {
+		log.Printf("tmux replacement window lookup failed; title may change: %v", titleErr)
+	} else {
+		tmuxBackend.protectWindowTitle(titleCtx, windowID)
+	}
 	if exitedAfterAck {
 		r.refuse("seat_replace_exited_after_ack",
 			fmt.Sprintf("replacement for %s acknowledged its new conversation and then exited; binding updated and journal cleared — fix .amq/launch.json if needed and rerun amq launch seat replace", op.Handle))

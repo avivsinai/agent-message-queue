@@ -782,6 +782,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				DoorbellParked                 bool                    `json:"doorbell_parked"`
 				PiBridge                       string                  `json:"pi_bridge"`
 				DoorbellDelivery               *board.DoorbellDelivery `json:"doorbell_delivery"`
+				Doorbell                       *board.SeatDoorbell     `json:"doorbell"`
 				OldestUnreadAt                 time.Time               `json:"oldest_unread_at"`
 				OldestEligibleUnreadAt         time.Time               `json:"oldest_eligible_unread_at"`
 				PresenceAt                     time.Time               `json:"presence_at"`
@@ -883,6 +884,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			DoorbellParked:                 a.DoorbellParked,
 			PiBridge:                       a.PiBridge,
 			DoorbellDelivery:               a.DoorbellDelivery,
+			Doorbell:                       a.Doorbell,
 			OldestUnreadAt:                 a.OldestUnreadAt,
 			OldestEligibleUnreadAt:         oldestEligibleAt,
 			PresenceAt:                     a.PresenceAt,

@@ -229,9 +229,15 @@ amq instruction show --root /path/to/queue OR-12 --json
 ```
 
 The zero-padded spelling of `OR-12` resolves the same owner record. Owner
-aliases print with at least four digits. Questions use `N12` and standing orders use `S3`, without
-padding. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
+aliases print with at least four digits. Standing orders use `S3`, without
+padding. The alias kind follows the original record: a native standing-order
+decision uses `S<n>`; a terminal capture keeps its OR number after promotion
+to any type. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
 release reads that index but does not create or update it.
+
+The reader requires only `schema` and `aliases`. It ignores other top-level
+fields inside schema 1, so a later writer can add allocation and import state
+without breaking this release.
 
 The base root holds the only sequence for itself and its sessions. Each alias
 target stores `root` (`base` or `session/<name>`) and the canonical `id`.
@@ -256,7 +262,8 @@ lookup. It does not claim or move inbox messages, write receipts, create DLQ
 entries, or create alias state. An unknown record, disagreement between copies,
 or invalid capture metadata fails closed. An unknown alias exits 3, a
 wrong-root alias exits 5, malformed alias input exits 2, and an unavailable or
-colliding index exits 6. A missing or bad index never blocks canonical lookup.
+colliding index exits 6. An alias for a record of another kind exits 3 with
+`wrong_kind`. A missing or bad index never blocks canonical lookup.
 
 A process that can write the queue root can swap alias targets. An alias is not
 owner proof. Check the returned canonical `record.id` and act on that ID.
@@ -275,8 +282,11 @@ Useful JSON fields are:
 | `record.kind` | The actual original AMQ kind; raw native capture is `event`. |
 | `record.body_sha256` | SHA-256 of the exact stored body. |
 | `record.display_number` | The stable display alias for this root and canonical ID, when allocated. |
-| `display_status` | `ok` on success; otherwise `malformed`, `not_found`, `wrong_root`, `unavailable`, or `collision`. Canonical reads also report why no number is shown. |
+| `record.display_status` | `ok` when an alias is shown; otherwise `unavailable`. |
+| `record.display_reason` | Why this record has no display alias, including `not_allocated` or `not_initialized`. |
 | `alias_input` | The exact alias supplied by the caller, when used. |
+| `display_status` | In an alias-error object: `malformed`, `not_found`, `wrong_root`, `unavailable`, or `collision`. |
+| `display_reason` | In an alias-error object: the machine-readable failure reason, including `wrong_kind`. |
 | `record.capture` | Optional native capture facts and source locator. |
 | `lifecycle.state` | `unpromoted`, `open`, `done`, `deviated`, `superseded`, or `withdrawn`. |
 | `lifecycle.type` | The promoted instruction type. |

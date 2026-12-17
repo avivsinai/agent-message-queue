@@ -268,18 +268,18 @@ func runInstructionShow(args []string) error {
 	if err != nil {
 		return err
 	}
+	if aliasInput != "" && displayKind(record.Type) != display.kind {
+		return instructionDisplayError(aliasInput, &displayid.Error{Code: "not_found", Reason: "wrong_kind", Value: aliasInput})
+	}
 	display.apply(&record)
 	record.Type = lifecycle.Type
 	result := struct {
-		Record        instruction.Record       `json:"record"`
-		Lifecycle     instruction.Lifecycle    `json:"lifecycle"`
-		Verification  instruction.Verification `json:"verification"`
-		Permission    string                   `json:"permission_to_execute"`
-		AliasInput    string                   `json:"alias_input,omitempty"`
-		DisplayStatus string                   `json:"display_status"`
-		DisplayReason string                   `json:"display_reason,omitempty"`
-	}{Record: record, Lifecycle: lifecycle, Permission: "not_granted", AliasInput: aliasInput,
-		DisplayStatus: record.DisplayStatus, DisplayReason: record.DisplayReason}
+		Record       instruction.Record       `json:"record"`
+		Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
+		Verification instruction.Verification `json:"verification"`
+		Permission   string                   `json:"permission_to_execute"`
+		AliasInput   string                   `json:"alias_input,omitempty"`
+	}{Record: record, Lifecycle: lifecycle, Permission: "not_granted", AliasInput: aliasInput}
 	if *verify {
 		result.Verification = record.Verify()
 	} else {

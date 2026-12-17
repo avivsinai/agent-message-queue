@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
@@ -116,7 +117,7 @@ type pageInboxItem struct {
 	QuestionKey, GateKey, CheckThread          string
 	DialogKey, DialogDigest                    string
 	DialogPermission, DialogFreeText           bool
-	GateExternal                               bool
+	GateExternal, PermissionLearning           bool
 	ID, Prefix, Title, Summary                 string
 	LookFor, Effort                            string
 	Links                                      []format.Link
@@ -155,9 +156,10 @@ type pageOption struct {
 	// Effect decides pagehide delivery. Empty and unknown values cancel.
 	Effect string
 	// Deny makes keyboard Enter require a digit for denial or an unknown effect.
-	Deny       bool
-	Why        string
-	Pros, Cons []string
+	Deny            bool
+	PermissionWrite bool
+	Why             string
+	Pros, Cons      []string
 }
 
 type pageButton struct{ Label, Command string }
@@ -341,7 +343,7 @@ func (p pageInbox) link(id string) string {
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
-	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
+	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door), PermissionLearning: it.permissionLearning}
 	if it.question != nil && it.Read != nil && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
@@ -427,7 +429,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if effect != format.DecisionEffectAllow && effect != format.DecisionEffectDeny {
 			effect = ""
 		}
-		po := pageOption{DialogOption: dialogOption, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow}
+		po := pageOption{DialogOption: dialogOption, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}
