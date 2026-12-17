@@ -469,6 +469,28 @@ Prepare authorizes the selected native or embedded identity contract. A daemon
 or sign-in change that changes that selection before Apply requires a new
 Prepare; Apply does not execute a different plan under the earlier authorization.
 
+## Add a seat to a running layout
+
+Declare the seat in `.amq/launch.json`, create its mailbox, and run:
+
+```bash
+amq launch --session NAME --on-live keep
+```
+
+The launch keeps every live seat and opens the declared seats that the layout
+lacks. Without the flag it refuses with
+`binding_present_without_resumable_conversation`. If one live seat cannot be
+kept, no seat is opened. `--dry-run` does not accept the flag. With a launch
+intent file, `amq launch --plan FILE --on-live keep --prepare --json` shows each
+seat as `kept`, `created`, or `refused` without launching.
+
+`amq setup` creates the mailbox in the default session; give it the declared
+`--layout`, because it writes `columns` without one. For another session, run
+`amq coop exec --session NAME --me HANDLE --no-wake true`.
+
+tmux without an explicit placement supports this; other layouts refuse with
+`placement_unsupported`.
+
 ## Recover an exited tmux seat
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain

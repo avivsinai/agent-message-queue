@@ -284,6 +284,8 @@ Options:
         Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
+  -on-live string
+        Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep) (default "refuse")
   -placement string
         Public PlacementV1 JSON object (with --plan)
   -plan string
@@ -3449,6 +3451,8 @@ Options:
         Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
+  -on-live string
+        Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep) (default "refuse")
   -placement string
         Public PlacementV1 JSON object (with --plan)
   -plan string
