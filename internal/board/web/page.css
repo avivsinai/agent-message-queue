@@ -116,8 +116,7 @@ main, .mast-gen, footer { font-variant-numeric: tabular-nums; }
 select { min-width: 0; max-width: 100%; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .625rem; padding: .5rem 1.75rem .5rem .625rem; }
 .live-state.is-error { color: var(--error); }
 .workspace { padding-bottom: 3rem; }
-/* The default is one top bar. A stored Navigation choice uses the same DOM
-   as a desktop sidebar, with the mobile layout shared up to 959px. */
+/* Desktop uses one sidebar. The compact layout is shared up to 959px. */
 .sidebar { display: contents; }
 .sidebar-brand, .sidebar-meta { display: none; }
 .sidebar-owner { display: flex; align-items: center; gap: .625rem; width: 100%; padding: .625rem; border-top: 1px solid var(--line); }
