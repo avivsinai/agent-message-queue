@@ -763,8 +763,10 @@ event as missing only when that release supports it.
   runs no Codex probe, and keeps a Codex seat on the daemon. A managed
   no-hook launch uses the same read-only startup decision and refuses an
   unclear start before exec, with `managed_startup_unclear` and a remedy;
-  it writes no new marker and starts no harness. With the guard on, before
-  it execs either harness, `amq coop exec` reads
+  it writes no new marker and starts no harness. A managed no-hook Claude
+  launch with `--dangerously-skip-permissions` likewise refuses because its
+  one-time bypass screen has no reliable readiness signal. With the guard
+  on, before it execs either harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
   `CLAUDE_CONFIG_DIR` or the home directory) for the directory or an
   ancestor inside its Git checkout, and Codex's `config.toml` `[projects]`

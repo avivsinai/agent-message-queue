@@ -811,8 +811,12 @@ state clear before provider exec. An unclear state returns action required
 with `managed_startup_unclear`, prints a remedy, writes no new Startup
 marker, and does not start the provider. This includes an unreadable or
 missing Claude trust config, an untrusted Claude folder, and a Codex trust,
-hook-review, update, or resume-directory state AMQ cannot rule out. Manual
-`amq coop exec` keeps its existing attended behavior.
+hook-review, update, or resume-directory state AMQ cannot rule out. A
+managed no-hook Claude launch with `--dangerously-skip-permissions` also
+refuses with `managed_startup_bypass`: its one-time bypass screen has no
+reliable readiness signal. Answer that screen directly and retry with the
+Claude dialog hook, or remove the flag. Manual `amq coop exec` keeps its
+existing attended behavior.
 
 An existing Startup marker holds at any age, with or without a hook. A
 shared trust record or launcher exit does not release it. After the screen

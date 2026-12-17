@@ -89,6 +89,32 @@ func TestManagedClaudeUnknownTrustRefusesWithoutHook(t *testing.T) {
 	}
 }
 
+func TestManagedClaudeBypassPermissionsRefusesWithoutHook(t *testing.T) {
+	h, _, real, marker := newCodexTrustDialogHarness(t)
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"schema":1,"event":"Startup","harness":"claude","cwd":"` + real + `","opened_at":"x"}` + "\n")
+	if err := os.WriteFile(marker, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", []string{"--dangerously-skip-permissions"}, false)
+	})
+	if err == nil || GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "managed_startup_bypass") {
+		t.Fatalf("managed Claude bypass error = %v, want action-required managed_startup_bypass", err)
+	}
+	if !strings.Contains(stderr, "answer its one-time bypass-permission screen") || !strings.Contains(stderr, "remove the flag") {
+		t.Fatalf("managed Claude bypass remedy = %q", stderr)
+	}
+	if got, readErr := os.ReadFile(marker); readErr != nil || string(got) != string(raw) {
+		t.Fatalf("Startup marker after bypass refusal = %q, %v; want unchanged", got, readErr)
+	}
+}
+
 func TestManagedClaudeTrustedStartupClearsOldHold(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	configDir := t.TempDir()

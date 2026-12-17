@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -224,6 +225,10 @@ func syncManagedStartupDialogMarker(root, handle, binaryPath string, args []stri
 
 func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string, recorded, managed bool) error {
 	guard := launchDialogGuard(binaryPath)
+	if managed && guard == "" && launch.ProviderForExecutable(binaryPath) == launch.ClaudeProvider && slices.Contains(args, "--dangerously-skip-permissions") {
+		_ = writeStderr("remedy: start Claude directly with the same flag and answer its one-time bypass-permission screen; retry with the Claude dialog hook enabled, or remove the flag\n")
+		return ActionRequiredError("managed_startup_bypass: Claude --dangerously-skip-permissions can show a one-time startup screen AMQ cannot detect; Claude was not started")
+	}
 	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "" || managed)
 	if err != nil {
 		return err
