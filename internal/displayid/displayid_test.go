@@ -45,7 +45,7 @@ func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 }
 
 func TestAliasGrammarNeverFallsThrough(t *testing.T) {
-	for _, value := range []string{"N12", "N01", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", testHugeAlias,
+	for _, value := range []string{"N12", "N01", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", "S03", testHugeAlias,
 		" OR-12", "\u00a0OR-12", "\u200bOR-12", "\tN12"} {
 		if !AliasIntent(value) {
 			t.Errorf("AliasIntent(%q) = false", value)
@@ -91,6 +91,9 @@ func TestSidecarRejectsInvalidDocuments(t *testing.T) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": "base", "id": testMessageID + ".md"}}
 		}},
 		{name: "unknown schema", code: "unavailable", mutate: func(doc map[string]any) { doc["schema"] = 2 }},
+		{name: "alias in other kind", code: "unavailable", mutate: func(doc map[string]any) {
+			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{"S3": map[string]any{"root": "base", "id": testMessageID}}
+		}},
 	}
 	for _, root := range []string{"session/Work", "session/agents", "session/", "Base", "session/a/b"} {
 		root := root
@@ -128,6 +131,11 @@ func TestSidecarRejectsInvalidDocuments(t *testing.T) {
 }
 
 func TestSidecarReadsLaterWriterFields(t *testing.T) {
+	for _, aliases := range []string{`{}`, `{"owner_record":null}`} {
+		if _, err := Decode([]byte(`{"schema":1,"aliases":` + aliases + `}`)); err != nil {
+			t.Fatalf("missing or null kind %s: %v", aliases, err)
+		}
+	}
 	if _, err := Decode([]byte(`{
 		"schema":1,
 		"import_pending":true,

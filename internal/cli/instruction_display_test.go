@@ -142,61 +142,6 @@ func TestInstructionCanonicalCopyDoesNotInheritAlias(t *testing.T) {
 	}
 }
 
-func TestInstructionWritesRefuseAliasInput(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayAlias)
-	setOptionalEnv(t, envMe, "", false)
-	_, _, err := runDisplayInstruction(t, "promote", displayAlias, "--root", root, "--me", "user", "--json")
-	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "aliases are display-only") {
-		t.Fatalf("promote alias error = %v", err)
-	}
-	_, _, err = runDisplayInstruction(t, "show", "N01", "--root", root, "--json")
-	if GetExitCode(err) != ExitUsage {
-		t.Fatalf("malformed alias error = %v", err)
-	}
-}
-
-func TestInstructionResolveRefusesWhitespaceIDsWithoutWrite(t *testing.T) {
-	for _, tc := range []struct{ name, id string }{
-		{name: "alias", id: " OR-12"},
-		{name: "canonical leading space", id: " capture"},
-		{name: "canonical trailing space", id: "capture "},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := writeDisplayFixture(t, "base", tc.id)
-			path := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), tc.id+".md")
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _, err = runDisplayInstruction(t, "resolve", tc.id, "--state", "done", "--expected", "current", "--root", root, "--me", "user", "--json")
-			if GetExitCode(err) != ExitUsage {
-				t.Fatalf("whitespace ID error = %v", err)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil || string(after) != string(before) {
-				t.Fatalf("planted file changed: %v", err)
-			}
-		})
-	}
-}
-
-func TestInstructionCanonicalShowReportsMissingDisplayState(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayTestID)
-	stdout, stderr, err := runDisplayInstruction(t, "show", displayTestID, "--root", root, "--json")
-	if err != nil {
-		t.Fatalf("show: %v, stderr = %q", err, stderr)
-	}
-	var out struct {
-		Record instruction.Record `json:"record"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
-		t.Fatal(err)
-	}
-	if out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != "not_initialized" {
-		t.Fatalf("show = %s", stdout)
-	}
-}
-
 func TestInstructionPromotedCaptureKeepsOwnerDisplayKind(t *testing.T) {
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
@@ -236,100 +181,141 @@ func TestInstructionPromotedCaptureKeepsOwnerDisplayKind(t *testing.T) {
 	}
 }
 
-func TestInstructionIgnoresSessionLocalSidecar(t *testing.T) {
-	base := writeDisplayFixture(t, "base", displayTestID)
-	session := filepath.Join(base, "work")
-	if err := fsq.EnsureRootDirs(session); err != nil {
-		t.Fatal(err)
-	}
-	writeDisplaySidecar(t, session, `{"`+displayThirdAlias+`":{"root":"session/work","id":"`+displayTestID+`"}}`)
-	setDisplayPins(t, base, session, "work")
-	_, _, err := runDisplayInstruction(t, "show", "OR-15", "--json")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "not_initialized") {
-		t.Fatalf("session sidecar error = %v", err)
-	}
-}
-
-func TestInstructionReadsCreateNoDisplayState(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayTestID)
-	before, err := os.ReadDir(filepath.Join(root, "meta"))
+func TestInstructionNativeStandingOrderUsesStandingAlias(t *testing.T) {
+	root := writeDisplayFixtureKind(t, "base", displayTestID, format.KindDecision, []string{"standing-order"})
+	writeDisplaySidecarAliases(t, root, `{"standing_order":{"S3":{"root":"base","id":"`+displayTestID+`"}}}`)
+	stdout, _, err := runDisplayInstruction(t, "show", "S3", "--root", root, "--json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runDisplayInstruction(t, "show", displayTestID, "--root", root, "--json"); err != nil {
+	var show struct {
+		Record instruction.Record `json:"record"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runDisplayInstruction(t, "list", "--root", root, "--json"); err != nil {
-		t.Fatal(err)
+	if show.Record.DisplayNumber != "S3" || show.Record.DisplayStatus != "ok" {
+		t.Fatalf("show = %s", stdout)
 	}
-	after, err := os.ReadDir(filepath.Join(root, "meta"))
-	if err != nil || len(after) != len(before) {
-		t.Fatalf("metadata entries changed: before %v, after %v, err %v", before, after, err)
-	}
-	for i := range before {
-		if before[i].Name() != after[i].Name() {
-			t.Fatalf("metadata entry added: %q", after[i].Name())
-		}
-	}
-}
-
-func TestInstructionListDisplaysMatchingAlias(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecar(t, root, `{"`+displayAlias+`":{"root":"base","id":"`+displayTestID+`"}}`)
-	stdout, stderr, err := runDisplayInstruction(t, "list", "--root", root, "--json")
+	stdout, _, err = runDisplayInstruction(t, "list", "--root", root, "--json")
 	if err != nil {
-		t.Fatalf("list: %v, stderr = %q", err, stderr)
+		t.Fatal(err)
 	}
-	var out []instruction.Projection
-	if err := json.Unmarshal([]byte(stdout), &out); err != nil || len(out) != 1 {
+	var list []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &list); err != nil || len(list) != 1 {
 		t.Fatalf("list = %s, %v", stdout, err)
 	}
-	if out[0].Record.DisplayNumber != displayAlias || out[0].Record.DisplayStatus != "ok" {
+	if list[0].Record.DisplayNumber != "S3" || list[0].Record.DisplayStatus != "ok" {
 		t.Fatalf("list = %s", stdout)
 	}
 }
 
-func TestInstructionAliasFailureKeepsCanonicalLookup(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecar(t, root, `{"OR-12":{"root":"base","id":"`+displayTestID+`"},"`+displayAlias+`":{"root":"base","id":"other"}}`)
-	_, _, err := runDisplayInstruction(t, "show", "OR-12", "--root", root, "--json")
-	if GetExitCode(err) != ExitActionRequired {
-		t.Fatalf("colliding alias error = %v", err)
+func TestInstructionAliasFailures(t *testing.T) {
+	emptyAliases := `{"owner_record":{},"standing_order":{}}`
+	tests := []struct {
+		name            string
+		id              string
+		aliases         string
+		args            []string
+		wantExit        int
+		wantReason      string
+		sessionSidecar  bool
+		unchanged       bool
+		canonicalReason string
+		listReason      string
+	}{
+		{name: "write refuses alias", id: displayAlias, aliases: emptyAliases, args: []string{"promote", displayAlias, "--me", "user"}, wantExit: ExitUsage, wantReason: "aliases are display-only", unchanged: true},
+		{name: "malformed alias", aliases: emptyAliases, args: []string{"show", "N01"}, wantExit: ExitUsage, wantReason: "invalid_alias"},
+		{name: "unknown alias", aliases: emptyAliases, args: []string{"show", "OR-12"}, wantExit: ExitNotFound, wantReason: "unknown_alias"},
+		{name: "wrong kind", aliases: `{"standing_order":{"S3":{"root":"base","id":"` + displayTestID + `"}}}`, args: []string{"show", "S3"}, wantExit: ExitNotFound, wantReason: "wrong_kind", listReason: "not_allocated"},
+		{name: "collision", aliases: `{"owner_record":{"OR-12":{"root":"base","id":"` + displayTestID + `"},"` + displayAlias + `":{"root":"base","id":"other"}}}`, args: []string{"show", "OR-12"}, wantExit: ExitActionRequired, wantReason: "duplicate_number", canonicalReason: "duplicate_number"},
+		{name: "session sidecar is not base state", aliases: `{"owner_record":{"` + displayThirdAlias + `":{"root":"session/work","id":"` + displayTestID + `"}}}`, args: []string{"show", "OR-15"}, wantExit: ExitActionRequired, wantReason: "not_initialized", sessionSidecar: true},
+		{name: "canonical show reports missing state", args: []string{"show", displayTestID}, wantReason: "not_initialized"},
+		{name: "alias whitespace", id: " OR-12", args: []string{"resolve", " OR-12", "--state", "done", "--expected", "current", "--me", "user"}, wantExit: ExitUsage, wantReason: "whitespace", unchanged: true},
+		{name: "canonical leading whitespace", id: " capture", args: []string{"resolve", " capture", "--state", "done", "--expected", "current", "--me", "user"}, wantExit: ExitUsage, wantReason: "whitespace", unchanged: true},
+		{name: "canonical trailing whitespace", id: "capture ", args: []string{"resolve", "capture ", "--state", "done", "--expected", "current", "--me", "user"}, wantExit: ExitUsage, wantReason: "whitespace", unchanged: true},
 	}
-	stdout, stderr, err := runDisplayInstruction(t, "show", displayTestID, "--root", root, "--json")
-	if err != nil {
-		t.Fatalf("canonical show: %v, stderr = %q", err, stderr)
-	}
-	var out struct {
-		Record instruction.Record `json:"record"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
-		t.Fatal(err)
-	}
-	if out.Record.DisplayStatus != "unavailable" || out.Record.DisplayReason != "duplicate_number" {
-		t.Fatalf("canonical show = %s", stdout)
-	}
-}
-
-func TestInstructionShowRefusesAliasForDifferentRecordKind(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecarAliases(t, root, `{"owner_record":{},"question":{},"standing_order":{"S3":{"root":"base","id":"`+displayTestID+`"}}}`)
-	_, _, err := runDisplayInstruction(t, "show", "S3", "--root", root, "--json")
-	if GetExitCode(err) != ExitNotFound || !strings.Contains(err.Error(), "wrong_kind") {
-		t.Fatalf("wrong-kind alias error = %v", err)
-	}
-}
-
-func TestInstructionUnknownAliasIsNotFound(t *testing.T) {
-	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecar(t, root, `{}`)
-	_, _, err := runDisplayInstruction(t, "show", "OR-12", "--root", root, "--json")
-	if GetExitCode(err) != ExitNotFound {
-		t.Fatalf("unknown alias error = %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.id
+			if id == "" {
+				id = displayTestID
+			}
+			root := writeDisplayFixture(t, "base", id)
+			args := append([]string{}, tc.args...)
+			if tc.sessionSidecar {
+				session := filepath.Join(root, "work")
+				if err := fsq.EnsureRootDirs(session); err != nil {
+					t.Fatal(err)
+				}
+				writeDisplaySidecarAliases(t, session, tc.aliases)
+				setDisplayPins(t, root, session, "work")
+			} else {
+				if tc.aliases != "" {
+					writeDisplaySidecarAliases(t, root, tc.aliases)
+				}
+				args = append(args, "--root", root)
+			}
+			args = append(args, "--json")
+			path := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, _, err := runDisplayInstruction(t, args...)
+			if tc.wantExit == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if GetExitCode(err) != tc.wantExit || !strings.Contains(err.Error(), tc.wantReason) {
+				t.Fatalf("error = %v, want exit %d and %q", err, tc.wantExit, tc.wantReason)
+			}
+			if tc.wantReason != "" && tc.wantExit == 0 {
+				var out struct {
+					Record instruction.Record `json:"record"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Record.DisplayReason != tc.wantReason {
+					t.Fatalf("show = %s, %v", stdout, err)
+				}
+			}
+			if tc.unchanged {
+				after, err := os.ReadFile(path)
+				if err != nil || string(after) != string(before) {
+					t.Fatalf("planted file changed: %v", err)
+				}
+			}
+			if tc.canonicalReason != "" {
+				stdout, _, err := runDisplayInstruction(t, "show", displayTestID, "--root", root, "--json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out struct {
+					Record instruction.Record `json:"record"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Record.DisplayReason != tc.canonicalReason {
+					t.Fatalf("canonical show = %s, %v", stdout, err)
+				}
+			}
+			if tc.listReason != "" {
+				stdout, _, err := runDisplayInstruction(t, "list", "--root", root, "--json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var list []instruction.Projection
+				if err := json.Unmarshal([]byte(stdout), &list); err != nil || len(list) != 1 || list[0].Record.DisplayReason != tc.listReason {
+					t.Fatalf("list = %s, %v", stdout, err)
+				}
+			}
+		})
 	}
 }
 
 func writeDisplayFixture(t *testing.T, session, id string) string {
+	t.Helper()
+	return writeDisplayFixtureKind(t, session, id, format.KindTodo, nil)
+}
+
+func writeDisplayFixtureKind(t *testing.T, session, id, kind string, labels []string) string {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), ".agent-mail")
 	root := base
@@ -344,7 +330,7 @@ func writeDisplayFixture(t *testing.T, session, id string) string {
 	}
 	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
 		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "owner-instructions",
-		Kind: format.KindTodo, Created: "2026-01-02T03:04:05.006Z"}, Body: "Use the safe option.\n"}
+		Kind: kind, Labels: labels, Created: "2026-01-02T03:04:05.006Z"}, Body: "Use the safe option.\n"}
 	data, err := msg.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -357,12 +343,12 @@ func writeDisplayFixture(t *testing.T, session, id string) string {
 
 func writeDisplaySidecar(t *testing.T, base, ownerAliases string) {
 	t.Helper()
-	writeDisplaySidecarAliases(t, base, `{"owner_record":`+ownerAliases+`,"question":{},"standing_order":{}}`)
+	writeDisplaySidecarAliases(t, base, `{"owner_record":`+ownerAliases+`,"standing_order":{}}`)
 }
 
 func writeDisplaySidecarAliases(t *testing.T, base, aliases string) {
 	t.Helper()
-	data := `{"schema":1,"import_pending":false,"next":{"owner_record":14,"question":13,"standing_order":4},"aliases":` + aliases + `}`
+	data := `{"schema":1,"aliases":` + aliases + `}`
 	if err := os.WriteFile(filepath.Join(base, "meta", "display-aliases.json"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}

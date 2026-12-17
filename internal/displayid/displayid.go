@@ -39,10 +39,8 @@ type Target struct {
 }
 
 var (
-	ErrMalformed   = errors.New("malformed display alias")
-	ErrNotFound    = errors.New("display alias not found")
-	errUnavailable = errors.New("display aliases unavailable")
-	errCollision   = errors.New("display alias collision")
+	ErrMalformed = errors.New("malformed display alias")
+	ErrNotFound  = errors.New("display alias not found")
 )
 
 // Error gives callers a stable code and a machine-readable reason without
@@ -66,10 +64,6 @@ func (e *Error) Is(target error) bool {
 		return e.Code == "malformed"
 	case ErrNotFound:
 		return e.Code == "not_found"
-	case errUnavailable:
-		return e.Code == "unavailable"
-	case errCollision:
-		return e.Code == "collision"
 	default:
 		return false
 	}
@@ -225,9 +219,6 @@ func Decode(data []byte) (Index, error) {
 	index := Index{byNumber: map[Kind]map[uint64]numberedTarget{}, byTarget: map[Kind]map[Target]string{}}
 	targetKinds := map[Target]Kind{}
 	for _, kind := range kinds {
-		if doc.Aliases[kind] == nil {
-			return Index{}, errorf("unavailable", "invalid_shape", "missing %s aliases", kind)
-		}
 		index.byNumber[kind] = map[uint64]numberedTarget{}
 		index.byTarget[kind] = map[Target]string{}
 		for storedAlias, target := range doc.Aliases[kind] {
