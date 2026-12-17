@@ -42,6 +42,12 @@ func (l listItem) GetRawTime() time.Time {
 }
 
 func warnListSessionMismatch(allowOwnBase bool, root string) error {
+	return warnListSessionMismatchFromRoot(allowOwnBase, root, root)
+}
+
+// warnListSessionMismatchFromRoot keeps the original root when a caller
+// normalizes a session child to its base for inspection.
+func warnListSessionMismatchFromRoot(allowOwnBase bool, root, originalRoot string) error {
 	pin, pinErr := loadSessionPin()
 	if pinErr != nil {
 		if GetExitCode(pinErr) != ExitContextMismatch {
@@ -79,6 +85,9 @@ func warnListSessionMismatch(allowOwnBase bool, root string) error {
 		return nil
 	}
 	if mismatch == nil {
+		return nil
+	}
+	if isPinnedBaseRootWithPin(root, pin) && sameTreeIdentity(absPath(resolveRoot(originalRoot)), pin.ExpectedRoot) {
 		return nil
 	}
 	if isPinnedBaseRootWithPin(root, pin) {
