@@ -147,6 +147,7 @@ func RetainedConflictOriginalName(name string) (string, bool) {
 		return "", false
 	}
 	original := strings.TrimPrefix(name, pruneStagePrefix)
+	conflicts := 0
 	for {
 		marker := strings.LastIndex(original, ".conflict-")
 		if marker < 0 {
@@ -159,8 +160,9 @@ func RetainedConflictOriginalName(name string) (string, bool) {
 			return "", false
 		}
 		original = original[:marker]
+		conflicts++
 	}
-	if fsq.ValidateMessageFilename(original) != nil {
+	if conflicts == 0 || fsq.ValidateMessageFilename(original) != nil {
 		return "", false
 	}
 	return original, true
