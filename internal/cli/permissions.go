@@ -36,6 +36,11 @@ func runPermissions(args []string) error {
 			return UsageError("unknown permissions subcommand %q", args[0])
 		}
 		fmt.Println(usage)
+		if args[0] == "decide" {
+			fmt.Println()
+			fmt.Println("An owner-terminal board also shows Keep blocked on a published permission-learning question.")
+			fmt.Println("It records the same block decision and closes the phone question; allow and auto-allow stay on the phone.")
+		}
 		return nil
 	}
 	switch args[0] {
