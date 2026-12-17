@@ -413,7 +413,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		result.ReasonCode = applyReconcileReasonCode(reconciled)
 		result.FailureDetail = reconciled.Reason
 	}
-	stampApplySeatDispositions(&result, reconciled.Seats)
+	stampSeatDispositions(result.Observations, reconciled.Seats)
 	return result, nil
 }
 
@@ -1068,7 +1068,7 @@ func onLivePolicies(participants []PrepareParticipant) map[string]string {
 	return policies
 }
 
-func stampApplySeatDispositions(result *ApplyResult, seats []SeatDisposition) {
+func stampSeatDispositions(observations []PrepareObservation, seats []SeatDisposition) {
 	if len(seats) == 0 {
 		return
 	}
@@ -1076,18 +1076,18 @@ func stampApplySeatDispositions(result *ApplyResult, seats []SeatDisposition) {
 	for _, seat := range seats {
 		byHandle[seat.Handle] = seat
 	}
-	for i := range result.Observations {
-		seat, ok := byHandle[result.Observations[i].Handle]
-		if !ok || !result.Observations[i].Runnable {
+	for i := range observations {
+		seat, ok := byHandle[observations[i].Handle]
+		if !ok || !observations[i].Runnable {
 			continue
 		}
-		result.Observations[i].Disposition = seat.Decision
+		observations[i].Disposition = seat.Decision
 		if seat.Decision == SeatRefused {
-			result.Observations[i].ReasonCode = seat.ReasonCode
+			observations[i].ReasonCode = seat.ReasonCode
 			continue
 		}
 		if seat.Decision == SeatCreated {
-			result.Observations[i].StartMode = seat.StartMode
+			observations[i].StartMode = seat.StartMode
 		}
 	}
 }

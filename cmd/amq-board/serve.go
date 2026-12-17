@@ -137,6 +137,13 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
+	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+		state, err := store.ReadContext(ctx)
+		if err != nil {
+			return "", errors.New("published board state is unavailable")
+		}
+		return boardPermlearnWriteDigest(state, q, credentialID)
+	}
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
 	live.GateApprovals = gateApprovals
 	live.Dialog = ownerDialog(ctx, store, pinned, dialogCards)

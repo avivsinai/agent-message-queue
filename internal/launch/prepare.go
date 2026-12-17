@@ -396,6 +396,9 @@ type PrepareResult struct {
 	// requested AMQ executable that entered SubjectDigest. Nil when the
 	// request names none.
 	AMQExecutable *PreparedExecutable
+	// seats is what a launch that keeps live seats does with each one. The
+	// subject already covers the facts behind it.
+	seats []SeatDisposition
 }
 
 type prepareTargetState struct {
@@ -548,7 +551,13 @@ func Prepare(ctx context.Context, request PrepareRequest, dependencies PrepareDe
 			return prepareBaseRootRefusal(request, subjectSchema, "session_declared")
 		}
 	}
-	return prepareAtTarget(ctx, request, dependencies, state, subjectSchema)
+	result, err := prepareAtTarget(ctx, request, dependencies, state, subjectSchema)
+	if err != nil {
+		return PrepareResult{}, err
+	}
+	// Only the preview carries these rows: Apply reports what it did.
+	stampSeatDispositions(result.Observations, result.seats)
+	return result, nil
 }
 
 func validatePrepareRequest(ctx context.Context, request PrepareRequest, dependencies PrepareDependencies) (context.Context, int, PrepareDependencies, error) {
@@ -799,6 +808,9 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 	result.SubjectDigest, err = digestCanonical(subject)
 	if err != nil {
 		return PrepareResult{}, err
+	}
+	if binding != nil && binding.Backend == backendName && !placementUnsupported {
+		result.seats = previewLiveSeats(request, result.Participants, plan, *binding, bindingObservation, result.Profile, dependencies.Backends[backendName])
 	}
 	if state.mailboxConfig != nil {
 		_ = state.mailboxConfig.Close()

@@ -52,6 +52,12 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 	return AutoAllowState{}, fs.ErrNotExist
 }
 
+// VerifyDeliveredAutoAllowQuestion rechecks the exact owner-visible consent
+// bytes and typed settings binding before a local writer records a choice.
+func VerifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record PatternState) error {
+	return verifyDeliveredAutoAllowQuestion(root, record)
+}
+
 func verifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record recordedPattern) error {
 	if !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) {
 		return ErrInvalidDecision

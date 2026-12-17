@@ -183,8 +183,9 @@ type ReconcileResult struct {
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
 	// Detail says, for the human error text, why Reason applies.
-	Detail string            `json:"-"`
-	Seats  []SeatDisposition `json:"-"`
+	Detail string `json:"-"`
+	// Seats says, for a launch that keeps live seats, what happens to each one.
+	Seats []SeatDisposition `json:"seats,omitempty"`
 }
 
 type RecoveryReport struct {
@@ -2243,6 +2244,8 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				}
 				if len(handles) > 0 {
 					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
+				} else {
+					result.Remedy = liveJoinRemedy(request, binding, backend)
 				}
 				return selected, backend, detect, false, nil
 			}

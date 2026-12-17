@@ -62,10 +62,19 @@ func (f *fakeRex) restart(instance, host string) {
 	if host != "" {
 		f.host = host
 	}
+	recorded, parent := os.Getpid(), os.Getppid()
 	restore := func(p *fakeRexPane) {
-		f.seq++
-		login, shell := 80000+2*f.seq, 80001+2*f.seq
-		p.Exit, p.PID, p.Foreground, p.FgPID, p.Ancestors = nil, login, "-zsh", shell, []int{login}
+		for {
+			f.seq++
+			login, shell := 80000+2*f.seq, 80001+2*f.seq
+			// A fake pane PID must not collide with the test process or its
+			// parent: recovery records those real processes as exec holders.
+			if login == recorded || shell == recorded || login == parent || shell == parent {
+				continue
+			}
+			p.Exit, p.PID, p.Foreground, p.FgPID, p.Ancestors = nil, login, "-zsh", shell, []int{login}
+			break
+		}
 	}
 	for _, s := range f.sessions {
 		for _, w := range s.Windows {
