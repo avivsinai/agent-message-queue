@@ -1237,6 +1237,9 @@ func acquireManagedExecutionGuard(rootPath, handle, nonce string, options *launc
 		return nil, err
 	}
 	guard := &managedExecutionGuard{root: root, handle: handle, nonce: nonce, options: options}
+	if err := launch.AwaitParentLaunch(root, nonce); err != nil {
+		return nil, errors.Join(err, guard.Close())
+	}
 	if err := guard.Revalidate(); err != nil {
 		return nil, errors.Join(err, guard.Close())
 	}
