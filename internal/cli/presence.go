@@ -50,7 +50,7 @@ func runPresenceSet(args []string) error {
 	common := addCommonFlags(fs)
 	statusFlag := fs.String("status", "", "Status string")
 	noteFlag := fs.String("note", "", "Optional note")
-	fromHook := fs.Bool("from-hook", false, "Report harness activity separately from status and note")
+	fromHook := fs.Bool("from-hook", false, "Report harness activity; a turn-start running report clears finished")
 	servingGeneration := fs.String("serving-generation", "", "Require this live pi bridge generation with --from-hook")
 	usage := usageWithFlags(fs, "amq presence set --me <agent> --status <status> [options]")
 	if handled, err := parseFlags(fs, args, usage); err != nil {

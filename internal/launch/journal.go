@@ -106,6 +106,9 @@ type SeatOpIntent struct {
 	KeepConversation  bool                `json:"keep_conversation,omitempty"`
 	Dispatched        bool                `json:"dispatched,omitempty"`
 	OldStillOpen      bool                `json:"old_still_open,omitempty"`
+	// TabNeighbors are the panes that AMQ does not own in the tab of a Rex
+	// layout that shares it, read before the replace was dispatched.
+	TabNeighbors []string `json:"tab_neighbors,omitempty"`
 }
 
 // SeatOpSettlement records the exact chosen outcome before the first mutation
