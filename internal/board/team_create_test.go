@@ -44,6 +44,35 @@ func TestTeamCreatePayloadIsStrictAndCanonical(t *testing.T) {
 	}
 }
 
+func TestTeamCreateSchemaOneFingerprintGolden(t *testing.T) {
+	q := AnswerRequest{Action: ActionTeamCreate, ActionID: "A-01234567-0123456789ab",
+		Payload: `{"schema_version":1,"name":"demo","repository":"example","mission":"Refine the handoff.","coders":[{"model":"haiku"}]}`}
+	got, err := teamCreateFingerprint(q)
+	const want = "76e023efa3a804b87ab4ffdbcb77214c694cff3a6c5f3441f46b677cc809e682"
+	if err != nil || got != want {
+		t.Fatalf("schema-1 fingerprint = %q, %v; want %s", got, err, want)
+	}
+}
+
+func TestTeamCreateSchemaTwoPayload(t *testing.T) {
+	raw := `{"schema_version":2,"name":"demo","repository":"example","mission":"Read and report.","seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5"},{"type":"coder","harness":"pi","model":"openai/gpt-5.5:high"}],"launcher":"tmux"}`
+	request, err := DecodeTeamCreatePayload(raw)
+	if err != nil || request.SchemaVersion != 2 || request.Launcher != "tmux" || len(request.Seats) != 2 || request.Seats[1].Harness != "pi" {
+		t.Fatalf("schema-2 request = %+v, %v", request, err)
+	}
+	for _, invalid := range []string{
+		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","coders":[{"model":"sonnet"}],"seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5"}],"launcher":"tmux"}`,
+		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"coder","harness":"claude","model":"claude-opus-5-5"}],"launcher":"tmux"}`,
+		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"agy","model":"gemini-3-pro"}],"launcher":"tmux"}`,
+		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":" claude-opus-5-5"}],"launcher":"tmux"}`,
+		`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5"}]}`,
+	} {
+		if _, err := DecodeTeamCreatePayload(invalid); err == nil {
+			t.Fatalf("unsafe schema-2 payload accepted: %s", invalid)
+		}
+	}
+}
+
 func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	id := fmt.Sprintf("A-%08x-0123456789ab", time.Now().UTC().Unix()/60)

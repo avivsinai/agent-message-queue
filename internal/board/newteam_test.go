@@ -14,6 +14,18 @@ func newTeamTestRepositories() []TeamRepository {
 	}}
 }
 
+func TestTeamRepositoryCatalogCannotInvalidateLegacyRoot(t *testing.T) {
+	var root TeamRepository
+	raw := []byte(`{"name":"example","project_root":"/srv/example","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"codex":7}}`)
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	validated, err := ValidateTeamRepository(root)
+	if err != nil || validated.Name != "example" || validated.HarnessModels != nil {
+		t.Fatalf("legacy root with a bad new catalog = %+v, %v", validated, err)
+	}
+}
+
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TeamRoots = newTeamTestRepositories()

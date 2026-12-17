@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -25,13 +26,42 @@ var (
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
 // by the server and is deliberately absent from the three New team faces.
 type TeamRepository struct {
-	Name               string            `json:"name"`
-	ProjectRoot        string            `json:"project_root"`
-	Base               string            `json:"base,omitempty"`
-	Harness            string            `json:"harness"`
-	Models             map[string]string `json:"models"`
-	DefaultCoders      []string          `json:"default_coders,omitempty"`
-	LauncherPreference []string          `json:"launcher_preference,omitempty"`
+	Name               string                       `json:"name"`
+	ProjectRoot        string                       `json:"project_root"`
+	Base               string                       `json:"base,omitempty"`
+	Harness            string                       `json:"harness"`
+	Models             map[string]string            `json:"models"`
+	DefaultCoders      []string                     `json:"default_coders,omitempty"`
+	HarnessModels      map[string]map[string]string `json:"harness_models,omitempty"`
+	LauncherPreference []string                     `json:"launcher_preference,omitempty"`
+}
+
+// UnmarshalJSON keeps the new catalog out of the released legacy reader's
+// failure domain. A malformed catalog is left for team new to refuse; it must
+// not discard an otherwise valid legacy root or emit a LoadConfig warning.
+func (r *TeamRepository) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Name               string            `json:"name"`
+		ProjectRoot        string            `json:"project_root"`
+		Base               string            `json:"base,omitempty"`
+		Harness            string            `json:"harness"`
+		Models             map[string]string `json:"models"`
+		DefaultCoders      []string          `json:"default_coders,omitempty"`
+		HarnessModels      json.RawMessage   `json:"harness_models,omitempty"`
+		LauncherPreference []string          `json:"launcher_preference,omitempty"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*r = TeamRepository{Name: wire.Name, ProjectRoot: wire.ProjectRoot, Base: wire.Base, Harness: wire.Harness,
+		Models: wire.Models, DefaultCoders: wire.DefaultCoders, LauncherPreference: wire.LauncherPreference}
+	if len(wire.HarnessModels) != 0 {
+		var catalogs map[string]map[string]string
+		if err := json.Unmarshal(wire.HarnessModels, &catalogs); err == nil {
+			r.HarnessModels = catalogs
+		}
+	}
+	return nil
 }
 
 // LeadModel returns the same model to the page and to the server-built launch.
@@ -121,6 +151,15 @@ func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 	for _, alias := range raw.DefaultCoders {
 		if _, ok := root.Models[alias]; !ok {
 			return root, fmt.Errorf("default coder model %q is not configured", alias)
+		}
+	}
+	if raw.HarnessModels != nil {
+		root.HarnessModels = make(map[string]map[string]string, len(raw.HarnessModels))
+		for harness, catalog := range raw.HarnessModels {
+			root.HarnessModels[harness] = make(map[string]string, len(catalog))
+			for alias, model := range catalog {
+				root.HarnessModels[harness][alias] = model
+			}
 		}
 	}
 	root.LauncherPreference = slices.Clone(raw.LauncherPreference)
