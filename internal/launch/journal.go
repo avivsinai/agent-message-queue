@@ -64,7 +64,10 @@ type LaunchJournal struct {
 	JoinDeltas       []JoinDelta            `json:"join_deltas,omitempty"`
 	// JoinKept lists, sorted, the seats a join left untouched; a replay never
 	// rewrites their conversation record or execution ticket.
-	JoinKept            []string          `json:"join_kept,omitempty"`
+	JoinKept []string `json:"join_kept,omitempty"`
+	// JoinNeighbors are the panes that AMQ does not own in a Rex tab that the
+	// joined layout shares, as they were before the join opened its first pane.
+	JoinNeighbors       []string          `json:"join_neighbors,omitempty"`
 	Placement           PlacementPreview  `json:"placement,omitempty"`
 	ConsultantHighWater int               `json:"consultant_high_water,omitempty"`
 	CallerContext       map[string]string `json:"caller_context,omitempty"`
@@ -106,6 +109,9 @@ type SeatOpIntent struct {
 	KeepConversation  bool                `json:"keep_conversation,omitempty"`
 	Dispatched        bool                `json:"dispatched,omitempty"`
 	OldStillOpen      bool                `json:"old_still_open,omitempty"`
+	// TabNeighbors are the panes that AMQ does not own in the tab of a Rex
+	// layout that shares it, read before the replace was dispatched.
+	TabNeighbors []string `json:"tab_neighbors,omitempty"`
 }
 
 // SeatOpSettlement records the exact chosen outcome before the first mutation
@@ -318,6 +324,9 @@ func (record LaunchJournal) Validate() error {
 	if record.JoinBinding == nil && len(record.JoinKept) != 0 {
 		return fmt.Errorf("launch journal kept seats require a join binding")
 	}
+	if record.JoinBinding == nil && len(record.JoinNeighbors) != 0 {
+		return fmt.Errorf("launch journal join neighbors require a join binding")
+	}
 	if record.JoinBinding != nil {
 		if err := record.JoinBinding.Validate(); err != nil {
 			return fmt.Errorf("launch journal join binding: %w", err)
@@ -350,16 +359,14 @@ func (record LaunchJournal) Validate() error {
 					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
 				}
 			}
-		case LauncherGhostty:
-			windowID, nonce, err := parseGhosttyWindowResource(*record.JoinBinding)
+		case LauncherRex:
+			windowID, nonce, err := parseRexWindowResource(*record.JoinBinding)
 			if err != nil || nonce != record.JoinBinding.LaunchNonce {
-				return fmt.Errorf("launch journal Ghostty join window does not match")
+				return fmt.Errorf("launch journal join binding tab does not match")
 			}
 			for _, delta := range record.JoinDeltas {
-				_, parseErr := parseGhosttyOpaqueID(delta.PaneID)
-				if delta.SessionID != "" || delta.SessionName != "" || delta.Epoch != "" || delta.SessionNonce != nonce ||
-					delta.WindowID != windowID || parseErr != nil {
-					return fmt.Errorf("launch journal Ghostty join delta %q identity does not match its binding", delta.Handle)
+				if delta != rexJoinDelta(delta.Handle, nonce, windowID, delta.PaneID) || !validUUID(delta.PaneID) {
+					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
 				}
 			}
 		default:
@@ -588,22 +595,9 @@ func (record LaunchJournal) ValidateRequest(request ReconcileRequest) error {
 			return fmt.Errorf("launch journal execution options changed for %q", agent.Handle)
 		}
 	}
-	if len(request.ExecutionOptions) > len(seenExecution) {
-		binding, bindingErr := LoadBinding(request.Root)
-		addJournal := bindingErr == nil && isGhosttyAddJournal(record, binding, request.Config, request)
-		for handle := range request.ExecutionOptions {
-			if _, ok := seenExecution[handle]; ok {
-				continue
-			}
-			boundSibling := false
-			if addJournal {
-				for _, resource := range binding.Resources.Resources {
-					boundSibling = boundSibling || resource.Agent == handle
-				}
-			}
-			if !boundSibling {
-				return fmt.Errorf("launch journal has no execution options carrier for %q", handle)
-			}
+	for handle := range request.ExecutionOptions {
+		if _, ok := seenExecution[handle]; !ok {
+			return fmt.Errorf("launch journal has no execution options carrier for %q", handle)
 		}
 	}
 	return nil

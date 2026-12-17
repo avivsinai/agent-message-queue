@@ -810,7 +810,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		return PrepareResult{}, err
 	}
 	if binding != nil && binding.Backend == backendName && !placementUnsupported {
-		result.seats = previewLiveSeats(request, result.Participants, plan, *binding, bindingObservation, result.Profile, dependencies.Backends[backendName])
+		result.seats = previewLiveSeats(request, result.Participants, plan, *binding, bindingObservation, result.Profile)
 	}
 	if state.mailboxConfig != nil {
 		_ = state.mailboxConfig.Close()

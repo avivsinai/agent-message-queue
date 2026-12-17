@@ -71,8 +71,13 @@ func TestTeamCreateJournalDoesNotBlockCoderRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, board.AnswerResult{ActionID: q.ActionID},
-		teamCreatePlan{Version: 1, Request: request}); err != nil {
+	request.Mission = ""
+	plan := teamCreatePlan{Version: 1, Request: request,
+		Repository:  board.TeamRepository{Name: request.Repository, ProjectRoot: "/repo"},
+		SessionRoot: "/session", FleetPath: "/session/extensions/teams/fleet.json",
+		HubConfigSHA256: strings.Repeat("0", 64), FleetData: []byte(`{"schema":1}`),
+		Created: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)}
+	if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, board.AnswerResult{ActionID: q.ActionID}, plan); err != nil {
 		t.Fatal(err)
 	}
 	scope := board.OwnerModelChange{Session: "demo", Handle: "worker", Lead: "coordinator",
@@ -84,6 +89,20 @@ func TestTeamCreateJournalDoesNotBlockCoderRemoval(t *testing.T) {
 	removal.Session, removal.Handle = scope.Session, scope.Handle
 	if _, replay, err := store.ReserveOwnerCoderRemoval(removal, scope); err != nil || replay {
 		t.Fatalf("team create blocked coder-removal reservation: replay=%v err=%v", replay, err)
+	}
+}
+
+func TestCompletedTeamCreateAllowsCoderRemovalLookup(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer,
+		newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+	if result.Indeterminate || result.Reason != "" {
+		t.Fatalf("team create result = %+v", result)
+	}
+	scope := board.OwnerModelChange{Session: "alpha", Handle: "alpha-1", Lead: "coordinator",
+		IdentityObservedAt: "2026-01-01T00:00:00Z", RecordCreatedUTC: "2026-01-01T00:00:00Z"}
+	if _, found, err := f.store.FindOwnerCoderRemoval(scope); err != nil || found {
+		t.Fatalf("completed team create blocked coder removal: found=%v err=%v", found, err)
 	}
 }
 
@@ -112,7 +131,7 @@ func TestCoderRemovalLookupRefusesInvalidPayloads(t *testing.T) {
 			t.Fatal("removal payload with an unknown field was accepted")
 		}
 	})
-	t.Run("team progress fingerprint", func(t *testing.T) {
+	t.Run("invalid team progress shape", func(t *testing.T) {
 		store := board.Store{Dir: t.TempDir()}
 		q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: modelChangeTestID("123456789abc"),
 			Payload: `{"schema_version":1,"name":"demo","repository":"example","mission":"Refine the handoff.","coders":[]}`}
@@ -131,10 +150,10 @@ func TestCoderRemovalLookupRefusesInvalidPayloads(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read team progress: found=%v err=%v", found, err)
 		}
-		record.Fingerprint = strings.Repeat("0", 64)
+		record.Payload = json.RawMessage(`{"request":` + q.Payload + `}`)
 		writeCoderRemovalTestJournal(t, store, record)
 		if _, _, err := store.FindOwnerCoderRemoval(scope); err == nil {
-			t.Fatal("team progress with a bad fingerprint was skipped")
+			t.Fatal("invalid team progress shape was skipped")
 		}
 	})
 }

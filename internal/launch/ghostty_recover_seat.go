@@ -385,7 +385,8 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	inPane := slices.Contains(live, old)
 	unsupported := !ResumeProven(t.Provider)
 	if !inPane && unsupported {
-		return fmt.Errorf("runtime conversation evidence unavailable for %s", t.Provider)
+		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		return refuseUnprovenSeatRecovery(t, r.Session)
 	}
 	if t.GhosttySeat.Holder == nil {
 		return errGhosttyHolderUnavailable
@@ -400,8 +401,8 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	presentSeat := inPane && state == LeaseStale
 	if presentSeat && unsupported {
 		result.Reason = "ghostty_seat_recovery_unsupported"
-		result.Remedy = ghosttyRecreateWindowRemedy(r.ProjectRoot, r.Session)
-		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider)
+		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s; start fresh with %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider, seatReplaceRecoveryRemedy(r.Session, handle))
 	}
 	if t.State != ExecutionAcknowledged || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
 		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
@@ -545,9 +546,6 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if _, err = b.run(r.Context, "send-key-enter", newID); err != nil {
 		return err
 	}
-	if !inPane {
-		b.nameReplacementTerminal(r.Session, target, newID)
-	}
 	if err = lease.Release(); err != nil {
 		return err
 	}
@@ -609,7 +607,13 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 			result.Agents[i].ResumedID = target.record.Identity.ID
 		}
 	}
-	return ClearJournal(r.Root, publish, j)
+	if err = ClearJournal(r.Root, publish, j); err != nil {
+		return err
+	}
+	if !inPane {
+		b.nameReplacementTerminal(r.Context, r.Session, target, newID)
+	}
+	return nil
 }
 
 func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult, handle, nonce string, result *ReconcileResult) (plannedAgent, LaunchJournal, error) {
@@ -624,11 +628,7 @@ func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectRe
 		// 5485: live6 rebuilt over a declared pending Codex conversation.
 		// The row and reason stay as before; only the remedy must be useful.
 		if handles := staleConversationHandles(staged.Agents); len(handles) > 0 {
-			launcher := r.Launcher
-			if launcher == "" || launcher == LauncherAuto {
-				launcher = base.Backend
-			}
-			result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, launcher)
+			result.Remedy = seatReplaceRecoveryRemedies(r.Session, handles)
 		}
 		return target, LaunchJournal{}, errors.New("ghostty recovery requires the complete declared fleet")
 	}
@@ -672,37 +672,6 @@ func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error
 	j, err := LoadJournal(root)
 	if err != nil {
 		return err
-	}
-	if j.Backend == LauncherGhostty && j.JoinBinding == nil && j.seatIntent() == nil && len(j.Plan.Agents) == 1 {
-		if ticket.State != ExecutionPending || j.CandidateBinding == nil ||
-			len(j.Agents) != 1 || len(j.Conversations) != 1 || j.Plan.Agents[0].Handle != ticket.Handle || j.LaunchNonce != ticket.LaunchNonce {
-			return errors.New("ghostty ticket differs from pending coder add")
-		}
-		base, err := LoadBinding(root)
-		if err != nil {
-			return errors.New("original Ghostty binding changed before coder add dispatch")
-		}
-		candidate := *j.CandidateBinding
-		if candidate.LaunchNonce != base.LaunchNonce || len(candidate.Resources.Resources) != len(base.Resources.Resources)+1 ||
-			!reflect.DeepEqual(candidate.Resources.Resources[:len(base.Resources.Resources)], base.Resources.Resources) {
-			return errors.New("ghostty coder add candidate changes sibling resources")
-		}
-		added := candidate.Resources.Resources[len(base.Resources.Resources)]
-		if added.Agent != ticket.Handle || added.OpaqueID == "" {
-			return errors.New("ghostty coder add candidate has the wrong terminal")
-		}
-		if candidate.Revision == "" || candidate.Revision == base.EffectiveGeneration() {
-			return errors.New("ghostty coder add candidate has no new revision")
-		}
-		expected := base
-		expected.Revision = candidate.Revision
-		expected.BootID = j.BootID
-		expected.CallerContext = cloneCallerContext(j.CallerContext)
-		expected.Resources.Resources = append(slices.Clone(base.Resources.Resources), added)
-		if !reflect.DeepEqual(candidate, expected) {
-			return errors.New("ghostty coder add candidate differs from its journal")
-		}
-		return nil
 	}
 	g := ticket.GhosttySeat
 	if ticket.State != ExecutionPending {

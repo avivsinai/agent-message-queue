@@ -100,6 +100,9 @@ func (record BindingRecord) Validate() error {
 	}
 	if pane := strings.TrimSpace(record.Placement.Effective.LauncherPane); pane != "" {
 		owned := tmuxPaneResource(pane)
+		if block, err := parseRexID(pane, "block"); err == nil {
+			owned = rexBlockPrefix + block
+		}
 		if _, ok := seen[owned]; ok {
 			return fmt.Errorf("launcher pane %q must not be an owned resource", pane)
 		}

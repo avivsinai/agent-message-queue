@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"time"
 
@@ -733,14 +732,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			return err
 		}
 		if digest != snapshot.PlanDigest {
-			journal, loadErr := LoadJournal(root)
-			if loadErr != nil || journal.PlanDigest != digest || !reflect.DeepEqual(journal.Plan, plan) {
-				return changedApplyPlanError(snapshot, plan)
-			}
-			// Reconcile has already bound this exact journal to the unchanged
-			// declaration. Its worktree creation facts remain authoritative after
-			// a crash turns the fresh Prepare observation into a reuse.
-			return nil
+			return changedApplyPlanError(snapshot, plan)
 		}
 		for _, participant := range snapshot.Participants {
 			if participant.Runnable && participant.Worktree != nil {
@@ -764,12 +756,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			if err != nil {
 				return false, err
 			}
-			recovery := false
-			if journal, loadErr := LoadJournal(root); loadErr == nil {
-				digest, digestErr := plan.SemanticDigest()
-				recovery = digestErr == nil && journal.PlanDigest == digest && reflect.DeepEqual(journal.Plan, plan)
-			}
-			if !recovery && authorizedTrustDigest != snapshot.TrustDigest {
+			if authorizedTrustDigest != snapshot.TrustDigest {
 				return false, fmt.Errorf("authorized trust subject changed after Apply authorization")
 			}
 			expectedActual, err := ExecutionTrustDigestWithAuthority(plan, prepared.Target.Session, root, snapshot.BaseAuthorityDigest)

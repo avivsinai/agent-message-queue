@@ -169,6 +169,7 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Google CLI (`agy`) | `--effort` | `low`, `medium`, `high`, `xhigh`, or `max` |
 | Google CLI (`agy`) | `--mode` | `accept-edits`, `auto`, or `plan` |
 | Google CLI (`agy`) | `--model` | safe value |
+| Google CLI (`agy`) | `--dangerously-skip-permissions` | none; this exact owner-trusted flag precedes the AMQ-owned conversation argument |
 
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
@@ -297,7 +298,8 @@ A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
 than silently selecting a different conversation). After the interactive terminal resumes, AMQ does not observe its reported id or
 change the saved conversation. Exited managed tmux seat recovery is only for Pi
-and Claude Code seats; an exited `agy` seat refuses recovery with exit `6`
+and Claude Code seats; an exited `agy` seat refuses before respawn with exit `6`
+and a single-seat `amq launch seat replace` remedy
 ([Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat)).
 The separate `amq-acp host` observes and records a mismatch when it opens agy's
 headless session protocol.
@@ -753,6 +755,10 @@ and `rex`.
   none. A pane stays open, with its output, after its agent exits. Without
   `recover_exited_seats` the launch still reads as running: close those panes
   before you launch the agents again. Rex does not support `stagger_ms`.
+- With the target `current_window` and a `launcher_pane` (`block:<id>`, the
+  value of `REX_BLOCK` in that pane), Rex Create opens the seats beside that
+  pane instead, as `columns` or `rows`. It refuses a pane in a tab that another
+  launch opened.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - New tmux windows and Ghostty terminals receive a static
@@ -760,9 +766,10 @@ and `rex`.
   A tmux layout window containing several seats uses `<session>` instead.
   Ghostty also names its new tab `<session>`. Labels are bounded to 240
   bytes. New tmux windows disable automatic and application-driven renames.
-  AMQ never renames an existing pane, tab, window, or conversation. A failed
-  or unsupported Ghostty name override only logs a warning; its persistent
-  name takes precedence over later OSC title changes.
+  AMQ never renames an existing pane, tab, window, or conversation. Title
+  protection runs after required resource stamping with its own short
+  deadline; failures only log warnings. A persistent Ghostty name override
+  takes precedence over later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
   requires a terminal; non-interactive or `--json` reconcile runs exit `6`
   (`untrusted_config_digest`) until the plan is trusted (structured
@@ -778,7 +785,7 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
 other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
-For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
+For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with a single-seat `amq launch seat replace` command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 
@@ -891,7 +898,8 @@ only the exact `project_root/.amqrc` authorizes it.
 `on_live` is `keep` or `refuse`. Omission and `refuse` refuse the whole
 binding when a seat is live and stay digest-stable. `keep` on a proven-owned
 live seat keeps that process and lets Apply create missing seats in the same
-tmux omitted-placement session. Hostile live resources refuse even with
+tmux omitted-placement session, or in the bound Rex tab when the requested
+placement is omitted or matches it. Hostile live resources refuse even with
 `keep`. `amq launch --on-live keep`, alone or with `--plan`, sets `keep` for
 every participant.
 

@@ -38,7 +38,6 @@ type GhosttyBackend struct {
 	logf        func(string, ...any)
 	hostname    func() (string, error)
 	getenv      func(string) string
-	verifyAdd   func(*fsq.DeliveryRoot, ExecutionTicket) error
 	mu          sync.Mutex
 	generations map[string]string
 }
@@ -60,8 +59,6 @@ func ghosttyProfile() Profile {
 		Capabilities: []Capability{CapCreate, CapInspect, CapClose, CapFocus, CapReclaim},
 	}
 }
-
-func (*GhosttyBackend) supportsLiveJoin() bool { return true }
 
 func (b *GhosttyBackend) Detect() DetectResult {
 	profile := ghosttyProfile()
@@ -172,7 +169,7 @@ func (b *GhosttyBackend) ghosttySeatSplitTarget(plan Plan, binding BindingRecord
 
 func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if req.JoinBinding != nil {
-		return b.addDeclaredSeat(req, *req.JoinBinding)
+		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}
 	}
 	preview, err := resolveCreatePlacement(LauncherGhostty, req)
 	if err != nil {
@@ -280,9 +277,6 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
 		}
 	}
-	if err := b.nameCreatedTerminals(windowID, tabID, req, terminalIDs); err != nil {
-		b.warnGhosttyTitle(err)
-	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
 	live, err := b.run(context.Background(), "app-generation")
 	if err := verifyCloseGeneration(generation, live, err); err != nil {
@@ -308,6 +302,9 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		}
 	}
 	b.rememberGeneration(nonce, windowID)
+	if err := b.nameCreatedTerminals(context.Background(), windowID, tabID, req, terminalIDs); err != nil {
+		b.warnGhosttyTitle(err)
+	}
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
 }
 
@@ -319,7 +316,7 @@ func (b *GhosttyBackend) warnGhosttyTitle(err error) {
 	logf("ghostty name override failed; launch continues without AMQ titles: %v", err)
 }
 
-func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req CreateRequest, terminalIDs []string) error {
+func (b *GhosttyBackend) nameCreatedTerminals(ctx context.Context, windowID, tabID string, req CreateRequest, terminalIDs []string) error {
 	if len(req.Titles) == 0 {
 		return nil
 	}
@@ -334,20 +331,20 @@ func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req Create
 	if len(args) == 4 {
 		return nil
 	}
-	ctx, cancel := b.inspectCallContext()
+	ctx, cancel := titleContext(ctx)
 	defer cancel()
 	_, err := b.run(ctx, args...)
 	return err
 }
 
-func (b *GhosttyBackend) nameReplacementTerminal(session string, seat plannedAgent, terminalID string) {
+func (b *GhosttyBackend) nameReplacementTerminal(ctx context.Context, session string, seat plannedAgent, terminalID string) {
 	title, err := titleForPlanned(session, seat)
 	if err != nil {
 		b.warnGhosttyTitle(err)
 		return
 	}
 	req := CreateRequest{Session: session, Plan: Plan{Agents: []AgentPlan{seat.plan}}, Titles: map[string]string{seat.plan.Handle: title}}
-	if err := b.nameCreatedTerminals("", "", req, []string{terminalID}); err != nil {
+	if err := b.nameCreatedTerminals(ctx, "", "", req, []string{terminalID}); err != nil {
 		b.warnGhosttyTitle(err)
 	}
 }
@@ -618,10 +615,6 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	if !slices.Contains(listed, windowID) {
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
 	}
-	liveGeneration, err := b.run(ctx, "app-generation")
-	if verifyCloseGeneration(closeGeneration(binding), liveGeneration, err) != nil {
-		return InspectResult{Status: InspectAbsent, Evidence: "ghostty application generation changed"}, nil
-	}
 	live, err := b.windowTerminals(ctx, windowID)
 	if err != nil {
 		return InspectResult{}, err
@@ -721,12 +714,16 @@ func noSavedConversationRemedy(handles []string, project, session, launcher stri
 	return "seat(s) " + joined + " have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
 }
 
-func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string) {
+func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string, recoverExited bool) {
 	if result.AggregateCode != 6 || result.Remedy != "" {
 		return
 	}
 	handles := staleConversationHandles(result.Agents)
 	if len(handles) == 0 {
+		return
+	}
+	if recoverExited {
+		result.Remedy = seatReplaceRecoveryRemedies(session, handles)
 		return
 	}
 	result.Remedy = noSavedConversationRemedy(handles, project, session, launcher)

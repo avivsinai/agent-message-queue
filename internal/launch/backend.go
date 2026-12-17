@@ -213,10 +213,11 @@ type CreateRequest struct {
 	// JoinBinding, when set, adds Plan agents into this owned session instead
 	// of creating a new generation. Nil preserves create-from-absent.
 	JoinBinding *BindingRecord
-	// JoinCandidate is the immutable one-seat Ghostty add marker, if persisted.
-	JoinCandidate *BindingRecord
-	// JoinRevision is the new binding revision for a one-seat join.
-	JoinRevision string
+	// JoinRetry marks a join that an earlier attempt began: a terminal may exist
+	// that JoinDeltas does not record.
+	JoinRetry bool
+	// JoinNeighbors are the panes beside the layout before the first attempt.
+	JoinNeighbors []string
 	// JoinDeltas records windows already added to JoinBinding so a retry can
 	// skip them. JoinProgress is called after each added window is marked.
 	JoinDeltas   []JoinDelta
