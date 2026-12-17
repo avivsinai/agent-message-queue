@@ -99,6 +99,20 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 			if plan.SetupDigest != saved.SetupDigest || plan.SubjectDigest != saved.SubjectDigest {
 				t.Fatalf("legacy authorization digests changed: setup %q != %q, subject %q != %q", plan.SetupDigest, saved.SetupDigest, plan.SubjectDigest, saved.SubjectDigest)
 			}
+			if row.State == teamLaunchPrepared {
+				for i := range saved.DeclarationFiles {
+					if saved.DeclarationFiles[i].Path == ".amq/launch.json" {
+						saved.DeclarationFiles[i].SHA256 = strings.Repeat("ab", 32)
+					}
+				}
+				wrong, err := json.Marshal(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := decodeTeamCreatePlan(wrong, f.request, f.store); err == nil {
+					t.Fatal("wrong declaration hash was accepted")
+				}
+			}
 		})
 	}
 }
@@ -148,8 +162,16 @@ func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 }
 
 func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
-	for _, option := range []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort} {
-		t.Run(string(option), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		option    launchapi.DecisionChoiceV1
+		ownerEdit bool
+	}{
+		{name: "resume", option: launchapi.DecisionAcceptDegraded},
+		{name: "abort removes canonical declaration", option: launchapi.DecisionAbort},
+		{name: "abort keeps owner-edited declaration", option: launchapi.DecisionAbort, ownerEdit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
 			firstOps := newTeamTestOperations(t, f.base, true, &f.applyCall)
 			first := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, firstOps, func(context.Context) bool { return true })
@@ -192,24 +214,46 @@ func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), legacyDeclaration, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if option == launchapi.DecisionAbort {
-				if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
+			diskDeclaration := currentDeclaration
+			if tc.ownerEdit {
+				diskDeclaration = bytes.Replace(diskDeclaration, []byte(`"default_session": "alpha"`), []byte(`"default_session": "owner-edit"`), 1)
+				if bytes.Equal(diskDeclaration, currentDeclaration) {
+					t.Fatal("owner edit did not change the declaration")
+				}
+			}
+			if tc.option == launchapi.DecisionAbort {
+				if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), diskDeclaration, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			answer := f.answer
-			answer.Item, answer.Option = first.Choices[0].ActionID, string(option)
+			answer.Item, answer.Option = first.Choices[0].ActionID, string(tc.option)
 			ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, false)
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
-			if result.Indeterminate {
-				t.Fatalf("legacy %s = %+v", option, result)
+			if tc.ownerEdit {
+				if !strings.Contains(result.Reason, "Kept: .amq/launch.json") {
+					t.Fatalf("owner-edited rollback did not report its preserved file: %+v", result)
+				}
+				after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json"))
+				if err != nil || !bytes.Equal(after, diskDeclaration) {
+					t.Fatalf("owner-edited declaration changed: %v", err)
+				}
+				return
 			}
-			if option == launchapi.DecisionAcceptDegraded {
+			if result.Indeterminate {
+				t.Fatalf("legacy %s = %+v", tc.option, result)
+			}
+			if tc.option == launchapi.DecisionAcceptDegraded {
 				if result.ID != "message-one" || f.applyCall != 1 {
 					t.Fatalf("legacy resume = %+v, applies=%d", result, f.applyCall)
 				}
-			} else if !strings.Contains(result.Reason, "Launch aborted") || f.applyCall != 0 {
-				t.Fatalf("legacy abort = %+v, applies=%d", result, f.applyCall)
+			} else {
+				if !strings.Contains(result.Reason, "Launch aborted") || f.applyCall != 0 {
+					t.Fatalf("legacy abort = %+v, applies=%d", result, f.applyCall)
+				}
+				if _, err := os.Stat(filepath.Join(f.project, ".amq", "launch.json")); !os.IsNotExist(err) {
+					t.Fatalf("canonical declaration remains after Abort: %v", err)
+				}
 			}
 		})
 	}
