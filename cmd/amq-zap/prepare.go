@@ -164,7 +164,7 @@ func readIncomingManifest(rootArtifact string) (*zapstate.Manifest, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	m, _, err := zapstate.Read(f, nil)
+	m, _, err := zapstate.Read(f, nil, archiveClassify)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +335,7 @@ func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *
 		// under the slot root. The delivery-root create path guards against
 		// uncoordinated writers; this write is coordinated by the transfer lock.
 		return writeStagedFile(b.Base(), stage, blob)
-	})
+	}, archiveClassify)
 	return err
 }
 

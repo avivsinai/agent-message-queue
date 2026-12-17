@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -81,6 +82,88 @@ func sample(t *testing.T) (string, string) {
 	res, err := offline("export", base, file, "")
 	mustOK(t, err)
 	return file, res.Digest
+}
+
+// Defect hunt #2606: owner evidence parked by a capture conflict blocked export.
+func TestOfflineExportRetainsParkedOwnerCaptureConflict(t *testing.T) {
+	var parkedPath string
+	base, _ := slot(t, func(base string) {
+		identity, err := fsq.SnapshotDeliveryRoot(base)
+		mustOK(t, err)
+		root, err := fsq.OpenDeliveryRoot(base, identity)
+		mustOK(t, err)
+		defer func() { _ = root.Close() }()
+		mustOK(t, root.EnsureAgentDirs("user"))
+		cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true,
+			Seat: "lead", RootNamespace: base, Harness: "claude", NativeSession: "session-1",
+			TargetID: "cc-lead", Instance: "instance-1", MaxRecords: instruction.DefaultMaxRecords,
+			MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+		mustOK(t, instruction.WriteCaptureConfig(root, cfg))
+		cleanup, err := root.OpenLockFile("agents/user", fsq.OwnerEvidenceCleanupLock, 0o600)
+		mustOK(t, err)
+		defer func() { _ = cleanup.Close() }()
+		locked, err := lock.TryLock(cleanup)
+		mustOK(t, err)
+		if !locked {
+			t.Fatal("cleanup lock unexpectedly busy")
+		}
+		input := instruction.TerminalInput{Harness: "claude", NativeSession: "session-1", Seat: "lead",
+			TargetID: "cc-lead", Instance: "instance-1", EventID: "staged-conflict-parked",
+			Interactive: true, ObservedAt: time.Now().Add(-time.Minute), Words: "original owner words"}
+		input.SourceBodySHA256 = instruction.Digest(input.Words)
+		for i, words := range []string{input.Words, "conflicting staged owner words"} {
+			input.ObservedAt = input.ObservedAt.Add(time.Duration(i) * time.Second)
+			input.Words = words
+			input.SourceBodySHA256 = instruction.Digest(words)
+			result, err := instruction.CaptureTerminal(root, input)
+			mustOK(t, err)
+			if result.Reason != "capture_staged" {
+				t.Fatalf("capture reason = %q, want staged", result.Reason)
+			}
+		}
+		mustOK(t, lock.Unlock(cleanup))
+		mustOK(t, instruction.WithOwnerEvidenceLock(root, func() error { return nil }))
+		if count, err := instruction.CountPruneConflicts(root); err != nil || count != 1 {
+			t.Fatalf("production parked conflicts = %d, %v", count, err)
+		}
+		entries, err := root.ReadDir("agents/user/outbox/sent")
+		mustOK(t, err)
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".conflict-") {
+				parkedPath = "agents/user/outbox/sent/" + entry.Name()
+			}
+		}
+	})
+	archive := filepath.Join(t.TempDir(), "snapshot.tar")
+	if _, err := offline("export", base, archive, ""); err != nil {
+		t.Fatalf("export retained owner evidence: %v", err)
+	}
+	input, err := os.Open(archive)
+	mustOK(t, err)
+	defer func() { _ = input.Close() }()
+	seen := false
+	r := tar.NewReader(input)
+	for {
+		header, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		mustOK(t, err)
+		data, err := io.ReadAll(r)
+		mustOK(t, err)
+		if header.Name == "manifest.json" {
+			var manifest zapstate.Manifest
+			mustOK(t, json.Unmarshal(data, &manifest))
+			for _, entry := range manifest.Entries {
+				if entry.Path == parkedPath {
+					seen = entry.Origin != nil && entry.Origin.ID == "staged-conflict-parked"
+				}
+			}
+		}
+	}
+	if parkedPath == "" || !seen {
+		t.Fatalf("retained conflict missing or changed in archive: %q", parkedPath)
+	}
 }
 
 func TestOfflineExport(t *testing.T) {

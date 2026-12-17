@@ -101,8 +101,24 @@ func Roster(data []byte) (config.Config, error) {
 	return cfg, nil
 }
 
+// Classifier validates one physical path and its bytes for an archive.
+type Classifier func(root Root, name string, data []byte) (Entry, error)
+
 // Classify applies the same rules to live bytes and to archive blobs.
 func Classify(root Root, name string, data []byte) (Entry, error) {
+	return classify(root, name, data, "")
+}
+
+// ClassifyRetainedConflict classifies a retained conflict after the caller has
+// validated its physical name and recovered the original capture filename.
+func ClassifyRetainedConflict(root Root, name string, data []byte, original string) (Entry, error) {
+	if original == "" {
+		return Entry{}, fmt.Errorf("missing original capture filename")
+	}
+	return classify(root, name, data, original)
+}
+
+func classify(root Root, name string, data []byte, original string) (Entry, error) {
 	e := Entry{Root: root.Key, Path: name, Length: int64(len(data)), SHA256: digest(data)}
 	bad := fmt.Errorf("UNSUPPORTED_STATE: %q: restore valid portable data or use a supported queue", name)
 	if !Safe(name) {
@@ -122,8 +138,12 @@ func Classify(root Root, name string, data []byte) (Entry, error) {
 	agent, leaf, file := parts[1], strings.Join(parts[2:len(parts)-1], "/"), path.Base(name)
 	switch leaf {
 	case string(fsq.MailboxInboxNew), string(fsq.MailboxInboxCur), string(fsq.MailboxOutboxSent):
+		filename := file
+		if original != "" {
+			filename = original
+		}
 		h, err := format.ReadHeader(bytes.NewReader(data))
-		if err != nil || len(data) > format.MaxMessageSize || h.ContextError != "" || h.Schema != format.CurrentSchema || h.ID == "" || h.ID+".md" != file || fsq.ValidateMessageFilename(file) != nil || h.From == "" || len(h.To) == 0 || h.Thread == "" || !validTime(h.Created) {
+		if err != nil || len(data) > format.MaxMessageSize || h.ContextError != "" || h.Schema != format.CurrentSchema || h.ID == "" || h.ID+".md" != filename || fsq.ValidateMessageFilename(filename) != nil || h.From == "" || len(h.To) == 0 || h.Thread == "" || !validTime(h.Created) {
 			return e, bad
 		}
 		e.Class = "message"
@@ -232,9 +252,9 @@ func (m *Manifest) index() (map[string][]Entry, map[string]Root, error) {
 	return blobs, roots, nil
 }
 
-func checkBlob(entries []Entry, roots map[string]Root, data []byte) error {
+func checkBlob(entries []Entry, roots map[string]Root, data []byte, classify Classifier) error {
 	for _, entry := range entries {
-		got, err := Classify(roots[entry.Root], entry.Path, data)
+		got, err := classify(roots[entry.Root], entry.Path, data)
 		if err != nil {
 			return err
 		}
