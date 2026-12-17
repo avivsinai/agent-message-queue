@@ -271,12 +271,6 @@ func projectionErrorCode(err error) string {
 // only new filenames, validates the new message, and commits its references.
 // Replaying identical bytes is a no-op; reusing an ID for another action fails.
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
-	if action.Operation == ActionAccept && !AcceptWritesEnabled {
-		return Record{}, Lifecycle{}, errors.New(AcceptWritesDisabledMessage)
-	}
-	if action.Operation == ActionResolve && action.State == StateWithdrawn && !WithdrawnResolveWritesEnabled {
-		return Record{}, Lifecycle{}, errors.New(WithdrawnResolveWritesDisabledMessage)
-	}
 	if err := validateActionIdentity(action); err != nil {
 		return Record{}, Lifecycle{}, err
 	}
