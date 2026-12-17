@@ -1,0 +1,266 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+)
+
+func teamRootsFixture(t *testing.T) (home, repo string) {
+	t.Helper()
+	clearTeamOwnerEnvironment(t)
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	repo = t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	return home, repo
+}
+
+func validTeamRootsArgs(repo string) []string {
+	return []string{"team", "roots", "add", repo,
+		"--name", "demo", "--harness", "claude", "--launcher", "tmux",
+		"--model", "sonnet=claude-sonnet-4-5", "--default-coder", "sonnet"}
+}
+
+func runTeamRootsCommand(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out bytes.Buffer
+	stderr = captureTestStderr(t, func() { code = runWithIO(args, nil, &out) })
+	return code, out.String(), stderr
+}
+
+func TestTeamRootsAddCreatesLegacyRoot(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+	if code != 0 || stderr != "" {
+		t.Fatalf("roots add exit=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Lead model: claude-opus-5-5") {
+		t.Fatalf("roots add output = %q", stdout)
+	}
+	path := filepath.Join(home, ".amq", board.ConfigFile)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config mode = %v, %v", info.Mode(), err)
+	}
+	cfg, warnings := board.LoadConfig(path, "")
+	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 {
+		t.Fatalf("config warnings=%v roots=%+v", warnings, cfg.Board.TeamRoots)
+	}
+	root := cfg.Board.TeamRoots[0]
+	if root.Name != "demo" || root.ProjectRoot != repo || root.Harness != "claude" ||
+		root.Models["sonnet"] != "claude-sonnet-4-5" || len(root.DefaultCoders) != 1 ||
+		strings.Join(root.LauncherPreference, ",") != "tmux,commands" {
+		t.Fatalf("stored root = %+v", root)
+	}
+}
+
+func TestTeamRootsAddKeepsOtherRootBytes(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, board.ConfigFile)
+	other := `{ "name" : "old", "project_root" : "/missing", "harness" : "claude", "models" : {}, "launcher_preference" : ["tmux"] }`
+	body := `{"providers":[{"name":"keep","exec":"/bin/keep"}],"team":{"roots":[` + other + `],"future":{"keep":true}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+	if code != 0 {
+		t.Fatalf("roots add exit=%d stderr=%q", code, stderr)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Providers []map[string]any `json:"providers"`
+		Team      struct {
+			Roots  []json.RawMessage `json:"roots"`
+			Future map[string]bool   `json:"future"`
+		} `json:"team"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Team.Roots) != 2 || string(document.Team.Roots[0]) != other {
+		t.Fatalf("other root bytes changed: %s", document.Team.Roots[0])
+	}
+	if len(document.Providers) != 1 || document.Providers[0]["exec"] != "/bin/keep" || !document.Team.Future["keep"] {
+		t.Fatalf("other keys changed: %s", data)
+	}
+}
+
+func TestTeamRootsAddRefusesAgentBeforeConfigRead(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	t.Setenv("AM_ME", "coder")
+	code, _, _ := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+	if code != 5 {
+		t.Fatalf("agent roots add exit=%d, want 5", code)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".amq", board.ConfigFile)); !os.IsNotExist(err) {
+		t.Fatalf("agent call created config: %v", err)
+	}
+}
+
+func TestTeamRootsAddRefusesInvalidInputWithoutWrites(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func([]string) []string
+	}{
+		{name: "harness required", edit: func(args []string) []string { return removeTeamRootFlag(args, "--harness") }},
+		{name: "agy not in legacy slice", edit: func(args []string) []string { return replaceTeamRootFlag(args, "--harness", "agy") }},
+		{name: "models required", edit: func(args []string) []string { return removeTeamRootFlag(args, "--model") }},
+		{name: "unknown default model", edit: func(args []string) []string { return replaceTeamRootFlag(args, "--default-coder", "other") }},
+		{name: "managed launcher required", edit: func(args []string) []string { return replaceTeamRootFlag(args, "--launcher", "commands") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, repo := teamRootsFixture(t)
+			code, _, _ := runTeamRootsCommand(t, test.edit(validTeamRootsArgs(repo))...)
+			if code == 0 {
+				t.Fatal("invalid roots add succeeded")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".amq", board.ConfigFile)); !os.IsNotExist(err) {
+				t.Fatalf("refusal created config: %v", err)
+			}
+		})
+	}
+}
+
+func removeTeamRootFlag(args []string, name string) []string {
+	out := []string{}
+	for i := 0; i < len(args); i++ {
+		if args[i] == name {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+func replaceTeamRootFlag(args []string, name, value string) []string {
+	out := append([]string(nil), args...)
+	for i := range out {
+		if out[i] == name {
+			out[i+1] = value
+		}
+	}
+	return out
+}
+
+func TestTeamRootsAddRefusesWrongTypesDuplicateKeysAndDuplicates(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{name: "invalid JSON", body: `{"team":`},
+		{name: "duplicate JSON key", body: `{"team":{"roots":[],"roots":[]}}`},
+		{name: "wrong team type", body: `{"team":[]}`},
+		{name: "wrong roots type", body: `{"team":{"roots":{}}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, repo := teamRootsFixture(t)
+			dir := filepath.Join(home, ".amq")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, board.ConfigFile)
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, _, _ := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+			if code == 0 {
+				t.Fatal("invalid config was replaced")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != test.body {
+				t.Fatalf("config changed: %q, %v", data, err)
+			}
+		})
+	}
+
+	t.Run("duplicate name and root", func(t *testing.T) {
+		home, repo := teamRootsFixture(t)
+		args := validTeamRootsArgs(repo)
+		if code, _, stderr := runTeamRootsCommand(t, args...); code != 0 {
+			t.Fatalf("first add: %d %s", code, stderr)
+		}
+		if code, _, _ := runTeamRootsCommand(t, args...); code == 0 {
+			t.Fatal("duplicate name and root accepted")
+		}
+		data, err := os.ReadFile(filepath.Join(home, ".amq", board.ConfigFile))
+		if err != nil || bytes.Count(data, []byte(`"name":"demo"`)) != 1 {
+			t.Fatalf("duplicate write changed config: %s, %v", data, err)
+		}
+	})
+}
+
+func TestTeamRootsAddRefusesSymlinkAndSubdirectory(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "target.json")
+	if err := os.WriteFile(target, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, board.ConfigFile)
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+	if code == 0 || !strings.Contains(stderr, "edit its target file by hand") {
+		t.Fatalf("symlink refusal exit=%d stderr=%q", code, stderr)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(repo, "sub")
+	if err := os.Mkdir(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ = runTeamRootsCommand(t, validTeamRootsArgs(subdir)...)
+	if code == 0 {
+		t.Fatal("subdirectory accepted as a repository root")
+	}
+}
+
+func TestWriteTeamRootsConfigCASRefusesEditorChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), board.ConfigFile)
+	original := []byte(`{"team":{"roots":[]}}`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	editor := []byte(`{"team":{"roots":[]},"editor":true}`)
+	err := writeTeamRootsConfig(path, original, []byte(`{"team":{"roots":[1]}}`), 0o600, func(string) error {
+		return os.WriteFile(path, editor, 0o600)
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed while preparing") {
+		t.Fatalf("CAS error = %v", err)
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(data, editor) {
+		t.Fatalf("CAS overwrote editor: %s, %v", data, readErr)
+	}
+}
+
+func TestTeamRootsAddRequiresRealDirectory(t *testing.T) {
+	_, repo := teamRootsFixture(t)
+	missing := filepath.Join(repo, "missing")
+	code, _, _ := runTeamRootsCommand(t, validTeamRootsArgs(missing)...)
+	if code == 0 {
+		t.Fatal("missing project root accepted")
+	}
+}

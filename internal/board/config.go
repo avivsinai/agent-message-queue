@@ -256,7 +256,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		cfg.Board.TeamRoots = nil
 		seen := map[string]bool{}
 		for _, rawRoot := range raw.Team.Roots {
-			root, err := validatedTeamRepository(rawRoot)
+			root, err := ValidateTeamRepository(rawRoot)
 			if err != nil {
 				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
 				continue
