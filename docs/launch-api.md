@@ -755,6 +755,14 @@ and `rex`.
   before you launch the agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+- New tmux windows and Ghostty terminals receive a static
+  `<session>/<handle>` title, or `<session>/<role>-<handle>` for a role seat.
+  A tmux layout window containing several seats uses `<session>` instead.
+  Ghostty also names its new tab `<session>`. Labels are bounded to 240
+  bytes. New tmux windows disable automatic and application-driven renames.
+  AMQ never renames an existing pane, tab, window, or conversation. A failed
+  or unsupported Ghostty name override only logs a warning; its persistent
+  name takes precedence over later OSC title changes.
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
   requires a terminal; non-interactive or `--json` reconcile runs exit `6`
   (`untrusted_config_digest`) until the plan is trusted (structured
@@ -980,6 +988,14 @@ detail names the ungated seat and the enabled policy.
 The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
 nonempty backend; partially empty identity is invalid.
+
+## Pane of each seat
+
+For the Rex backend, each agent in the JSON result of `amq launch` that was
+created, attached, or recovered has a `terminal` object with `backend`, `tab`
+(`window:<id>`), and `pane` (`block:<id>`). The `rex` CLI accepts both ids.
+The ids come from the binding that this launch published or attached to.
+Other backends and dry runs omit it.
 
 ## Seat replacement conversation retention
 

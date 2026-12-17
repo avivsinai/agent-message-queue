@@ -73,6 +73,7 @@ type TeamOwnerQuestion struct {
 	Created     string `json:"created"`
 	StateLabel  string `json:"-"`
 	Waiting     bool   `json:"-"`
+	key         string
 }
 
 // TeamTimelineEntry merges messages and attributed owner questions for the
@@ -106,6 +107,7 @@ type TeamConversation struct {
 	WaitingForOwner   bool                `json:"waiting_for_owner,omitempty"`
 	Questions         []TeamOwnerQuestion `json:"questions"`
 	QuestionsCut      bool                `json:"questions_cut"`
+	waiting           []TeamOwnerQuestion
 	members           map[[2]string]teamMemberRef
 	events            []TeamTimelineEntry
 	missionMessages   []TeamChatMessage
@@ -239,6 +241,9 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		question := readTeamOwnerQuestion(envelope, ask)
 		if reply, ok := latestOwnerReply(ownerReplies[envelope.ID]); ok && slices.Contains(reply.Labels, "discuss") {
 			question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
+		}
+		if question.Waiting {
+			out.waiting = append(out.waiting, question)
 		}
 		out.WaitingForOwner = out.WaitingForOwner || question.Waiting
 		candidates = append(candidates, teamMessageCandidate{
@@ -376,8 +381,18 @@ func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
 	}
 	return TeamOwnerQuestion{
 		ID: message.ID, Title: title, By: ask.From.Handle, FromSession: ask.From.Session,
-		State: state, StateLabel: label, Waiting: waiting, Created: created,
+		State: state, StateLabel: label, Waiting: waiting, Created: created, key: ask.Key,
 	}
+}
+
+func (conversation TeamConversation) waitingFor(session, handle string) []TeamOwnerQuestion {
+	var waiting []TeamOwnerQuestion
+	for _, question := range conversation.waiting {
+		if question.FromSession == session && question.By == handle {
+			waiting = append(waiting, question)
+		}
+	}
+	return waiting
 }
 
 func teamMessageInSession(message Message, session string) bool {
