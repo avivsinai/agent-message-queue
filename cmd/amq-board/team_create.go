@@ -720,6 +720,9 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 		return "", errors.New("the team setup preflight could not prepare its declaration")
 	}
 	_, launcher, err := prepareTeamSetup(ctx, env, plan)
+	if errors.Is(err, errTeamProjectRootConflict) {
+		return "", errTeamProjectRootConflict
+	}
 	if err != nil {
 		err = teamCreatePathFreeError(err, plan.FleetPath)
 	}

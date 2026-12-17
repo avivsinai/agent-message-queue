@@ -618,7 +618,7 @@ func TestSetupFleetRefusals(t *testing.T) {
 		{
 			name:     "stale apply after only recover_exited_seats changed",
 			fleet:    fleet,
-			stale:    `{"schema":1,"default_session":"saved","recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`,
+			stale:    `{"schema":1,"default_session":"saved","recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`,
 			args:     []string{"--fleet", "fleet.json"},
 			wantExit: ExitActionRequired,
 			want:     []string{"setup approval digest mismatch"},

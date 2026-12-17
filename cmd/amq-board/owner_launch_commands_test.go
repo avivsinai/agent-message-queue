@@ -120,6 +120,23 @@ exec /bin/sleep 60
 	if err != nil {
 		t.Fatal(err)
 	}
+	declarationPath := filepath.Join(project, ".amq", "launch.json")
+	declarationBytes, err := os.ReadFile(declarationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaration, err := launch.ParseProjectConfig(declarationPath, declarationBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaration.RecoverExitedSeats = true
+	declarationBytes, err = launch.MarshalProjectConfig(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(declarationPath, declarationBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	adapter := launch.NewClaudeAdapter(launch.ClaudeProvider)
 	freshPlan, err := adapter.PlanFresh(launch.PlanRequest{Handle: "worker", Session: "source", ProjectRoot: project, Cwd: project, LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a1", Named: true, ResumePolicy: launch.ResumeEnabled})
 	if err != nil {
