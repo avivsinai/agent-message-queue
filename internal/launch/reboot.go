@@ -131,8 +131,8 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 }
 
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
-// cleanup lost the final seat's candidate. Every bound holder must be live on
-// the current boot; stale or unverified evidence leaves the binding unchanged.
+// cleanup lost the final seat's candidate. Every bound holder must be valid
+// or stale on the current boot; other or unverified evidence leaves it unchanged.
 func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, returned error) {
 	binding, err := LoadBinding(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -170,6 +170,9 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, return
 		}
 	}
 	slices.Sort(handles)
+	if len(handles) == 0 {
+		return false, nil
+	}
 	if err := lease.LockHandles(handles...); err != nil {
 		return false, err
 	}
@@ -198,7 +201,7 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host string) (healed bool, return
 		}
 		holder := *ticket.GhosttySeat.Holder
 		state, _ := InspectHolder(holder)
-		if state != LeaseValid || CompareBootID(holder.BootID, current.BootID) != BootIDMatch {
+		if state == LeaseUnverified || CompareBootID(holder.BootID, current.BootID) != BootIDMatch {
 			return false, nil
 		}
 	}

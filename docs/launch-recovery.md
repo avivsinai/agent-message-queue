@@ -59,9 +59,9 @@ publication lease. A later same-boot close therefore cannot authorize a new
 layout, and holders that exit on the recovery boot remain eligible on the
 next boot. If the final seat fails before publication, journal cleanup does
 not lose that transition: a later apply heals the binding under the session
-and handle leases when no journal remains and every bound holder is live on
-the current boot. Any previous-boot stale or unverified holder blocks the
-heal.
+and handle leases when no journal remains and every bound holder is valid or
+stale on the current boot. Any previous-boot stale, foreign-boot, or
+unverified holder blocks the heal, as does an empty seat set.
 
 With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
 seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no
