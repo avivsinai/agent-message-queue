@@ -108,9 +108,11 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 			{Handle: "coder-1", Role: "coder", RoleLabel: "Coder", Model: "provider/model-a", State: "unknown", StateWord: "unknown", Glyph: "?", Why: "No presence was recorded", Waiting: []TeamOwnerQuestion{question}},
 		},
 		Mission: quote, Conversation: conversation,
+		sessionLaunchView: sessionLaunchView{LaunchState: "Ready to reopen after a restart", ResumeAction: &pageSessionAction{Session: "alpha", Generation: "restart-1", Enabled: true}},
 	}, {
-		Session: "beta", ID: "team/beta", Name: "beta",
-		Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}},
+		Session: "beta", ID: "team/beta", Name: "beta", Closed: true,
+		Conversation:      TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}},
+		sessionLaunchView: sessionLaunchView{CloseOutcome: "already_closed", LaunchState: "Closed", ResumeAction: &pageSessionAction{Session: "beta", Enabled: true}},
 	}}}
 	spec := ViewSpec{ID: "team", Title: "Teams", nav: primaryNav, page: func(_ *pageData, _ Model) any { return view }}
 	inbox := ViewSpec{ID: "inbox", Title: "Inbox", nav: primaryNav, page: func(_ *pageData, model Model) any { return buildInboxPage(model.Inbox, model.GeneratedAt) }}
@@ -120,7 +122,10 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `id="team/beta" data-team-name="beta" data-team-session="beta" hidden`} {
+	if count := strings.Count(out, `<span class="team-index-state">Closed</span>`); count != 1 {
+		t.Fatalf("Closed index markers = %d, want only the closed team", count)
+	}
+	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `<nav class="team-index" aria-label="Teams">`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `<span class="team-index-state">Closed</span>`, `id="team/beta" data-team-name="beta" data-team-session="beta">`, `<h2 class="team-session-heading">beta <span class="station-word station-unknown"`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}
@@ -138,7 +143,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 			t.Errorf("rendered Team lacks %q", expected)
 		}
 	}
-	for _, forbidden := range []string{"<form", "<button", "Long body <script>", "~/project", "Activity running", "General lead", "No report among the displayed messages.", "/team#"} {
+	for _, forbidden := range []string{"<form", "<button", "Long body <script>", "~/project", "Activity running", "General lead", "No report among the displayed messages.", "/team#", `data-nav-hook="teams"`, `data-team-session="beta" hidden`} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("read-only Team rendered %q", forbidden)
 		}

@@ -1,0 +1,96 @@
+{
+  "payload": "{\"schema_version\":2,\"name\":\"alpha\",\"repository\":\"demo\",\"mission\":\"Do the work.\",\"seats\":[{\"type\":\"lead\",\"harness\":\"claude\",\"model\":\"claude-opus-5-5\"},{\"type\":\"coder\",\"harness\":\"codex\",\"model\":\"gpt-5.5\"},{\"type\":\"coder\",\"harness\":\"pi\",\"model\":\"openai/gpt-5.5:high\"},{\"type\":\"coder\",\"harness\":\"claude\",\"model\":\"model-coder\"}],\"launcher\":\"tmux\"}",
+  "plan": {
+    "version": 2,
+    "request": {
+      "schema_version": 2,
+      "name": "alpha",
+      "repository": "demo",
+      "mission": "",
+      "seats": [
+        {
+          "type": "lead",
+          "harness": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "type": "coder",
+          "harness": "codex",
+          "model": "gpt-5.5"
+        },
+        {
+          "type": "coder",
+          "harness": "pi",
+          "model": "openai/gpt-5.5:high"
+        },
+        {
+          "type": "coder",
+          "harness": "claude",
+          "model": "model-coder"
+        }
+      ],
+      "launcher": "tmux"
+    },
+    "repository": {
+      "name": "demo",
+      "project_root": "@PROJECT@",
+      "base": "HEAD",
+      "harness": "claude",
+      "models": {
+        "lead": "claude-opus-5-5",
+        "standard": "model-coder"
+      },
+      "harness_models": {
+        "codex": {
+          "gpt": "gpt-5.5"
+        },
+        "pi": {
+          "gpt": "openai/gpt-5.5:high"
+        }
+      },
+      "launcher_preference": [
+        "tmux",
+        "commands"
+      ]
+    },
+    "coordinator": {
+      "session": "",
+      "handle": ""
+    },
+    "session_root": "@BASE@/alpha",
+    "session_root_id": "child-tree-id",
+    "hub_config_sha256": "0ec142c1497fbe8170c50abdd2828cd84126d2f2324273f5d84f174c1bda88e3",
+    "fleet_data": "ewogICJzY2hlbWEiOiAxLAogICJkZWZhdWx0X3Nlc3Npb24iOiAiYWxwaGEiLAogICJuYW1lZCI6IHRydWUsCiAgImFnZW50cyI6IFsKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS1sZWFkIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJjbGF1ZGUtb3B1cy01LTUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0xIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNvZGV4IiwKICAgICAgICAiLS1tb2RlbCIsCiAgICAgICAgImdwdC01LjUiCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJ3b3JrdHJlZSI6IHsKICAgICAgICAicGF0aCI6ICIud29ya3RyZWVzL2FscGhhLWNvZGVyLTEiLAogICAgICAgICJiYXNlIjogIkhFQUQiCiAgICAgIH0sCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0yIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgInBpIiwKICAgICAgICAiLS1tb2RlbCIsCiAgICAgICAgIm9wZW5haS9ncHQtNS41OmhpZ2giCiAgICAgIF0sCiAgICAgICJuYW1lZCI6IHRydWUsCiAgICAgICJ3b3JrdHJlZSI6IHsKICAgICAgICAicGF0aCI6ICIud29ya3RyZWVzL2FscGhhLWNvZGVyLTIiLAogICAgICAgICJiYXNlIjogIkhFQUQiCiAgICAgIH0sCiAgICAgICJyZXN1bWVfcG9saWN5IjogImZyZXNoIgogICAgfSwKICAgIHsKICAgICAgImhhbmRsZSI6ICJhbHBoYS0zIiwKICAgICAgImNvbW1hbmQiOiBbCiAgICAgICAgImNsYXVkZSIsCiAgICAgICAgIi0tbW9kZWwiLAogICAgICAgICJtb2RlbC1jb2RlciIKICAgICAgXSwKICAgICAgIm5hbWVkIjogdHJ1ZSwKICAgICAgIndvcmt0cmVlIjogewogICAgICAgICJwYXRoIjogIi53b3JrdHJlZXMvYWxwaGEtY29kZXItMyIsCiAgICAgICAgImJhc2UiOiAiSEVBRCIKICAgICAgfSwKICAgICAgInJlc3VtZV9wb2xpY3kiOiAiZnJlc2giCiAgICB9CiAgXSwKICAibGF5b3V0IjogewogICAgInR5cGUiOiAibWFpbiIKICB9Cn0K",
+    "fleet_path": "@BASE@/alpha/extensions/teams/fleet.json",
+    "launcher": "tmux",
+    "created": "2026-12-09T16:45:00Z",
+    "setup_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "declaration_files": [
+      {
+        "path": ".amqrc",
+        "existing": true
+      },
+      {
+        "path": ".amq/launch.json",
+        "existing": true
+      },
+      {
+        "path": ".amq/launch.local.json",
+        "existing": true
+      }
+    ],
+    "subject_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+    "choices": [
+      {
+        "action_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "kind": "unsupported_capability_ack",
+        "reason_code": "provider_capability_missing",
+        "allowed_decisions": [
+          "accept_degraded",
+          "abort"
+        ]
+      }
+    ],
+    "mission": {}
+  }
+}

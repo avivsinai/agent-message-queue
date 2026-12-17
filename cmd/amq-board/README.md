@@ -176,9 +176,12 @@ The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
 Narrow screens keep the compact bar and dismissible More menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
 Every face keeps the Floor and Cost names. Teams sits in the main navigation;
-Floor sits under More. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
-page. No tokenless path redirects to a token-bearing address. Print removes
-navigation and gives every view a full-width column.
+Floor sits under More. An index inside the Teams page lists each declared team,
+including closed teams with a managed resume. `/<token>/#team/<session>`
+selects one team on the protected page. Without JavaScript, every team article
+remains available through its index link. No tokenless path redirects to a
+token-bearing address. Print removes navigation and gives every view a
+full-width column.
 
 The Team page also shows a read-only chart from the same team records and
 seat projection. One recorded coordinator sits above every open team.
@@ -217,7 +220,16 @@ Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
 Each root entry has `name`, absolute `project_root`, optional `base`,
 `harness`, a `models` map of display alias to full model ID, optional
-`default_coders`, and `launcher_preference`. The Claude lead model is
+`default_coders`, optional `harness_models`, and `launcher_preference`.
+`harness_models` maps additional schema-2 harness names to their own alias and
+full-model maps. An invalid catalog prints one warning and is ignored without
+dropping the root. Agy roots are available only to schema-2 planning, whose
+writer is gated off this release; the legacy roots helper and schema-1 browser
+creation refuse agy, and schema-1 New team views omit those roots. Saved-action
+recovery reads its own plan, not the current
+roots. A schema-2 launcher choice must already be in the root's
+`launcher_preference`; the choice moves first and the remaining configured
+order stays as fallback. The Claude lead model is
 `claude-opus-5-5`. Each coder receives a board-derived, project-relative
 `.worktrees/<team>-coder-N` declaration. Creation is detached at the prepared
 commit. Reuse preserves registered work, branches, and uncommitted files. The
