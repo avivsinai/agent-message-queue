@@ -21,7 +21,7 @@ func TestSeatWakeReadyRequiresLiveWake(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
 		t.Fatal(err)
 	}
-	ready, reason := seatWakeReady(root, "claude", time.Now())
+	ready, reason := seatWakeReadyContext(context.Background(), root, "claude", time.Now())
 	if ready || !strings.Contains(reason, "wake is not live") {
 		t.Fatalf("seatWakeReady() = (%t, %q), want dead wake", ready, reason)
 	}
@@ -66,7 +66,7 @@ func TestWakeReadyRejectsStartupAndDeliveryHolds(t *testing.T) {
 			if err := os.Chtimes(path, opened, opened); err != nil {
 				t.Fatal(err)
 			}
-			ready, reason := seatWakeReady(h.root, h.cfg.me, time.Now())
+			ready, reason := seatWakeReadyContext(context.Background(), h.root, h.cfg.me, time.Now())
 			if ready || !strings.Contains(reason, tc.want) {
 				t.Fatalf("seatWakeReady() = (%t, %q), want hold containing %q", ready, reason, tc.want)
 			}

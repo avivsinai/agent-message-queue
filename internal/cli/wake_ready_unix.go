@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -367,13 +368,16 @@ func validateWakeReadyFileAgainstOwnerInDir(
 	return ready, err
 }
 
-func wakeLive(root, handle string) (bool, string) {
-	decision := inspectWakeCheckDecision(root, handle).Wake
-	if decision.Live {
+func wakeLive(ctx context.Context, root, handle string) (bool, string) {
+	decision := inspectWakeCheckDecisionContext(ctx, root, handle)
+	if decision.Wake.Live {
+		if decision.Health.Status == wakeHealthUnresponsive {
+			return false, "wake is unresponsive (" + decision.Health.Detail + ")"
+		}
 		return true, ""
 	}
-	if decision.Status != "" {
-		return false, "wake is not live (" + decision.Status + ")"
+	if decision.Wake.Status != "" {
+		return false, "wake is not live (" + decision.Wake.Status + ")"
 	}
 	return false, "wake is not live"
 }
