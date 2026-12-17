@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	remote "github.com/avivsinai/agent-message-queue/internal/remote/manifest"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
@@ -97,7 +98,7 @@ func readRecord(b *fsq.DeliveryRoot, name string) ([]byte, error) {
 }
 
 func archiveClassify(root zapstate.Root, name string, data []byte) (zapstate.Entry, error) {
-	if name == "agents/user/outbox/sent/"+path.Base(name) {
+	if name == "agents/"+thread.HumanHandle+"/outbox/sent/"+path.Base(name) {
 		if original, ok := instruction.RetainedConflictOriginalName(path.Base(name)); ok {
 			return zapstate.ClassifyRetainedConflict(root, name, data, original)
 		}

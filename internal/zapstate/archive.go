@@ -14,22 +14,8 @@ import (
 
 // Write streams one bounded record at a time. The same encoder defines the
 // canonical tar headers, padding and end marker checked on import.
-func Write(out io.Writer, m *Manifest, read func(Entry) ([]byte, error), classifiers ...Classifier) (string, error) {
-	classify, err := archiveClassifier(classifiers)
-	if err != nil {
-		return "", err
-	}
+func Write(out io.Writer, m *Manifest, read func(Entry) ([]byte, error), classify Classifier) (string, error) {
 	return encode(out, m, read, nil, classify)
-}
-
-func archiveClassifier(classifiers []Classifier) (Classifier, error) {
-	if len(classifiers) > 1 || len(classifiers) == 1 && classifiers[0] == nil {
-		return nil, errors.New("invalid archive classifier")
-	}
-	if len(classifiers) == 1 {
-		return classifiers[0], nil
-	}
-	return Classify, nil
 }
 
 // visitError marks a failure returned by the caller's visitor so Read can
@@ -98,7 +84,7 @@ var ErrInvalid = errors.New("INVALID_ARCHIVE: use a complete, unmodified offline
 // manifest and the archive digest only after that final check. A visit error
 // is returned unchanged, distinguishable from ErrInvalid. Read never uses a
 // member name as a filesystem path and never buffers the whole archive.
-func Read(input io.Reader, visit func(Entry, []byte) error, classifiers ...Classifier) (*Manifest, string, error) {
+func Read(input io.Reader, visit func(Entry, []byte) error, classify Classifier) (*Manifest, string, error) {
 	actual, expected := sha256.New(), sha256.New()
 	stream := io.TeeReader(input, actual)
 	r := tar.NewReader(stream)
@@ -121,10 +107,6 @@ func Read(input io.Reader, visit func(Entry, []byte) error, classifiers ...Class
 	if err != nil || !bytes.Equal(meta, canonical) {
 		return nil, "", ErrInvalid
 	}
-	classify, err := archiveClassifier(classifiers)
-	if err != nil {
-		return nil, "", err
-	}
 	hash, err := encode(expected, &m, func(e Entry) ([]byte, error) { return next("blobs/" + e.SHA256) }, visit, classify)
 	if err != nil {
 		var ve visitError
@@ -146,7 +128,7 @@ func Read(input io.Reader, visit func(Entry, []byte) error, classifiers ...Class
 
 // Verify never uses a member name as a filesystem path. Comparing the full
 // canonical stream also rejects hidden extended headers and trailing payloads.
-func Verify(input io.Reader, classifiers ...Classifier) (string, error) {
-	_, hash, err := Read(input, nil, classifiers...)
+func Verify(input io.Reader, classify Classifier) (string, error) {
+	_, hash, err := Read(input, nil, classify)
 	return hash, err
 }

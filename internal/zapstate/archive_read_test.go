@@ -25,7 +25,7 @@ func rosterArchive(t *testing.T) (*Manifest, []byte, []byte) {
 			t.Fatalf("unexpected entry %q", e.Path)
 		}
 		return roster, nil
-	}); err != nil {
+	}, Classify); err != nil {
 		t.Fatal(err)
 	}
 	return m, roster, buf.Bytes()
@@ -40,7 +40,7 @@ func TestReadReturnsManifestDigestAndEntryBytes(t *testing.T) {
 			t.Errorf("visit saw %d bytes, want the roster bytes", len(data))
 		}
 		return nil
-	})
+	}, Classify)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestReadReturnsManifestDigestAndEntryBytes(t *testing.T) {
 		t.Fatalf("visit called for %v, want the single roster entry", visited)
 	}
 	// A nil visitor must match Verify's digest.
-	verifyDigest, err := Verify(bytes.NewReader(archive))
+	verifyDigest, err := Verify(bytes.NewReader(archive), Classify)
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestReadCorruptBlobIsNotVisited(t *testing.T) {
 	_, _, err := Read(bytes.NewReader(corrupt), func(Entry, []byte) error {
 		visited++
 		return nil
-	})
+	}, Classify)
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("corrupt blob: got %v, want ErrInvalid", err)
 	}
@@ -85,7 +85,7 @@ func TestReadCorruptBlobIsNotVisited(t *testing.T) {
 func TestReadVisitorErrorIsNotInvalid(t *testing.T) {
 	_, _, archive := rosterArchive(t)
 	sentinel := errors.New("stage full")
-	_, _, err := Read(bytes.NewReader(archive), func(Entry, []byte) error { return sentinel })
+	_, _, err := Read(bytes.NewReader(archive), func(Entry, []byte) error { return sentinel }, Classify)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("visitor error: got %v, want the sentinel unchanged", err)
 	}
