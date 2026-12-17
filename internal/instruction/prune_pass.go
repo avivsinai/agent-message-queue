@@ -139,6 +139,12 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 	return removed, nil
 }
 
+// RetainedConflictOriginalName returns the original capture filename when name
+// identifies a conflict retained by owner-evidence capture or pruning.
+func RetainedConflictOriginalName(name string) (string, bool) {
+	return pruneConflictOriginalName(name)
+}
+
 func pruneConflictOriginalName(name string) (string, bool) {
 	if !strings.HasPrefix(name, pruneStagePrefix) {
 		return "", false

@@ -8,6 +8,30 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.279.0](https://github.com/avivsinai/agent-message-queue/compare/v0.278.1...v0.279.0) (2026-12-17)
+
+
+### Features
+
+* **board:** user display title, default appearance, and an always-on desktop sidebar ([#2643](https://github.com/avivsinai/agent-message-queue/issues/2643)) ([9d2baa8](https://github.com/avivsinai/agent-message-queue/commit/9d2baa8690058fd20fd9acd89b018009f09e5970))
+* **launch:** restore a rebooted fleet and report each seat's readiness ([#2628](https://github.com/avivsinai/agent-message-queue/issues/2628)) ([0af1b6d](https://github.com/avivsinai/agent-message-queue/commit/0af1b6da2face2ea04b21c3e204c3020e8fd17a0))
+
+
+### Bug Fixes
+
+* **board:** calm one-line notice when run outside a git repository ([#2639](https://github.com/avivsinai/agent-message-queue/issues/2639)) ([99e5cbb](https://github.com/avivsinai/agent-message-queue/commit/99e5cbb1cbe96c9d7477e7a2e1d7dd0d59fcb1fa))
+* **team:** warn on ambient base drift ([#2644](https://github.com/avivsinai/agent-message-queue/issues/2644)) ([60e8ea0](https://github.com/avivsinai/agent-message-queue/commit/60e8ea0a09b36fda5c9b7f095b77c8abd98d8ec6))
+* **zap:** export retained owner capture conflicts ([#2641](https://github.com/avivsinai/agent-message-queue/issues/2641)) ([6ed7610](https://github.com/avivsinai/agent-message-queue/commit/6ed7610efaed37f7a757c5dbeb3e67446ade9628))
+
+## [0.278.1](https://github.com/avivsinai/agent-message-queue/compare/v0.278.0...v0.278.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **board:** fail unrecorded summary on capture conflicts ([#2634](https://github.com/avivsinai/agent-message-queue/issues/2634)) ([5bbe829](https://github.com/avivsinai/agent-message-queue/commit/5bbe8296ce6f686a01282588b18a8de7ba1dbc22))
+* **board:** preserve malformed context in watch history ([#2635](https://github.com/avivsinai/agent-message-queue/issues/2635)) ([002ed82](https://github.com/avivsinai/agent-message-queue/commit/002ed8223a7a9e2ea85dc621bb5bb5a034773835))
+* **cli:** honor explicit reply kind for pictures ([#2636](https://github.com/avivsinai/agent-message-queue/issues/2636)) ([031826d](https://github.com/avivsinai/agent-message-queue/commit/031826d826b751275e9efdefcdcf66f216671ff2))
+
 ## [0.278.0](https://github.com/avivsinai/agent-message-queue/compare/v0.277.0...v0.278.0) (2026-12-17)
 
 

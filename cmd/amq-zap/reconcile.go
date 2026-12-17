@@ -71,7 +71,7 @@ func unknownMail(e zapstate.Entry) bool {
 }
 
 func writeCheckpoint(w io.Writer, b *fsq.DeliveryRoot, manifest *zapstate.Manifest) (string, error) {
-	return zapstate.Write(w, manifest, func(e zapstate.Entry) ([]byte, error) { return readRecord(b, checkpointPath(e)) })
+	return zapstate.Write(w, manifest, func(e zapstate.Entry) ([]byte, error) { return readRecord(b, checkpointPath(e)) }, archiveClassify)
 }
 
 func saveCheckpoint(b, c *fsq.DeliveryRoot, manifest *zapstate.Manifest, name, digest string) error {
@@ -108,7 +108,7 @@ func readCheckpoint(c *fsq.DeliveryRoot, name string, visit func(zapstate.Entry,
 	if !fsq.SingleLink(info) || info.Mode().Perm() != 0400 {
 		return nil, "", unsupported(name)
 	}
-	return zapstate.Read(f, visit)
+	return zapstate.Read(f, visit, archiveClassify)
 }
 
 // A partial retirement may only remove archived records. Roster bytes and

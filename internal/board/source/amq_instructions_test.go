@@ -286,9 +286,7 @@ func TestUnrecordedInstructionTimesRequireVerifiedCaptures(t *testing.T) {
 	promoted.Lifecycle.State, promoted.Lifecycle.PromotionID = instruction.StateOpen, "promote-1"
 	resolved := verifiedCaptureProjection("capture-resolved", created, "resolved words")
 	resolved.Lifecycle.State = instruction.StateDone
-	conflict := verifiedCaptureProjection("capture-conflict", created, "conflicted words")
-	conflict.ErrorCode = "conflict"
-	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved, conflict})
+	data, err := json.Marshal([]instruction.Projection{valid, invalid, recent, promoted, resolved})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,6 +299,26 @@ func TestUnrecordedInstructionTimesRequireVerifiedCaptures(t *testing.T) {
 func TestUnrecordedInstructionTimesRefuseUnreadableRecord(t *testing.T) {
 	if _, err := readUnrecordedInstructionTimes([]byte(`[{"error_code":"lookup_failed"}]`), time.Now()); err == nil {
 		t.Fatal("an unreadable record was dropped while the read stayed successful")
+	}
+}
+
+func TestUnrecordedInstructionTimesRefuseCaptureWithConflictedLifecycle(t *testing.T) {
+	// Defect hunt 2026-12-17: a readable capture with a conflicted lifecycle
+	// must not disappear into a successful zero-count summary.
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-16 * time.Minute).UTC().Format(time.RFC3339Nano)
+	capture := verifiedCaptureProjection("capture-conflict", created, "conflicted words")
+	capture.ErrorCode = "conflict"
+	data, err := json.Marshal([]instruction.Projection{capture})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readUnrecordedInstructionTimes(data, now)
+	if err == nil {
+		t.Fatalf("conflicted capture became a successful summary: rows=%#v", rows)
+	}
+	if got, want := err.Error(), "owner capture capture-conflict lifecycle: conflict"; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
 	}
 }
 

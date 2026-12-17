@@ -199,8 +199,11 @@ type CreateRequest struct {
 	ProjectRoot string
 	Session     string
 	Plan        Plan
-	AMQPath     string
-	Root        *fsq.DeliveryRoot
+	// Titles is a display-only, in-memory map from seat handle to its AMQ title.
+	// It is not part of launch trust or the persisted binding schema.
+	Titles  map[string]string
+	AMQPath string
+	Root    *fsq.DeliveryRoot
 	// InstanceIdentity is the backend generation the caller selected and, for
 	// a journaled create, wrote into the journal. A backend that fences its
 	// changes by generation creates nothing on another one. Empty means none.

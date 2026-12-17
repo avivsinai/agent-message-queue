@@ -56,7 +56,7 @@ func verifySealedArtifacts(c *fsq.DeliveryRoot, seal *zaptx.SourceSeal) (*zapsta
 			if err != nil {
 				return nil, err
 			}
-			parked, _, err = zapstate.Read(f, nil)
+			parked, _, err = zapstate.Read(f, nil, archiveClassify)
 			_ = f.Close()
 			if err != nil {
 				return nil, fmt.Errorf("PARKED_DIVERGED: retained root archive is unreadable: %v", err)

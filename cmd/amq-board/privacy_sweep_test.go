@@ -698,6 +698,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
 	case "models":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
+	case "team":
+		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board team roots add", false
 	case "passkey":
 		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board passkey", false
 	case "check":
@@ -831,7 +833,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
 			"requests": "shown", "orders": "Publish weekly digest", "instructions": "instructions", "projects": "Publish privacy checks",
 			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
-			"next": "Unclaimed task", "newteam": "No configured repositories",
+			"next": "Unclaimed task", "newteam": "No repositories are configured",
 		}
 		var cases []struct {
 			name, expected string
