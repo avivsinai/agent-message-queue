@@ -331,7 +331,7 @@ func (b *GhosttyBackend) nameCreatedTerminals(ctx context.Context, windowID, tab
 	if len(args) == 4 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, backendTitleTimeout)
+	ctx, cancel := titleContext(ctx)
 	defer cancel()
 	_, err := b.run(ctx, args...)
 	return err
@@ -714,12 +714,16 @@ func noSavedConversationRemedy(handles []string, project, session, launcher stri
 	return "seat(s) " + joined + " have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
 }
 
-func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string) {
+func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string, recoverExited bool) {
 	if result.AggregateCode != 6 || result.Remedy != "" {
 		return
 	}
 	handles := staleConversationHandles(result.Agents)
 	if len(handles) == 0 {
+		return
+	}
+	if recoverExited {
+		result.Remedy = seatReplaceRecoveryRemedies(session, handles)
 		return
 	}
 	result.Remedy = noSavedConversationRemedy(handles, project, session, launcher)
