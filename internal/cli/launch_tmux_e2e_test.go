@@ -278,14 +278,23 @@ func waitForHermeticWakeLock(t *testing.T, socketDir, sessionRoot, handle string
 	t.Helper()
 	deadline := time.Now().Add(hermeticWakeLockWaitTimeout)
 	for {
-		if inspectWakeLock(sessionRoot, handle).Exists {
+		if hermeticWakeAlive(sessionRoot, handle) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("hermetic tmux pane has no wake lock for %s after launch\n%s", handle, hermeticWakeDiagnostics(socketDir, sessionRoot, handle))
+			t.Fatalf("hermetic tmux pane has no live wake for %s after launch\n%s", handle, hermeticWakeDiagnostics(socketDir, sessionRoot, handle))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// hermeticWakeAlive reports a wake that is actually running: a lock file
+// alone is true also for a stale lock left by a wake that exited, which is
+// exactly cause A. The facts match the live-wake checks: the lock decodes as
+// valid, its identity is confirmed, and its process is running.
+func hermeticWakeAlive(sessionRoot, handle string) bool {
+	wake := inspectWakeLock(sessionRoot, handle)
+	return wake.Exists && wake.Status == wakeLockValid && wake.IdentityConfirmed && wake.Process.Running
 }
 
 func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string, requireServer bool) {
