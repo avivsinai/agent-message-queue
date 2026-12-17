@@ -72,7 +72,8 @@ func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
 			}
 			plan.DeclarationFiles, plan.DeclarationDirCreated = files, created
 			canonical := expected[".amq/launch.json"]
-			recorded, actual := canonical, canonical
+			recorded := canonical
+			var actual []byte
 			if tc.legacy {
 				recorded = bytes.Replace(canonical, []byte("  \"recover_exited_seats\": false,\n"), nil, 1)
 				actual = bytes.Replace(recorded, []byte("  \"schema\":"), []byte("  \"recover_exited_seats\": false,\n  \"schema\":"), 1)
