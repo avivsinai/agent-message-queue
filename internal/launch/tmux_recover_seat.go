@@ -19,6 +19,7 @@ type SeatRuntimeState int
 
 // ResumeProven reports whether a running provider confirms which saved
 // conversation it resumed. Seat recovery replaces a seat only with that proof.
+// Temporary limit: Codex and agy lack that proof today; S2 and S3 add it.
 func ResumeProven(provider string) bool {
 	return provider == ClaudeProvider || provider == PiProvider
 }
@@ -186,7 +187,7 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	} else if t.RecoveryAttempt != nil || t.Handle == replacement {
 		state = SeatReplacement
 	}
-	if state == SeatExited || state == SeatWaiting {
+	if state == SeatExited {
 		if err := refuseUnprovenSeatRecovery(observed, r.Session); err != nil {
 			return seat, err
 		}
@@ -381,6 +382,9 @@ func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents
 		return true, seatRefusal(firstTarget, "explicit launch with its own lease required", nil)
 	}
 	if len(byHandle) != len(agents) || len(agents) != len(r.Config.Agents) {
+		if handles := staleConversationHandles(result.Agents); len(handles) > 0 {
+			result.Remedy = seatReplaceRecoveryRemedies(r.Session, handles)
+		}
 		return true, seatRefusal(firstTarget, "bound seats differ from the complete resume plan", nil)
 	}
 	var dispatched, waiting []string
@@ -464,7 +468,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		}
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			if seat.ticket.Handle != "" && !ResumeProven(seat.ticket.Provider) {
+			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && !ResumeProven(seat.ticket.Provider) {
 				result.Remedy = seatReplaceRecoveryRemedy(r.Session, seat.ticket.Handle)
 			}
 			if seat.ticket.RecoveryAttempt != nil {
@@ -479,6 +483,9 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		return seatRefusal(handle, "missing recovery target", nil)
 	}
 	if err := refuseUnprovenSeatRecovery(target.ticket, r.Session); err != nil {
+		if target.ticket.RecoveryAttempt != nil {
+			return seatRefusal(handle, err.Error()+"; "+unconfirmedSeatRemedy(binding, r.Session), nil)
+		}
 		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		return seatRefusal(handle, err.Error(), nil)
 	}

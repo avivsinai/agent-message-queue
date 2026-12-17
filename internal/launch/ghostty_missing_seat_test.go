@@ -464,6 +464,55 @@ func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 	}
 }
 
+func TestGhosttyRecoveryRefusesUnprovenProviderBeforeSplit(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.request.Config.Agents[0].Adapter = GrokProvider
+	f.request.Config.Agents[0].Command = []string{GrokProvider}
+	f.request.Adapters[GrokProvider] = reconcileAdapter{name: GrokProvider, mode: AdapterModeMint, available: true}
+	editGhosttyTicket(t, f.request.Root, "first", func(ticket *ExecutionTicket) { ticket.Provider = GrokProvider })
+	record, err := LoadConversation(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Identity.Provider = GrokProvider
+	lease, err := AcquireLease(f.request.Root, record.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(f.request.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.markSeatProcessExited(t, "first")
+	f.closeSeatTerminal(t, "first")
+	before, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOps := len(f.fake.ops())
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Remedy != "amq launch seat replace --session collab --handle first" {
+		t.Fatalf("closed-terminal refusal = %+v, %v", got, err)
+	}
+	for _, op := range f.fake.ops()[beforeOps:] {
+		if op[0] == "split" || op[0] == "input-text" {
+			t.Fatalf("unproven recovery used the terminal: %v", f.fake.ops()[beforeOps:])
+		}
+	}
+	after, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("ticket changed: before=%+v after=%+v, %v", before, after, err)
+	}
+	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+		t.Fatalf("refusal wrote a journal: present=%v err=%v", present, err)
+	}
+}
+
 // The foreground process belongs to another job: do not send keys or mint a ticket.
 func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")

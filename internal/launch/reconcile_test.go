@@ -976,6 +976,19 @@ func TestReconcileStaleHandleFailsClosedWhilePeerContinues(t *testing.T) {
 }
 
 // agent-message-queue-5485: live5/6 fallback with the old window still present had no next step.
+func TestNoSavedConversationRemedyMatchesRecoveryMode(t *testing.T) {
+	result := ReconcileResult{AggregateCode: 6, Agents: []AgentReconcileResult{{Handle: "codex", ConversationDisposition: DispositionFreshAfterStale, Reason: ReasonStaleConversation}}}
+	setNoSavedConversationResultRemedy(&result, t.TempDir(), "collab", LauncherTMux, true)
+	if result.Remedy != "amq launch seat replace --session collab --handle codex" {
+		t.Fatalf("recovery remedy = %q", result.Remedy)
+	}
+	result.Remedy = ""
+	setNoSavedConversationResultRemedy(&result, t.TempDir(), "collab", LauncherTMux, false)
+	if !strings.Contains(result.Remedy, "--allow-fresh-fallback") {
+		t.Fatalf("ordinary remedy = %q", result.Remedy)
+	}
+}
+
 func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	pendingFixture := func(t *testing.T) *ghosttyRecoveryFixture {
 		f := newGhosttyRecoveryFixture(t, "first", "codex")

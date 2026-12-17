@@ -896,32 +896,6 @@ func TestReplaceSeatPathBMovedAtPublicationRefusesAndPreservesBinding(t *testing
 	}
 }
 
-func TestReplaceSeatPathBRefusesUnprovenResumeBeforeSideEffects(t *testing.T) {
-	f := newPathBSeatFixture(t, false)
-	f.req.KeepConversation = true
-	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket.Provider = GrokProvider
-	before, err := LoadExecutionTicket(f.req.Root, "coder")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := replaceAbsentTmuxSeat(f.req, f.backend, f.binding, "$1", "trial", ResourceIdentity{}, "%99", ticket, true, SeatReplaceResult{})
-	if got.ExitCode != 6 || got.Reason != "seat_recovery_unsupported" || got.Remedy == nil ||
-		!strings.Contains(*got.Remedy, "amq launch seat replace --session collab --handle coder") {
-		t.Fatalf("unproven resume = %+v", got)
-	}
-	after, err := LoadExecutionTicket(f.req.Root, "coder")
-	if err != nil || !reflect.DeepEqual(after, before) || len(f.created) != 0 {
-		t.Fatalf("refusal changed ticket or created a pane: %+v, created=%v, err=%v", after, f.created, err)
-	}
-	if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
-		t.Fatalf("refusal wrote a journal: present=%v err=%v", present, err)
-	}
-}
-
 func TestReplaceSeatPathBModelSwapRestoresStagedPreDispatchRefusal(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
 	path := filepath.Join(t.TempDir(), "launch.json")

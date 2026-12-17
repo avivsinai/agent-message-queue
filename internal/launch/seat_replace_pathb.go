@@ -258,10 +258,6 @@ func newPathBSeatOpJournal(req SeatReplaceRequest, baseline BindingRecord, prior
 // replaceAbsentTmuxSeat executes Path B of `amq launch seat replace` for a
 // globally absent tmux pane inside a session-owned tmux layout (remain-on-exit off).
 func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, binding BindingRecord, sessionID, sessionName string, targetRes ResourceIdentity, oldPaneID string, priorTicket ExecutionTicket, hasPriorTicket bool, r SeatReplaceResult) SeatReplaceResult {
-	if req.KeepConversation && hasPriorTicket && !ResumeProven(priorTicket.Provider) {
-		r.refuse("seat_recovery_unsupported", refuseUnprovenSeatRecovery(priorTicket, req.Session).Error())
-		return r
-	}
 	if err := tmuxBackend.validateJoinSession(req.Context, binding, sessionID, sessionName); err != nil {
 		r.refuse("seat_terminal_absent", fmt.Sprintf("tmux session %s for %s is absent or changed (%v); run amq launch or amq launch close", sessionName, req.Handle, err))
 		return r

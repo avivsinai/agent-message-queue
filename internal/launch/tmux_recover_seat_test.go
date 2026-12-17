@@ -485,8 +485,6 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 	}
 }
 
-// Review found that a keep-and-join intent mixed a legacy hostname with
-// the machine identity in the journal, preventing the new seat from joining.
 func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
 	for _, provider := range []string{CodexProvider, GrokProvider, AgyProvider, CursorProvider} {
 		t.Run(provider, func(t *testing.T) {
@@ -514,6 +512,73 @@ func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
 	}
 }
 
+func TestRecoveryDeadUnprovenNeighborDoesNotBlockPi(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first", "second"}, "", GrokProvider)
+	f.req.Config.Agents[0], f.req.Config.Agents[1] = f.req.Config.Agents[1], f.req.Config.Agents[0]
+	before, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil {
+		t.Fatalf("proceed %v, error %v", proceed, err)
+	}
+	if !slices.Equal(f.dispatches, []string{"%1"}) {
+		t.Fatalf("dispatches = %v, want only the Pi replacement", f.dispatches)
+	}
+	second := f.result.Agents[1]
+	if second.Handle != "second" || second.RecoveredPane != "%1" || second.ConversationDisposition != DispositionResumed {
+		t.Fatalf("Pi seat was not recovered: %+v", second)
+	}
+	if !strings.Contains(f.result.Remedy, "amq launch seat replace --session collab --handle first") {
+		t.Fatalf("unproven neighbor remedy = %q", f.result.Remedy)
+	}
+	after, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("unproven neighbor ticket changed: before=%+v after=%+v, %v", before, after, err)
+	}
+}
+
+func TestRecoveryNoTurnSeatNamesSeatReplace(t *testing.T) {
+	f := newRetainedFleet(t, []string{"second"}, "")
+	f.agents = f.agents[1:]
+	f.result.Agents[0].ConversationDisposition = DispositionFreshAfterStale
+	f.result.Agents[0].Reason = ReasonStaleConversation
+	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil {
+		t.Fatalf("proceed %v, error %v", proceed, err)
+	}
+	if len(f.dispatches) != 0 {
+		t.Fatalf("no-turn fleet dispatched %v", f.dispatches)
+	}
+	if f.result.Remedy != "amq launch seat replace --session collab --handle first" {
+		t.Fatalf("no-turn remedy = %q", f.result.Remedy)
+	}
+}
+
+func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", GrokProvider)
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.RecoveryAttempt = &TmuxSeatAttempt{PreviousGeneration: testLaunchNonce, Previous: *ticket.TmuxPane,
+		ExitedAt: "123", Authority: f.result.SemanticDigest, Neighbors: map[string]string{}}
+	ticket.LaunchNonce = f.lease.LaunchNonce()
+	if err := writeExecutionTicket(f.req.Root, f.lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil {
+		t.Fatalf("proceed %v, error %v", proceed, err)
+	}
+	if strings.Contains(f.result.Remedy, "seat replace") || !strings.Contains(f.result.Reason, "retry amq launch --session collab") {
+		t.Fatalf("outstanding attempt remedy = %q, reason = %q", f.result.Remedy, f.result.Reason)
+	}
+}
+
+// Review found that a keep-and-join intent mixed a legacy hostname with
+// the machine identity in the journal, preventing the new seat from joining.
 func TestTmuxJoinFreezesMigratedBinding(t *testing.T) {
 	old := currentMachineIdentity
 	t.Cleanup(func() { currentMachineIdentity = old })

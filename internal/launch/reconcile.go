@@ -434,7 +434,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if launcher == "" {
 				launcher = boundLauncher
 			}
-			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
+			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, request.Config.RecoverExitedSeats)
 		}
 		return result, nil
 	}
@@ -809,7 +809,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
 					result.AggregateCode = aggregateReconcileCode(result.Agents)
-					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName)
+					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName, request.Config.RecoverExitedSeats)
 					return result, nil
 				}
 				markPlannedAgents(&result, planned, 6, result.Reason)
@@ -1087,7 +1087,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if launcher == "" && create.Outcome == OutcomeCreated {
 		launcher = backendName
 	}
-	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
+	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, request.Config.RecoverExitedSeats)
 	return result, nil
 }
 
@@ -2127,11 +2127,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 					}
 				}
 				if len(handles) > 0 {
-					if request.Config.RecoverExitedSeats {
-						result.Remedy = seatReplaceRecoveryRemedies(request.Session, handles)
-					} else {
-						result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
-					}
+					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
 				}
 				return selected, backend, detect, false, nil
 			}
@@ -2262,7 +2258,7 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
 		}
 		if !ResumeProven(ticket.Provider) {
-			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, refuseUnprovenSeatRecovery(ticket, request.Session)))
+			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
 		}
 		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {
 			problems = append(problems, fmt.Sprintf("seat %s: no saved conversation", handle))

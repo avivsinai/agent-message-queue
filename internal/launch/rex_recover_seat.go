@@ -755,6 +755,10 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			return refuse("pane "+old+" runs a program; launch again", nil)
 		}
 		paneIDs = panes[old].pids
+		if err := refuseUnprovenSeatRecovery(t, r.Session); err != nil {
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+			return refuse(err.Error(), nil)
+		}
 		if t.State != ExecutionAcknowledged {
 			return refuse("previous exec did not acknowledge the saved session", nil)
 		}
@@ -763,10 +767,6 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 		}
 		if state, _ := InspectHolder(*t.RexSeat.Holder); state != LeaseStale || slices.Contains(paneIDs, t.RexSeat.Holder.PID) {
 			return refuse("recorded exec is not proven stale", nil)
-		}
-		if !ResumeProven(t.Provider) {
-			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
-			return refuse(refuseUnprovenSeatRecovery(t, r.Session).Error(), nil)
 		}
 		if r.CheckSeatRuntime == nil {
 			return refuse("wake and runtime identity inspection unavailable", nil)

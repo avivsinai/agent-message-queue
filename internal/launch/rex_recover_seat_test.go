@@ -230,12 +230,15 @@ func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 			if err := WriteConversation(f.request.Root, lease, record); err != nil {
 				t.Fatal(err)
 			}
-		}, reason: "seat first: missing bound pane or saved conversation"},
+		}, reason: "seat first: missing bound pane or saved conversation", replaceHint: true},
 		{name: "provider without runtime evidence", handles: []string{"first", "grok"}, exited: []string{"grok"},
 			reason: "seat grok: runtime conversation evidence unavailable for grok"},
 		// agent-message-queue-k3sc: name the real exited Codex seat in its replacement command.
 		{name: "Codex refusal names seat replace", handles: []string{"first", "codex-worker"}, exited: []string{"codex-worker"},
 			reason: "seat codex-worker: runtime conversation evidence unavailable for codex", replaceHint: true},
+		{name: "unacknowledged Codex refusal names seat replace", handles: []string{"first", "codex-worker"}, exited: []string{"codex-worker"}, arm: func(t *testing.T, f *rexRecoveryFixture) {
+			f.editTicket(t, "codex-worker", func(ticket *ExecutionTicket) { ticket.State = ExecutionSpawnAttempted })
+		}, reason: "seat codex-worker: runtime conversation evidence unavailable for codex", replaceHint: true},
 		// PR #1864 review: one opted-in seat whose ticket does not read, and a
 		// pane read that fails, read as nothing to recover.
 		{name: "ticket does not read", handles: []string{"first"}, exited: []string{"first"}, arm: func(t *testing.T, f *rexRecoveryFixture) {
@@ -660,6 +663,7 @@ func TestRexAdoptionChecksAreReadOnly(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, evidence string
+		exactEvidence  bool
 		prepare        func(*testing.T, *rexRecoveryFixture, BindingRecord) BindingRecord
 	}{
 		{name: "a seat without resume proof keeps the layout foreign",
@@ -667,7 +671,7 @@ func TestRexAdoptionChecksAreReadOnly(t *testing.T) {
 				f.editTicket(t, "second", func(ticket *ExecutionTicket) { ticket.Provider = "grok" })
 				t.Cleanup(func() { f.editTicket(t, "second", func(ticket *ExecutionTicket) { ticket.Provider = ClaudeProvider }) })
 				return binding
-			}, evidence: "seat second: runtime conversation evidence unavailable for grok; start fresh with amq launch seat replace --session collab --handle second"},
+			}, evidence: "a seat cannot come back after the restart: seat second: runtime conversation evidence unavailable for grok; seat second: saved conversation differs from the authorized resume", exactEvidence: true},
 		{name: "a recorded exec outlived the restart", prepare: func(t *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
 			start := inspectProcess(livePID).StartToken
 			f.editTicket(t, "first", func(ticket *ExecutionTicket) {
@@ -730,7 +734,8 @@ func TestRexAdoptionChecksAreReadOnly(t *testing.T) {
 			r := caseFixture.request
 			r.Context = context.Background()
 			adopted, evidence, err := adoptRestartedLayout(r, lease, caseFixture.backend, caseFixture.backend.Detect(), binding, LauncherRex)
-			if adopted != nil || err != nil || !strings.Contains(evidence, tc.evidence) || (tc.evidence == "") != (evidence == "") {
+			if adopted != nil || err != nil || !strings.Contains(evidence, tc.evidence) || (tc.evidence == "") != (evidence == "") ||
+				(tc.exactEvidence && evidence != tc.evidence) {
 				t.Fatalf("adopted=%+v evidence=%q error=%v", adopted, evidence, err)
 			}
 			afterBytes, err := os.ReadFile(BindingPath(caseFixture.request.Root.Base()))
