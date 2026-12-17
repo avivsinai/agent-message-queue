@@ -1017,6 +1017,21 @@ func TestReconcileCreateStaleSeatUsesRelaunchRemedy(t *testing.T) {
 	}
 }
 
+func TestReconcileCreateAllStaleSeatsUseRelaunchRemedy(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.ResumeOnly = true
+	req.Config.RecoverExitedSeats = true
+	writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CaptureStale, LaunchNonce: testLaunchNonce, Reason: CaptureReasonEvidenceMissing})
+	result, err := Reconcile(req)
+	if err != nil || result.Outcome != OutcomeActionRequired || result.AggregateCode != 6 {
+		t.Fatalf("create with all seats stale = %+v, %v", result, err)
+	}
+	if !strings.Contains(result.Remedy, "--allow-fresh-fallback") || strings.Contains(result.Remedy, "seat replace") {
+		t.Fatalf("all-stale absent-layout remedy = %q", result.Remedy)
+	}
+}
+
 func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	pendingFixture := func(t *testing.T) *ghosttyRecoveryFixture {
 		f := newGhosttyRecoveryFixture(t, "first", "codex")
