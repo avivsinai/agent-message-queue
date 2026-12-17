@@ -233,11 +233,42 @@ aliases print with at least four digits. Standing orders use `S3`, without
 padding. The alias kind follows the original record: a native standing-order
 decision uses `S<n>`; a terminal capture keeps its OR number after promotion
 to any type. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
-release reads that index but does not create or update it.
+release reads and writes that index. Start numbering on an empty base root
+with:
+
+```sh
+amq instruction start-numbering --root /path/to/queue --me user --json
+```
+
+The command is owner-only and idempotent. It refuses a base or session that
+already has owner records: import the existing numbers first. It also refuses
+a session root. Existing unaliased records wait for the import or backfill
+path.
 
 The reader requires only `schema` and `aliases`. It ignores other top-level
 fields inside schema 1, so a later writer can add allocation and import state
-without breaking this release.
+without breaking this release. A native rewrite preserves every unrecognized
+top-level value as raw JSON.
+
+The native writer allocates after the canonical owner-outbox or capture commit.
+It never changes an existing alias. The canonical record and alias index are
+separate commits, so a crash, lock timeout, or import reservation can leave an
+alias missing until a later backfill. This never rolls back the canonical
+record.
+
+Writer fields have these meanings:
+
+| Field | Meaning |
+| --- | --- |
+| `next` | The next unused positive number for each kind. It is greater than every allocated or imported number of that kind. |
+| `import_pending` | True while one reserved import is incomplete. Native records still commit; their aliases wait for backfill. |
+| `import_batch` | Present only while pending. `sha256`, `max`, and `reserved_at` bind the exact bundle and its reserved maxima. |
+| `last_import_abort` | Optional `sha256`, `reason`, and `aborted_at` for an aborted bundle. The reserved range stays used, so numbers are not reused. |
+
+The base root holds the writer lock. Alias and owner-evidence locks are never
+nested: send and capture allocate only after releasing evidence locks. Zap
+admission remains outermost. Cleanup and archive scans do not take the alias
+lock.
 
 The base root holds the only sequence for itself and its sessions. Each alias
 target stores `root` (`base` or `session/<name>`) and the canonical `id`.

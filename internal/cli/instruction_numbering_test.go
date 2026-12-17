@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+func TestInstructionStartNumbering(t *testing.T) {
+	t.Run("empty root starts once", func(t *testing.T) {
+		setOptionalEnv(t, envMe, "", false)
+		clearInstructionAgentMarkers(t)
+		root := initializedSendMailboxRoot(t, "user")
+		var out struct {
+			Started bool              `json:"started"`
+			Next    map[string]uint64 `json:"next"`
+		}
+		stdout, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", root, "--json")
+		if err != nil {
+			t.Fatalf("start-numbering: %v, stderr = %q", err, stderr)
+		}
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil || !out.Started || out.Next["owner_record"] != 1 || out.Next["standing_order"] != 1 {
+			t.Fatalf("start output = %s, %v", stdout, err)
+		}
+		path := filepath.Join(root, displayid.SidecarPath)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, _, err = runDisplayInstruction(t, "start-numbering", "--root", root, "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Started = true
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Started {
+			t.Fatalf("restart output = %s, %v", stdout, err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("idempotent restart rewrote sidecar: %v", err)
+		}
+		assertShow := func(alias, wantID string) {
+			t.Helper()
+			stdout, _, err := runDisplayInstruction(t, "show", alias, "--root", root, "--json")
+			if err != nil {
+				t.Fatalf("show %s: %v", alias, err)
+			}
+			var show struct {
+				Record struct {
+					MessageID     string `json:"message_id"`
+					DisplayNumber string `json:"display_number"`
+				} `json:"record"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &show); err != nil || show.Record.MessageID != wantID || show.Record.DisplayNumber != alias {
+				t.Fatalf("show %s = %s, %v", alias, stdout, err)
+			}
+		}
+		sent := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
+			"--kind", "todo", "--body", "first numbered instruction", "--json")
+		assertShow("OR-0001", sent["id"].(string))
+		standing := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
+			"--kind", "decision", "--labels", "standing-order", "--thread", "standing-orders", "--body", "first standing order", "--json")
+		assertShow("S1", standing["id"].(string))
+	})
+
+	t.Run("existing session record refuses before state", func(t *testing.T) {
+		setOptionalEnv(t, envMe, "", false)
+		clearInstructionAgentMarkers(t)
+		session := writeDisplayFixture(t, "work", displayTestID)
+		base := filepath.Dir(session)
+		_, _, err := runDisplayInstruction(t, "start-numbering", "--root", base, "--json")
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "records_exist") || !strings.Contains(err.Error(), "import the existing numbers first") {
+			t.Fatalf("start error = %v", err)
+		}
+		for _, name := range []string{displayid.SidecarPath, displayid.SidecarLockPath} {
+			if _, err := os.Lstat(filepath.Join(base, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("refusal created %s: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("session root refuses", func(t *testing.T) {
+		setOptionalEnv(t, envMe, "", false)
+		clearInstructionAgentMarkers(t)
+		base := filepath.Join(t.TempDir(), ".agent-mail")
+		session := filepath.Join(base, "work")
+		if err := fsq.EnsureRootDirs(session); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := runDisplayInstruction(t, "start-numbering", "--root", session, "--json")
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "base root") {
+			t.Fatalf("session start error = %v", err)
+		}
+	})
+}

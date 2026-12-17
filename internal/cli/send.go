@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
@@ -723,8 +725,29 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
 	out, err := sendOutgoingAuthorized(m)
+	if err == nil && out.OutboxWritten {
+		if aliasErr := allocateOutgoingDisplayAlias(m, out.ID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+			_ = writeStderr("warning: display alias deferred for %s: %v\n", out.ID, aliasErr)
+		}
+	}
 	release()
 	return reportOutgoing(m, out, err)
+}
+
+func allocateOutgoingDisplayAlias(m outgoingMessage, id string) error {
+	if m.me != thread.HumanHandle {
+		return nil
+	}
+	kind := displayid.KindOwnerRecord
+	switch {
+	case m.kind == format.KindTodo:
+	case m.kind == format.KindDecision && slices.Contains(m.labels, "standing-order") && !slices.Contains(m.labels, "standing-order-withdrawn"):
+		kind = displayid.KindStandingOrder
+	default:
+		return nil
+	}
+	_, err := displayid.AllocateRecord(m.sourceFS, kind, id)
+	return err
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {
