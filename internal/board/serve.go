@@ -271,6 +271,7 @@ func (l *Live) beforeRead(window string) liveView {
 func (l *Live) teamRecordsReady() bool {
 	l.mu.Lock()
 	baseRoot, project, roster, page := l.model.BaseRoot, l.model.Project, l.model.Roster, l.model.TeamPage
+	launches, conversations := l.model.LaunchSessions, l.model.Conversations
 	l.mu.Unlock()
 	if baseRoot == "" {
 		return !page.RecordReadError && len(page.Sessions) == 0
@@ -279,6 +280,10 @@ func (l *Live) teamRecordsReady() bool {
 	if err != nil || page.RecordReadError {
 		return false
 	}
+	launchBySession := make(map[string]SessionInfo, len(launches))
+	for _, launch := range launches {
+		launchBySession[launch.Name] = launch
+	}
 	listedClosed := make(map[string]bool)
 	for _, session := range page.Sessions {
 		if session.Closed {
@@ -286,8 +291,15 @@ func (l *Live) teamRecordsReady() bool {
 		}
 	}
 	expected := teamRecordSessions(roster, records)
+	launched, unreadable := launchTicketSessions(baseRoot, roster)
+	for session := range launched {
+		expected[session] = true
+	}
+	for session := range unreadable {
+		expected[session] = true
+	}
 	for session := range expected {
-		if records[session].closed && !listedClosed[session] {
+		if record, recorded := records[session]; recorded && record.closed && !listedClosed[session] {
 			delete(expected, session)
 		}
 	}
@@ -298,11 +310,19 @@ func (l *Live) teamRecordsReady() bool {
 		if !expected[session.Session] {
 			return false
 		}
+		record, recorded := records[session.Session]
 		repo, created := teamRepoLabel(project, baseRoot), ""
-		if record, ok := records[session.Session]; ok {
+		if recorded {
 			repo, created = record.repo, record.created
 		}
-		if session.Closed != records[session.Session].closed || session.Repo != repo || session.Created != created || session.RecordReadError != records[session.Session].unreadable {
+		launchView := sessionLaunchView{LeadHandle: session.LeadHandle}
+		if launch, ok := launchBySession[session.Session]; ok {
+			applyLaunchState(&launchView, launch, conversations)
+		}
+		if session.Closed != teamSessionClosed(record, recorded, launchView) {
+			return false
+		}
+		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.launchUnreadable != (unreadable[session.Session] && !recorded) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
 			return false
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 	rootconfig "github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -238,13 +239,19 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, root, "empty", "", "2026-12-01T09:00:00Z")
+	roster := []RosterSession{
+		{Session: "omega", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+		}},
+		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-other"}}}},
+		{Session: "roster", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "roster", Handle: "roster-lead", Role: "lead"}}}},
+	}
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: roster[1:3]})
 	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
 		model := build(ctx, cfg, force)
 		model.BaseRoot, model.Project = root, "test"
-		model.Roster = []RosterSession{{Session: "omega", Agents: []RosterAgent{
-			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
-			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
-		}}}
+		model.Roster = roster
 		model.Stations = []Station{
 			{Session: "omega", Handle: "omega-lead", State: StationWorking},
 			{Session: "omega", Handle: "omega-1", State: StationWorking},
@@ -264,6 +271,91 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	}
 	if builds != start {
 		t.Fatalf("unchanged role-less and record-only teams caused %d rebuilds", builds-start)
+	}
+	if err := os.Remove(launch.ExecutionTicketPath(filepath.Join(root, "roster"), "roster-lead")); err != nil {
+		t.Fatal(err)
+	}
+	if l.teamRecordsReady() {
+		t.Fatal("removed launch ticket left the stale chart cache ready")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+1 || !l.teamRecordsReady() {
+		t.Fatalf("ticket removal caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
+	}
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: []RosterSession{roster[2]}})
+	if err := os.Chmod(launch.ExecutionTicketPath(filepath.Join(root, "roster"), "roster-lead"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if l.teamRecordsReady() {
+		t.Fatal("unreadable ticket left the stale roster-only cache ready")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+2 || !l.teamRecordsReady() {
+		t.Fatalf("unreadable ticket caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
+	}
+	foundNote := false
+	for _, session := range l.model.TeamPage.Sessions {
+		if session.Session == "roster" && len(session.ThreadErrors) == 1 && session.ThreadErrors[0] == "launch ticket for roster could not be read" {
+			foundNote = true
+		}
+	}
+	if !foundNote {
+		t.Fatalf("unreadable ticket note missing after refresh: %+v", l.model.TeamPage.Sessions)
+	}
+	start = builds
+	for range 5 {
+		l.Refresh(context.Background(), false)
+	}
+	if builds != start {
+		t.Fatalf("unchanged unreadable ticket caused %d rebuilds", builds-start)
+	}
+}
+
+func TestLivePlainLaunchCloseInvalidatesRetainedView(t *testing.T) {
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	build := l.Build
+	root := t.TempDir()
+	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-lead", Role: "lead"}},
+	}}}
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: roster})
+	launchInfo := SessionInfo{Name: "plain", Agents: []string{"plain-lead"}, Close: &LaunchCloseState{Outcome: "would_close", Generation: "generation-1"}}
+	publishedGeneration := uint64(1)
+	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
+		model := build(ctx, cfg, force)
+		model.Generation = publishedGeneration
+		model.BaseRoot, model.Roster = root, roster
+		model.LaunchSessions = []SessionInfo{launchInfo}
+		(Snapshot{BaseRoot: root}).fillTeam(&model)
+		return model
+	}
+	l.ReadRequests()
+	l.ReadyBytes = func(_ context.Context, _ Config, generation uint64, _ int64) bool {
+		return generation == publishedGeneration
+	}
+	l.Refresh(context.Background(), true)
+	if l.model.TeamPage.Org == nil {
+		t.Fatalf("open launch has no chart: %+v", l.model.TeamPage)
+	}
+	start := builds
+	launchInfo.Close.Outcome = "already_closed"
+	launchInfo.Close.Generation = ""
+	publishedGeneration = 2
+	l.Refresh(context.Background(), false)
+	if builds != start+1 || l.model.TeamPage.Org != nil {
+		t.Fatalf("closed launch rebuilds = %d, chart = %+v", builds-start, l.model.TeamPage.Org)
+	}
+	if len(l.model.TeamPage.Sessions) != 1 || l.model.TeamPage.Sessions[0].ResumeAction == nil {
+		t.Fatalf("closed launch lost its resume action: %+v", l.model.TeamPage.Sessions)
+	}
+	var rendered strings.Builder
+	if err := writeLiveHTML(&rendered, l.model, "fixture-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rendered.String(), `data-launch-start="resume.session"`) || !strings.Contains(rendered.String(), ">Resume team</button>") {
+		t.Fatalf("closed launch lost its resume link")
 	}
 }
 
