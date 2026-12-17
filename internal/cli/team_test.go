@@ -97,31 +97,42 @@ func TestTeamListWarnsOnlyOnPinnedBaseMismatch(t *testing.T) {
 	t.Setenv(envRootID, rootID)
 	t.Setenv(envBaseRootID, baseID)
 
-	stdout, stderr, err := captureEnvOutput(t, func() error {
-		return runTeamList([]string{"--root", otherBase, "--json"})
-	})
-	if err != nil {
-		t.Fatalf("team list inspection failed: %v", err)
+	differentChild := filepath.Join(pinnedBase, "different")
+	if err := fsq.EnsureRootDirs(differentChild); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, `"name": "other"`) {
-		t.Fatalf("team list omitted the target record: %s", stdout)
+	if err := config.WriteConfig(filepath.Join(differentChild, "meta", "config.json"), config.Config{Version: 1}, false); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(stderr, "warning: session context mismatch") ||
-		!strings.Contains(stderr, otherBase) || !strings.Contains(stderr, pinnedBase) {
-		t.Fatalf("team list did not warn about actual and pinned roots: %s", stderr)
-	}
-
-	stdout, stderr, err = captureEnvOutput(t, func() error {
-		return Run([]string{"--no-update-check", "team", "list", "--root", pinnedRoot, "--json"}, "test")
-	})
-	if err != nil {
-		t.Fatalf("team list in the pinned seat failed: %v", err)
-	}
-	if !strings.Contains(stdout, `"name": "home"`) {
-		t.Fatalf("team list omitted the pinned base record: %s", stdout)
-	}
-	if stderr != "" {
-		t.Fatalf("team list warned in the pinned seat: %s", stderr)
+	for _, test := range []struct {
+		name, root, record, pinned string
+		wantWarning                bool
+	}{
+		{name: "different pinned base", root: otherBase, record: "other", pinned: pinnedBase, wantWarning: true},
+		{name: "explicit pinned child", root: pinnedRoot, record: "home"},
+		// Defect hunt of #2659: the own-base allowance must not hide a
+		// different explicit child of the pinned base.
+		{name: "different explicit child", root: differentChild, record: "home", pinned: pinnedRoot, wantWarning: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stdout, stderr, err := captureEnvOutput(t, func() error {
+				return Run([]string{"--no-update-check", "team", "list", "--root", test.root, "--json"}, "test")
+			})
+			if err != nil {
+				t.Fatalf("team list inspection failed: %v", err)
+			}
+			if !strings.Contains(stdout, `"name": "`+test.record+`"`) {
+				t.Fatalf("team list omitted the target record: %s", stdout)
+			}
+			if test.wantWarning {
+				if !strings.Contains(stderr, "warning: session context mismatch") ||
+					!strings.Contains(stderr, test.pinned) {
+					t.Fatalf("team list did not warn about actual and pinned roots: %s", stderr)
+				}
+			} else if stderr != "" {
+				t.Fatalf("team list warned in the pinned seat: %s", stderr)
+			}
+		})
 	}
 }
 
