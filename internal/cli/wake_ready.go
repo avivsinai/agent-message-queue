@@ -121,7 +121,10 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 		}
 		if err := waitWakeReadyPoll(ctx, deadline); err != nil {
 			for _, i := range pending {
-				rows[i].Status, rows[i].Reason = "failed", err.Error()
+				rows[i].Status = "failed"
+				if rows[i].Reason == "" {
+					rows[i].Reason = err.Error()
+				}
 			}
 			break
 		}

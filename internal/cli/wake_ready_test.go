@@ -35,6 +35,29 @@ func TestWaitResumeWakeBatchUsesOneDeadline(t *testing.T) {
 	}
 }
 
+func TestWaitResumeWakeBatchRejectsLateReady(t *testing.T) {
+	targets := []resumeSeatTarget{{Root: "/one", Handle: "slow", Result: launch.AgentReconcileResult{}}}
+	rows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(5*time.Millisecond), func(_ context.Context, _, _ string, _ time.Time) (bool, string) {
+		time.Sleep(30 * time.Millisecond)
+		return true, ""
+	})
+	if len(rows) != 1 || rows[0].Status != "failed" {
+		t.Fatalf("late-ready rows = %+v, want failed", rows)
+	}
+}
+
+func TestWaitResumeWakeBatchPreservesReasonWhenPollStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	targets := []resumeSeatTarget{{Root: "/one", Handle: "first", Result: launch.AgentReconcileResult{}}}
+	rows := waitResumeWakeBatch(ctx, targets, time.Now().Add(time.Second), func(_ context.Context, _, _ string, _ time.Time) (bool, string) {
+		return false, "wake is not live"
+	})
+	if len(rows) != 1 || rows[0].Status != "failed" || rows[0].Reason != "wake is not live" {
+		t.Fatalf("stopped-poll rows = %+v, want the probe reason", rows)
+	}
+}
+
 func TestWaitResumeWakeBatchPreservesLaunchFailure(t *testing.T) {
 	targets := []resumeSeatTarget{
 		{Root: "/one", Handle: "bad", Result: launch.AgentReconcileResult{Code: 6, Reason: "codex cannot resume in place"}},
