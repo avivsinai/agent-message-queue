@@ -44,7 +44,7 @@ func validateOrdinaryMessageContext(context map[string]any) error {
 	if format.HasContextKeyFold(context, picture.ContextKey) {
 		return UsageError("context.pictures is reserved for --picture")
 	}
-	for _, key := range []string{instruction.CaptureContext, instruction.LifecycleContext} {
+	for _, key := range []string{instruction.CaptureContext, instruction.LifecycleContext, instruction.ImportContext} {
 		if format.HasContextKeyFold(context, key) {
 			return UsageError("context.%s is reserved for amq instruction", key)
 		}

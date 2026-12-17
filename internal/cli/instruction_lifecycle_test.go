@@ -256,7 +256,7 @@ func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AM_ME", "coder")
-	for _, key := range []string{"instruction_lifecycle", "OWNER_INPUT"} {
+	for _, key := range []string{"instruction_lifecycle", "OWNER_INPUT", "Owner_Import"} {
 		err := runSend([]string{"--root", root, "--me", "coder", "--to", "user", "--body", "text", "--context", `{"` + key + `":{}}`})
 		if err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
 			t.Fatalf("send context %s error = %v", key, err)

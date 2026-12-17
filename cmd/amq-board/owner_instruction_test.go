@@ -31,6 +31,22 @@ func TestOwnerInstructionAgainRefusesOwnerAssignee(t *testing.T) {
 	}
 }
 
+func TestOwnerInstructionImportedHistoryRefusesEveryAction(t *testing.T) {
+	for _, action := range []string{board.ActionInstructionDone, board.ActionInstructionDrop, board.ActionInstructionAgain, board.ActionInstructionAccept} {
+		state := instruction.StateOpen
+		if action == board.ActionInstructionAccept {
+			state = instruction.StateDeviated
+		}
+		q := board.AnswerRequest{Action: action, ActionID: ownerSendTestID("A-232323232323"), Item: "import-1", Expect: "import-1"}
+		_, reason := ownerInstructionActionSpec(action).plan(board.Store{BaseRoot: t.TempDir()}, q, board.Model{InstructionsRead: true,
+			Instructions: []board.OwnerInstruction{{ID: q.Item, State: state, CurrentID: q.Expect, Assignee: "worker", Words: "historical words",
+				Imported: &instruction.ImportedLifecycle{Source: "example:source-1", ImportedAt: "2026-01-01T00:00:00Z"}}}})
+		if reason != "imported history is read-only" {
+			t.Fatalf("%s imported reason = %q", action, reason)
+		}
+	}
+}
+
 // The owner buttons reuse real resolve/send writes, while gated Drop creates no journal or lifecycle record.
 func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	fixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "")

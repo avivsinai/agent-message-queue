@@ -125,6 +125,8 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 				switch {
 				case selected == nil:
 					return plan, ownerInstructionRefusal(q, "not_in_current_view")
+				case selected.Imported != nil:
+					return plan, "imported history is read-only"
 				case selected.ErrorCode != "":
 					return plan, ownerInstructionRefusal(q, "conflicted_history")
 				case selected.AcceptedID != "":
@@ -138,6 +140,9 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 			}
 			if selected == nil || selected.ErrorCode != "" || selected.State != instruction.StateOpen || selected.CurrentID != q.Expect {
 				return plan, "update first: the instruction is not the selected current open row"
+			}
+			if selected.Imported != nil {
+				return plan, "imported history is read-only"
 			}
 			if action == board.ActionInstructionAgain {
 				if selected.Assignee == "" || selected.Assignee == thread.HumanHandle || selected.Words == "" {

@@ -60,6 +60,7 @@ options not repeated here.
 - [amq instruction accept](#amq-instruction-accept)
 - [amq instruction supersede](#amq-instruction-supersede)
 - [amq instruction promise](#amq-instruction-promise)
+- [amq instruction import](#amq-instruction-import)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -496,6 +497,7 @@ Subcommands:
   accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
   promise    List promises and record doer due-time changes
+  import     Validate inert owner-history bundles from the unpinned owner terminal
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -1965,6 +1967,34 @@ Usage:
 List shows open promises by default. Promise text stays at the owner instruction boundary.
 The reader release returns action required for add, re-date and close without writing.
 From the third re-date, the reader stores --escalation as given. A writer release validates that it names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
+```
+
+## amq instruction import
+
+```text
+$ amq instruction import --help
+Usage:
+  amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]
+
+Validate and later import inert owner history into the base root.
+The owner terminal and exact bundle digest are required. Imported records remain unverified history.
+The OR writer turns on after the shared display-id writer; this release validates with --dry-run.
+
+Options:
+  -dry-run
+        Validate and print the import plan without writing
+  -expect-sha256 string
+        SHA-256 of the exact bundle
+  -from string
+        Generic owner-history bundle, or - for stdin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
 ```
 
 ## amq thread open

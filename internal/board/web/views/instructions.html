@@ -7,7 +7,7 @@
   <div class="work-list">{{range .Data.Rows}}
     <article class="strip" id="instruction-{{.ID}}"><div class="item-main">
       <div class="owner-head"><h2 class="title">{{.Title}}</h2>{{if .Overdue}}<span class="flag flag-you">Overdue</span>{{end}}</div>
-      <p class="item-meta">{{.Type}} · {{.State}}{{if .Assignee}} · {{.Assignee}}{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></p>
+      <p class="item-meta">{{.Type}} · {{.State}}{{if .Assignee}} · {{.Assignee}}{{end}}{{if .Imported}} · Imported evidence: {{.Imported.Source}}{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></p>
       {{if .SourceSeat}}<p class="item-meta">Typed in: {{.SourceSeat}}</p>{{end}}
       {{if .PromotedBy}}<p class="item-meta">Promoted by: {{.PromotedBy}}</p>{{end}}
       {{if .Clock}}<p class="item-meta">{{.Clock}}</p>{{end}}

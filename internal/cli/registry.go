@@ -73,6 +73,7 @@ func init() {
 				{Name: "accept", Summary: "Accept the exact current deviation through the unpinned owner terminal"},
 				{Name: "supersede", Summary: "Link an instruction successor through the unpinned owner terminal"},
 				{Name: "promise", Summary: "List promises and record doer due-time changes"},
+				{Name: "import", Summary: "Validate inert owner-history bundles from the unpinned owner terminal"},
 			},
 		},
 		{
