@@ -12,17 +12,21 @@ import (
 // new seats only, and the next launch recovers the exited ones.
 const exitedSeatRerunReason = "exited_rerun_launch"
 
-func markExitedRexSeats(request ReconcileRequest, binding BindingRecord, result *ReconcileResult) {
+func markExitedRexSeats(request ReconcileRequest, binding BindingRecord, result *ReconcileResult) error {
 	rex, ok := request.Backends[binding.Backend].(*RexBackend)
 	if !ok || !request.Config.RecoverExitedSeats {
-		return
+		return nil
 	}
-	exited, _ := rex.presentSeatCandidates(request, binding)
+	exited, err := rex.presentSeatCandidates(request, binding)
+	if err != nil {
+		return err
+	}
 	for i := range result.Agents {
 		if slices.Contains(exited, result.Agents[i].Handle) {
 			result.Agents[i].Reason = exitedSeatRerunReason
 		}
 	}
+	return nil
 }
 
 func rexJoinDelta(handle, nonce, windowID, block string) JoinDelta {
@@ -59,9 +63,10 @@ func (b *RexBackend) joinNeighbors(ctx context.Context, binding BindingRecord) (
 // tab. Each split runs only while the tab holds exactly the bound panes and the
 // panes this join recorded, so a pane that a lost reply left behind stops the
 // retry instead of being opened twice. In a tab that the layout shares, a retry
-// stops at any pane that was not there before the join. A bound pane that closed since stays in
-// the binding, as it would after the launch. A recorded pane starts its agent
-// only once the binding names it, so one that exited or closed is opened again.
+// stops at any pane that was not there before the join. A bound pane that
+// closed since stays in the binding, as it would after the launch. A recorded
+// pane starts its agent only once the binding names it: one that exited refuses
+// the retry until it is closed, and one that closed is opened again.
 func (b *RexBackend) joinBoundTab(req CreateRequest, binding BindingRecord) (CreateResult, error) {
 	opened := req.JoinRetry
 	// Before the first pane a failure proves that nothing changed.

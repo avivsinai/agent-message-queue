@@ -509,6 +509,8 @@ In Rex, each new seat opens beside the last pane of the bound tab.
 - In a tab that the team shares with your own panes, such a retry also refuses
   when you opened a pane there after the interruption, because it cannot tell
   the two apart. Move your pane to another tab, then run it again.
+- In a tab of its own, the team must be alone: a pane that you split into that
+  tab blocks the join until you close it or move it to another tab.
 - It refuses with `caller_context_differs` when another tool launched the
   layout with its own caller context.
 - With `recover_exited_seats`, a seat that exited has the reason

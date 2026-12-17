@@ -236,6 +236,43 @@ func TestRexJoinRefusesAnotherCallerContext(t *testing.T) {
 	}
 }
 
+// Regression (review of #2650): an empty caller context, which the public API
+// keeps as an empty map, counted as another context than none.
+func TestRexJoinAcceptsAnEmptyCallerContext(t *testing.T) {
+	_, request, _ := runningRexLayout(t)
+	request.CallerContext = map[string]string{}
+	if result, err := Reconcile(request); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("join = %+v, %v", result, err)
+	}
+}
+
+// Regression (review of #2650): a join hid that it could not read which kept
+// seats exited.
+func TestRexJoinReportsExitedSeatsOrRefuses(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "lead")
+	if err := fsq.EnsureAgentDirs(f.request.Root.Base(), "tester"); err != nil {
+		t.Fatal(err)
+	}
+	f.exit(t, "lead")
+	request := f.request
+	tester := request.Config.Agents[0]
+	tester.Handle = "tester"
+	request.Config.Agents = append(slices.Clone(request.Config.Agents), tester)
+	request.OnLive = map[string]string{"lead": OnLiveKeep, "tester": OnLiveKeep}
+	f.fake.processErr = "injected failure"
+	if result, err := Reconcile(request); err != nil || result.AggregateCode != 6 || len(f.fake.launched().Panes) != 1 {
+		t.Fatalf("join without readable panes = %+v, %v", result, err)
+	}
+	f.fake.processErr = ""
+	result, err := Reconcile(request)
+	if err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("join = %+v, %v", result, err)
+	}
+	if i := slices.IndexFunc(result.Agents, func(agent AgentReconcileResult) bool { return agent.Handle == "lead" }); i < 0 || result.Agents[i].Reason != exitedSeatRerunReason {
+		t.Fatalf("agents = %+v", result.Agents)
+	}
+}
+
 func unboundHandles(binding BindingRecord, cfg ProjectConfig) []string {
 	var handles []string
 	for _, agent := range cfg.Agents {

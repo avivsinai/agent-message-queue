@@ -778,7 +778,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 				slices.Sort(joinKept)
 				markJoinRows(binding, planned, &result)
-				markExitedRexSeats(request, binding, &result)
+				if err := markExitedRexSeats(request, binding, &result); err != nil {
+					recordRexSeatRefusal(&result, err)
+					return result, nil
+				}
 				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
 					joinBinding = nil
 				}
