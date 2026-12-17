@@ -262,11 +262,12 @@ func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string,
 		t.Fatal("hermetic tmux server disappeared before teardown")
 	}
 	if requireServer && !wakeFound {
-		wake, waitErr := waitForHermeticWakeLock(sessionRoot, handle, wakeProcessExitTimeout)
-		if waitErr != nil {
-			t.Fatal(waitErr)
-		}
-		processes = append(processes, hermeticTmuxProcess{pid: wake.PID, role: "wake"})
+		// coop exec starts the provider only after the wake reported ready or
+		// the launch gave up (superviseWakeHelper -> waitForWakeReadyWithOwner,
+		// then execAgent), so a missing lock here means the wake ended, not a
+		// late lock. One look is enough: dump the wake log and the pane text so
+		// the failure names why the wake ended instead of hiding it behind a wait.
+		t.Fatalf("hermetic tmux pane had no wake lock for %s\n%s", handle, hermeticWakeDiagnostics(socketDir, sessionRoot, handle))
 	}
 	if serverFound {
 		cmd := exec.Command("tmux", "kill-server")
@@ -308,28 +309,24 @@ func hermeticTmuxProcesses(socketDir, sessionRoot, handle string) ([]hermeticTmu
 	return processes, serverFound, wake.Exists, nil
 }
 
-const hermeticWakeLockPollInterval = 10 * time.Millisecond
-
-func waitForHermeticWakeLock(sessionRoot, handle string, timeout time.Duration) (wakeLockInspection, error) {
-	return waitForHermeticWakeLockNow(sessionRoot, handle, timeout, time.Now, time.Sleep)
-}
-
-func waitForHermeticWakeLockNow(sessionRoot, handle string, timeout time.Duration, now func() time.Time, sleep func(time.Duration)) (wakeLockInspection, error) {
-	deadline := now().Add(timeout)
-	var wake wakeLockInspection
-	for {
-		wake = inspectWakeLock(sessionRoot, handle)
-		if wake.Exists && wake.PID > 0 {
-			return wake, nil
-		}
-		if now().After(deadline) {
-			if wake.Exists && wake.PID <= 0 {
-				return wake, fmt.Errorf("hermetic wake lock has invalid pid %d", wake.PID)
-			}
-			return wake, fmt.Errorf("hermetic tmux pane had no wake lock for %s", handle)
-		}
-		sleep(hermeticWakeLockPollInterval)
+// hermeticWakeDiagnostics returns the wake log that openCoopWakeOutput writes
+// for the agent and the hermetic pane's visible text, so a missing-wake-lock
+// failure shows why the wake ended. The fake provider sleeps, so the pane
+// outlives the wake and its last lines name the exit.
+func hermeticWakeDiagnostics(socketDir, sessionRoot, handle string) string {
+	var b strings.Builder
+	wakeLog := filepath.Join(fsq.AgentBase(sessionRoot, handle), ".wake.log")
+	data, err := os.ReadFile(wakeLog)
+	if err != nil {
+		fmt.Fprintf(&b, "wake log %s: %v\n", wakeLog, err)
+	} else {
+		fmt.Fprintf(&b, "wake log %s:\n%s\n", wakeLog, data)
 	}
+	cmd := exec.Command("tmux", "capture-pane", "-p")
+	cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+socketDir)
+	pane, paneErr := cmd.CombinedOutput()
+	fmt.Fprintf(&b, "tmux capture-pane (err=%v):\n%s", paneErr, pane)
+	return b.String()
 }
 
 func waitForHermeticTmuxProcesses(processes []hermeticTmuxProcess, timeout time.Duration) error {

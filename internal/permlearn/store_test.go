@@ -135,6 +135,65 @@ func TestStoreBlockDecisionPersistsAndFirstWriterWins(t *testing.T) {
 	}
 }
 
+func TestStoreBoardBlockAccepted(t *testing.T) {
+	store, key, question := setupPhoneRecord(t, "board-block")
+	decision := Decision{Key: key, Kind: KindBlock,
+		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+			Channel: "board", QuestionID: question.ID, QuestionDigest: question.Digest,
+			OptionLabel: LabelBlock,
+		}}
+	if err := store.Record(decision); err != nil {
+		t.Fatal(err)
+	}
+	seen, ok, err := store.Seen(key)
+	if err != nil || !ok || seen.Kind != KindBlock || seen.Proof.Channel != "board" || seen.Proof.OptionLabel != LabelBlock {
+		t.Fatalf("seen = %+v, %t, %v", seen, ok, err)
+	}
+	if err := store.Record(decision); err != nil {
+		t.Fatalf("identical replay: %v", err)
+	}
+	legacy := Decision{Key: key, Kind: KindBlock,
+		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+			Channel: "board", QuestionID: question.ID, QuestionDigest: question.Digest,
+			OptionLabel: labelBlockNew,
+		}}
+	if err := store.Record(legacy); !errors.Is(err, ErrDecisionExists) {
+		t.Fatalf("different-label replay should conflict: %v", err)
+	}
+}
+
+func TestStoreBoardRefusals(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		kind   Kind
+		label  string
+		digest string
+	}{
+		{name: "allow", kind: KindAllow, label: LabelAllow},
+		{name: "wrong-digest", kind: KindBlock, label: LabelBlock, digest: "0000000000000000000000000000000000000000000000000000000000000000"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, key, question := setupPhoneRecord(t, "board-"+test.name)
+			before := stateBytes(t, store)
+			digest := question.Digest
+			if test.digest != "" {
+				digest = test.digest
+			}
+			decision := Decision{Key: key, Kind: test.kind,
+				At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+					Channel: "board", QuestionID: question.ID, QuestionDigest: digest,
+					OptionLabel: test.label,
+				}}
+			if err := store.Record(decision); !errors.Is(err, ErrInvalidDecision) {
+				t.Fatalf("board %s = %v", test.name, err)
+			}
+			if after := stateBytes(t, store); string(before) != string(after) {
+				t.Fatal("board " + test.name + " changed state")
+			}
+		})
+	}
+}
+
 func TestStoreDecisionReplayCanonicalizesTime(t *testing.T) {
 	store, _ := openTestStore(t)
 	event := recordedEvent(t, "project")
