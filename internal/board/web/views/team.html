@@ -7,6 +7,18 @@
   {{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>
     <p class="team-org-summary" data-team-org-summary></p>
+    <div class="team-org-controls" aria-label="Team chart controls">
+      <button type="button" data-team-org-mode="canvas" aria-pressed="true">Canvas</button>
+      <button type="button" data-team-org-mode="list" aria-pressed="false">List</button>
+      <button type="button" data-team-org-zoom="out" aria-label="Zoom out">−</button>
+      <span class="team-org-percent" data-team-org-percent>100%</span>
+      <button type="button" data-team-org-zoom="in" aria-label="Zoom in">+</button>
+      <button type="button" data-team-org-fit>Fit</button>
+    </div>
+    <p class="team-org-canvas-hint" id="team-org-canvas-hint">Drag to pan. Control or Command + wheel to zoom. Use the buttons for zoom, Fit, Canvas, and List.</p>
+    <div class="team-org-canvas-frame" id="team-org-canvas" role="group" aria-label="Team chart canvas" aria-describedby="team-org-canvas-hint" data-team-org-frame>
+      <div class="team-org-stage" data-team-org-stage>
+        <div class="team-org-edges" aria-hidden="true" data-team-org-edges></div>
     <ul class="team-org-tree" aria-label="Team chart" data-team-org-tree>
       {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator · Head of the org</span>{{template "team-org-node" .}}</li>{{end}}
       {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
@@ -24,6 +36,8 @@
         {{end}}
       </li>{{end}}
     </ul>
+      </div>
+    </div>
     <div class="team-org-legend" data-team-org-legend></div>
   </section>{{end}}
   {{range $index, $team := .Sessions}}
@@ -106,4 +120,4 @@
 
 {{define "nav-teams"}}<div class="nav-teams" data-nav-hook="teams"><span class="nav-teams-title">Teams</span><ul>{{range .TeamLinks}}<li><a href="#{{.ID}}" data-view-link="team"><span class="nav-label">{{template "nav-icon" "team"}}{{.Name}}</span></a></li>{{end}}</ul></div>{{end}}
 
-{{define "team-org-node"}}{{if .Target}}<a class="team-org-node station-{{.State}}" data-team-org-node data-handle="{{.Handle}}" data-state="{{.State}}" data-waiting-count="{{.WaitingCount}}" href="#{{.Target}}">{{else}}<span class="team-org-node station-{{.State}}" data-team-org-node data-handle="{{.Handle}}" data-state="{{.State}}" data-waiting-count="{{.WaitingCount}}">{{end}}<span class="team-org-handle">{{.Handle}}</span> · <span class="team-org-model">{{if .Model}}{{.Model}}{{else}}model not recorded{{end}}</span> — <span class="team-org-state">{{.StateWord}}</span> — <span class="team-org-waiting">{{.WaitingCount}} question{{if ne .WaitingCount 1}}s{{end}}</span>{{if .Target}}</a>{{else}}</span>{{end}}{{end}}
+{{define "team-org-node"}}{{if .Target}}<a id="team-org-{{.Session}}-{{.Handle}}" draggable="false" class="team-org-node station-{{.State}}" data-team-org-node data-handle="{{.Handle}}" data-session="{{.Session}}" data-state="{{.State}}" data-waiting-count="{{.WaitingCount}}" href="#{{.Target}}">{{else}}<span id="team-org-{{.Session}}-{{.Handle}}" draggable="false" class="team-org-node station-{{.State}}" data-team-org-node data-handle="{{.Handle}}" data-session="{{.Session}}" data-state="{{.State}}" data-waiting-count="{{.WaitingCount}}">{{end}}<span class="team-org-handle">{{.Handle}}</span> · <span class="team-org-model">{{if .Model}}{{.Model}}{{else}}model not recorded{{end}}</span> — <span class="team-org-state">{{.StateWord}}</span> — <span class="team-org-waiting">{{.WaitingCount}} question{{if ne .WaitingCount 1}}s{{end}}</span>{{if .Target}}</a>{{else}}</span>{{end}}{{end}}
