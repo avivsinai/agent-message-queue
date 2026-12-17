@@ -1707,6 +1707,15 @@
       var row = button.closest("[data-question]");
       if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
       var payload = {action: "answer", item: row.dataset.question};
+      var permissionWrite = button.dataset.permlearnWrite === "true";
+      if (row.dataset.permlearn === "true") { payload.action = permissionWrite ? "permlearn.write" : "permlearn.block"; }
+      if (payload.action === "permlearn.block" && row.dataset.permlearnConfirm !== button.dataset.option) {
+        row.dataset.permlearnConfirm = button.dataset.option;
+        button.textContent = "Confirm denial";
+        result(row, "Confirm denial of this permission pattern.", "No decision has been sent.", false);
+        return;
+      }
+      delete row.dataset.permlearnConfirm;
       if (button.hasAttribute("data-option")) { payload.option = button.dataset.option; }
       else if (button.hasAttribute("data-audit-submit")) {
         payload.context = auditContext(row);
@@ -1748,7 +1757,7 @@
         }
         try {
           var response, reply;
-          if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+          if ((row.dataset.oneWay === "true" || permissionWrite) && (payload.option || payload.text)) {
             if (!signoff) {
               delete target.dataset.delivery;
               disable(target, false);
@@ -1790,7 +1799,7 @@
         finally { button.textContent = label; button.removeAttribute("aria-busy"); }
       }
       var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-      if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+      if ((row.dataset.oneWay === "true" || permissionWrite) && (payload.option || payload.text)) {
         sendAnswer(false);
       } else if (window.amqInboxKeys) {
         window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, button.dataset.effect);

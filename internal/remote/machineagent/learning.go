@@ -50,8 +50,24 @@ func (s *Agent) reconcileLearningAsks(target dialogTarget, now time.Time) bool {
 				settled = false
 			}
 			notice, hasNotice, noticeErr := learningNoticeLocked(dir, id)
+			holdNotice, hasHoldNotice := s.learningHoldNoticeLocked(dir, id)
+			holdDir := dir
+			if !hasHoldNotice {
+				for _, alternate := range learningClaimDirs(dir) {
+					if alternate == dir {
+						continue
+					}
+					if holdNotice, hasHoldNotice = s.learningHoldNoticeLocked(alternate, id); hasHoldNotice {
+						holdDir = alternate
+						break
+					}
+				}
+			}
 			s.asks.mu.Unlock()
 			if noticeErr != nil || hasNotice && !s.notifyLearningFailure(dir, id, notice) {
+				settled = false
+			}
+			if hasHoldNotice && !s.notifyLearningHold(holdDir, id, holdNotice) {
 				settled = false
 			}
 		}
@@ -96,6 +112,25 @@ func (s *Agent) reconcileLearningAskLockedWithConsent(dir, id string, now time.T
 	}
 	if record.LearningRecorded || record.LearningClosed || record.LearningFailed {
 		return true
+	}
+	if learningWriteHoldActive(record) && !enabled {
+		return true
+	}
+	record, ready := s.learningWriteCommitReady(dir, id, record, now)
+	if !ready {
+		return false
+	}
+	if learningAsk(record) && record.Answer != nil && record.Answer.Delivered &&
+		record.Answer.Label == permlearn.WriteDecisionLabel() && record.LearningAfter.IsZero() {
+		decisionRoot, err := openLearningRoot(record.Root)
+		if err != nil {
+			return false
+		}
+		application, err := permlearn.AutoAllowForQuestion(decisionRoot, id)
+		_ = decisionRoot.Close()
+		if err != nil || !application.Verified && !application.Pending {
+			return true
+		}
 	}
 	if now.Before(record.LearningAfter) {
 		return false
@@ -188,7 +223,7 @@ func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 		content = "Choice remembered. Auto-mode rule was not verified."
 	}
 	if record.LearningConflict {
-		content = "Not recorded: already decided in the terminal."
+		content = "Not recorded: already decided elsewhere."
 	}
 	result := s.posts.Send(context.Background(), buzzop.Message{Key: buzzop.Key("permlearn/failure/" + id),
 		Channel: record.Channel, Content: content, Mention: s.id.Owner})

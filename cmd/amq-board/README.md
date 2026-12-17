@@ -471,6 +471,14 @@ cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
+Permission-learning cards keep the generic answer action refused. `Keep
+blocked` takes two clicks on the same live card, records board proof, and
+closes the question. Board and terminal write proof has a released reader,
+but the local writer gate keeps Remember-and-write controls hidden and
+refused. When that gate opens, board write uses passkey signoff with a
+separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery.
+
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
 ("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
