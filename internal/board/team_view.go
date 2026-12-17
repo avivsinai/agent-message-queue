@@ -77,6 +77,13 @@ func launchTicketSessions(baseRoot string, roster []RosterSession) (map[string]b
 	return sessions, unreadable
 }
 
+func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessionLaunchView) bool {
+	if hasRecord {
+		return record.closed
+	}
+	return launchView.CloseOutcome == "closed" || launchView.CloseOutcome == "already_closed"
+}
+
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
@@ -208,7 +215,7 @@ func (s Snapshot) fillTeam(m *Model) {
 		if launch, ok := launches[group.Session]; ok {
 			applyLaunchState(&launchView, launch, m.Conversations)
 		}
-		closed := record.closed || !hasRecord && (launchView.CloseOutcome == "closed" || launchView.CloseOutcome == "already_closed")
+		closed := teamSessionClosed(record, hasRecord, launchView)
 		if closed && launchView.ResumeAction == nil {
 			continue
 		}

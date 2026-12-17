@@ -305,6 +305,57 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	}
 }
 
+func TestLivePlainLaunchCloseInvalidatesRetainedView(t *testing.T) {
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	build := l.Build
+	root := t.TempDir()
+	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-lead", Role: "lead"}},
+	}}}
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: roster})
+	launchInfo := SessionInfo{Name: "plain", Agents: []string{"plain-lead"}, Close: &LaunchCloseState{Outcome: "would_close", Generation: "generation-1"}}
+	var readyConversations []Conversation
+	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
+		model := build(ctx, cfg, force)
+		model.BaseRoot, model.Roster = root, roster
+		model.LaunchSessions = []SessionInfo{launchInfo}
+		model.Conversations = readyConversations
+		(Snapshot{BaseRoot: root}).fillTeam(&model)
+		return model
+	}
+	l.ReadRequests()
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
+	l.Refresh(context.Background(), true)
+	if l.model.TeamPage.Org == nil || !l.teamRecordsReady() {
+		t.Fatalf("open launch is not live and cache-ready: %+v", l.model.TeamPage)
+	}
+	start := builds
+	launchInfo.Close.Outcome = "already_closed"
+	launchInfo.Close.Generation = ""
+	if l.teamRecordsReady() {
+		t.Fatal("closed plain launch retained its open chart")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+1 || l.model.TeamPage.Org != nil {
+		t.Fatalf("closed launch rebuilds = %d, chart = %+v", builds-start, l.model.TeamPage.Org)
+	}
+	if !l.teamRecordsReady() {
+		t.Fatal("closed launch did not settle into a reusable publication")
+	}
+	start = builds
+	readyConversations = []Conversation{{Session: "plain", Handle: "plain-lead", Source: "launch", State: "ready", ID: "saved-plain"}}
+	l.model.Conversations = readyConversations
+	if l.teamRecordsReady() {
+		t.Fatal("resume action change retained the old launch view")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+1 || len(l.model.TeamPage.Sessions) != 1 || l.model.TeamPage.Sessions[0].ResumeAction == nil || !l.model.TeamPage.Sessions[0].ResumeAction.Enabled {
+		t.Fatalf("resume action did not refresh: builds = %d, page = %+v", builds-start, l.model.TeamPage.Sessions)
+	}
+}
+
 func TestAnUnreadableTeamRecordIsScopedToItsSession(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "good", "", "2026-12-01T09:00:00Z")
