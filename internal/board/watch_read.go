@@ -96,6 +96,8 @@ func (s Store) ReadWatchState(ctx context.Context, held Snapshot) (Snapshot, err
 		return Snapshot{}, err
 	}
 	if reused {
+		held.Input.Results = append([]NamedResult(nil), held.Input.Results...)
+		s.attachOwnerInstructions(&held)
 		return held, nil
 	}
 	state, err := s.replayWatchState(ctx, base, journal, doc, held)
