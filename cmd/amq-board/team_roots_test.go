@@ -174,6 +174,8 @@ func TestTeamRootsAddRefusesWrongTypesDuplicateKeysAndDuplicates(t *testing.T) {
 		{name: "duplicate JSON key", body: `{"team":{"roots":[],"roots":[]}}`},
 		{name: "wrong team type", body: `{"team":[]}`},
 		{name: "wrong roots type", body: `{"team":{"roots":{}}}`},
+		{name: "case-variant roots key", body: `{"team":{"Roots":[]}}`},
+		{name: "case-variant team key", body: `{"Team":{"roots":[]}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			home, repo := teamRootsFixture(t)
@@ -196,18 +198,37 @@ func TestTeamRootsAddRefusesWrongTypesDuplicateKeysAndDuplicates(t *testing.T) {
 		})
 	}
 
-	t.Run("duplicate name and root", func(t *testing.T) {
+	t.Run("duplicate name", func(t *testing.T) {
 		home, repo := teamRootsFixture(t)
 		args := validTeamRootsArgs(repo)
 		if code, _, stderr := runTeamRootsCommand(t, args...); code != 0 {
 			t.Fatalf("first add: %d %s", code, stderr)
 		}
-		if code, _, _ := runTeamRootsCommand(t, args...); code == 0 {
-			t.Fatal("duplicate name and root accepted")
+		second := t.TempDir()
+		if out, err := exec.Command("git", "init", "-q", second).CombinedOutput(); err != nil {
+			t.Fatalf("second git init: %v: %s", err, out)
+		}
+		if code, _, _ := runTeamRootsCommand(t, validTeamRootsArgs(second)...); code == 0 {
+			t.Fatal("duplicate name on another root accepted")
 		}
 		data, err := os.ReadFile(filepath.Join(home, ".amq", board.ConfigFile))
 		if err != nil || bytes.Count(data, []byte(`"name":"demo"`)) != 1 {
-			t.Fatalf("duplicate write changed config: %s, %v", data, err)
+			t.Fatalf("duplicate-name write changed config: %s, %v", data, err)
+		}
+	})
+
+	t.Run("duplicate root", func(t *testing.T) {
+		home, repo := teamRootsFixture(t)
+		if code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...); code != 0 {
+			t.Fatalf("first add: %d %s", code, stderr)
+		}
+		args := replaceTeamRootFlag(validTeamRootsArgs(repo), "--name", "other")
+		if code, _, _ := runTeamRootsCommand(t, args...); code == 0 {
+			t.Fatal("duplicate root under another name accepted")
+		}
+		data, err := os.ReadFile(filepath.Join(home, ".amq", board.ConfigFile))
+		if err != nil || bytes.Count(data, []byte(`"project_root"`)) != 1 {
+			t.Fatalf("duplicate-root write changed config: %s, %v", data, err)
 		}
 	})
 }
@@ -265,8 +286,42 @@ func TestWriteTeamRootsConfigCASRefusesEditorChange(t *testing.T) {
 func TestTeamRootsAddRequiresRealDirectory(t *testing.T) {
 	_, repo := teamRootsFixture(t)
 	missing := filepath.Join(repo, "missing")
-	code, _, _ := runTeamRootsCommand(t, validTeamRootsArgs(missing)...)
+	code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(missing)...)
 	if code == 0 {
 		t.Fatal("missing project root accepted")
+	}
+	if strings.Contains(stderr, "--project-root") || !strings.Contains(stderr, "repository path") {
+		t.Fatalf("path error names another command's flag: %q", stderr)
+	}
+}
+
+func TestTeamRootsAddHelpPrintsUsageOnce(t *testing.T) {
+	clearTeamOwnerEnvironment(t)
+	code, _, stderr := runTeamRootsCommand(t, "team", "roots", "add", "--help")
+	if code != 0 || strings.Count(stderr, "Usage: amq-board team roots add") != 1 {
+		t.Fatalf("help exit=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestTeamRootsAddPrintsCodexLeadModel(t *testing.T) {
+	_, repo := teamRootsFixture(t)
+	args := replaceTeamRootFlag(validTeamRootsArgs(repo), "--harness", "codex")
+	args = append(args, "--model", "zeta=model-z", "--model", "alpha=model-a")
+	code, stdout, stderr := runTeamRootsCommand(t, args...)
+	if code != 0 || stderr != "" {
+		t.Fatalf("codex roots add exit=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Lead model: model-a") {
+		t.Fatalf("codex lead output = %q", stdout)
+	}
+}
+
+func TestTeamRootsAddRefusesControlCharacterInRepoPath(t *testing.T) {
+	_, repo := teamRootsFixture(t)
+	args := validTeamRootsArgs(repo)
+	args[3] += "\n"
+	code, _, stderr := runTeamRootsCommand(t, args...)
+	if code == 0 || !strings.Contains(stderr, "control character") {
+		t.Fatalf("control-character path exit=%d stderr=%q", code, stderr)
 	}
 }

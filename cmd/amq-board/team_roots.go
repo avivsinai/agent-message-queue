@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -68,7 +69,7 @@ func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS]")
+	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
 	return exitUsage
 }
 
@@ -86,20 +87,22 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	flags.Var(&defaultCoders, "default-coder", "default coder model alias; repeatable")
 	flags.Var(&launchers, "launcher", "managed launcher preference; repeatable")
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS]")
+		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
 		fmt.Fprintln(os.Stderr, "Adds one legacy team.roots entry to the user board.json. Top-level keys are sorted; existing values and roots are preserved.")
 		flags.PrintDefaults()
 	}
 	positionals, err := parseTeamRootsArgs(flags, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			flags.Usage()
 			return nil
 		}
 		return exitcode.UsageError("%v", err)
 	}
 	if len(positionals) != 1 {
 		return exitcode.UsageError("team roots add requires exactly one repository path")
+	}
+	if strings.ContainsFunc(positionals[0], unicode.IsControl) {
+		return exitcode.UsageError("repository path contains a control character")
 	}
 	if *name == "" || *harness == "" {
 		return exitcode.UsageError("--name and --harness are required")
@@ -113,7 +116,7 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}
 	projectRoot, err := launch.ResolveProjectRoot(positionals[0], cwd)
 	if err != nil {
-		return exitcode.UsageError("%v", err)
+		return exitcode.UsageError("%v", strings.ReplaceAll(err.Error(), "--project-root", "repository path"))
 	}
 	top, err := workspace.TopLevel(projectRoot)
 	if err != nil {
@@ -256,7 +259,11 @@ func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd strin
 	roots = append(roots, json.RawMessage(encoded))
 	team["roots"] = marshalTeamRootsArray(roots)
 	document["team"] = marshalTeamRootsObject(team)
-	return append(marshalTeamRootsObject(document), '\n'), nil
+	candidate := append(marshalTeamRootsObject(document), '\n')
+	if err := format.RejectDuplicateJSONKeysFold(candidate, "$"); err != nil {
+		return nil, fmt.Errorf("refusing board.json with case-variant team or roots keys: %w", err)
+	}
+	return candidate, nil
 }
 
 func teamRootsObject(data []byte) (map[string]json.RawMessage, error) {
