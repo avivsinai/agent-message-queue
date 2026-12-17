@@ -3085,10 +3085,6 @@ the hook input's session_id, and always exits 0.
 codex-stop reports unread mail at a turn end on an attended joined Codex
 chat, as a systemMessage with no block or continuation; otherwise prints
 nothing and always exits 0.
-
-Options:
-  -host-pid int
-        PID of the process that ran a seat-status hook ($PPID)
 ```
 
 ## amq coop parent-start
