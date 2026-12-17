@@ -61,6 +61,8 @@ func ghosttyProfile() Profile {
 	}
 }
 
+func (*GhosttyBackend) supportsLiveJoin() bool { return true }
+
 func (b *GhosttyBackend) Detect() DetectResult {
 	profile := ghosttyProfile()
 	result := DetectResult{Profile: profile}
@@ -571,6 +573,10 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	}
 	if !slices.Contains(listed, windowID) {
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
+	}
+	liveGeneration, err := b.run(ctx, "app-generation")
+	if verifyCloseGeneration(closeGeneration(binding), liveGeneration, err) != nil {
+		return InspectResult{Status: InspectAbsent, Evidence: "ghostty application generation changed"}, nil
 	}
 	live, err := b.windowTerminals(ctx, windowID)
 	if err != nil {

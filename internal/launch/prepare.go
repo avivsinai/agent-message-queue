@@ -615,9 +615,8 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		return PrepareResult{}, err
 	}
 	var boundDetect DetectResult
-	var boundBackend Backend
 	if binding != nil {
-		boundBackend = dependencies.Backends[binding.Backend]
+		boundBackend := dependencies.Backends[binding.Backend]
 		if boundBackend == nil {
 			bindingObservation.Inspection = "backend_unavailable"
 		} else {
@@ -642,7 +641,6 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			return PrepareResult{}, err
 		}
 	}
-	seatAddLayoutNotLive := prepareSeatAddLayoutNotLive(ctx, request, binding, bindingObservation, boundBackend)
 
 	if state.sessionRoot != nil {
 		authorization, inventory, authorizationErr := fsq.OpenMailboxConfigAuthorization(state.sessionRoot)
@@ -761,9 +759,6 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 
 	participantUnsupported := firstUnsupportedParticipantReason(result.Observations)
 	switch {
-	case seatAddLayoutNotLive:
-		result.Outcome, result.Reason = PrepareOutcomeActionRequired, ReasonSeatAddLayoutNotLive
-		result.RequiredActions = nil
 	case placementUnsupported:
 		result.Outcome, result.Reason = PrepareOutcomeUnsupported, PlacementUnsupportedReason
 	case participantUnsupported != "":

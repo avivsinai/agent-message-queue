@@ -272,6 +272,10 @@ type reconcileBackend struct {
 	createCheck               func(CreateRequest) error
 }
 
+func (b *reconcileBackend) supportsLiveJoin() bool {
+	return b.name == LauncherTMux || b.name == LauncherGhostty
+}
+
 func (b *reconcileBackend) Detect() DetectResult {
 	profile := Profile{Backend: b.name, Platform: "test", VersionRange: "*", Version: 1, Capabilities: []Capability{CapCreate, CapInspect, CapClose, CapFocus, CapReclaim}}
 	return DetectResult{

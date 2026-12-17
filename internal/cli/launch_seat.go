@@ -24,21 +24,19 @@ func runLaunchSeat(args []string) error {
 			"Manage one seat of a running managed launch without restarting surviving sibling seats.",
 			"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).")
 		usage()
-		_ = writeStdout("\nSubcommands:\n  add      Add one positional coder to a running team (tmux or Ghostty only).\n  replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.\n  remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.\n")
+		_ = writeStdout("\nSubcommands:\n  replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.\n  remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.\n")
 		if len(args) == 0 {
-			return UsageError("launch seat requires a subcommand: add, replace or remove")
+			return UsageError("launch seat requires a subcommand: replace or remove")
 		}
 		return nil
 	}
 	switch args[0] {
 	case "replace":
 		return runLaunchSeatReplace(args[1:])
-	case "add":
-		return runLaunchSeatAdd(args[1:], os.Stdout)
 	case "remove":
 		return runLaunchSeatRemove(args[1:])
 	default:
-		return UsageError("unknown launch seat subcommand %q (expected: add, replace or remove)", args[0])
+		return UsageError("unknown launch seat subcommand %q (expected: replace or remove)", args[0])
 	}
 }
 

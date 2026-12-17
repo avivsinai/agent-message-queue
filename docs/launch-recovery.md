@@ -27,10 +27,68 @@ legacy exact-plan grant. New confirmations write only the session record.
 
 A session qualifies when its binding records a different boot UUID on this
 host and the backend confirms the layout and every bound terminal are absent.
-Rex can restore pane IDs across server restarts, so its layouts require manual
+AMQ then reopens the layout with each seat's normal resume policy. Rex can
+restore pane IDs across server restarts, so its layouts require manual
 inspection after a reboot. A tmux window or split placed inside an existing
 session needs an operator to select its parent. A tmux layout created in its
 own session can reopen automatically.
+
+A present Ghostty layout, or a strict subset with named missing seats, can
+instead recover in place when execution evidence proves that a seat's holder
+died with the binding's previous boot. This requires
+`"recover_exited_seats": true` in the launch declaration when the layout is
+created. Only Claude Code and Pi support this recovery; Codex is refused.
+Board-created teams do not enable `recover_exited_seats` today. A legacy
+layout without holder evidence or a holder without a boot ID returns
+`seat_recovery_unavailable`; its remedy is to exit the seats, close the
+layout, and launch again with recovery enabled. An unverified holder has the
+same reason, but a retry may clear a transient inspection failure. Otherwise
+the refusal repeats until relaunch. Mixed stale holders from different boots
+return `mixed_boot_stale_seats`; `amq session resume NAME` is the explicit
+remedy and also restarts the other stale seat. A holder from the current boot is
+never revived by `launch resume`. A second resume after recovery is a no-op.
+Dry-run returns `recovery_not_previewed` for this path and does not claim
+`would_recover` or `would_attach`. Apply revalidates the binding generation
+and eligible previous-boot seats under the session and per-seat leases. This
+delegated path is recovery-only: a changed binding, a new current-boot exit,
+or lost eligibility returns `action_required` instead of focusing the window
+or falling through to an ordinary launch. A partial recovery keeps the
+binding's previous boot so the remaining seats can retry. Recovering the last
+previous-boot seat advances the binding to the recovery boot under the
+publication lease. A later same-boot close therefore cannot authorize a new
+layout, and holders that exit on the recovery boot remain eligible on the
+next boot. If the final seat fails before publication, journal cleanup does
+not lose that transition: a later apply heals the binding under the session
+and handle leases when no journal remains and every bound holder is valid or
+stale on the current boot. Any previous-boot stale, foreign-boot, or
+unverified holder blocks the heal, as does an empty seat set. Admission and
+any requested generation check complete before this write. The generation is
+rechecked under the lease, whose binding also supplies the handle set. A
+session that needs no write stays skipped without taking admission. An
+absent layout with any holder recorded on the current boot returns
+`current_boot_seat_closed`, whether that holder is live, stale, or
+unverified. A holder-less replacement ticket with a new recovery nonce gets
+the same refusal. True legacy absence with no holder evidence can reopen on
+a later boot. An unreadable ticket returns `seat_evidence_unreadable`.
+Reopening an absent layout with an existing holder requires a positive boot
+mismatch; a `kern.boottime`-to-UUID comparison returns
+`boot_identity_uncertain` instead of being treated as another boot.
+
+With `--all`, AMQ waits up to 20 seconds in total for restored seats. Each
+seat is `ready`, `failed`, or `not_attempted`. Ready requires a live wake, no
+explicitly unresponsive health report, and no Startup or delivery hold. Each
+health probe is bounded by the remaining batch deadline, including connect
+and I/O, and no new probe starts after expiry. On Linux, `ready` means only
+that the wake process is live; wake health is unknown there. Text output
+marks a failed seat `failed (look at the pane)`. Any failed seat makes its session
+`action_required` and the batch exits 6. Dry-run does not wait for wakes.
+
+AMQ reopens a layout only after proving every terminal ID in its old binding
+is absent. Tabs that Ghostty restored under new IDs were never recorded in
+that binding and are not detected. Close those old tabs by hand. A future
+read-only Ghostty inventory step could name them; resume does not claim to do
+so today.
+
 A session closed with `amq launch close` has no binding. An unresolved
 journal, missing boot ID, uncertain inventory, or absent layout on the same
 boot requires operator action. The batch continues through other sessions
@@ -410,20 +468,6 @@ settings and warns that the resume settings are ignored.
 Prepare authorizes the selected native or embedded identity contract. A daemon
 or sign-in change that changes that selection before Apply requires a new
 Prepare; Apply does not execute a different plan under the earlier authorization.
-
-## Add a coder to a running team
-
-Run `amq launch seat add (--session NAME | --root PATH) --model ID [--program PROVIDER] [--expect-n N] [--dry-run] [--json]`. The lead may run it from inside the target session. The command supports tmux and Ghostty only. Other launchers and a missing or unreadable binding refuse before Prepare and write nothing.
-
-The command adds the next positional coder `<session>-N`, creates or reuses `.worktrees/<session>-coder-N`, updates `.amq/launch.json`, joins the live launch, and appends the coder to the launched team record. It then requires a live wake with no startup or delivery hold. A folder-trust or startup prompt is action-required; answer it in the new seat. The command does not adopt an existing conversation.
-
-An incomplete declared coder is a retry and keeps its number and declared model. A plain add selects the next positional coder even when an older coder's wake is down or held. Passing `--expect-n N` for the intact top coder selects a wake-only retry and reports `wake_ready`, not another added coder. After `wake_not_ready`, answer the prompt and rerun with that explicit number. Dry-run prints the selected handle and writes nothing. More than one incomplete coder, a positional collision, or a shared project attached to another session refuses rather than skipping a number or moving the project.
-
-Prepare and trust confirmation finish before the declaration edit. The edit is compare-and-swap under the declaration lock. A failed add retains the declaration and mailbox for a stable retry. Finish that positional add or remove its declaration before ordinary launch or recovery. After possible dispatch, the worktree and execution evidence also stay in place for retry.
-
-Ghostty adds one split to the bound team tab. Its add journal contains only the new seat. One unacknowledged extra split is ambiguous: close that split, run `amq cleanup --launch-journal --root ROOT`, and retry. Multiple or unreadable extra splits refuse without guessing. Tmux creates a detached window named `<session>-N`; it does not add a pane to the existing team window.
-
-One-step removal is separate. Use the existing declaration-first seat removal flow.
 
 ## Recover an exited tmux seat
 

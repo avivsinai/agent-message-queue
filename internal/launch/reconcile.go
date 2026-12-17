@@ -127,9 +127,6 @@ type ReconcileRequest struct {
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive        map[string]string
 	CallerContext map[string]string
-	// SeatAdd authorizes the one-participant live-join path without persisting
-	// operation scope in the journal or binding.
-	SeatAdd bool
 	// GateWarningOutput receives launch warnings for ungated seats when the
 	// session policy does not require the gate. Nil discards the warnings.
 	GateWarningOutput io.Writer
@@ -232,14 +229,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if request.Context == nil {
 		request.Context = context.Background()
 	}
-	if request.CallerContext["amq_operation"] == "seat-add" {
-		request.SeatAdd = true
-		request.CallerContext = cloneCallerContext(request.CallerContext)
-		delete(request.CallerContext, "amq_operation")
-		if len(request.CallerContext) == 0 {
-			request.CallerContext = nil
-		}
-	}
 	if request.Root == nil {
 		return result, fmt.Errorf("missing pinned session root")
 	}
@@ -323,11 +312,15 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
 	boundLauncher := ""
 	boundLaunchNonce := ""
-	boundLayout := false
+	boundHasNewDeclaration := false
 	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
-		boundLayout = true
 		boundLauncher = boundary.Backend
 		boundLaunchNonce = boundary.LaunchNonce
+		keepRequested := false
+		for _, policy := range request.OnLive {
+			keepRequested = keepRequested || policy == OnLiveKeep
+		}
+		boundHasNewDeclaration = keepRequested && len(request.Config.Agents) > boundAgentCount(boundary.Resources.Resources)
 		candidates := ghosttyPresentSeatCandidates(request, boundary, nil)
 		if len(candidates) > 0 && request.CheckSeatRuntime != nil {
 			originalSeatRuntime = request.CheckSeatRuntime
@@ -339,11 +332,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			defer func() { request.CheckSeatRuntime = originalSeatRuntime }()
 		}
-	}
-	if request.SeatAdd && !hasJournal && !boundLayout {
-		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, ReasonSeatAddLayoutNotLive
-		result.Remedy = "run amq launch first"
-		return result, nil
 	}
 	if hasJournal {
 		if journal.SeatOp != nil {
@@ -409,7 +397,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	} else {
 		if request.HeldLease != nil {
 			nonce = request.HeldLease.LaunchNonce()
-		} else if request.SeatAdd && boundLaunchNonce != "" {
+		} else if boundLauncher == LauncherGhostty && boundLaunchNonce != "" && boundHasNewDeclaration {
 			nonce = boundLaunchNonce
 		} else {
 			nonce, err = generateNonce()
@@ -761,9 +749,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if reason != "" {
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
-				if reason == ReasonSeatAddLayoutNotLive {
-					result.Remedy = "run amq launch first"
-				}
 				return result, nil
 			}
 			if join {

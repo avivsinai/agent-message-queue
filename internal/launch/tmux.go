@@ -80,6 +80,8 @@ func TmuxProfile() Profile {
 	}
 }
 
+func (*TmuxBackend) supportsLiveJoin() bool { return true }
+
 func (b *TmuxBackend) Detect() DetectResult {
 	profile := TmuxProfile()
 	result := DetectResult{Profile: profile}

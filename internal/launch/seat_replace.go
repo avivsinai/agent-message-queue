@@ -86,7 +86,6 @@ type SeatReplaceResult struct {
 	TrustDigest         string            `json:"trust_digest,omitempty"`
 	Model               string            `json:"model,omitempty"`
 	DeclarationPath     string            `json:"declaration_path,omitempty"`
-	Worktree            string            `json:"worktree,omitempty"`
 	DeclarationReplaced bool              `json:"declaration_replaced,omitempty"`
 	DryRun              bool              `json:"dry_run"`
 	Stop                bool              `json:"stop,omitempty"`

@@ -24,14 +24,12 @@ func seatAddReviewRequest(t *testing.T) (*fakeGhostty, ReconcileRequest) {
 		{Handle: "demo-2", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled},
 	}
 	request.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep, "demo-2": OnLiveKeep}
-	request.CallerContext = map[string]string{"amq_operation": "seat-add"}
 	return fake, request
 }
 
-func TestGhosttyPublicJoinRequiresSinglePositionalAdd(t *testing.T) {
+func TestGhosttyPublicJoinAcceptsOneAndRefusesMultiple(t *testing.T) {
 	for _, extra := range []int{0, 1} {
 		_, request := seatAddReviewRequest(t)
-		request.CallerContext = nil
 		if extra == 1 {
 			if err := fsq.EnsureAgentDirs(request.Root.Base(), "demo-3"); err != nil {
 				t.Fatal(err)
@@ -40,8 +38,11 @@ func TestGhosttyPublicJoinRequiresSinglePositionalAdd(t *testing.T) {
 			request.OnLive["demo-3"] = OnLiveKeep
 		}
 		result, err := Reconcile(request)
-		if err != nil || result.Reason != PlacementUnsupportedReason {
-			t.Fatalf("unscoped join with %d extra seats = %+v, %v", extra, result, err)
+		if extra == 0 && (err != nil || result.AggregateCode != 0) {
+			t.Fatalf("ordinary one-seat join = %+v, %v", result, err)
+		}
+		if extra == 1 && (err != nil || result.Reason != PlacementUnsupportedReason) {
+			t.Fatalf("multi-seat join = %+v, %v", result, err)
 		}
 	}
 }
@@ -139,31 +140,6 @@ func TestGhosttyStaleSingleAgentJournalDoesNotMatchOlderRevision(t *testing.T) {
 	}
 }
 
-func TestGhosttyAddDoesNotPublishCallerOperation(t *testing.T) {
-	_, request := seatAddReviewRequest(t)
-	binding, err := LoadBinding(request.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := AcquireLease(request.Root, binding.LaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = lease.Release() }()
-	request.HeldLease = lease
-	result, err := Reconcile(request)
-	if err != nil || result.AggregateCode != 0 {
-		t.Fatalf("add = %+v, %v", result, err)
-	}
-	after, err := LoadBinding(request.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after.CallerContext["amq_operation"] == "seat-add" {
-		t.Fatalf("add scope escaped into binding: %+v", after.CallerContext)
-	}
-}
-
 func TestGhosttyRecoveryAuthoritySurvivesAdd(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "lead", "neighbor")
 	recoveryRun := f.backend.run
@@ -173,7 +149,6 @@ func TestGhosttyRecoveryAuthoritySurvivesAdd(t *testing.T) {
 	}
 	f.request.Config.Agents = append(f.request.Config.Agents, ProjectAgentConfig{Handle: "demo-2", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
 	f.request.OnLive = map[string]string{"lead": OnLiveKeep, "neighbor": OnLiveKeep, "demo-2": OnLiveKeep}
-	f.request.CallerContext = map[string]string{"amq_operation": "seat-add"}
 	result, err := Reconcile(f.request)
 	if err != nil || result.AggregateCode != 0 {
 		t.Fatalf("add = %+v, %v", result, err)
@@ -191,7 +166,6 @@ func TestGhosttyRecoveryAuthoritySurvivesAdd(t *testing.T) {
 	f.closeSeatTerminal(t, "lead")
 	f.markSeatProcessExited(t, "lead")
 	f.request.CallerContext = nil
-	f.request.SeatAdd = false
 	f.request.OnLive = nil
 	f.request.CheckSeatRuntime = func(_ ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
@@ -261,7 +235,6 @@ func TestGhosttyFreshAddDefiniteErrorKeepsSiblingTickets(t *testing.T) {
 	}
 	f.request.Config.Agents = append(f.request.Config.Agents, ProjectAgentConfig{Handle: "demo-2", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
 	f.request.OnLive = map[string]string{"lead": OnLiveKeep, "neighbor": OnLiveKeep, "demo-2": OnLiveKeep}
-	f.request.CallerContext = map[string]string{"amq_operation": "seat-add"}
 	f.request.CrashHook = func(stage string) error {
 		if stage == "journal_written" {
 			armed = true
@@ -298,7 +271,6 @@ func TestGhosttyAddRefusesDeadSibling(t *testing.T) {
 	}
 	f.request.Config.Agents = append(f.request.Config.Agents, ProjectAgentConfig{Handle: "demo-2", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
 	f.request.OnLive = map[string]string{"lead": OnLiveKeep, "neighbor": OnLiveKeep, "demo-2": OnLiveKeep}
-	f.request.CallerContext = map[string]string{"amq_operation": "seat-add"}
 	result, err := Reconcile(f.request)
 	if err != nil || result.Reason != "recover lead first" {
 		t.Fatalf("dead sibling add = %+v, %v", result, err)

@@ -56,7 +56,7 @@ func TestGhosttyMissingSeatRefusalNamesSeatsAndCommand(t *testing.T) {
 	}
 	for _, op := range fake.ops()[beforeOps:] {
 		switch op[0] {
-		case "version", "list-windows", "window-terminals":
+		case "version", "list-windows", "app-generation", "window-terminals":
 		default:
 			t.Fatalf("refusal mutated backend with op %v", op)
 		}

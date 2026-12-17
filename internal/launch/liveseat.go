@@ -1,7 +1,5 @@
 package launch
 
-import "context"
-
 const (
 	SeatKept    = "kept"
 	SeatCreated = "created"
@@ -11,7 +9,6 @@ const (
 const (
 	ReasonLiveParticipantRefused = "live_participant_refused"
 	ReasonCohortRefused          = "cohort_refused"
-	ReasonSeatAddLayoutNotLive   = "seat_add_layout_not_live"
 )
 
 const (
@@ -94,8 +91,16 @@ func classifyOneLiveSeat(facts SeatFacts) SeatDisposition {
 	return SeatDisposition{Handle: facts.Handle, Decision: SeatRefused, ReasonCode: ReasonLiveParticipantRefused}
 }
 
-func omittedPlacementJoinSupported(backend string, placement *Placement) bool {
-	return (backend == LauncherTMux || backend == LauncherGhostty) && placement == nil
+type liveJoinBackend interface {
+	supportsLiveJoin() bool
+}
+
+func omittedPlacementJoinSupported(backend Backend, placement *Placement) bool {
+	if placement != nil {
+		return false
+	}
+	joiner, ok := backend.(liveJoinBackend)
+	return ok && joiner.supportsLiveJoin()
 }
 
 func onLiveKeepHandles(participants []PrepareParticipant) []string {
@@ -119,26 +124,6 @@ func ticketAgentsForCreate(planned []plannedAgent, joinBinding *BindingRecord) [
 		}
 	}
 	return filtered
-}
-
-func prepareSeatAddLayoutNotLive(ctx context.Context, request PrepareRequest, binding *BindingRecord, observation prepareBindingObservation, backend Backend) bool {
-	if request.CallerContext["amq_operation"] != "seat-add" {
-		return false
-	}
-	if binding == nil || !observation.Present || observation.Inspection != string(InspectPresent) {
-		return true
-	}
-	if binding.Backend == LauncherGhostty {
-		ghostty, ok := backend.(*GhosttyBackend)
-		if !ok {
-			return true
-		}
-		live, err := ghostty.run(ctx, "app-generation")
-		if verifyCloseGeneration(closeGeneration(*binding), live, err) != nil {
-			return true
-		}
-	}
-	return false
 }
 
 func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]SeatDisposition, bool, string) {
@@ -169,8 +154,8 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 		foreign = true
 	}
 	if inspection.Status == InspectAbsent && !foreign {
-		if request.SeatAdd {
-			return nil, false, ReasonSeatAddLayoutNotLive
+		if binding.Backend == LauncherGhostty {
+			return nil, false, ReasonLiveParticipantRefused
 		}
 		// Nothing is live: the absent-binding path recreates the session. A
 		// binding another host or instance owns inspects as absent here and
@@ -203,7 +188,7 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	}
 	if kept > 0 && created > 0 {
 		if binding.Backend == LauncherGhostty {
-			if created != 1 || !request.SeatAdd {
+			if created != 1 {
 				return seats, false, PlacementUnsupportedReason
 			}
 			recoveryRequest := request
@@ -219,7 +204,7 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 				return seats, false, "recover " + candidates[0].Handle + " first"
 			}
 		}
-		if !omittedPlacementJoinSupported(binding.Backend, request.Placement) {
+		if !omittedPlacementJoinSupported(backend, request.Placement) {
 			return seats, false, PlacementUnsupportedReason
 		}
 		return seats, true, ""
