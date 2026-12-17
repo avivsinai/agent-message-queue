@@ -299,11 +299,13 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
-	b.protectWindowTitle(windowID)
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
 	if req.Placement.ConsultantCount() > 0 {
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxSessionResource(sessionID, name)}, panes, paneID)
 		keepConsultantContainer = err == nil
+		if err == nil {
+			b.protectWindowTitle(windowID)
+		}
 		return created, err
 	}
 	for i, agent := range req.Plan.Agents[1:] {
@@ -333,7 +335,12 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	if issues := tmuxAgentInventoryIssues(resources, req.Plan, 1); len(issues) != 0 {
 		return CreateResult{}, fmt.Errorf("created tmux inventory differs from plan: %s", strings.Join(issues, ","))
 	}
-	return b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	created, err := b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	b.protectWindowTitle(windowID)
+	return created, nil
 }
 
 func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
@@ -391,7 +398,6 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
-	b.protectWindowTitle(windowID)
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
 	if consultants > 0 {
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)
@@ -399,6 +405,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 			return created, err
 		}
 		keepConsultantContainer = true
+		b.protectWindowTitle(windowID)
 		return created, nil
 	}
 	for i, agent := range req.Plan.Agents[1:] {
@@ -425,7 +432,12 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, err
 	}
 	resources := append([]ResourceIdentity{{OpaqueID: tmuxWindowResource(windowID)}}, panes...)
-	return b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	created, err := b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	b.protectWindowTitle(windowID)
+	return created, nil
 }
 
 func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
