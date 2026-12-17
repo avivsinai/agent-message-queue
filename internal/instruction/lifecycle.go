@@ -318,12 +318,25 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			lifecycle, lookupErr = projectMessages(root, record, history.messages)
 			return lookupErr
 		}
+		var undelivered format.Message
 		if action.Actor != thread.HumanHandle {
 			var err error
-			record, lifecycle, err = deliverUndeliveredLifecycle(root, action, history)
+			record, lifecycle, undelivered, err = deliverUndeliveredLifecycle(root, action, history)
 			if err != nil || lifecycle.State != "" {
 				return err
 			}
+		}
+		if undelivered.Header.ID != "" {
+			data, err := undelivered.MarshalPreserveBody()
+			if err != nil {
+				return err
+			}
+			_, err = fsq.DeliverToInbox(root, thread.HumanHandle, undelivered.Header.ID+".md", data)
+			if err != nil {
+				lifecycle = Lifecycle{}
+				return fmt.Errorf("lifecycle action %s was not delivered to the owner inbox; retry the same action to deliver it: %w", undelivered.Header.ID, err)
+			}
+			return nil
 		}
 		record, err = Lookup(root, root.Base(), action.InstructionID)
 		if err != nil {
@@ -373,25 +386,43 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 
 // deliverUndeliveredLifecycle converges a sender copy left by a crash or
 // refused owner delivery. The owner mailbox remains the only lifecycle source.
-func deliverUndeliveredLifecycle(root *fsq.DeliveryRoot, action Action, history instructionHistory) (Record, Lifecycle, error) {
+func deliverUndeliveredLifecycle(root *fsq.DeliveryRoot, action Action, history instructionHistory) (Record, Lifecycle, format.Message, error) {
 	dir := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return Record{}, Lifecycle{}, nil
+		return Record{}, Lifecycle{}, format.Message{}, nil
 	}
 	if err != nil {
-		return Record{}, Lifecycle{}, err
+		return Record{}, Lifecycle{}, format.Message{}, err
 	}
+	versions, err := root.OpenVersionDir(dir)
+	if err != nil {
+		return Record{}, Lifecycle{}, format.Message{}, err
+	}
+	defer func() { _ = versions.Close() }()
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		if history.byID[strings.TrimSuffix(entry.Name(), ".md")].message.Header.ID != "" {
+		id := strings.TrimSuffix(entry.Name(), ".md")
+		if history.byID[id].message.Header.ID != "" {
+			continue
+		}
+		file, _, err := versions.Open(entry.Name())
+		if err != nil {
+			return Record{}, Lifecycle{}, format.Message{}, fmt.Errorf("read undelivered lifecycle action header %s: %w", entry.Name(), err)
+		}
+		header, err := format.ReadHeader(file)
+		_ = file.Close()
+		if err != nil {
+			return Record{}, Lifecycle{}, format.Message{}, fmt.Errorf("read undelivered lifecycle action header %s: %w", entry.Name(), err)
+		}
+		if _, present := header.Context[LifecycleContext]; !present {
 			continue
 		}
 		message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, entry.Name()))
 		if err != nil {
-			return Record{}, Lifecycle{}, fmt.Errorf("read undelivered lifecycle action %s: %w", entry.Name(), err)
+			return Record{}, Lifecycle{}, format.Message{}, fmt.Errorf("read undelivered lifecycle action %s: %w", entry.Name(), err)
 		}
 		raw, present := message.Header.Context[LifecycleContext]
 		if !present {
@@ -399,34 +430,27 @@ func deliverUndeliveredLifecycle(root *fsq.DeliveryRoot, action Action, history 
 		}
 		stored, err := decodeAction(message, raw)
 		if err != nil {
-			return Record{}, Lifecycle{}, fmt.Errorf("undelivered lifecycle action %s: %w", message.Header.ID, err)
+			return Record{}, Lifecycle{}, format.Message{}, fmt.Errorf("undelivered lifecycle action %s: %w", message.Header.ID, err)
 		}
 		if stored.InstructionID != action.InstructionID || stored.ExpectedID != action.ExpectedID {
 			continue
 		}
 		if !sameLifecycleContent(stored, action) {
-			return Record{}, Lifecycle{}, fmt.Errorf("%w: pending undelivered action %s has different content", ErrConflict, stored.MessageID)
+			return Record{}, Lifecycle{}, format.Message{}, fmt.Errorf("%w: pending undelivered action %s has different content", ErrConflict, stored.MessageID)
 		}
 		record, err := Lookup(root, root.Base(), stored.InstructionID)
 		if err != nil {
-			return Record{}, Lifecycle{}, err
+			return Record{}, Lifecycle{}, format.Message{}, err
 		}
 		messages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: message, senderOutbox: true})
 		slices.SortFunc(messages, compareOwnerMessages)
 		lifecycle, err := projectMessages(root, record, messages)
 		if err != nil {
-			return Record{}, Lifecycle{}, fmt.Errorf("undelivered lifecycle action %s: %w", stored.MessageID, err)
+			return Record{}, Lifecycle{}, format.Message{}, fmt.Errorf("undelivered lifecycle action %s: %w", stored.MessageID, err)
 		}
-		data, err := message.MarshalPreserveBody()
-		if err != nil {
-			return Record{}, Lifecycle{}, err
-		}
-		if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, entry.Name(), data); err != nil {
-			return record, Lifecycle{}, fmt.Errorf("lifecycle action %s was not delivered to the owner inbox; retry the same action to deliver it: %w", stored.MessageID, err)
-		}
-		return record, lifecycle, nil
+		return record, lifecycle, message, nil
 	}
-	return Record{}, Lifecycle{}, nil
+	return Record{}, Lifecycle{}, format.Message{}, nil
 }
 
 func sameLifecycleContent(a, b Action) bool {
