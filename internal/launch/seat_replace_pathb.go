@@ -536,7 +536,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 
 	// Create and mark the replacement window in the bound tmux session.
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
-	_, newPaneID, createErr := tmuxBackend.createReplacementWindow(req.Context, binding, sessionID, sessionName, targetPlanned.plan, replacementTitle, seatNonce, cmd, reloadedCfg.RecoverExitedSeats, req.CrashHook)
+	newWindowID, newPaneID, createErr := tmuxBackend.createReplacementWindow(req.Context, binding, sessionID, sessionName, targetPlanned.plan, replacementTitle, seatNonce, cmd, reloadedCfg.RecoverExitedSeats, req.CrashHook)
 	if createErr != nil {
 		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm replacement window creation for %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", req.Handle, createErr, req.Session, req.Handle))
 		return r
@@ -567,7 +567,11 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		r.refuse("lease_release_failed", err.Error())
 		return r
 	}
-	return finishPathBSeatReplacement(req, tmuxBackend, journal, newPaneID, pendingConv, r)
+	result := finishPathBSeatReplacement(req, tmuxBackend, journal, newPaneID, pendingConv, r)
+	if result.Outcome == "replaced" {
+		tmuxBackend.protectWindowTitles(req.Context, newWindowID)
+	}
+	return result
 }
 
 func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, newPaneID string, pendingConv ConversationRecord, r SeatReplaceResult) SeatReplaceResult {

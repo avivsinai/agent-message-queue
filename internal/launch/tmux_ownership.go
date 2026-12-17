@@ -6,6 +6,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, error) {
@@ -62,14 +63,25 @@ func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) e
 	if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, "@amq_agent", handle)...); err != nil {
 		return fmt.Errorf("mark tmux window for %s: %w", handle, err)
 	}
-	b.protectWindowTitle(ctx, windowID)
 	return nil
 }
 
-func (b *TmuxBackend) protectWindowTitle(ctx context.Context, windowID string) {
-	for _, option := range []string{"automatic-rename", "allow-rename"} {
-		if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, option, "off")...); err != nil {
-			log.Printf("tmux %s off failed for new window %s; title may change: %v", option, windowID, err)
+// protectWindowTitles is best effort, only after the caller has finished the
+// required tmux operations. All of this layout's titles share one short budget.
+func (b *TmuxBackend) protectWindowTitles(parent context.Context, windowIDs ...string) {
+	if len(windowIDs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
+	defer cancel()
+	for _, windowID := range windowIDs {
+		for _, option := range []string{"automatic-rename", "allow-rename"} {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, option, "off")...); err != nil {
+				log.Printf("tmux %s off failed for new window %s; title may change: %v", option, windowID, err)
+			}
 		}
 	}
 }

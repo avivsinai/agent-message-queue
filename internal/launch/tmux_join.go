@@ -23,6 +23,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 	for _, delta := range req.JoinDeltas {
 		journaled[delta.Handle] = delta
 	}
+	var newWindowIDs []string
 	for _, agent := range req.Plan.Agents {
 		resources, resourceErr := b.liveResources(ctx, name)
 		if resourceErr != nil {
@@ -76,6 +77,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 			}
 		}
 		journaled[agent.Handle] = delta
+		newWindowIDs = append(newWindowIDs, windowFields[0])
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
@@ -95,7 +97,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 	if resources[0].OpaqueID != tmuxSessionResource(sessionID, name) {
 		return CreateResult{}, fmt.Errorf("joined tmux session identity changed before binding")
 	}
-	return b.createdBinding(detect, nonce, resources, req.JoinBinding.Placement)
+	return b.createdBinding(detect, nonce, resources, req.JoinBinding.Placement, newWindowIDs...)
 }
 
 func (b *TmuxBackend) validateJoinSession(ctx context.Context, binding BindingRecord, sessionID, name string) error {

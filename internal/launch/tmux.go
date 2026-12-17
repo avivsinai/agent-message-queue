@@ -185,6 +185,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
+	windowIDs := []string{windowID}
 	for _, agent := range req.Plan.Agents[1:] {
 		createdWindow, createErr := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
 			"-t", "="+name, "-n", tmuxWindowTitle(req, agent, false), agentCommand(req, agent))...)
@@ -201,6 +202,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := b.markPane(ctx, windowFields[1], agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		windowIDs = append(windowIDs, windowFields[0])
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
@@ -212,7 +214,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if resources[0].OpaqueID != tmuxSessionResource(sessionID, name) {
 		return CreateResult{}, fmt.Errorf("created tmux session identity changed before binding")
 	}
-	return b.createdBinding(detect, first.LaunchNonce, resources, preview)
+	return b.createdBinding(detect, first.LaunchNonce, resources, preview, windowIDs...)
 }
 
 func (b *TmuxBackend) Inspect(req InspectRequest) (InspectResult, error) {

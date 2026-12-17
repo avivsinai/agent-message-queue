@@ -259,6 +259,36 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 	return "", fmt.Errorf("unexpected tmux command: %v", args)
 }
 
+func TestReplaceSeatPathBTitleTimeoutDoesNotBlockBinding(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	// #2663 review: a title command could exhaust the deadline needed for
+	// ownership stamps. Model that deadline without waiting on a wall clock.
+	var expired context.Context
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if ctx == expired {
+			return "", context.DeadlineExceeded
+		}
+		if slices.Contains(args, "automatic-rename") {
+			expired = ctx
+			return "", context.DeadlineExceeded
+		}
+		return f.runTmux(ctx, args...)
+	}
+	result := ReplaceSeat(f.req)
+	f.ackWG.Wait()
+	if expired == nil || result.ExitCode != 0 || result.Outcome != "replaced" ||
+		result.Target.Resource != "tmux:v1:pane:%31" {
+		t.Fatalf("Path B replacement with title timeout = %+v (title attempted=%t)", result, expired != nil)
+	}
+	binding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resource, count := findBoundResource(binding, "coder"); count != 1 || resource.OpaqueID != result.Target.Resource {
+		t.Fatalf("replacement pane not durably bound: resource=%+v count=%d", resource, count)
+	}
+}
+
 func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
 	leadBeforeConv, err := LoadConversation(f.req.Root, "lead")
