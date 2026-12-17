@@ -172,7 +172,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	first := req.Plan.Agents[0]
 	firstLine := agentCommand(req, first)
 	out, err := b.runNewSessionWithTransientRetry(ctx, b.args("new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
-		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment+"="+first.LaunchNonce, firstLine)...)
+		"-s", name, "-n", tmuxWindowTitle(req, first, false), "-e", tmuxNonceEnvironment+"="+first.LaunchNonce, firstLine)...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux session: %w", err)
 	}
@@ -189,7 +189,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	}
 	for _, agent := range req.Plan.Agents[1:] {
 		createdWindow, createErr := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-			"-t", "="+name, "-n", agent.Handle, agentCommand(req, agent))...)
+			"-t", "="+name, "-n", tmuxWindowTitle(req, agent, false), agentCommand(req, agent))...)
 		if createErr != nil {
 			return CreateResult{}, fmt.Errorf("create tmux window for %s: %w", agent.Handle, createErr)
 		}

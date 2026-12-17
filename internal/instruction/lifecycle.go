@@ -43,16 +43,7 @@ const (
 	TypeTerminalCapture = "terminal_capture"
 
 	maxDeviationReasonBytes = 64 << 10
-
-	AcceptWritesDisabledMessage           = "instruction acceptance turns on in a later release; nothing was written"
-	WithdrawnResolveWritesDisabledMessage = "instruction drop turns on in a later release; nothing was written"
 )
-
-// SHORTCUT: accept writer gate; enable after deployed readers decode accept and owner-action channel/deviation_id.
-const AcceptWritesEnabled = false
-
-// SHORTCUT: withdrawn-resolution writer gate; enable after deployed readers decode resolve state=withdrawn.
-const WithdrawnResolveWritesEnabled = false
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")
@@ -280,14 +271,8 @@ func projectionErrorCode(err error) string {
 // only new filenames, validates the new message, and commits its references.
 // Replaying identical bytes is a no-op; reusing an ID for another action fails.
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
-	if action.Operation == ActionAccept && !AcceptWritesEnabled {
-		return Record{}, Lifecycle{}, errors.New(AcceptWritesDisabledMessage)
-	}
 	if promiseOperation(action.Operation) && !promiseWritesReleased {
 		return Record{}, Lifecycle{}, ErrPromiseWritesUnavailable
-	}
-	if action.Operation == ActionResolve && action.State == StateWithdrawn && !WithdrawnResolveWritesEnabled {
-		return Record{}, Lifecycle{}, errors.New(WithdrawnResolveWritesDisabledMessage)
 	}
 	if err := validateActionIdentity(action); err != nil {
 		return Record{}, Lifecycle{}, err
@@ -341,6 +326,7 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			return err
 		}
 		candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: newMessage, senderOutbox: true})
+		slices.SortFunc(candidateMessages, compareOwnerMessages)
 		lifecycle, err = projectMessages(root, record, candidateMessages)
 		if err != nil {
 			return err
@@ -613,15 +599,17 @@ func rebuildInstructionMessages(history *instructionHistory) {
 	for _, message := range history.byID {
 		history.messages = append(history.messages, message)
 	}
-	slices.SortFunc(history.messages, func(a, b ownerMessage) int {
-		at, _ := time.Parse(time.RFC3339Nano, a.message.Header.Created)
-		bt, _ := time.Parse(time.RFC3339Nano, b.message.Header.Created)
-		if n := at.Compare(bt); n != 0 {
-			return n
-		}
-		return strings.Compare(a.message.Header.ID, b.message.Header.ID)
-	})
+	slices.SortFunc(history.messages, compareOwnerMessages)
 	history.dirtyMessages = false
+}
+
+func compareOwnerMessages(a, b ownerMessage) int {
+	at, _ := time.Parse(time.RFC3339Nano, a.message.Header.Created)
+	bt, _ := time.Parse(time.RFC3339Nano, b.message.Header.Created)
+	if n := at.Compare(bt); n != 0 {
+		return n
+	}
+	return strings.Compare(a.message.Header.ID, b.message.Header.ID)
 }
 
 func rebuildInstructionErrors(history *instructionHistory) {

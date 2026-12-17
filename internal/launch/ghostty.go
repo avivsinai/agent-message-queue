@@ -280,6 +280,9 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
 		}
 	}
+	if err := b.nameCreatedTerminals(windowID, tabID, req, terminalIDs); err != nil {
+		b.warnGhosttyTitle(err)
+	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
 	live, err := b.run(context.Background(), "app-generation")
 	if err := verifyCloseGeneration(generation, live, err); err != nil {
@@ -306,6 +309,47 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	}
 	b.rememberGeneration(nonce, windowID)
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
+}
+
+func (b *GhosttyBackend) warnGhosttyTitle(err error) {
+	logf := b.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("ghostty name override failed; launch continues without AMQ titles: %v", err)
+}
+
+func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req CreateRequest, terminalIDs []string) error {
+	if len(req.Titles) == 0 {
+		return nil
+	}
+	args := []string{"name-overrides", windowID, tabID, req.Session}
+	for i, agent := range req.Plan.Agents {
+		title := req.Titles[agent.Handle]
+		if title == "" {
+			continue
+		}
+		args = append(args, terminalIDs[i], title)
+	}
+	if len(args) == 4 {
+		return nil
+	}
+	ctx, cancel := b.inspectCallContext()
+	defer cancel()
+	_, err := b.run(ctx, args...)
+	return err
+}
+
+func (b *GhosttyBackend) nameReplacementTerminal(session string, seat plannedAgent, terminalID string) {
+	title, err := titleForPlanned(session, seat)
+	if err != nil {
+		b.warnGhosttyTitle(err)
+		return
+	}
+	req := CreateRequest{Session: session, Plan: Plan{Agents: []AgentPlan{seat.plan}}, Titles: map[string]string{seat.plan.Handle: title}}
+	if err := b.nameCreatedTerminals("", "", req, []string{terminalID}); err != nil {
+		b.warnGhosttyTitle(err)
+	}
 }
 
 const ghosttyEqualizeRefused = "ghostty equalize refused"
@@ -962,6 +1006,31 @@ on run argv
 		set matches to terminals whose id is targetID
 		if (count of matches) is not 1 then error "ghostty terminal not unique"
 		input text payload to (item 1 of matches)
+	end tell
+end run
+`, nil
+	case "name-overrides":
+		return `
+on run argv
+	set winID to item 1 of argv
+	set tabID to item 2 of argv
+	set tabTitle to item 3 of argv
+	tell application "Ghostty"
+		if tabID is not "" then
+			set wins to windows whose id is winID
+			if (count of wins) is not 1 then error "ghostty window not unique"
+			set found to tabs of (item 1 of wins) whose id is tabID
+			if (count of found) is not 1 then error "ghostty tab not unique"
+			set name override of (item 1 of found) to tabTitle
+		end if
+		set i to 4
+		repeat while i < (count of argv)
+			set matches to terminals whose id is (item i of argv)
+			if (count of matches) is not 1 then error "ghostty terminal not unique"
+			set name override of (item 1 of matches) to (item (i + 1) of argv)
+			set i to i + 2
+		end repeat
+		return "ok"
 	end tell
 end run
 `, nil

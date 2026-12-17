@@ -2214,7 +2214,9 @@ func validateSeatTicketForBinding(root *fsq.DeliveryRoot, b BindingRecord, targe
 		}
 	} else if ticket.SeatLayoutNonce != "" {
 		layout = ticket.SeatLayoutNonce
-		resource = ticket.SeatResource
+		if ticket.SeatResource != "" {
+			resource = ticket.SeatResource
+		}
 	}
 	if layout != b.LaunchNonce || !strings.EqualFold(resource, target.OpaqueID) {
 		return fmt.Errorf("execution layout generation or resource differs for %s", target.Agent)

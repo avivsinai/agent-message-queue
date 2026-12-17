@@ -1,5 +1,10 @@
 package launch
 
+import (
+	"slices"
+	"strings"
+)
+
 const (
 	SeatKept    = "kept"
 	SeatCreated = "created"
@@ -113,20 +118,47 @@ func onLiveKeepHandles(participants []PrepareParticipant) []string {
 	return handles
 }
 
-func ticketAgentsForCreate(planned []plannedAgent, joinBinding *BindingRecord) []plannedAgent {
+// agentsForCreate returns the seats that this create opens: all of them, or the
+// ones that the joined layout has no terminal for. A joining seat that resumes
+// its saved conversation has no record to write, so the record does not decide.
+func agentsForCreate(planned []plannedAgent, joinBinding *BindingRecord) []plannedAgent {
 	if joinBinding == nil {
 		return planned
 	}
 	filtered := make([]plannedAgent, 0, len(planned))
 	for _, agent := range planned {
-		if agent.write {
+		if _, bound := findBoundResource(*joinBinding, agent.plan.Handle); bound == 0 {
 			filtered = append(filtered, agent)
 		}
 	}
 	return filtered
 }
 
-func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]SeatDisposition, bool, string) {
+// markJoinRows completes the rows of a join: a joining seat that resumes its
+// conversation, and a kept seat without a saved conversation, which needs none
+// while it runs.
+func markJoinRows(binding BindingRecord, planned []plannedAgent, result *ReconcileResult) {
+	for i := range result.Seats {
+		seat := &result.Seats[i]
+		for _, agent := range planned {
+			if seat.Decision == SeatCreated && agent.plan.Handle == seat.Handle && result.Agents[agent.index].ConversationDisposition == DispositionResumed {
+				seat.StartMode = StartModeResumed
+			}
+		}
+	}
+	for i := range result.Agents {
+		row := &result.Agents[i]
+		if _, kept := findBoundResource(binding, row.Handle); kept != 0 && (row.Reason == ReasonStaleConversation || row.Reason == ReasonNoSavedConversation) {
+			row.Code = 0
+		}
+	}
+}
+
+// reconcileLiveSeats decides which seats a launch of a bound session keeps and
+// which it creates. It decides nothing for a launch that names another
+// launcher. A declared seat that this machine cannot plan and the layout does
+// not hold takes no part.
+func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord, planned []plannedAgent) ([]SeatDisposition, bool, string) {
 	anyKeep := false
 	for _, policy := range request.OnLive {
 		if policy == OnLiveKeep {
@@ -134,7 +166,8 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 			break
 		}
 	}
-	if !anyKeep {
+	launcher := strings.TrimSpace(request.Launcher)
+	if !anyKeep || launcher != "" && launcher != LauncherAuto && launcher != binding.Backend {
 		return nil, false, ""
 	}
 	backend := request.Backends[binding.Backend]
@@ -164,6 +197,10 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	}
 	participants := make([]PrepareParticipant, 0, len(request.Config.Agents))
 	for _, cfg := range request.Config.Agents {
+		_, bound := findBoundResource(binding, cfg.Handle)
+		if bound == 0 && !slices.ContainsFunc(planned, func(agent plannedAgent) bool { return agent.plan.Handle == cfg.Handle }) {
+			continue
+		}
 		participants = append(participants, PrepareParticipant{
 			Handle: cfg.Handle, Runnable: true, OnLive: request.OnLive[cfg.Handle],
 		})

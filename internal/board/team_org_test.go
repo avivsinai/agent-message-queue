@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -160,7 +161,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	for _, want := range []string{
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`, `data-team-session="alpha"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
-		"record unreadable; hierarchy unavailable.", "data-team-org-error>", `href="#` + inboxAnchor("q1") + `"`,
+		"record unreadable; hierarchy unavailable.", "data-team-org-error>", "data-team-org-summary", "data-team-org-legend", `href="#` + inboxAnchor("q1") + `"`,
 		".team-org-tree li li::before", ".team-org-root::before", ".team-org-team::after", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
 	} {
 		if !strings.Contains(html, want) {
@@ -439,30 +440,33 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	m := Model{
 		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(),
 		Roster: []RosterSession{
-			{Session: "hq", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "hq", Handle: "hub", Role: "coordinator", Model: "opus"}}}},
+			{Session: "base", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "base", Handle: "coord-a", Role: "coordinator", Model: "opus"}}}},
 			{Session: "alpha", Agents: []RosterAgent{
-				{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead"}},
-				{RosterEntry: RosterEntry{Session: "alpha", Handle: "hub", Role: "coder"}},
+				{RosterEntry: RosterEntry{Session: "alpha", Handle: "guide-a", Role: "lead"}},
+				{RosterEntry: RosterEntry{Session: "alpha", Handle: "worker-a", Role: "coder"}},
 			}},
-			{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "lead", Role: "lead"}}}},
+			{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "guide-a", Role: "lead"}}}},
 		},
 		Stations: []Station{
-			{Session: "hq", Handle: "hub", State: StationWorking},
-			{Session: "alpha", Handle: "hub", State: StationWorking},
+			{Session: "base", Handle: "coord-a", State: StationWorking},
+			{Session: "alpha", Handle: "worker-a", State: StationWorking},
 		},
 		Asks: []Ask{
-			{Key: "q25", Kind: "question", Human: true, From: Participant{Session: "hq", Handle: "hub"}, Opened: now},
-			{Key: "qa", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "hub"}, Opened: now},
+			{Key: "/base#q25", Kind: "question", Human: true, From: Participant{Session: "base", Handle: "coord-a"}, Opened: now},
+			{Key: "qa", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "worker-a"}, Opened: now},
 		},
 	}
 	m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "qa", Kind: "question"})
 	for i := 0; i <= viewLimit; i++ {
 		id := "q" + strconv.Itoa(i)
+		if i == viewLimit {
+			id = "/base#q25"
+		}
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: id, Kind: "question"})
 	}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
-		"q25": {Key: "q25", ID: "q25", Session: "hq", From: "hub", Kind: "question"},
-		"qa":  {Key: "qa", ID: "qa", Session: "alpha", From: "hub", Kind: "question"},
+		"/base#q25": {Key: "/base#q25", ID: "q25", Session: "base", From: "coord-a", Kind: "question"},
+		"qa":        {Key: "qa", ID: "qa", Session: "alpha", From: "worker-a", Kind: "question"},
 	}}
 	snapshot.fillTeam(&m)
 	org := m.TeamPage.Org
@@ -474,7 +478,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 			t.Fatal("another team's wait leaked into beta")
 		}
 		for _, agent := range team.Agents {
-			want := team.Session == "alpha" && agent.Handle == "hub"
+			want := team.Session == "alpha" && agent.Handle == "worker-a"
 			if want && (len(agent.Waiting) != 1 || agent.Waiting[0].ID != "qa") {
 				t.Fatalf("same-named coder question = %+v", agent)
 			}
@@ -489,6 +493,63 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	coder := org.Teams[0].Coders[0]
 	if coder.WaitingCount != 1 || coder.Target != inboxAnchor("qa") {
 		t.Fatalf("same-named coder chart target = %+v", coder)
+	}
+}
+
+func TestTeamOrgWaitingSurvivesQuestionHistoryWindow(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
+		RosterEntry: RosterEntry{Session: "alpha", Handle: "coder-a", Role: "coder"},
+	}}}}}
+	m.Asks = []Ask{
+		{Key: "/base#old-open", Kind: "question", Human: true, Subject: "Old unresolved question", Opened: now.Add(-time.Hour),
+			From: Participant{Session: "alpha", Handle: "coder-a"}},
+		{Key: "old-discuss", Kind: "question", Human: true, Subject: "Old discussion", Opened: now.Add(-2 * time.Hour), Ruling: true,
+			From: Participant{Session: "alpha", Handle: "coder-a"}},
+	}
+	m.Inbox.Items = []OwnerItem{{ID: "/base#old-open", Kind: "question", Title: "Old unresolved question"}}
+	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
+		"/base#old-open": {Key: "/base#old-open", ID: "old-open", Session: "alpha", From: "coder-a", Kind: "question", Subject: "Old unresolved question", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+		"old-discuss":    {Key: "old-discuss", ID: "old-discuss", Session: "alpha", From: "coder-a", Kind: "question", Subject: "Old discussion", Created: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		"discuss-reply":  {Key: "discuss-reply", ID: "discuss-reply", Session: "alpha", From: "user", Kind: "status", Refs: []string{"old-discuss"}, Labels: []string{"discuss"}, Created: now.Add(-90 * time.Minute).Format(time.RFC3339)},
+	}}
+	for i := 0; i < teamThreadMessages; i++ {
+		key := "answered-" + strconv.Itoa(i)
+		created := now.Add(time.Duration(i) * time.Minute)
+		m.Asks = append(m.Asks, Ask{Key: key, Kind: "question", Human: true, Subject: "Newer answered question", Opened: created, OwnerReplied: true,
+			From: Participant{Session: "alpha", Handle: "coder-a"}})
+		snapshot.Messages[key] = Message{Key: key, ID: key, Session: "alpha", From: "coder-a", Kind: "question", Subject: "Newer answered question", Created: created.Format(time.RFC3339)}
+	}
+	snapshot.fillTeam(&m)
+	conversation := m.TeamPage.Sessions[0].Conversation
+	if !conversation.WaitingForOwner || !conversation.QuestionsCut || len(conversation.Questions) != teamThreadMessages {
+		t.Fatalf("question projection lost its unclipped wait or clipped history: %+v", conversation)
+	}
+	org := m.TeamPage.Org
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart team = %+v", org)
+	}
+	coder := org.Teams[0].Coders[0]
+	if coder.WaitingCount != 2 || coder.State != "waits" || coder.Target != inboxAnchor("/base#old-open") {
+		t.Fatalf("chart dropped the older unresolved wait: %+v", coder)
+	}
+}
+
+func TestTeamOrgMarksQuestionsNotFullyRead(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	m := Model{
+		BaseRoot: root, Config: DefaultConfig(),
+		Sources: []SourceView{{Name: "amq", Status: StatusDegraded, Detail: "one home could not be read"}},
+		Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
+			RosterEntry: RosterEntry{Session: "alpha", Handle: "coder-a", Role: "coder"},
+		}}}},
+	}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if m.TeamPage.Org == nil || m.TeamPage.Org.QuestionNote != "Questions could not be fully read." {
+		t.Fatalf("degraded question source is missing from the chart: %+v", m.TeamPage.Org)
 	}
 }
 
@@ -557,11 +618,34 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(js)
+	template, err := os.ReadFile("web/views/team.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mount := range []string{`<p class="team-org-summary" data-team-org-summary></p>`, `<div class="team-org-legend" data-team-org-legend></div>`} {
+		if !strings.Contains(string(template), mount) {
+			t.Fatalf("chart template lacks mount %q", mount)
+		}
+	}
 	css, err := os.ReadFile("web/team_org.css")
 	if err != nil {
 		t.Fatal(err)
 	}
 	compact := string(css)
+	teamCSS, err := os.ReadFile("web/team.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitSelector := ".team-org-node.station-waits .team-org-state"
+	selectorAt := strings.Index(string(teamCSS), waitSelector)
+	if selectorAt < 0 {
+		t.Fatal("Team wait pill selector is absent")
+	}
+	waitPillRule := string(teamCSS)[selectorAt:]
+	waitPillRule = waitPillRule[:strings.Index(waitPillRule, "}")]
+	if !strings.Contains(waitPillRule, "color: #fff") || !strings.Contains(waitPillRule, "background: var(--wait)") {
+		t.Fatal("Team wait pill lost its readable white-on-wait rule")
+	}
 	media := strings.Index(compact, "@media (max-width: 600px)")
 	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||
 		!strings.Contains(compact[media:], ".team-org-leads, .team-org-consultants { flex: 0 0 auto;") ||
@@ -573,9 +657,34 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		!strings.Contains(compact, ".team-org-team::before { top: -28px; bottom: 0;") {
 		t.Fatal("390 px CSS does not keep one stacked lead and consultant tree with a joined trunk")
 	}
-	for _, forbidden := range []string{"innerHTML", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {
+	for _, forbidden := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "setAttribute(\"style\"", "setAttribute('style'", "style=", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {
 		if strings.Contains(source, forbidden) {
 			t.Fatalf("chart script contains forbidden %q", forbidden)
+		}
+	}
+	if regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`).MatchString(compact) {
+		t.Fatal("chart CSS introduces a fixed color")
+	}
+	containerRule := compact[:strings.Index(compact, "}")]
+	if strings.Contains(containerRule, "background") {
+		t.Fatal("chart wires need the page background, not a card background")
+	}
+	stateRule := compact[strings.Index(compact, ".team-org-state {"):]
+	stateRule = stateRule[:strings.Index(stateRule, "}")]
+	if !strings.Contains(stateRule, "background: var(--tint)") || !strings.Contains(stateRule, "color: var(--muted)") {
+		t.Fatal("chart state pill lost its neutral readable base")
+	}
+	waitRules := compact[strings.Index(compact, "/* Wait wires"):media]
+	if !strings.Contains(waitRules, "border-color: var(--wait)") {
+		t.Fatal("chart wait wires lost their wait tone")
+	}
+	for _, forbidden := range []string{
+		`.team-org[data-team-org-waits="true"] .team-org-root::before`,
+		`.team-org-tree li li[data-team-org-waits="true"]::after`,
+		`.team-org-tree li li[data-team-org-path="true"]::after`,
+	} {
+		if strings.Contains(compact, forbidden) {
+			t.Fatalf("chart wait wire overshoots its path with %q", forbidden)
 		}
 	}
 	harness := `
@@ -585,19 +694,29 @@ function element(tag) {
     set textContent(value) { this._text = String(value); this.children = []; },
     get textContent() { return this._text + this.children.map(text).join(""); },
     setAttribute(name, value) { this.attrs[name] = String(value); },
-    append(...nodes) { this.children.push(...nodes); }
+    getAttribute(name) { return this.attrs[name]; },
+    removeAttribute(name) { delete this.attrs[name]; },
+    append(...nodes) { nodes.forEach(node => { if (node.tag) node.parent = this; }); this.children.push(...nodes); }
   };
 }
 function text(node) { return node.nodeType === 3 ? node.value : node.textContent; }
 function walk(node, visit) { visit(node); (node.children || []).forEach(child => { if (child.tag) walk(child, visit); }); }
 function shape(node) { return {tag:node.tag, attrs:node.attrs, children:node.children.filter(child => child.tag).map(shape)}; }
 const tree = element("ul");
-const container = {hidden:false};
-const view = {querySelector(selector) { return selector === "[data-team-org-tree]" ? tree : selector === ".team-org" ? container : null; }};
-const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"working",waiting_count:0,target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
-  leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"quiet",waiting_count:0}],
-  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:1,target:"inbox-q"}],
-  coders:Array.from({length:20}, (_,i) => ({session:"alpha",handle:"coder-"+i,model:"pi",state:"working",state_word:"working",waiting_count:0}))}]};
+const container = element("section");
+const summary = element("p");
+const legend = element("div");
+const view = {querySelector(selector) {
+  if (selector === "[data-team-org-tree]") return tree;
+  if (selector === ".team-org") return container;
+  if (selector === "[data-team-org-summary]") return summary;
+  if (selector === "[data-team-org-legend]") return legend;
+  return null;
+}};
+const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"running",waiting_count:0,target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
+  leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}],
+  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:2,target:"inbox-q"}],
+  coders:Array.from({length:20}, (_,i) => ({session:"alpha",handle:"coder-"+i,model:"pi",state:"working",state_word:"running",waiting_count:0}))}]};
 const encoded = {textContent:JSON.stringify({team_org:model})};
 const context = {window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { return id === "model" ? encoded : null; }}};
 vm.createContext(context);
@@ -617,14 +736,47 @@ if (teams !== 1 || nodes.length !== 23 || links.length !== 2) throw new Error("w
 if (links.map(node => node.attrs["data-handle"]).join(",") !== "coord,consultant") throw new Error("wrong keyboard link order");
 if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("native Tab order was replaced");
 if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
-if (text(tree).indexOf("consultant · gpt — waits for you — 1 question") < 0) throw new Error("seat line is incomplete");
+if (text(tree).indexOf("consultant · gpt — waits for you — 2 questions") < 0) throw new Error("seat line is incomplete");
 if (tree.children.length !== 2 || lists < 4) throw new Error("chart is not one coordinator and team tree");
-model.teams.push({session:"beta", name:"beta", coders:[{session:"beta",handle:"beta-1",model:"pi",state:"working",state_word:"working",waiting_count:0}]});
+if (summary.textContent !== "23 agents in 1 team. 2 questions wait for you, 21 running.") throw new Error("wrong summary: " + summary.textContent);
+if (text(legend) !== "runningidlewaits for youpath to who waits for you") throw new Error("legend is not the model vocabulary: " + text(legend));
+if (container.attrs["data-team-org-waits"] !== "true") throw new Error("waiting root path is not marked");
+let waitMarks = 0, pathMarks = 0;
+walk(tree, node => {
+  if (node.attrs["data-team-org-waits"] === "true") waitMarks++;
+  if (node.attrs["data-team-org-path"] === "true") pathMarks++;
+});
+if (waitMarks !== 3 || pathMarks !== 1) throw new Error("wrong wait path marks: " + waitMarks + "/" + pathMarks);
+model.teams.push({session:"beta", name:"beta", coders:[{session:"beta",handle:"beta-1",model:"pi",state:"working",state_word:"running",waiting_count:0}]});
 encoded.textContent = JSON.stringify({team_org:model});
 context.window.amqRenderTeamOrg(view, "alpha");
-let selectedTeams = [];
-walk(tree, node => { if (node.attrs["data-team-org-session"] !== undefined) selectedTeams.push(node.attrs["data-team-org-session"]); });
+let selectedTeams = [], teamNodes = [];
+walk(tree, node => { if (node.attrs["data-team-org-session"] !== undefined) { selectedTeams.push(node.attrs["data-team-org-session"]); teamNodes.push(node); } });
 if (selectedTeams.join(",") !== "alpha,beta") throw new Error("valid team did not render the full chart: " + selectedTeams);
+if (teamNodes[1].attrs["data-team-org-waits"] || teamNodes[1].attrs["data-team-org-path"]) throw new Error("team without a wait joined the wait path");
+if (summary.textContent !== "24 agents in 2 teams. 2 questions wait for you, 22 running.") throw new Error("summary did not follow the model: " + summary.textContent);
+model.teams.push({session:"gamma", name:"gamma", record_read_error:"read failed"});
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (summary.textContent !== "24 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("unreadable team is missing from the summary: " + summary.textContent);
+model.teams[0].coders[10].state = "waits";
+model.teams[0].coders[10].state_word = "waits for you";
+model.teams[0].coders[10].waiting_count = 1;
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+let beforeWait, atWait, afterWait;
+walk(tree, node => {
+  if (node.attrs["data-handle"] === "coder-9") beforeWait = node.parent;
+  if (node.attrs["data-handle"] === "coder-10") atWait = node.parent;
+  if (node.attrs["data-handle"] === "coder-11") afterWait = node.parent;
+});
+if (beforeWait.attrs["data-team-org-path"] !== "true" || atWait.attrs["data-team-org-waits"] !== "true" || afterWait.attrs["data-team-org-path"]) throw new Error("middle coder wait path has the wrong bounds");
+if (summary.textContent !== "24 agents in 3 teams. 3 questions wait for you in readable teams, 21 running. 1 team unreadable; its questions are not counted.") throw new Error("middle wait summary is wrong: " + summary.textContent);
+model.teams[0].coders[10].state = "working";
+model.teams[0].coders[10].state_word = "running";
+model.teams[0].coders[10].waiting_count = 0;
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
 const full = JSON.stringify(shape(tree));
 context.window.amqRenderTeamOrg(view, null);
 if (!container.hidden || tree.children.length !== 0 || text(tree) !== "") throw new Error("missing team retained chart content");
@@ -636,6 +788,39 @@ context.window.amqRenderTeamOrg(view, "base");
 if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("open team named base hid the chart");
 context.window.amqRenderTeamOrg(view, "delta");
 if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("closed resumable team produced an empty chart");
+model.teams[1].leads = [{session:"beta",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}];
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("same handle in another session was deduplicated: " + summary.textContent);
+model.teams[0].others = [model.root];
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("duplicate seat was counted twice: " + summary.textContent);
+model.teams[0].consultants[0].state = "quiet";
+model.teams[0].consultants[0].state_word = "idle";
+model.teams[0].consultants[0].waiting_count = 0;
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+waitMarks = 0;
+pathMarks = 0;
+walk(tree, node => {
+  if (node.attrs["data-team-org-waits"] === "true") waitMarks++;
+  if (node.attrs["data-team-org-path"] === "true") pathMarks++;
+});
+if (container.attrs["data-team-org-waits"] || waitMarks || pathMarks) throw new Error("answered wait left a marked path");
+if (text(legend).indexOf("path to who waits for you") >= 0) throw new Error("answered wait left its legend entry");
+if (summary.textContent !== "25 agents in 3 teams. 0 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("answered wait summary is wrong: " + summary.textContent);
+model.teams[0].others = [];
+model.root.waiting_count = 1;
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (container.attrs["data-team-org-waits"]) throw new Error("coordinator-only wait marked a team path");
+model.root.waiting_count = 0;
+model.teams = model.teams.filter(face => face.session !== "gamma");
+model.question_note = "Questions could not be fully read.";
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "alpha");
+if (summary.textContent !== "25 agents in 2 teams. at least 0 questions wait for you, 22 running. Questions could not be fully read.") throw new Error("partial question coverage is not explicit: " + summary.textContent);
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
 	cmd := exec.Command(node, "-")
