@@ -271,9 +271,6 @@ func projectionErrorCode(err error) string {
 // only new filenames, validates the new message, and commits its references.
 // Replaying identical bytes is a no-op; reusing an ID for another action fails.
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
-	if promiseOperation(action.Operation) && !promiseWritesReleased {
-		return Record{}, Lifecycle{}, ErrPromiseWritesUnavailable
-	}
 	if err := validateActionIdentity(action); err != nil {
 		return Record{}, Lifecycle{}, err
 	}
@@ -332,6 +329,9 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			return err
 		}
 		if action.Operation == ActionPromiseRedate {
+			if err := validatePromiseEscalation(root, action, lifecycle); err != nil {
+				return err
+			}
 			// Write-only bound: the candidate lifecycle holds the new entry, so
 			// a stored history past the limit refuses here, not in any reader.
 			if err := checkPromiseHistoryBound(lifecycle, action.Promise); err != nil {
@@ -355,6 +355,67 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		return err
 	})
 	return record, lifecycle, err
+}
+
+// validatePromiseEscalation checks the third and later re-date against the
+// owner-visible thread state in the same locked history as the instruction.
+func validatePromiseEscalation(root *fsq.DeliveryRoot, action Action, projected Lifecycle) error {
+	index := slices.IndexFunc(projected.Promises, func(promise Promise) bool { return promise.Number == action.Promise })
+	if index < 0 || len(projected.Promises[index].History) < 3 {
+		return nil
+	}
+	refuse := func(reason string) error {
+		return fmt.Errorf("%w: promise escalation %s", ErrConflict, reason)
+	}
+	scanRoots := []thread.ScanRoot{{Root: root.Base(), Agents: []string{thread.HumanHandle, action.Actor}}}
+	scan, err := thread.CollectAll(scanRoots, time.Time{}, nil, nil)
+	if err != nil {
+		return refuse("question state could not be read")
+	}
+	var question *thread.Entry
+	for index := range scan.Entries {
+		if scan.Entries[index].ID == action.EscalationID {
+			question = &scan.Entries[index]
+			break
+		}
+	}
+	if question == nil {
+		return refuse("question is missing")
+	}
+	if question.Kind != format.KindQuestion || question.From != action.Actor || !slices.Equal(question.To, []string{thread.HumanHandle}) {
+		return refuse("must be from the assignee to the owner")
+	}
+	taskRef, present, err := format.ParseTaskRef(question.Context)
+	if err != nil || !present || taskRef != action.InstructionID {
+		return refuse("question has a different task_ref")
+	}
+	decision, present, err := format.ParseDecision(question.Context)
+	if err != nil || !present || len(decision.Options) != 2 {
+		return refuse("question must offer exactly GO and NO GO")
+	}
+	first, second := decision.Options[0].Label, decision.Options[1].Label
+	if (first != "GO" || second != "NO GO") && (first != "NO GO" || second != "GO") {
+		return refuse("question must offer exactly GO and NO GO")
+	}
+	entries := make([]thread.Entry, 0, len(scan.Entries))
+	for _, candidate := range scan.Entries {
+		if candidate.Thread == question.Thread {
+			entries = append(entries, candidate)
+		}
+	}
+	reduction := thread.ReduceObligations(scanRoots, entries, time.Time{}, nil)
+	if len(reduction.Ambiguous) != 0 || len(reduction.Unresolved) != 0 || len(reduction.Deferred) != 0 {
+		return refuse("question state is indeterminate")
+	}
+	for _, obligation := range reduction.Obligations {
+		if obligation.Opener.ID == action.EscalationID {
+			if !obligation.Open() {
+				return refuse("question is answered or settled")
+			}
+			return nil
+		}
+	}
+	return refuse("question is not open")
 }
 
 func validateActionIdentity(action Action) error {
