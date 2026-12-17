@@ -58,7 +58,7 @@ func buildRootArchiveNamespace(t *testing.T, env, incarnation, namespace string,
 	var buf bytes.Buffer
 	_, err := zapstate.Write(&buf, m, func(e zapstate.Entry) ([]byte, error) {
 		return entries[e.Path], nil
-	})
+	}, zapstate.Classify)
 	if err != nil {
 		t.Fatalf("write archive: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestStageIncomingBytesStagesSharedBlobPerEntry(t *testing.T) {
 		"agents/alice/outbox/sent/one.md": msg,
 		"agents/alice/inbox/new/one.md":   msg,
 	})
-	manifest, _, err := zapstate.Read(bytes.NewReader(archive), nil)
+	manifest, _, err := zapstate.Read(bytes.NewReader(archive), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestVerifyHandoffsUsesExactOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/inbox/new/one.md": msg})), nil)
+	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/inbox/new/one.md": msg})), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,13 +278,13 @@ func TestBuildRootPlanKeepReplaceDelete(t *testing.T) {
 	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/three.md"), three)
 	parked, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": two, "agents/alice/outbox/sent/three.md": three,
-	})), nil)
+	})), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
 	incoming, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": changed,
-	})), nil)
+	})), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestBuildRootPlanKeepsUnchangedEntryWithoutStaging(t *testing.T) {
 	path := "agents/alice/outbox/sent/one.md"
 	put(t, filepath.Join(root, path), data)
 	archive := buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{path: data})
-	incoming, _, err := zapstate.Read(bytes.NewReader(archive), nil)
+	incoming, _, err := zapstate.Read(bytes.NewReader(archive), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
