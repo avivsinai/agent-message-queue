@@ -44,7 +44,6 @@ type teamOrgSeatKey struct {
 type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
 	coordinators map[string][]RosterAgent
-	inboxItems   map[string]OwnerItem
 	inboxLinks   map[string]string
 	questions    map[teamOrgSeatKey][]TeamOwnerQuestion
 	floor        bool
@@ -66,7 +65,6 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
 		coordinators: map[string][]RosterAgent{},
-		inboxItems:   make(map[string]OwnerItem, len(m.Inbox.Items)),
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
 		questions:    map[teamOrgSeatKey][]TeamOwnerQuestion{},
 		floor:        teamOrgViewEnabled(m.Config, "floor"),
@@ -86,20 +84,24 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	inbox := buildInboxPage(m.Inbox, m.GeneratedAt)
 	for _, item := range m.Inbox.Items {
-		index.inboxItems[item.ID] = item
 		index.inboxLinks[item.ID] = inbox.link(item.ID)
 	}
-	// Inbox membership owns the waiting decision. Asks supply only the exact
-	// requester identity, so a shared handle cannot copy a wait across seats.
-	for _, ask := range m.Asks {
-		item, waiting := index.inboxItems[ask.Key]
-		if !waiting || item.Kind != "question" || ask.From.Project != "" {
+	seenQuestions := make(map[teamOrgSeatKey]map[string]bool)
+	for _, session := range sessions {
+		if session.RecordReadError {
 			continue
 		}
-		key := teamOrgSeatKey{session: ask.From.Session, handle: ask.From.Handle}
-		index.questions[key] = append(index.questions[key], TeamOwnerQuestion{
-			ID: ask.Key, Title: item.Title, By: ask.From.Handle, FromSession: ask.From.Session, Waiting: true,
-		})
+		for _, question := range session.Conversation.waiting {
+			key := teamOrgSeatKey{session: question.FromSession, handle: question.By}
+			if seenQuestions[key] == nil {
+				seenQuestions[key] = make(map[string]bool)
+			}
+			if seenQuestions[key][question.ID] {
+				continue
+			}
+			seenQuestions[key][question.ID] = true
+			index.questions[key] = append(index.questions[key], question)
+		}
 	}
 	out := &TeamOrgPage{Teams: make([]TeamOrgTeam, 0, len(sessions))}
 	out.Root, out.CoordinatorNote = teamOrgCoordinator(index, sessions)
@@ -205,7 +207,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 		return nil
 	}
 	face := faces[0]
-	face.Waiting = append(face.Waiting, index.questions[key]...)
+	face.Waiting = index.questions[key]
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node
 }
