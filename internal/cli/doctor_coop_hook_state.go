@@ -45,6 +45,10 @@ func coopHookState(path string, want []hookfile.CommandHook) (problems []string,
 		switch {
 		case len(got) == 0:
 			problems = append(problems, "missing "+entry)
+		case expected.Marker == coopSeatStatusHookMarker && slices.ContainsFunc(got, func(command string) bool {
+			return !strings.Contains(command, "--host-pid")
+		}):
+			problems = append(problems, entry+" lacks --host-pid")
 		case !slices.Contains(got, expected.Command):
 			problems = append(problems, entry+" is not the entry this amq installs")
 		}

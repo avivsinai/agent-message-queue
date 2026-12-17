@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // TeamOrgPage is the read-only chart projection of the already joined Team
-// page. It is nil when no open or unreadable team records remain.
+// page. It is nil when no open team sessions remain.
 type TeamOrgPage struct {
 	Root            *TeamOrgNode  `json:"root,omitempty"`
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
@@ -48,6 +49,8 @@ type teamOrgIndex struct {
 	inboxLinks   map[string]string
 	floor        bool
 	inboxView    bool
+	now          time.Time
+	freshFor     time.Duration
 }
 
 func teamOrgViewEnabled(cfg Config, id string) bool {
@@ -55,10 +58,14 @@ func teamOrgViewEnabled(cfg Config, id string) bool {
 }
 
 func buildTeamOrg(m Model) *TeamOrgPage {
-	if !m.TeamPage.recordsPresent || m.TeamPage.RecordReadError && len(m.TeamPage.Sessions) == 0 {
-		return nil
-	}
 	sessions := openTeamSessions(m.TeamPage.Sessions)
+	chart := sessions[:0]
+	for _, session := range sessions {
+		if !session.rosterOnly {
+			chart = append(chart, session)
+		}
+	}
+	sessions = chart
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -68,6 +75,8 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
 		floor:        teamOrgViewEnabled(m.Config, "floor"),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
+		now:          m.GeneratedAt,
+		freshFor:     FreshnessWindow(m.Config),
 	}
 	for _, station := range m.Stations {
 		index.stations[teamOrgSeatKey{session: station.Session, handle: station.Handle}] = station
@@ -190,7 +199,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 	if ok {
 		seat.Activity = station.HookActivity
 	}
-	faces := teamAgentFaces([]TeamSeat{seat})
+	faces := teamAgentFaces([]TeamSeat{seat}, index.now, index.freshFor)
 	if len(faces) != 1 {
 		return nil
 	}

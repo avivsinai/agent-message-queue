@@ -10,26 +10,29 @@ import (
 	"strings"
 )
 
-// rexReplaceAbsentScript splits a new replacement pane off a surviving sibling
-// in the bound Rex tab when the previous target pane is already globally absent.
-// Everything runs over one control connection so server generation, global
-// absence of the old pane, and exact surviving sibling inventory hold atomically
-// at split time. Any refusal returns before session.new_split runs.
+// rexReplaceAbsentScript splits a new pane off a surviving sibling in the bound
+// Rex tab: a replacement when the previous target pane is already globally
+// absent, or an added seat, which has no previous pane. Everything runs over
+// one control connection so server generation, global absence of the old pane,
+// and exact surviving sibling inventory hold atomically at split time. Any
+// refusal returns before session.new_split runs.
 const rexReplaceAbsentScript = `local a = rex.args
 local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
 local function refuse(kind) return {instance_id = st.instance_id, refused = kind} end
 if st.instance_id ~= a.instance then return refuse("generation") end
-local list, err = rex.call("session.list")
-if not list then return {instance_id = st.instance_id, error = "session.list: " .. tostring(err)} end
-if type(list.sessions) ~= "table" then return refuse("inventory") end
-for _, s in ipairs(list.sessions) do
-  local blocks, berr = rex.call("session.list_blocks", {session_id = s.session_id})
-  if not blocks then return {instance_id = st.instance_id, error = "session.list_blocks: " .. tostring(berr)} end
-  if type(blocks.blocks) ~= "table" then return refuse("inventory") end
-  for _, b in ipairs(blocks.blocks) do
-    if type(b) == "table" and type(b.block_id) == "string" and string.lower(b.block_id) == string.lower(a.old) then
-      return refuse("old_present")
+if a.old then
+  local list, err = rex.call("session.list")
+  if not list then return {instance_id = st.instance_id, error = "session.list: " .. tostring(err)} end
+  if type(list.sessions) ~= "table" then return refuse("inventory") end
+  for _, s in ipairs(list.sessions) do
+    local blocks, berr = rex.call("session.list_blocks", {session_id = s.session_id})
+    if not blocks then return {instance_id = st.instance_id, error = "session.list_blocks: " .. tostring(berr)} end
+    if type(blocks.blocks) ~= "table" then return refuse("inventory") end
+    for _, b in ipairs(blocks.blocks) do
+      if type(b) == "table" and type(b.block_id) == "string" and string.lower(b.block_id) == string.lower(a.old) then
+        return refuse("old_present")
+      end
     end
   end
 end
@@ -38,7 +41,7 @@ if not attached then return {instance_id = st.instance_id, error = "session.atta
 local view = attached.view
 if type(view) ~= "table" or type(view.windows) ~= "table" then return refuse("inventory") end
 local want, bound, left, found = {}, {}, 0, false
-bound[string.lower(a.old)] = true
+if a.old then bound[string.lower(a.old)] = true end
 for _, id in ipairs(a.siblings) do
   want[id] = true
   bound[string.lower(id)] = true
@@ -52,9 +55,14 @@ for _, w in ipairs(view.windows) do
     for _, layer in ipairs(w.layers) do
       if type(layer) ~= "table" or type(layer.blocks) ~= "table" then return refuse("inventory") end
       for _, b in ipairs(layer.blocks) do
-        if type(b) ~= "table" or type(b.block_id) ~= "string" or not want[b.block_id] or b.creator_name ~= a.creator then return refuse("inventory") end
-        want[b.block_id] = nil
-        left = left - 1
+        if type(b) ~= "table" or type(b.block_id) ~= "string" then return refuse("inventory") end
+        if want[b.block_id] then
+          if b.creator_name ~= a.creator then return refuse("inventory") end
+          want[b.block_id] = nil
+          left = left - 1
+        elseif not a.shared then
+          return refuse("inventory")
+        end
       end
     end
   end
@@ -101,9 +109,14 @@ for _, w in ipairs(view.windows) do
     for _, layer in ipairs(w.layers) do
       if type(layer) ~= "table" or type(layer.blocks) ~= "table" then return refuse("inventory") end
       for _, b in ipairs(layer.blocks) do
-        if type(b) ~= "table" or type(b.block_id) ~= "string" or not want[b.block_id] or b.creator_name ~= a.creator then return refuse("inventory") end
-        want[b.block_id] = nil
-        left = left - 1
+        if type(b) ~= "table" or type(b.block_id) ~= "string" then return refuse("inventory") end
+        if want[b.block_id] then
+          if b.creator_name ~= a.creator then return refuse("inventory") end
+          want[b.block_id] = nil
+          left = left - 1
+        elseif not a.shared then
+          return refuse("inventory")
+        end
       end
     end
   end
@@ -189,7 +202,9 @@ func verifyRexSeatContext(ctx context.Context, b *RexBackend, binding BindingRec
 	return inv, windowID, nil
 }
 
-func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, window string, siblings []string, old, anchor string, block rexLayoutBlock) (string, error) {
+// splitBoundTab adds one pane to the bound tab next to anchor. An empty old
+// means that the new pane replaces none.
+func (b *RexBackend) splitBoundTab(ctx context.Context, instance, session, window string, shared bool, siblings []string, old, anchor, direction string, block rexLayoutBlock) (string, error) {
 	sibs := make([]string, 0, len(siblings))
 	for _, id := range siblings {
 		sibs = append(sibs, "block:"+id)
@@ -197,23 +212,27 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 	split := map[string]any{
 		"session_id": "session:" + session,
 		"anchor_id":  "block:" + anchor,
-		"direction":  "horizontal",
+		"direction":  direction,
 		"side":       "after",
 		"ratio":      0.5,
 		"focus":      false,
 		"layout":     rexLayoutNode{Block: &block},
 	}
-	raw, err := b.script(ctx, rexReplaceAbsentScript, map[string]any{
+	args := map[string]any{
 		"instance": instance,
 		"session":  "session:" + session,
 		"window":   "window:" + window,
+		"shared":   shared,
 		"siblings": sibs,
 		"creator":  rexTerminalCreator,
-		"old":      "block:" + old,
 		"split":    split,
-	})
+	}
+	if old != "" {
+		args["old"] = "block:" + old
+	}
+	raw, err := b.script(ctx, rexReplaceAbsentScript, args)
 	if err != nil {
-		return "", fmt.Errorf("rex absent-pane replacement: %w", err)
+		return "", fmt.Errorf("rex seat split: %w", err)
 	}
 	var parsed struct {
 		InstanceID *string         `json:"instance_id"`
@@ -223,7 +242,7 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 		Result     json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", fmt.Errorf("parse rex absent-pane replacement: %w", err)
+		return "", fmt.Errorf("parse rex seat split: %w", err)
 	}
 	if parsed.Error != nil {
 		message := *parsed.Error
@@ -238,7 +257,7 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 		return "", &rexScriptError{message: message}
 	}
 	if parsed.InstanceID == nil || !validUUID(*parsed.InstanceID) {
-		return "", errors.New("rex absent-pane replacement result has no server generation")
+		return "", errors.New("rex seat split result has no server generation")
 	}
 	live := strings.ToLower(*parsed.InstanceID)
 	if parsed.Refused != nil {
@@ -250,15 +269,15 @@ func (b *RexBackend) replaceAbsentPane(ctx context.Context, instance, session, w
 		case "old_present":
 			return "", &rexNoChangeError{reason: "previous pane " + old + " is still present on the server"}
 		}
-		return "", fmt.Errorf("rex absent-pane replacement refused: %s", *parsed.Refused)
+		return "", fmt.Errorf("rex seat split refused: %s", *parsed.Refused)
 	}
 	if live != instance {
-		return "", fmt.Errorf("rex absent-pane replacement ran on server generation %s, want %s", live, instance)
+		return "", fmt.Errorf("rex seat split ran on server generation %s, want %s", live, instance)
 	}
 	return parseRexSplit(parsed.Result)
 }
 
-func (b *RexBackend) closeVacantPane(ctx context.Context, instance, session, window string, bound []string, old string, restored bool) error {
+func (b *RexBackend) closeVacantPane(ctx context.Context, instance, session, window string, shared bool, bound []string, old string, restored bool) error {
 	blocks := make([]string, 0, len(bound))
 	for _, id := range bound {
 		blocks = append(blocks, "block:"+id)
@@ -267,6 +286,7 @@ func (b *RexBackend) closeVacantPane(ctx context.Context, instance, session, win
 		"instance": instance,
 		"session":  "session:" + session,
 		"window":   "window:" + window,
+		"shared":   shared,
 		"blocks":   blocks,
 		"creator":  rexTerminalCreator,
 		"old":      "block:" + old,
@@ -448,7 +468,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		return r
 	}
 
-	win, hasWin := inv.window(windowID)
+	win, hasWin := inv.layoutWindow(windowID, binding)
 	panePresent := false
 	restored := false
 	switch {
@@ -600,7 +620,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	win, hasWin = inv.window(windowID)
+	win, hasWin = inv.layoutWindow(windowID, binding)
 	if panePresent {
 		if !hasWin || !win.holdsExactly(boundBlocks) {
 			r.refuse("layout_changed", fmt.Sprintf("bound rex tab %s changed before seat replacement", windowID))
@@ -697,6 +717,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse("journal_build_failed", err.Error())
 		return r
 	}
+	journal.SeatOp.TabNeighbors = rexTabNeighbors(inv, windowID, binding)
 	if err := WriteJournal(req.Root, lease, journal); err != nil {
 		r.refuse("journal_write_failed", err.Error())
 		return r
@@ -720,9 +741,9 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 	var newBlockID string
 	var replaceErr error
 	if panePresent {
-		newBlockID, replaceErr = rexBackend.replacePane(req.Context, inv.Instance, win.Session, windowID, boundBlocks, oldBlockID, restored, block)
+		newBlockID, replaceErr = rexBackend.replacePane(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(binding), boundBlocks, oldBlockID, restored, block)
 	} else {
-		newBlockID, replaceErr = rexBackend.replaceAbsentPane(req.Context, inv.Instance, win.Session, windowID, siblingBlocks, oldBlockID, siblingBlocks[0], block)
+		newBlockID, replaceErr = rexBackend.splitBoundTab(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(binding), siblingBlocks, oldBlockID, siblingBlocks[0], "horizontal", block)
 	}
 	if replaceErr != nil && newBlockID == "" {
 		if unchanged, ok := errors.AsType[*rexNoChangeError](replaceErr); ok {
@@ -926,7 +947,7 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	win, hasWin := inv.window(windowID)
+	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 	switch {
 	case hasWin && win.holdsExactly(candBlocks):
 		panes, pErr := rexBackend.paneProcesses(req.Context, inv.Instance, win.Session, []string{newBlockID})
@@ -1073,7 +1094,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	win, hasWin := inv.window(windowID)
+	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
@@ -1144,14 +1165,9 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 		// Zero backend effect is proven ONLY when:
 		//   (a) !op.Dispatched and tab holds exact baseline or exact siblings (with old globally absent), OR
 		//   (b) op.Dispatched and tab STILL holds exact baseline boundBlocks (since replacePane never
-		//       reuses oldBlockID, exact boundBlocks proves neither split nor close mutated the tab).
-		zeroEffect := false
-		if hasWin && win.holdsExactly(boundBlocks) {
-			zeroEffect = true
-		} else if !op.Dispatched && hasWin && len(siblingBlocks) > 0 && win.holdsExactly(siblingBlocks) && inv.live([]string{oldBlockID}) == 0 {
-			zeroEffect = true
-		}
-		if !zeroEffect {
+		//       reuses oldBlockID, exact boundBlocks proves neither split nor close mutated the tab),
+		//       and a tab that the layout shares holds no pane that was not there before.
+		if !op.rexReplaceHadNoEffect(inv, windowID, boundBlocks, siblingBlocks, oldBlockID) {
 			r.refuse("seat_replace_unfinished",
 				fmt.Sprintf("rex seat replace for %s may have mutated tab %s (old pane %s); inspect tab %s and close any unrecorded replacement pane before retrying",
 					op.Handle, windowID, oldBlockID, windowID))
@@ -1403,10 +1419,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	win, hasWin := inv.window(windowID)
-	zeroEffect := (hasWin && win.holdsExactly(boundBlocks)) ||
-		(!op.Dispatched && hasWin && len(siblingBlocks) > 0 && win.holdsExactly(siblingBlocks) && inv.live([]string{oldBlockID}) == 0)
-	if !zeroEffect {
+	if !op.rexReplaceHadNoEffect(inv, windowID, boundBlocks, siblingBlocks, oldBlockID) {
 		r.refuse("seat_replace_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
 		return r
 	}
@@ -1569,7 +1582,7 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 		return r
 	}
 
-	win, hasWin := inv.window(windowID)
+	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 	var stopPlan StopSeatPlan
 	var stopTargets []LayoutCloseTarget
 	expectedWithTarget := append(slices.Clone(siblingBlocks), targetBlockID)
@@ -1707,12 +1720,12 @@ func applyRexSettlingAbsentSteps(req SeatReplaceRequest, rexBackend *RexBackend,
 	}
 	expectedWithTarget := append(slices.Clone(siblingBlocks), targetBlockID)
 	if inv.live([]string{targetBlockID}) > 0 {
-		win, hasWin := inv.window(windowID)
+		win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 		if !hasWin || !win.holdsExactly(expectedWithTarget) {
 			r.refuse("seat_leaf_moved", fmt.Sprintf("rex pane %s is outside bound tab %s", targetBlockID, windowID))
 			return r
 		}
-		if closeErr := rexBackend.closeVacantPane(req.Context, inv.Instance, win.Session, windowID, expectedWithTarget, targetBlockID, false); closeErr != nil {
+		if closeErr := rexBackend.closeVacantPane(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(journal.SeatOp.Baseline), expectedWithTarget, targetBlockID, false); closeErr != nil {
 			if unchanged, ok := errors.AsType[*rexNoChangeError](closeErr); ok {
 				r.refuse("seat_state_changed", unchanged.Error())
 				return r
@@ -1740,7 +1753,7 @@ func applyRexSettlingAbsentSteps(req SeatReplaceRequest, rexBackend *RexBackend,
 	// Revalidate the bound tab and exact surviving sibling set before mutating
 	// any durable artifact (conversation, ticket, or binding).
 	if !settlement.BindingAbsent {
-		if win2, hasWin2 := inv2.window(windowID); !hasWin2 || !win2.holdsExactly(siblingBlocks) {
+		if win2, hasWin2 := journal.SeatOp.rexWindow(inv2, windowID); !hasWin2 || !win2.holdsExactly(siblingBlocks) {
 			r.refuse("layout_changed", fmt.Sprintf("surviving siblings in rex tab %s changed before settlement commit", windowID))
 			return r
 		}
@@ -1914,7 +1927,7 @@ func removeRexSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceRe
 		return r
 	}
 
-	win, hasWin := inv.window(windowID)
+	win, hasWin := inv.layoutWindow(windowID, binding)
 	panePresent := false
 	restored := false
 	switch {
@@ -2015,7 +2028,7 @@ func removeRexSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceRe
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	win, hasWin = inv.window(windowID)
+	win, hasWin = inv.layoutWindow(windowID, binding)
 	if panePresent {
 		if !hasWin || !win.holdsExactly(boundBlocks) {
 			r.refuse("layout_changed", fmt.Sprintf("bound rex tab %s changed before seat removal", windowID))
@@ -2091,7 +2104,7 @@ func removeRexSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceRe
 			r.refuse("crash_injected", err.Error())
 			return r
 		}
-		if closeErr := rexBackend.closeVacantPane(req.Context, inv.Instance, win.Session, windowID, boundBlocks, oldBlockID, restored); closeErr != nil {
+		if closeErr := rexBackend.closeVacantPane(req.Context, inv.Instance, win.Session, windowID, rexSharesTab(binding), boundBlocks, oldBlockID, restored); closeErr != nil {
 			if unchanged, ok := errors.AsType[*rexNoChangeError](closeErr); ok {
 				if clearErr := ClearJournal(req.Root, lease, journal); clearErr != nil {
 					r.refuse("journal_clear_failed", clearErr.Error())
@@ -2112,7 +2125,7 @@ func removeRexSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceRe
 			r.refuse("seat_leaf_moved", fmt.Sprintf("rex pane %s still exists outside bound tab after close", oldBlockID))
 			return r
 		}
-		if win2, ok2 := inv2.window(windowID); !ok2 || !win2.holdsExactly(siblingBlocks) {
+		if win2, ok2 := inv2.layoutWindow(windowID, binding); !ok2 || !win2.holdsExactly(siblingBlocks) {
 			r.refuse("seat_remove_unfinished", fmt.Sprintf("rex tab %s surviving sibling inventory could not be confirmed after close", windowID))
 			return r
 		}
@@ -2227,7 +2240,7 @@ func recoverRemoveRexSeatOp(req SeatRemoveRequest, journal LaunchJournal, curBin
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	win, hasWin := inv.window(windowID)
+	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
@@ -2415,7 +2428,7 @@ func rollbackRemoveRexIntentUnderLease(req SeatRemoveRequest, rexBackend *RexBac
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	win, hasWin := inv.window(windowID)
+	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 	if !hasWin || !win.holdsExactly(boundBlocks) {
 		r.refuse("seat_remove_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
 		return r
@@ -2483,7 +2496,7 @@ func finalizeRemoveRexSeatUnderLease(req SeatRemoveRequest, rexBackend *RexBacke
 		r.refuse("seat_leaf_moved", fmt.Sprintf("rex pane %s still exists on server", oldBlockID))
 		return r
 	}
-	win, hasWin := inv.window(windowID)
+	win, hasWin := journal.SeatOp.rexWindow(inv, windowID)
 	if !hasWin || !win.holdsExactly(siblingBlocks) {
 		r.refuse("layout_changed", fmt.Sprintf("surviving siblings in rex tab %s changed before finalization", windowID))
 		return r

@@ -246,6 +246,12 @@ roll back, and Rex Close closes only the panes the binding owns, never the
 tab. A close or focus that meets a changed generation returns
 `action_required`, and an interrupted close names the panes it closed.
 
+A `current_window` layout shares its tab with panes of the user. The binding
+owns its panes, never that tab: every check, seat change, and close looks only
+at the bound panes, and recovery finds them by their recorded ids, whatever the
+tab's name. When Rex does not confirm a `seat replace` there, the next run
+treats it as unchanged only if every other pane of the tab was there before.
+
 A managed Rex agent starts with an empty `OSC7577_TOKEN`, so programs in that
 environment send no authenticated program resume report. Rex session restore
 needs both a valid report and a matching rule, so it does not resume such a
@@ -488,8 +494,26 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux without an explicit placement supports this; other layouts refuse with
-`placement_unsupported`.
+tmux without an explicit placement and Rex support this; other layouts refuse
+with `placement_unsupported`.
+
+In Rex, each new seat opens beside the last pane of the bound tab.
+
+- The running layout keeps its shape. Changing `layout` from `main` to
+  `columns` applies when the team is next opened; changing it to `main` refuses
+  with `placement_unsupported` until then.
+- If the launch is interrupted, run it again. When it left a pane whose agent
+  did not start, or one that it did not record, it refuses and names that pane.
+  Close the pane and run it again to open the missing seats.
+- In a tab that the team shares with your own panes, such a retry also refuses
+  when you opened a pane there after the interruption, because it cannot tell
+  the two apart. Move your pane to another tab, then run it again.
+- In a tab of its own, the team must be alone: a pane that you split into that
+  tab blocks the join until you close it or move it to another tab.
+- It refuses with `caller_context_differs` when another tool launched the
+  layout with its own caller context.
+- With `recover_exited_seats`, a seat that exited has the reason
+  `exited_rerun_launch`, and the next `amq launch` recovers it.
 
 ## Recover an exited tmux seat
 
@@ -506,12 +530,17 @@ Other proven-dead seats wait in their original panes. Launch stops on the first
 refusal and reports completed recoveries and seats still awaiting an attempt.
 Only Pi and Claude Code seats recover in place: Pi supplies its running ID
 through the Pi bridge, and Claude Code supplies it through its process session
-record. Any other exited adapter refuses recovery before respawn with
+record. This is a temporary proof limit, not a provider policy: a later change
+adds Codex and agy proof. Any other exited adapter refuses recovery before respawn with
 `runtime conversation evidence unavailable for <adapter>` (reported as
 `seat <handle>: runtime conversation evidence unavailable for <adapter>`) and
 exit 6; live seats of other adapters still qualify as neighbors while a Pi or
-Claude Code seat recovers. Each live neighbor must still own its pane,
-conversation and wake. Only the replacement reports its running session ID. The
+Claude Code seat recovers. The refusal happens before an attempt ticket or
+`respawn-pane` and names `amq launch seat replace --session <session> --handle
+<handle>` for a fresh replacement of that one seat. A Codex seat with no
+completed turn uses the same remedy; fleet-wide `--allow-fresh-fallback` is not
+the recovery remedy. Each live neighbor must still own its pane, conversation
+and wake. Only the replacement reports its running session ID. The
 attempt records each neighbor’s exec, saved conversation, generation and wake
 for comparison on retry. An unconfirmed wake, a live shell, or a replacement
 adapter without running-session evidence returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
@@ -595,8 +624,9 @@ recorded holder has exited:
   Ctrl-C first.
 - For any other provider (such as Codex), AMQ returns `action_required` (exit
   `6`, `ghostty_seat_recovery_unsupported`) naming the handle, window,
-  terminal, exited PID, and provider, sends no key input, and prints the
-  whole-window recreate command.
+  terminal, exited PID, and provider, sends no key input, and prints
+  `amq launch seat replace --session <session> --handle <handle>` for a fresh
+  replacement of that one seat.
 - A present seat whose ticket has no recorded process holder is skipped and
   focused as usual.
 
@@ -657,9 +687,9 @@ seats recover. If the Pi bridge has no report for the saved conversation,
 launch leaves the pane in place and prints the bridge installation instructions.
 A shutdown report counts for this check. The replacement must still confirm
 the conversation through its own live bridge.
-Other adapters refuse with `runtime conversation evidence unavailable for <adapter>`.
-For an exited Codex seat, the refusal also prints
-`amq launch seat replace --root <session-root> --handle <seat>` in the terminal
+Other adapters refuse before a replacement with `runtime conversation evidence
+unavailable for <adapter>`. The refusal prints
+`amq launch seat replace --session <session> --handle <seat>` in the terminal
 and in the JSON `remedy` field. Run it from the project directory outside the
 target session to start a fresh conversation in that seat.
 Recovery stops at the first refusal, keeping
@@ -710,7 +740,8 @@ ends every program, and leaves a login shell at its prompt in each pane. With
 `recover_exited_seats` on, an explicit `amq launch` (not `--rebind`, not the
 launch API) adopts such a layout when all of these hold, in this order:
 
-1. The bound tab, under its launch's name, holds exactly the bound panes on
+1. The bound tab, under its launch's name, holds exactly the bound panes (a
+   shared tab keeps its own name and may hold others) on
    the server whose host id the binding records, and each seat's ticket
    records its exec in its pane on the generation the binding names. A layout
    bound before AMQ recorded the host id is never adopted.

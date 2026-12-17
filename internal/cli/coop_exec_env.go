@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -37,6 +39,25 @@ func buildCoopExecEnvironment(base []string, root, me, session string) []string 
 	rootID, baseRootID := treeIdentityTokens(root, baseRoot)
 	env = setOrUnsetEnvVar(env, envRootID, rootID)
 	return setOrUnsetEnvVar(env, envBaseRootID, baseRootID)
+}
+
+// withDirectSeatHostOwner gives a direct no-wake hook the same process
+// authority a wake lock would supply. Managed launches and wake-owning seats
+// never inherit this fallback.
+func withDirectSeatHostOwner(env []string, root, me string, owner wakeOwner, directNoWake bool) ([]string, error) {
+	env = unsetEnvVar(env, envSeatHostOwner)
+	if !directNoWake {
+		return env, nil
+	}
+	record := seatHostOwner{
+		Root: root, Handle: me,
+		Holder: launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID),
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	return setEnvVar(env, envSeatHostOwner, string(raw)), nil
 }
 
 func setOrUnsetEnvVar(env []string, key, value string) []string {

@@ -237,12 +237,15 @@ func runCoopExec(args []string) error {
 	c.baseEnv = unsetEnvVar(
 		unsetEnvVar(
 			unsetEnvVar(
-				unsetEnvVar(os.Environ(), launch.InternalLaunchNonceEnv),
-				envWakeOwner,
+				unsetEnvVar(
+					unsetEnvVar(os.Environ(), launch.InternalLaunchNonceEnv),
+					envWakeOwner,
+				),
+				envWakePrivateStopFD,
 			),
-			envWakePrivateStopFD,
+			envWakeAttentionFD,
 		),
-		envWakeAttentionFD,
+		envSeatHostOwner,
 	)
 	c.retainWakeHelperClaim = func() {
 		retained, err := captureRetainedCoopWakeHelperClaim(c.wakeProc, c.root, c.agentHandle)
@@ -1192,6 +1195,10 @@ func (c *coopExecRun) execAgent() error {
 		return cleanupAfterError(fmt.Errorf("encode final wake owner: %w", ownerErr))
 	}
 	env = setEnvVar(unsetEnvVar(env, envWakeOwner), envWakeOwner, encodedOwner)
+	env, ownerErr = withDirectSeatHostOwner(env, c.root, c.agentHandle, finalOwner, *c.noWakeFlag && c.managedLaunchNonce == "")
+	if ownerErr != nil {
+		return cleanupAfterError(fmt.Errorf("encode direct seat host owner: %w", ownerErr))
+	}
 	env = unsetEnvVar(env, envClaudeNativeLaunch)
 	if c.nativeLaunch != nil {
 		encoded, err := json.Marshal(c.nativeLaunch)

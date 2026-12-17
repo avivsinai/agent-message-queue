@@ -792,8 +792,8 @@ func TestPageScriptSnapshotScrollAnchor(t *testing.T) {
 	harness := `
 const vm = require("vm");
 const assert = require("assert");
-const oldAnchor = {id:"stable-row", offsetTop:220, getBoundingClientRect(){return {top:-20};}};
-const newAnchor = {id:"stable-row", offsetTop:270, getBoundingClientRect(){return {top:30};}};
+const oldAnchor = {id:"stable-row", offsetTop:220, getBoundingClientRect(){return {top:-20};}, closest(){return null;}};
+const newAnchor = {id:"stable-row", offsetTop:270, getBoundingClientRect(){return {top:30};}, closest(){return null;}};
 function serverNode(value) {return {value, isEqualNode(other){return other.value === this.value;}};}
 const visible = {dataset:{view:"inbox"}, textContent:"script changed", querySelectorAll(){return [currentAnchor];}};
 let currentAnchor = oldAnchor;
@@ -817,6 +817,12 @@ assert.strictEqual(anchor.top, -20);
 currentAnchor = newAnchor;
 context.restoreSnapshotScrollAnchor(anchor);
 assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 290], "the stable row moved relative to the viewport");
+const chartAnchor = {id:"chart-card", getBoundingClientRect(){return {top:-60};}, closest(selector){return selector === "[data-team-org-stage]" ? {} : null;}};
+currentAnchor = chartAnchor;
+const chartScroll = context.captureSnapshotScrollAnchor();
+assert.strictEqual(chartScroll.id, "", "a clipped canvas card became the page scroll anchor");
+context.restoreSnapshotScrollAnchor(chartScroll);
+assert.strictEqual(scrolls[scrolls.length - 1][1], 290, "a canvas card moved the page scroll position");
 const sameVisible = {dataset:{view:"inbox"}, value:"current"};
 const changedVisible = {dataset:{view:"inbox"}, value:"new"};
 const hiddenChanged = {dataset:{view:"cost"}, value:"new hidden content"};

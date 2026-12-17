@@ -21,6 +21,19 @@ const (
 	backendHealthPoll     = 100 * time.Millisecond
 )
 
+// titleContext bounds best-effort title work by its own deadline. It ignores
+// the caller's expired deadline, which required work may have spent, but it
+// still follows an explicit caller cancel.
+func titleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	titleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backendTitleTimeout)
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cancel()
+		}
+	})
+	return titleCtx, func() { stop(); cancel() }
+}
+
 // validateCreate checks the request every backend Create needs: a pinned root,
 // a valid plan whose agents share one UUID launch nonce, and existing mailboxes.
 func validateCreate(req CreateRequest) error {
