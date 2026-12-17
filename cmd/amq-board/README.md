@@ -220,7 +220,8 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 full-model maps. An invalid catalog prints one warning and is ignored without
 dropping the root. Agy roots are available only to schema-2 planning, whose
 writer is gated off this release; the legacy roots helper and schema-1 browser
-creation refuse agy. Saved-action recovery reads its own plan, not the current
+creation refuse agy, and schema-1 New team views omit those roots. Saved-action
+recovery reads its own plan, not the current
 roots. A schema-2 launcher choice must already be in the root's
 `launcher_preference`; the choice moves first and the remaining configured
 order stays as fallback. The Claude lead model is

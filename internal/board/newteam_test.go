@@ -58,6 +58,10 @@ func TestTeamRepositoryAgyRootLoads(t *testing.T) {
 	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Harness != "agy" {
 		t.Fatalf("agy root = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
 	}
+	view := newTeam(cfg.Board.TeamRoots, nil)
+	if view.Available || len(view.Repositories) != 0 {
+		t.Fatalf("schema-1 view offers agy root: %+v", view)
+	}
 }
 
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {

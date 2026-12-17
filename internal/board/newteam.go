@@ -245,6 +245,11 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 }
 
 func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView {
+	// The schema-1 faces cannot create an agy team. Keep those roots in Config
+	// for schema-2 planning, but never offer a choice that always refuses.
+	repositories = slices.DeleteFunc(slices.Clone(repositories), func(repository TeamRepository) bool {
+		return repository.Harness == launch.AgyProvider
+	})
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
