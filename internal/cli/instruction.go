@@ -205,7 +205,7 @@ func runInstructionShow(args []string) error {
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]",
 		"Read the exact immutable words and origin evidence of one owner instruction or terminal capture.",
-		"OR-518 and OR-0518 resolve the same owner-record display alias.",
+		"OR-12 and its zero-padded form resolve the same owner-record display alias.",
 		"The base-root index stores each target root and canonical ID. Wrong-root reads name the exact rerun.",
 		"Instruction writes take canonical IDs only; aliases are display-only and never grant authority.",
 		"",

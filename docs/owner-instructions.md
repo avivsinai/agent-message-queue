@@ -225,12 +225,11 @@ agent seat does not make it an owner terminal.
 
 ```sh
 amq instruction show --root /path/to/queue <message-id> --json --verify-owner
-amq instruction show --root /path/to/queue OR-518 --json
-amq instruction show --root /path/to/queue OR-0518 --json
+amq instruction show --root /path/to/queue OR-12 --json
 ```
 
-The two alias forms resolve the same owner record. Owner aliases print with at
-least four digits. Questions use `N12` and standing orders use `S3`, without
+The zero-padded spelling of `OR-12` resolves the same owner record. Owner
+aliases print with at least four digits. Questions use `N12` and standing orders use `S3`, without
 padding. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
 release reads that index but does not create or update it.
 

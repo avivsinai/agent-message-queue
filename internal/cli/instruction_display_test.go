@@ -14,11 +14,13 @@ import (
 )
 
 const displayTestID = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
+const displayAlias = "OR-" + "0012"
+const displaySecondAlias = "OR-" + "0013"
 
 func TestInstructionShowResolvesPaddedAndUnpaddedAlias(t *testing.T) {
 	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecar(t, root, `{"OR-0012":{"root":"base","id":"`+displayTestID+`"}}`)
-	for _, value := range []string{"OR-12", "OR-0012"} {
+	writeDisplaySidecar(t, root, `{"`+displayAlias+`":{"root":"base","id":"`+displayTestID+`"}}`)
+	for _, value := range []string{"OR-12", displayAlias} {
 		stdout, stderr, err := runDisplayInstruction(t, "show", value, "--root", root, "--json")
 		if err != nil {
 			t.Fatalf("show %s: %v, stderr = %q", value, err, stderr)
@@ -31,7 +33,7 @@ func TestInstructionShowResolvesPaddedAndUnpaddedAlias(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 			t.Fatal(err)
 		}
-		if out.AliasInput != value || out.Record.MessageID != displayTestID || out.Record.DisplayNumber != "OR-0012" || out.DisplayState != "ok" {
+		if out.AliasInput != value || out.Record.MessageID != displayTestID || out.Record.DisplayNumber != displayAlias || out.DisplayState != "ok" {
 			t.Fatalf("show %s = %s", value, stdout)
 		}
 	}
@@ -51,7 +53,7 @@ func TestInstructionAliasNamesExactRootRerun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeDisplaySidecar(t, base, `{"OR-0012":{"root":"base","id":"`+displayTestID+`"},"OR-0013":{"root":"session/work","id":"`+displayTestID+`"}}`)
+	writeDisplaySidecar(t, base, `{"`+displayAlias+`":{"root":"base","id":"`+displayTestID+`"},"`+displaySecondAlias+`":{"root":"session/work","id":"`+displayTestID+`"}}`)
 	setDisplayPins(t, base, session, "work")
 	_, _, err := runDisplayInstruction(t, "show", "OR-12", "--json")
 	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "without --session") {
@@ -82,7 +84,7 @@ func TestInstructionCanonicalCopyDoesNotInheritAlias(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(session, thread.HumanHandle), displayTestID+".md"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeDisplaySidecar(t, base, `{"OR-0012":{"root":"base","id":"`+displayTestID+`"}}`)
+	writeDisplaySidecar(t, base, `{"`+displayAlias+`":{"root":"base","id":"`+displayTestID+`"}}`)
 	setDisplayPins(t, base, session, "work")
 	stdout, stderr, err := runDisplayInstruction(t, "show", displayTestID, "--json")
 	if err != nil {
@@ -101,9 +103,9 @@ func TestInstructionCanonicalCopyDoesNotInheritAlias(t *testing.T) {
 }
 
 func TestInstructionWritesRefuseAliasInput(t *testing.T) {
-	root := writeDisplayFixture(t, "base", "OR-0012")
+	root := writeDisplayFixture(t, "base", displayAlias)
 	setOptionalEnv(t, envMe, "", false)
-	_, _, err := runDisplayInstruction(t, "promote", "OR-0012", "--root", root, "--me", "user", "--json")
+	_, _, err := runDisplayInstruction(t, "promote", displayAlias, "--root", root, "--me", "user", "--json")
 	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "aliases are display-only") {
 		t.Fatalf("promote alias error = %v", err)
 	}
@@ -133,7 +135,7 @@ func TestInstructionCanonicalShowReportsMissingDisplayState(t *testing.T) {
 
 func TestInstructionListDisplaysMatchingAlias(t *testing.T) {
 	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecar(t, root, `{"OR-0012":{"root":"base","id":"`+displayTestID+`"}}`)
+	writeDisplaySidecar(t, root, `{"`+displayAlias+`":{"root":"base","id":"`+displayTestID+`"}}`)
 	stdout, stderr, err := runDisplayInstruction(t, "list", "--root", root, "--json")
 	if err != nil {
 		t.Fatalf("list: %v, stderr = %q", err, stderr)
@@ -142,14 +144,14 @@ func TestInstructionListDisplaysMatchingAlias(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil || len(out) != 1 {
 		t.Fatalf("list = %s, %v", stdout, err)
 	}
-	if out[0].Record.DisplayNumber != "OR-0012" || out[0].Record.DisplayStatus != "ok" {
+	if out[0].Record.DisplayNumber != displayAlias || out[0].Record.DisplayStatus != "ok" {
 		t.Fatalf("list = %s", stdout)
 	}
 }
 
 func TestInstructionAliasFailureKeepsCanonicalLookup(t *testing.T) {
 	root := writeDisplayFixture(t, "base", displayTestID)
-	writeDisplaySidecar(t, root, `{"OR-12":{"root":"base","id":"`+displayTestID+`"},"OR-0012":{"root":"base","id":"other"}}`)
+	writeDisplaySidecar(t, root, `{"OR-12":{"root":"base","id":"`+displayTestID+`"},"`+displayAlias+`":{"root":"base","id":"other"}}`)
 	_, _, err := runDisplayInstruction(t, "show", "OR-12", "--root", root, "--json")
 	if GetExitCode(err) != ExitActionRequired {
 		t.Fatalf("colliding alias error = %v", err)

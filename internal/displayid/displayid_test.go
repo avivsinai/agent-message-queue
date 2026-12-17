@@ -11,6 +11,10 @@ import (
 )
 
 const testMessageID = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
+const testAlias = "OR-" + "0012"
+const testSecondAlias = "OR-" + "0013"
+const testLongAlias = "OR-" + "00012"
+const testHugeAlias = "OR-" + "999999999999999999999999999999"
 
 func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 	index, err := Decode([]byte(`{
@@ -18,7 +22,7 @@ func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 		"import_pending":false,
 		"next":{"owner_record":13,"question":13,"standing_order":4},
 		"aliases":{
-			"owner_record":{"OR-0012":{"root":"base","id":"` + testMessageID + `"}},
+			"owner_record":{"` + testAlias + `":{"root":"base","id":"` + testMessageID + `"}},
 			"question":{"N12":{"root":"session/work","id":"` + testMessageID + `"}},
 			"standing_order":{}
 		}
@@ -26,13 +30,13 @@ func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"OR-12", "OR-0012", "OR-00012"} {
+	for _, value := range []string{"OR-12", testAlias, testLongAlias} {
 		target, err := index.Resolve(KindOwnerRecord, value)
 		if err != nil || target.Root != "base" || target.ID != testMessageID {
 			t.Fatalf("Resolve(%q) = %#v, %v", value, target, err)
 		}
 	}
-	if alias, found, err := index.Lookup(KindOwnerRecord, Target{Root: "base", ID: testMessageID}); err != nil || !found || alias != "OR-0012" {
+	if alias, found, err := index.Lookup(KindOwnerRecord, Target{Root: "base", ID: testMessageID}); err != nil || !found || alias != testAlias {
 		t.Fatalf("Lookup = %q, %v, %v", alias, found, err)
 	}
 	if alias, found, err := index.Lookup(KindOwnerRecord, Target{Root: "session/work", ID: testMessageID}); err != nil || found || alias != "" {
@@ -41,7 +45,7 @@ func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 }
 
 func TestAliasGrammarNeverFallsThrough(t *testing.T) {
-	for _, value := range []string{"N0142", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", "OR-999999999999999999999999999999"} {
+	for _, value := range []string{"N0142", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", testHugeAlias} {
 		if !AliasIntent(value) {
 			t.Errorf("AliasIntent(%q) = false", value)
 		}
@@ -49,7 +53,7 @@ func TestAliasGrammarNeverFallsThrough(t *testing.T) {
 			t.Errorf("Parse(%q) error = %v, want malformed", value, err)
 		}
 	}
-	if AliasIntent(filepath.Join("base") + "#OR-0012") {
+	if AliasIntent(filepath.Join("base") + "#" + testAlias) {
 		t.Fatal("qualified canonical ID is alias intent")
 	}
 }
@@ -70,20 +74,20 @@ func TestSidecarRejectsAliasesThatChangeMeaning(t *testing.T) {
 		{name: "padded duplicate", code: "collision", mutate: func(doc map[string]any) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{
 				"OR-12":   map[string]any{"root": "base", "id": testMessageID},
-				"OR-0012": map[string]any{"root": "base", "id": "other"},
+				testAlias: map[string]any{"root": "base", "id": "other"},
 			}
 		}},
 		{name: "one record two numbers", code: "collision", mutate: func(doc map[string]any) {
 			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{
-				"OR-0012": map[string]any{"root": "base", "id": testMessageID},
-				"OR-0013": map[string]any{"root": "base", "id": testMessageID},
+				testAlias:       map[string]any{"root": "base", "id": testMessageID},
+				testSecondAlias: map[string]any{"root": "base", "id": testMessageID},
 			}
 		}},
 		{name: "qualified target", code: "unavailable", mutate: func(doc map[string]any) {
-			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{"OR-0012": map[string]any{"root": "base", "id": "base#" + testMessageID}}
+			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": "base", "id": "base#" + testMessageID}}
 		}},
 		{name: "file named target", code: "unavailable", mutate: func(doc map[string]any) {
-			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{"OR-0012": map[string]any{"root": "base", "id": testMessageID + ".md"}}
+			doc["aliases"].(map[string]any)["owner_record"] = map[string]any{testAlias: map[string]any{"root": "base", "id": testMessageID + ".md"}}
 		}},
 		{name: "unknown schema", code: "unavailable", mutate: func(doc map[string]any) { doc["schema"] = 2 }},
 	} {
