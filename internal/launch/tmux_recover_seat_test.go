@@ -208,6 +208,8 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 		t.Fatal(err)
 	}
 	f := &retainedFleet{t: t, req: req, holder: holder, panes: make(map[string]*tmuxSeatView), fault: fault, backend: NewTmuxBackend("tmux")}
+	// Independent review of #2628: the caller's TMUX must not select the live-client branch.
+	f.backend.getenv = func(string) string { return "" }
 	f.backend.run = f.run
 	f.backend.socketName = "test"
 	f.req.Context = context.Background()

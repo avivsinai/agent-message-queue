@@ -195,7 +195,14 @@ New team creates one AMQ session per team under the shared hub base:
 `<hub>/<team>`. It is available from the board page and from `--view newteam`
 when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
 `team.roots` is refused because repository roots and launch authority do not
-belong to untrusted repository configuration.
+belong to untrusted repository configuration. Add a legacy root from an
+unpinned owner terminal with `amq-board team roots add <path> --name NAME
+--harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
+[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
+root, appends `commands` to the launcher preference, and prints the lead model
+that New team uses. It preserves existing values and other roots, refuses
+invalid JSON and duplicate names or roots, and atomically updates only the
+user file. With no roots, New team prints this command form.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
@@ -2041,7 +2048,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
 `http://localhost:<port>`, and uses a random token on every route except the
-tokenless `/loopback-proof` nonce challenge. Host checks refuse DNS rebinding
+tokenless `/loopback-proof` nonce challenge and a static help page at the bare
+`/`. Host checks refuse DNS rebinding
 except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
@@ -2182,7 +2190,10 @@ Inspect the original thread when you need the text of a reply
 referenced by key.
 
 `~/.amq/board/serve.json` (mode 0600) lets local clients find the
-view; shutdown removes its own record. The optional Claude Code panel
+view; shutdown removes its own record. A tokenless GET of the server's bare
+`/` returns a short static page that names this file and `amq-board serve`;
+it never returns the token or board data. Other tokenless board-data routes
+stay unavailable. The optional Claude Code panel
 reads `amq/board-pane/v1` from `pane.json` or `--pane-json`; both
 transports cap at 4 MiB. The panel starts no acquisition, no
 initialization and no worker. Run `amq-board sync --watch` separately

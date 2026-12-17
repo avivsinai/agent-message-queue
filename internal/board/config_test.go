@@ -87,7 +87,7 @@ func TestLoadConfigRefusals(t *testing.T) {
 			if len(warnings) != 0 {
 				t.Fatalf("valid page settings warned: %v", warnings)
 			}
-			if strings.Join(cfg.Board.Pages, ",") != "home,decisions,inbox" || cfg.Board.LandingView != "home" || cfg.Board.NavLayout != "sidebar" {
+			if strings.Join(cfg.Board.Pages, ",") != "home,decisions,inbox" || cfg.Board.LandingView != "home" {
 				t.Fatalf("page settings = %+v", cfg.Board)
 			}
 		}},

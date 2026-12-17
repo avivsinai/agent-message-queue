@@ -91,7 +91,8 @@ type newTeamModel struct {
 	ID    string `json:"id"`
 }
 
-func validatedTeamRepository(raw TeamRepository) (TeamRepository, error) {
+// ValidateTeamRepository applies the New team configuration contract.
+func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 	root := raw
 	root.ProjectRoot = filepath.Clean(raw.ProjectRoot)
 	if !newTeamAliasPattern.MatchString(raw.Name) {
@@ -174,7 +175,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 		view.CoordinatorCount = count
 	}
 	if len(repositories) == 0 {
-		view.Reason = "No configured repositories or models. Set team.roots in the user board configuration."
+		view.Reason = "No repositories are configured. Add one: amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus"
 		return view
 	}
 	for _, repo := range repositories {
