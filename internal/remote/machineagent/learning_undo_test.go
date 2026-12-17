@@ -176,6 +176,46 @@ func TestLearningLateResumeStartsFreshWindow(t *testing.T) {
 	}
 }
 
+func TestLearningSleepGapRearmsBeforeCommit(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	startAskOwner(t, f)
+	at := time.Now().UTC()
+	if _, err := deliverLearningReply(t, f, post, "2", at, nostr.Event{}); err != nil {
+		t.Fatal(err)
+	}
+	held := learningClaimState(t, f, claim.TaskRef)
+	questionID := learningRecord(t, root, event).Question.ID
+	now := held.LearningAfter.Add(learningWriteGrace + time.Minute)
+	f.s.asks.holdChecks = map[string]time.Time{learningHoldKey(questionID, held): now.Add(-time.Minute)}
+	reconcileLearningWriteForTest(t, f, root, event, now, false)
+	rearmed := learningClaimState(t, f, claim.TaskRef)
+	if !rearmed.LearningAfter.Equal(now.Add(learningWriteHold)) {
+		t.Fatalf("sleep-gap window = %s, want %s", rearmed.LearningAfter, now.Add(learningWriteHold))
+	}
+	learningSettingsAbsent(t, root, event)
+	f.s.askTick(now)
+	foundNotice := false
+	for _, message := range f.agentMessages(machineChanA) {
+		if strings.Contains(message.Content, "Undo still works") {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatal("sleep-gap re-arm did not restore the Undo notice")
+	}
+	ack, err := deliverLearningReply(t, f, post, "undo", time.Now().UTC(), nostr.Event{})
+	if err != nil || !strings.Contains(ack, "Undone") {
+		t.Fatalf("Undo after sleep-gap re-arm = %q, %v", ack, err)
+	}
+	record := learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Kind != permlearn.Kind("remember") {
+		t.Fatalf("sleep-gap Undo decision = %+v", record.Decision)
+	}
+	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
+		t.Fatalf("sleep-gap Undo wrote settings: %v", err)
+	}
+}
+
 func TestLearningUndoCrashStateNotifiesWithoutClosing(t *testing.T) {
 	f, root, event, _, claim := learningQuestion(t)
 	record := learningRecord(t, root, event)
