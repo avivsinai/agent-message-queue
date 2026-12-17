@@ -89,6 +89,31 @@ func TestManagedClaudeUnknownTrustRefusesWithoutHook(t *testing.T) {
 	}
 }
 
+func TestManagedClaudeTrustedStartupClearsOldHold(t *testing.T) {
+	h, _, real, marker := newCodexTrustDialogHarness(t)
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte(`{"schema":1,"event":"Startup","harness":"claude","cwd":"`+real+`","opened_at":"x"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", nil, false)
+	})
+	if err != nil {
+		t.Fatalf("managed Claude trusted start: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("old Startup marker after trusted start = %v, want none", err)
+	}
+	if !strings.Contains(stderr, "dialog guard: plain\n") {
+		t.Fatalf("trusted managed start stderr = %q, want plain delivery", stderr)
+	}
+}
+
 func TestManagedUnclearStartupRefusesWithoutHook(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	if err := os.Remove(filepath.Join(real, ".git")); err != nil {

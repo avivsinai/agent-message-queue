@@ -132,8 +132,13 @@ exec /bin/sleep 60
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	home := t.TempDir()
+	trusted := `{"projects":{"` + canonicalProject + `":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	env := append(os.Environ(),
-		"HOME="+t.TempDir(), "XDG_STATE_HOME="+xdgState, "TMUX_TMPDIR="+socketDir,
+		"HOME="+home, "XDG_STATE_HOME="+xdgState, "TMUX_TMPDIR="+socketDir,
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"AMQ_NO_UPDATE_CHECK=1",
 	)
