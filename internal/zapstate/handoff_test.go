@@ -31,7 +31,7 @@ func TestArchiveDigestBindsHandoffAndWaiver(t *testing.T) {
 	var archive bytes.Buffer
 	write := func() string {
 		archive.Reset()
-		hash, err := Write(&archive, m, func(Entry) ([]byte, error) { return msg, nil })
+		hash, err := Write(&archive, m, func(Entry) ([]byte, error) { return msg, nil }, Classify)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func TestArchiveDigestBindsHandoffAndWaiver(t *testing.T) {
 	offline := write()
 	m.Handoffs = []Handoff{{Seat: "alice", Root: "base", ID: "note"}, {Seat: "alice", Root: child.Key, Waived: true}}
 	sealed := write()
-	if got, err := Verify(&archive); err != nil || got != sealed || sealed == offline {
+	if got, err := Verify(&archive, Classify); err != nil || got != sealed || sealed == offline {
 		t.Fatalf("offline %s, sealed %s, verified %s: %v", offline, sealed, got, err)
 	}
 }

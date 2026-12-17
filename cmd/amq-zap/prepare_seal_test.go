@@ -21,7 +21,7 @@ func TestVerifyParkedRootSealRefusesChangedPortableEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/outbox/sent/one.md": one})), nil)
+	sealed, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/outbox/sent/one.md": one})), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}

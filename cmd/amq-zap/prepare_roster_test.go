@@ -22,11 +22,11 @@ func TestVerifyRosterLineageRequiresSameFamily(t *testing.T) {
 	incoming := []byte(`{"version":1,"created_utc":"2026-01-01T00:00:00Z","agents":["bob"]}`)
 	put(t, slot.Root+"/meta/config.json", local)
 	archive := buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{"meta/config.json": incoming})
-	parked, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{"meta/config.json": local})), nil)
+	parked, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{"meta/config.json": local})), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
-	incomingManifest, _, err := zapstate.Read(bytes.NewReader(archive), nil)
+	incomingManifest, _, err := zapstate.Read(bytes.NewReader(archive), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestVerifyRosterLineageRequiresSameFamily(t *testing.T) {
 	}
 	other := bytes.Replace(incoming, []byte("2026-01-01"), []byte("2027-01-01"), 1)
 	otherArchive := buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{"meta/config.json": other})
-	otherManifest, _, err := zapstate.Read(bytes.NewReader(otherArchive), nil)
+	otherManifest, _, err := zapstate.Read(bytes.NewReader(otherArchive), nil, zapstate.Classify)
 	if err != nil {
 		t.Fatal(err)
 	}
