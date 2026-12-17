@@ -88,6 +88,32 @@ func TestImportORConcurrentIdenticalCommitWritesOneCopy(t *testing.T) {
 	}
 }
 
+func TestImportORCommitConflictWritesNothing(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	plan, err := PlanImport(fixture.root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := testImportBundle(t)
+	other.Records = []ImportRecord{other.Records[1]}
+	other.Records[0].CreatedAt = "2026-01-01T02:00:01Z"
+	otherPlan, err := PlanImport(fixture.root, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, otherPlan); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, plan); !errors.Is(err, ErrImportConflict) {
+		t.Fatalf("commit error = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(fixture.root.Base(), "agents", thread.HumanHandle, "outbox", "sent"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("conflicting batch left %d files, %v", len(entries), err)
+	}
+}
+
 func TestImportORConcurrentTimestampChangeConflicts(t *testing.T) {
 	fixture := newImportFixture(t)
 	other := reopenImportRoot(t, fixture.root.Base())

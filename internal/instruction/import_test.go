@@ -220,6 +220,90 @@ func TestImportORValidationAndDryRunWriteNothing(t *testing.T) {
 	}
 }
 
+func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	plan, err := PlanImport(fixture.root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, plan); err != nil {
+		t.Fatal(err)
+	}
+	future := bundle.Records[0]
+	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
+	message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := message.Header.Context[ImportContext].(map[string]any)
+	evidence["schema"] = 2
+	evidence["future_field"] = true
+	writeImportTestMessage(t, fixture, message)
+	open, err := ProjectOpen(fixture.root)
+	if err != nil || len(open) != 1 || open[0].Record.MessageID == message.Header.ID {
+		t.Fatalf("future schema broke open rows: rows=%#v err=%v", open, err)
+	}
+}
+
+func TestImportORRejectsChangedEnvelopeFields(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*format.Message)
+	}{
+		{name: "kind", mutate: func(message *format.Message) { message.Header.Kind = format.KindQuestion }},
+		{name: "canonical ID", mutate: func(message *format.Message) { message.Header.ID += "_changed" }},
+		{name: "words", mutate: func(message *format.Message) { message.Body = "changed words" }},
+		{name: "pinned label", mutate: func(message *format.Message) { message.Header.Labels = nil }},
+		{name: "successor refs", mutate: func(message *format.Message) {
+			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = "different"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newImportFixture(t)
+			bundle := testImportBundle(t)
+			plan, err := PlanImport(fixture.root, bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := CommitImport(fixture.root, plan); err != nil {
+				t.Fatal(err)
+			}
+			future := bundle.Records[0]
+			future.LegacyID, future.Number = testImportLegacyID(9100), 9100
+			message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(&message)
+			writeImportTestMessage(t, fixture, message)
+			if _, err := Lookup(fixture.root, fixture.root.Base(), message.Header.ID); !errors.Is(err, ErrInvalidProof) {
+				t.Fatalf("changed envelope error = %v", err)
+			}
+			open, openErr := ProjectOpen(fixture.root)
+			if openErr == nil {
+				for _, row := range open {
+					if row.Record.MessageID == message.Header.ID {
+						t.Fatalf("changed envelope appeared as imported row: %#v", row)
+					}
+				}
+			}
+		})
+	}
+}
+
+func writeImportTestMessage(t *testing.T, fixture importFixture, message format.Message) {
+	t.Helper()
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	if err := fixture.root.WriteFileWholeExclusive(dir, message.Header.ID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestImportORRejectsInboxOnlyEvidence(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)

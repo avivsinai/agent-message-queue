@@ -25,14 +25,20 @@ func decodeImportEvidence(message thread.Entry) (*ImportEvidence, error) {
 	if err != nil {
 		return nil, err
 	}
+	var version struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &version); err != nil {
+		return nil, fmt.Errorf("%w: invalid owner_import schema: %v", ErrInvalidProof, err)
+	}
+	if version.Schema != importEvidenceSchema {
+		return nil, fmt.Errorf("%w: owner_import schema %d", ErrUnsupportedProof, version.Schema)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var evidence ImportEvidence
 	if err := decoder.Decode(&evidence); err != nil {
 		return nil, fmt.Errorf("%w: invalid owner_import: %v", ErrInvalidProof, err)
-	}
-	if evidence.Schema != importEvidenceSchema {
-		return nil, fmt.Errorf("%w: owner_import schema %d", ErrUnsupportedProof, evidence.Schema)
 	}
 	if evidence.Role != importRoleRecord || evidence.Record.Kind != ImportKindOwnerRecord ||
 		!importSourcePattern.MatchString(evidence.Source) || evidence.Record.Number < 1 ||

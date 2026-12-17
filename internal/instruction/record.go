@@ -114,15 +114,15 @@ func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool, collect
 		return Record{}, err
 	}
 	base := filepath.Clean(root.Base())
-	kind, err := classify(message)
+	var kind string
 	var imported *ImportEvidence
-	if errors.Is(err, ErrNotRecord) {
+	if _, claimed := message.Context[ImportContext]; claimed {
 		imported, err = decodeImportEvidence(message)
-		if imported != nil {
+		if err == nil {
 			kind = imported.Record.RecordKind
-		} else if err == nil {
-			err = ErrNotRecord
 		}
+	} else {
+		kind, err = classify(message)
 	}
 	if err != nil {
 		return Record{}, err

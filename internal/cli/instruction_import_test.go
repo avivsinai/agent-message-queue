@@ -85,6 +85,28 @@ func TestInstructionImportDryRunIsOwnerVisibleAndWritesNothing(t *testing.T) {
 	}
 }
 
+func TestInstructionImportDryRunRequiresReservedOwner(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIImportRoot(t)
+	bundle, digest := writeCLIImportBundle(t)
+	before := cliImportFileList(t, root)
+	stdout, _ := captureOutput(t, func() error {
+		err := runInstruction([]string{"import", "--root", root, "--me", "synthetic-seat", "--from", bundle,
+			"--expect-sha256", digest, "--dry-run", "--json"})
+		if GetExitCode(err) != ExitUsage {
+			t.Fatalf("non-owner dry-run error = %v", err)
+		}
+		return err
+	})
+	if stdout != "" {
+		t.Fatalf("non-owner dry-run exposed plan: %q", stdout)
+	}
+	if after := cliImportFileList(t, root); after != before {
+		t.Fatalf("non-owner dry-run changed root:\nbefore %s\nafter %s", before, after)
+	}
+}
+
 func TestInstructionImportWriterGateLeavesRootUntouched(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
