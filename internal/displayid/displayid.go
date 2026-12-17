@@ -103,6 +103,7 @@ func errorf(code, reason, format string, args ...any) error {
 // AliasIntent reports whether a bare ID must be parsed as an alias rather than
 // fall through to a same-named canonical file. Qualified IDs are canonical.
 func AliasIntent(value string) bool {
+	value = strings.TrimLeftFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) })
 	if value == "" || strings.Contains(value, "#") {
 		return false
 	}
@@ -281,6 +282,7 @@ func Decode(data []byte) (Index, error) {
 	for _, kind := range kinds {
 		index.byNumber[kind] = map[uint64]numberedTarget{}
 		index.byTarget[kind] = map[Target]string{}
+		var highest uint64
 		for storedAlias, target := range doc.Aliases[kind] {
 			parsedKind, number, alias, err := Parse(storedAlias)
 			if err != nil || parsedKind != kind {
@@ -297,6 +299,12 @@ func Decode(data []byte) (Index, error) {
 			}
 			index.byNumber[kind][number] = numberedTarget{target: target}
 			index.byTarget[kind][target] = alias
+			if number > highest {
+				highest = number
+			}
+		}
+		if doc.Next[kind] <= highest {
+			return Index{}, errorf("unavailable", "invalid_counter", "%s next is not above its aliases", kind)
 		}
 	}
 	return index, nil

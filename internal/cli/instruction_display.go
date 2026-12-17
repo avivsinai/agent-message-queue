@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -12,15 +13,16 @@ import (
 )
 
 type instructionDisplay struct {
-	index   displayid.Index
-	rootKey string
-	err     error
+	index    displayid.Index
+	rootKey  string
+	basePath string
+	err      error
 }
 
 func loadInstructionDisplay(rootPath string, common *commonFlags) instructionDisplay {
 	basePath := baseRootOf(rootPath)
 	expectedBaseID := ""
-	if !common.rootExplicit() {
+	if !common.rootExplicit() && strings.TrimSpace(os.Getenv(envBaseRoot)) != "" {
 		identity := launch.IdentityFromEnv(os.Environ())
 		if filepath.IsAbs(identity.BaseRoot) && sameBaseTree(rootPath, identity.BaseRoot) {
 			basePath = identity.BaseRoot
@@ -33,11 +35,11 @@ func loadInstructionDisplay(rootPath string, common *commonFlags) instructionDis
 	}
 	base, err := openConfigAuthority(basePath, expectedBaseID)
 	if err != nil {
-		return instructionDisplay{rootKey: rootKey, err: err}
+		return instructionDisplay{rootKey: rootKey, basePath: basePath, err: err}
 	}
 	defer func() { _ = base.Close() }()
 	index, err := displayid.Load(base)
-	return instructionDisplay{index: index, rootKey: rootKey, err: err}
+	return instructionDisplay{index: index, rootKey: rootKey, basePath: basePath, err: err}
 }
 
 func displayKind(recordType string) displayid.Kind {
@@ -71,7 +73,7 @@ func (d instructionDisplay) apply(record *instruction.Record) {
 	record.DisplayNumber = alias
 }
 
-func resolveInstructionDisplay(rootPath string, common *commonFlags, value string) (instructionDisplay, displayid.Target, error) {
+func resolveInstructionDisplay(rootPath string, common *commonFlags, session, value string) (instructionDisplay, displayid.Target, error) {
 	kind, _, _, err := displayid.Parse(value)
 	if err != nil {
 		return instructionDisplay{}, displayid.Target{}, err
@@ -85,9 +87,17 @@ func resolveInstructionDisplay(rootPath string, common *commonFlags, value strin
 		return display, displayid.Target{}, err
 	}
 	if target.Root != display.rootKey {
-		remedy := "rerun without --session"
+		targetPath := display.basePath
 		if target.Root != "base" {
-			remedy = "rerun with --session " + target.Root[len("session/"):]
+			targetPath = filepath.Join(display.basePath, target.Root[len("session/"):])
+		}
+		useRoot := common.rootExplicit() || (session == "" && strings.TrimSpace(os.Getenv(envBaseRoot)) == "")
+		remedy := "rerun with --root " + targetPath
+		if !useRoot {
+			remedy = "rerun without --session"
+			if target.Root != "base" {
+				remedy = "rerun with --session " + target.Root[len("session/"):]
+			}
 		}
 		return display, target, &displayRouteError{value: value, target: target.Root, remedy: remedy}
 	}

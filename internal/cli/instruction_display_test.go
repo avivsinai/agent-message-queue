@@ -2,10 +2,12 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -14,8 +16,10 @@ import (
 )
 
 const displayTestID = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
-const displayAlias = "OR-" + "0012"
-const displaySecondAlias = "OR-" + "0013"
+
+var displayAlias = fmt.Sprintf("OR-%04d", 12)
+var displaySecondAlias = fmt.Sprintf("OR-%04d", 13)
+var displayThirdAlias = fmt.Sprintf("OR-%04d", 15)
 
 func TestInstructionShowResolvesPaddedAndUnpaddedAlias(t *testing.T) {
 	root := writeDisplayFixture(t, "base", displayTestID)
@@ -43,29 +47,67 @@ func TestInstructionShowResolvesPaddedAndUnpaddedAlias(t *testing.T) {
 }
 
 func TestInstructionAliasNamesExactRootRerun(t *testing.T) {
-	base := t.TempDir()
-	session := filepath.Join(base, "work")
-	for _, root := range []string{base, session} {
-		if err := fsq.EnsureRootDirs(root); err != nil {
+	t.Run("session flag", func(t *testing.T) {
+		base, _ := displayRoutingFixture(t)
+		clearDisplayPins(t)
+		t.Setenv(envRoot, base)
+		requireDisplayAliasError(t, "without --session", "show", "OR-12", "--session", "work", "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-12", "--json")
+		if err := fsq.EnsureRootDirs(filepath.Join(base, "other")); err != nil {
 			t.Fatal(err)
 		}
-		if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
-			t.Fatal(err)
-		}
+		requireDisplayAliasError(t, "--session work", "show", "OR-13", "--session", "other", "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-13", "--session", "work", "--json")
+	})
+	t.Run("explicit root", func(t *testing.T) {
+		base, session := displayRoutingFixture(t)
+		clearDisplayPins(t)
+		requireDisplayAliasError(t, "--root "+base, "show", "OR-12", "--root", session, "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-12", "--root", base, "--json")
+		requireDisplayAliasError(t, "--root "+session, "show", "OR-13", "--root", base, "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-13", "--root", session, "--json")
+	})
+	t.Run("root environment", func(t *testing.T) {
+		base, session := displayRoutingFixture(t)
+		clearDisplayPins(t)
+		t.Setenv(envRoot, session)
+		requireDisplayAliasError(t, "--root "+base, "show", "OR-12", "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-12", "--root", base, "--json")
+		clearDisplayPins(t)
+		t.Setenv(envRoot, base)
+		requireDisplayAliasError(t, "--root "+session, "show", "OR-13", "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-13", "--root", session, "--json")
+	})
+	t.Run("managed pin", func(t *testing.T) {
+		base, session := displayRoutingFixture(t)
+		setDisplayPins(t, base, session, "work")
+		requireDisplayAliasError(t, "without --session", "show", "OR-12", "--json")
+		setDisplayPins(t, base, base, "")
+		requireDisplayAliasSuccess(t, "show", "OR-12", "--json")
+		requireDisplayAliasError(t, "--session work", "show", "OR-13", "--json")
+		requireDisplayAliasSuccess(t, "show", "OR-13", "--session", "work", "--json")
+	})
+}
+
+func displayRoutingFixture(t *testing.T) (base, session string) {
+	t.Helper()
+	base = writeDisplayFixture(t, "base", displayTestID)
+	session = filepath.Join(base, "work")
+	if err := fsq.EnsureRootDirs(session); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(session, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(fsq.AgentOutboxSent(base, thread.HumanHandle), displayTestID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(session, thread.HumanHandle), displayTestID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	writeDisplaySidecar(t, base, `{"`+displayAlias+`":{"root":"base","id":"`+displayTestID+`"},"`+displaySecondAlias+`":{"root":"session/work","id":"`+displayTestID+`"}}`)
-	setDisplayPins(t, base, session, "work")
-	_, _, err := runDisplayInstruction(t, "show", "OR-12", "--json")
-	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "without --session") {
-		t.Fatalf("base target from session: %v", err)
-	}
-	t.Setenv(envRoot, base)
-	t.Setenv(envRootID, os.Getenv(envBaseRootID))
-	t.Setenv(envSession, "")
-	_, _, err = runDisplayInstruction(t, "show", "OR-13", "--json")
-	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "--session work") {
-		t.Fatalf("session target from base: %v", err)
-	}
+	return base, session
 }
 
 func TestInstructionCanonicalCopyDoesNotInheritAlias(t *testing.T) {
@@ -109,9 +151,26 @@ func TestInstructionWritesRefuseAliasInput(t *testing.T) {
 	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "aliases are display-only") {
 		t.Fatalf("promote alias error = %v", err)
 	}
-	_, _, err = runDisplayInstruction(t, "show", "N0142", "--root", root, "--json")
+	_, _, err = runDisplayInstruction(t, "show", "N01", "--root", root, "--json")
 	if GetExitCode(err) != ExitUsage {
 		t.Fatalf("malformed alias error = %v", err)
+	}
+}
+
+func TestInstructionResolveRefusesWhitespaceAliasWithoutWrite(t *testing.T) {
+	root := writeDisplayFixture(t, "base", " OR-12")
+	path := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), " OR-12.md")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = runDisplayInstruction(t, "resolve", " OR-12", "--state", "done", "--expected", "current", "--root", root, "--me", "user", "--json")
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("whitespace alias error = %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("planted file changed: %v", err)
 	}
 }
 
@@ -130,6 +189,83 @@ func TestInstructionCanonicalShowReportsMissingDisplayState(t *testing.T) {
 	}
 	if out.DisplayState != "unavailable" || out.Record.DisplayReason != "not_initialized" {
 		t.Fatalf("show = %s", stdout)
+	}
+}
+
+func TestInstructionPromotedCaptureKeepsOwnerDisplayKind(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "standing-capture", "Use the standing order.\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	_, _, err := runDisplayInstruction(t, "promote", input.EventID, "--kind", "standing-order", "--root", root, "--me", "user", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDisplaySidecar(t, root, `{"`+displayAlias+`":{"root":"base","id":"`+input.EventID+`"}}`)
+	stdout, _, err := runDisplayInstruction(t, "list", "--root", root, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &list); err != nil || len(list) != 1 {
+		t.Fatalf("list = %s, %v", stdout, err)
+	}
+	if list[0].Record.DisplayNumber != displayAlias || list[0].Record.DisplayStatus != "ok" {
+		t.Fatalf("list display = %s", stdout)
+	}
+	for _, id := range []string{input.EventID, "OR-12"} {
+		stdout, _, err = runDisplayInstruction(t, "show", id, "--root", root, "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var show struct {
+			Record       instruction.Record `json:"record"`
+			DisplayState string             `json:"display_status"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+			t.Fatal(err)
+		}
+		if show.Record.DisplayNumber != displayAlias || show.DisplayState != "ok" {
+			t.Fatalf("show %s display = %s", id, stdout)
+		}
+	}
+}
+
+func TestInstructionIgnoresSessionLocalSidecar(t *testing.T) {
+	base := writeDisplayFixture(t, "base", displayTestID)
+	session := filepath.Join(base, "work")
+	if err := fsq.EnsureRootDirs(session); err != nil {
+		t.Fatal(err)
+	}
+	writeDisplaySidecar(t, session, `{"`+displayThirdAlias+`":{"root":"session/work","id":"`+displayTestID+`"}}`)
+	setDisplayPins(t, base, session, "work")
+	_, _, err := runDisplayInstruction(t, "show", "OR-15", "--json")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "not_initialized") {
+		t.Fatalf("session sidecar error = %v", err)
+	}
+}
+
+func TestInstructionReadsCreateNoDisplayState(t *testing.T) {
+	root := writeDisplayFixture(t, "base", displayTestID)
+	before, err := os.ReadDir(filepath.Join(root, "meta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runDisplayInstruction(t, "show", displayTestID, "--root", root, "--json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runDisplayInstruction(t, "list", "--root", root, "--json"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadDir(filepath.Join(root, "meta"))
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("metadata entries changed: before %v, after %v, err %v", before, after, err)
+	}
+	for i := range before {
+		if before[i].Name() != after[i].Name() {
+			t.Fatalf("metadata entry added: %q", after[i].Name())
+		}
 	}
 }
 
@@ -183,7 +319,7 @@ func TestInstructionUnknownAliasIsNotFound(t *testing.T) {
 
 func writeDisplayFixture(t *testing.T, session, id string) string {
 	t.Helper()
-	base := t.TempDir()
+	base := filepath.Join(t.TempDir(), ".agent-mail")
 	root := base
 	if session != "base" {
 		root = filepath.Join(base, session)
@@ -212,6 +348,29 @@ func writeDisplaySidecar(t *testing.T, base, ownerAliases string) {
 	data := `{"schema":1,"import_pending":false,"next":{"owner_record":14,"question":13,"standing_order":1},"aliases":{"owner_record":` + ownerAliases + `,"question":{},"standing_order":{}}}`
 	if err := os.WriteFile(filepath.Join(base, "meta", "display-aliases.json"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func clearDisplayPins(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession} {
+		setOptionalEnv(t, name, "", false)
+	}
+}
+
+func requireDisplayAliasError(t *testing.T, want string, args ...string) {
+	t.Helper()
+	_, _, err := runDisplayInstruction(t, args...)
+	if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), want) {
+		t.Fatalf("alias error = %v, want %q", err, want)
+	}
+}
+
+func requireDisplayAliasSuccess(t *testing.T, args ...string) {
+	t.Helper()
+	_, stderr, err := runDisplayInstruction(t, args...)
+	if err != nil {
+		t.Fatalf("alias rerun: %v, stderr = %q", err, stderr)
 	}
 }
 

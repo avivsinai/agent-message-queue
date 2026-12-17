@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -325,6 +327,13 @@ func QualifiedID(namespace, id string) string {
 // ParseID separates the existing root-qualified form without allowing a lone
 // prefix or an alternate root to select the message.
 func ParseID(value string) (namespace, id string, err error) {
+	if !strings.Contains(value, "#") && value != "" {
+		first, _ := utf8.DecodeRuneInString(value)
+		last, _ := utf8.DecodeLastRuneInString(value)
+		if unicode.IsSpace(first) || unicode.Is(unicode.Cf, first) || unicode.IsSpace(last) || unicode.Is(unicode.Cf, last) {
+			return "", "", fmt.Errorf("canonical message ID has leading or trailing whitespace or format characters")
+		}
+	}
 	if displayid.AliasIntent(value) {
 		return "", "", fmt.Errorf("aliases are display-only; pass the canonical ID")
 	}

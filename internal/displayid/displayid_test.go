@@ -3,18 +3,21 @@ package displayid
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const testMessageID = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
-const testAlias = "OR-" + "0012"
-const testSecondAlias = "OR-" + "0013"
-const testLongAlias = "OR-" + "00012"
-const testHugeAlias = "OR-" + "999999999999999999999999999999"
+
+var testAlias = fmt.Sprintf("OR-%04d", 12)
+var testSecondAlias = fmt.Sprintf("OR-%04d", 13)
+var testLongAlias = fmt.Sprintf("OR-%05d", 12)
+var testHugeAlias = fmt.Sprintf("OR-%s", strings.Repeat("9", 30))
 
 func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 	index, err := Decode([]byte(`{
@@ -45,7 +48,8 @@ func TestAliasResolutionIncludesRecordRoot(t *testing.T) {
 }
 
 func TestAliasGrammarNeverFallsThrough(t *testing.T) {
-	for _, value := range []string{"N0142", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", testHugeAlias} {
+	for _, value := range []string{"N01", "OR-0", "OR-+12", "OR--1", "or-12", "N１２", testHugeAlias,
+		" OR-12", "\u00a0OR-12", "\u200bOR-12", "\tN12"} {
 		if !AliasIntent(value) {
 			t.Errorf("AliasIntent(%q) = false", value)
 		}
@@ -103,6 +107,42 @@ func TestSidecarRejectsAliasesThatChangeMeaning(t *testing.T) {
 				t.Fatalf("Decode error = %v, code = %q, want %q", err, ErrorCode(err), tc.code)
 			}
 		})
+	}
+}
+
+func TestSidecarRejectsInvalidTargetRoots(t *testing.T) {
+	for _, root := range []string{"session/Work", "session/agents", "session/", "Base", "session/a/b"} {
+		doc := map[string]any{
+			"schema": 1, "import_pending": false,
+			"next":    map[string]any{"owner_record": 13, "question": 1, "standing_order": 1},
+			"aliases": map[string]any{"owner_record": map[string]any{testAlias: map[string]any{"root": root, "id": testMessageID}}, "question": map[string]any{}, "standing_order": map[string]any{}},
+		}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Decode(data); ErrorReason(err) != "invalid_target_root" {
+			t.Errorf("root %q error = %v", root, err)
+		}
+	}
+}
+
+func TestSidecarRejectsFoldedAndRepeatedKeys(t *testing.T) {
+	target := `{"root":"base","id":"` + testMessageID + `"}`
+	for _, data := range []string{
+		`{"schema":1,"import_pending":false,"next":{"owner_record":13,"question":1,"standing_order":1},"aliases":{"owner_record":{"` + testAlias + `":` + target + `,"` + testAlias + `":` + target + `},"question":{},"standing_order":{}}}`,
+		`{"schema":1,"import_pending":false,"next":{"owner_record":13,"question":1,"standing_order":1},"aliases":{"owner_record":{},"question":{},"standing_order":{}},"Aliases":{"owner_record":{},"question":{},"standing_order":{}}}`,
+	} {
+		if _, err := Decode([]byte(data)); ErrorCode(err) != "unavailable" {
+			t.Errorf("Decode error = %v", err)
+		}
+	}
+}
+
+func TestSidecarRequiresNextAboveAllocatedNumbers(t *testing.T) {
+	data := []byte(`{"schema":1,"import_pending":false,"next":{"owner_record":12,"question":1,"standing_order":1},"aliases":{"owner_record":{"` + testAlias + `":{"root":"base","id":"` + testMessageID + `"}},"question":{},"standing_order":{}}}`)
+	if _, err := Decode(data); ErrorReason(err) != "invalid_counter" {
+		t.Fatalf("counter error = %v", err)
 	}
 }
 

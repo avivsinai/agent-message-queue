@@ -246,7 +246,7 @@ func runInstructionShow(args []string) error {
 	var display instructionDisplay
 	if displayid.AliasIntent(idValue) {
 		aliasInput = idValue
-		resolved, target, resolveErr := resolveInstructionDisplay(rootPath, common, idValue)
+		resolved, target, resolveErr := resolveInstructionDisplay(rootPath, common, *sessionFlag, idValue)
 		if resolveErr != nil {
 			return instructionDisplayError(aliasInput, resolveErr)
 		}
@@ -266,8 +266,8 @@ func runInstructionShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	record.Type = lifecycle.Type
 	display.apply(&record)
+	record.Type = lifecycle.Type
 	result := struct {
 		Record        instruction.Record       `json:"record"`
 		Lifecycle     instruction.Lifecycle    `json:"lifecycle"`
