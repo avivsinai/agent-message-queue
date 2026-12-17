@@ -714,7 +714,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 
 	r = finishGhosttySeatReplacement(req, ghosttyBackend, journal, windowID, generation, newTermID, pendingConv, r)
 	if r.ExitCode == 0 && !panePresent {
-		ghosttyBackend.nameReplacementTerminal(req.Session, targetPlanned, newTermID)
+		ghosttyBackend.nameReplacementTerminal(req.Context, req.Session, targetPlanned, newTermID)
 	}
 	return r
 }

@@ -65,8 +65,8 @@ func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) e
 	return nil
 }
 
-func (b *TmuxBackend) protectWindowTitle(windowID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), backendTitleTimeout)
+func (b *TmuxBackend) protectWindowTitle(ctx context.Context, windowID string) {
+	ctx, cancel := context.WithTimeout(ctx, backendTitleTimeout)
 	defer cancel()
 	for _, option := range []string{"automatic-rename", "allow-rename"} {
 		if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, option, "off")...); err != nil {

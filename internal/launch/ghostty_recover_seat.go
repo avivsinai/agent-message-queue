@@ -610,7 +610,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return err
 	}
 	if !inPane {
-		b.nameReplacementTerminal(r.Session, target, newID)
+		b.nameReplacementTerminal(r.Context, r.Session, target, newID)
 	}
 	return nil
 }

@@ -304,7 +304,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxSessionResource(sessionID, name)}, panes, paneID)
 		keepConsultantContainer = err == nil
 		if err == nil {
-			b.protectWindowTitle(windowID)
+			b.protectWindowTitle(ctx, windowID)
 		}
 		return created, err
 	}
@@ -339,7 +339,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	if err != nil {
 		return CreateResult{}, err
 	}
-	b.protectWindowTitle(windowID)
+	b.protectWindowTitle(ctx, windowID)
 	return created, nil
 }
 
@@ -405,7 +405,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 			return created, err
 		}
 		keepConsultantContainer = true
-		b.protectWindowTitle(windowID)
+		b.protectWindowTitle(ctx, windowID)
 		return created, nil
 	}
 	for i, agent := range req.Plan.Agents[1:] {
@@ -436,7 +436,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	if err != nil {
 		return CreateResult{}, err
 	}
-	b.protectWindowTitle(windowID)
+	b.protectWindowTitle(ctx, windowID)
 	return created, nil
 }
 

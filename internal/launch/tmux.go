@@ -219,7 +219,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, err
 	}
 	for _, id := range windowIDs {
-		b.protectWindowTitle(id)
+		b.protectWindowTitle(ctx, id)
 	}
 	return created, nil
 }

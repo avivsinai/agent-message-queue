@@ -103,7 +103,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 		return CreateResult{}, err
 	}
 	for _, id := range windowIDs {
-		b.protectWindowTitle(id)
+		b.protectWindowTitle(ctx, id)
 	}
 	return created, nil
 }

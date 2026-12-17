@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -410,6 +411,54 @@ func TestReplaceSeatPathBTitleTimeoutDoesNotBlockReplacement(t *testing.T) {
 	}
 	if resource, count := findBoundResource(binding, "coder"); count != 1 || resource.OpaqueID != "tmux:v1:pane:%31" {
 		t.Fatalf("replacement binding = %+v, count %d", resource, count)
+	}
+}
+
+func TestReplaceSeatPathBTitleHonorsCallerCancellation(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.req.Context = ctx
+	original := f.backend.run
+	titleStarted := make(chan struct{})
+	titleReturned := make(chan struct{})
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "automatic-rename") {
+			close(titleStarted)
+			<-ctx.Done()
+			close(titleReturned)
+			return "", ctx.Err()
+		}
+		return original(ctx, args...)
+	}
+	resultCh := make(chan SeatReplaceResult, 1)
+	go func() { resultCh <- ReplaceSeat(f.req) }()
+	select {
+	case <-titleStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("title update did not start")
+	}
+	binding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resource, count := findBoundResource(binding, "coder"); count != 1 || resource.OpaqueID != "tmux:v1:pane:%31" {
+		t.Errorf("binding was not published before title update: %+v, count %d", resource, count)
+	}
+	cancel()
+	select {
+	case <-titleReturned:
+	case <-time.After(500 * time.Millisecond):
+		<-resultCh
+		t.Fatal("title update ignored caller cancellation")
+	}
+	select {
+	case res := <-resultCh:
+		if res.ExitCode != 0 || res.Outcome != "replaced" || res.Target.Resource != "tmux:v1:pane:%31" {
+			t.Fatalf("replacement after cancellation = %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement did not finish after title cancellation")
 	}
 }
 

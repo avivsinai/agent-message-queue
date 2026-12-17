@@ -198,7 +198,6 @@ func (b *TmuxBackend) createReplacementWindow(ctx context.Context, binding Bindi
 			return "", "", fmt.Errorf("mark replacement pane generation for %s: %w", agent.Handle, err)
 		}
 	}
-	b.protectWindowTitle(windowID)
 	return windowID, paneID, nil
 }
 
@@ -768,6 +767,14 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 	r.Target.ConversationDisposition = string(DispositionFresh)
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)
+	}
+	titleCtx, titleCancel := context.WithTimeout(req.Context, backendTitleTimeout)
+	defer titleCancel()
+	windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID)
+	if titleErr != nil {
+		log.Printf("tmux replacement window lookup failed; title may change: %v", titleErr)
+	} else {
+		tmuxBackend.protectWindowTitle(titleCtx, windowID)
 	}
 	if exitedAfterAck {
 		r.refuse("seat_replace_exited_after_ack",

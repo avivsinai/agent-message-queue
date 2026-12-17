@@ -302,7 +302,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		}
 	}
 	b.rememberGeneration(nonce, windowID)
-	if err := b.nameCreatedTerminals(windowID, tabID, req, terminalIDs); err != nil {
+	if err := b.nameCreatedTerminals(context.Background(), windowID, tabID, req, terminalIDs); err != nil {
 		b.warnGhosttyTitle(err)
 	}
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
@@ -316,7 +316,7 @@ func (b *GhosttyBackend) warnGhosttyTitle(err error) {
 	logf("ghostty name override failed; launch continues without AMQ titles: %v", err)
 }
 
-func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req CreateRequest, terminalIDs []string) error {
+func (b *GhosttyBackend) nameCreatedTerminals(ctx context.Context, windowID, tabID string, req CreateRequest, terminalIDs []string) error {
 	if len(req.Titles) == 0 {
 		return nil
 	}
@@ -331,20 +331,20 @@ func (b *GhosttyBackend) nameCreatedTerminals(windowID, tabID string, req Create
 	if len(args) == 4 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), backendTitleTimeout)
+	ctx, cancel := context.WithTimeout(ctx, backendTitleTimeout)
 	defer cancel()
 	_, err := b.run(ctx, args...)
 	return err
 }
 
-func (b *GhosttyBackend) nameReplacementTerminal(session string, seat plannedAgent, terminalID string) {
+func (b *GhosttyBackend) nameReplacementTerminal(ctx context.Context, session string, seat plannedAgent, terminalID string) {
 	title, err := titleForPlanned(session, seat)
 	if err != nil {
 		b.warnGhosttyTitle(err)
 		return
 	}
 	req := CreateRequest{Session: session, Plan: Plan{Agents: []AgentPlan{seat.plan}}, Titles: map[string]string{seat.plan.Handle: title}}
-	if err := b.nameCreatedTerminals("", "", req, []string{terminalID}); err != nil {
+	if err := b.nameCreatedTerminals(ctx, "", "", req, []string{terminalID}); err != nil {
 		b.warnGhosttyTitle(err)
 	}
 }
