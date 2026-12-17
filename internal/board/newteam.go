@@ -131,16 +131,25 @@ type newTeamModel struct {
 
 // ValidateTeamRepository applies the legacy New team configuration contract.
 func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
-	return validateTeamRepository(raw, false)
+	return validateTeamRepository(raw, false, true)
 }
 
 // ValidateSchema2TeamRepository applies the per-seat reader contract. Agy is
 // valid here only; legacy configuration writes and schema-1 creation reject it.
 func ValidateSchema2TeamRepository(raw TeamRepository) (TeamRepository, error) {
-	return validateTeamRepository(raw, true)
+	return validateTeamRepository(raw, true, true)
 }
 
-func validateTeamRepository(raw TeamRepository, allowAgy bool) (TeamRepository, error) {
+// ValidateSavedTeamRepository checks a projected plan repository. Planning
+// removes unused aliases, so a valid saved plan can have no root-harness models.
+func ValidateSavedTeamRepository(raw TeamRepository, schemaVersion int) (TeamRepository, error) {
+	if schemaVersion != 1 && schemaVersion != 2 {
+		return raw, fmt.Errorf("team request schema is not supported")
+	}
+	return validateTeamRepository(raw, schemaVersion == 2, false)
+}
+
+func validateTeamRepository(raw TeamRepository, allowAgy, requireModels bool) (TeamRepository, error) {
 	root := raw
 	root.ProjectRoot = filepath.Clean(raw.ProjectRoot)
 	if !newTeamAliasPattern.MatchString(raw.Name) {
@@ -156,7 +165,7 @@ func validateTeamRepository(raw TeamRepository, allowAgy bool) (TeamRepository, 
 	if !slices.Contains(harnesses, raw.Harness) {
 		return root, fmt.Errorf("harness %q is not supported", raw.Harness)
 	}
-	if len(raw.Models) == 0 {
+	if requireModels && len(raw.Models) == 0 {
 		return root, fmt.Errorf("models are empty")
 	}
 	root.Models = make(map[string]string, len(raw.Models))

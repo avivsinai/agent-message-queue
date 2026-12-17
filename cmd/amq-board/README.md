@@ -218,9 +218,10 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `default_coders`, optional `harness_models`, and `launcher_preference`.
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
-dropping the root. Agy roots are available only to the schema-2 reader and
-saved-action recovery; the legacy roots helper and schema-1 browser creation
-refuse agy. A schema-2 launcher choice must already be in the root's
+dropping the root. Agy roots are available only to schema-2 planning, whose
+writer is gated off this release; the legacy roots helper and schema-1 browser
+creation refuse agy. Saved-action recovery reads its own plan, not the current
+roots. A schema-2 launcher choice must already be in the root's
 `launcher_preference`; the choice moves first and the remaining configured
 order stays as fallback. The Claude lead model is
 `claude-opus-5-5`. Each coder receives a board-derived, project-relative

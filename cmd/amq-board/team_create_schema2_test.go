@@ -81,6 +81,49 @@ func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 	}
 }
 
+func TestSavedTeamPlanAllowsEmptyProjectedModels(t *testing.T) {
+	for _, schemaVersion := range []int{1, 2} {
+		t.Run(fmt.Sprintf("schema_%d", schemaVersion), func(t *testing.T) {
+			fixture := newTeamCreateTestEnvWithMode(t, "")
+			repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
+				Models: map[string]string{"standard": "model-coder"}, LauncherPreference: []string{"tmux", "commands"}}
+			request := fixture.request
+			request.Coders = []board.TeamCreateCoder{}
+			if schemaVersion == 2 {
+				request = board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+					Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "codex", Model: "gpt-5.5"}}}
+				repository.HarnessModels = map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}}
+			}
+			plan, err := makeTeamCreatePlan(request, repository, fixture.store, fixture.env.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.Repository.Models) != 0 {
+				t.Fatalf("projected models = %v, want empty", plan.Repository.Models)
+			}
+			payload, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := fixture.answer
+			query.Payload = string(payload)
+			if _, replay, err := fixture.store.ReserveOwnerAction(query, board.OwnerActionPending); err != nil || replay {
+				t.Fatalf("reserve: replay=%t err=%v", replay, err)
+			}
+			if err := teamSaveProgress(fixture.store, query, board.OwnerActionPending, teamSessionCreating, board.AnswerResult{ActionID: query.ActionID}, plan); err != nil {
+				t.Fatal(err)
+			}
+			saved, found, err := fixture.store.LookupOwnerAction(query)
+			if err != nil || !found {
+				t.Fatalf("lookup: found=%t err=%v", found, err)
+			}
+			if _, err := decodeTeamCreatePlan(saved.Payload, request, fixture.store); err != nil {
+				t.Fatalf("real saved plan cannot resume: %v", err)
+			}
+		})
+	}
+}
+
 func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Harness: "agy", Models: map[string]string{"pro": "gemini-3-pro"}, LauncherPreference: []string{"tmux", "commands"}}

@@ -356,11 +356,7 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 		len(plan.HubConfigSHA256) != sha256.Size*2 || plan.FleetPath != filepath.Join(plan.SessionRoot, "extensions", "teams", "fleet.json") {
 		return plan, errors.New("team progress record does not match its request")
 	}
-	validate := board.ValidateTeamRepository
-	if request.SchemaVersion == 2 {
-		validate = board.ValidateSchema2TeamRepository
-	}
-	validated, err := validate(plan.Repository)
+	validated, err := board.ValidateSavedTeamRepository(plan.Repository, request.SchemaVersion)
 	if err != nil || !reflect.DeepEqual(validated, plan.Repository) {
 		return plan, errors.New("team progress repository is invalid")
 	}
