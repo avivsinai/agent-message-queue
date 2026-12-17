@@ -10,6 +10,7 @@ import (
 
 	rootconfig "github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -232,13 +233,19 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, root, "empty", "", "2026-12-01T09:00:00Z")
+	roster := []RosterSession{
+		{Session: "omega", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+		}},
+		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-other"}}}},
+		{Session: "roster", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "roster", Handle: "roster-lead", Role: "lead"}}}},
+	}
+	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: []RosterSession{roster[1]}})
 	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
 		model := build(ctx, cfg, force)
 		model.BaseRoot, model.Project = root, "test"
-		model.Roster = []RosterSession{{Session: "omega", Agents: []RosterAgent{
-			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
-			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
-		}}}
+		model.Roster = roster
 		model.Stations = []Station{
 			{Session: "omega", Handle: "omega-lead", State: StationWorking},
 			{Session: "omega", Handle: "omega-1", State: StationWorking},
@@ -258,6 +265,16 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	}
 	if builds != start {
 		t.Fatalf("unchanged role-less and record-only teams caused %d rebuilds", builds-start)
+	}
+	if err := os.Remove(launch.ExecutionTicketPath(filepath.Join(root, "plain"), "plain-other")); err != nil {
+		t.Fatal(err)
+	}
+	if l.teamRecordsReady() {
+		t.Fatal("removed launch ticket left the stale chart cache ready")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+1 || !l.teamRecordsReady() {
+		t.Fatalf("ticket removal caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
 	}
 }
 

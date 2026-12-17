@@ -284,8 +284,12 @@ func (l *Live) teamRecordsReady() bool {
 		}
 	}
 	expected := teamRecordSessions(roster, records)
+	launched := launchTicketSessions(baseRoot, roster)
+	for session := range launched {
+		expected[session] = true
+	}
 	for session := range expected {
-		if records[session].closed && !listedClosed[session] {
+		if record, recorded := records[session]; recorded && record.closed && !listedClosed[session] {
 			delete(expected, session)
 		}
 	}
@@ -296,11 +300,15 @@ func (l *Live) teamRecordsReady() bool {
 		if !expected[session.Session] {
 			return false
 		}
+		record, recorded := records[session.Session]
 		repo, created := teamRepoLabel(project, baseRoot), ""
-		if record, ok := records[session.Session]; ok {
+		if recorded {
 			repo, created = record.repo, record.created
+			if session.closed != record.closed {
+				return false
+			}
 		}
-		if session.closed != records[session.Session].closed || session.Repo != repo || session.Created != created || session.RecordReadError != records[session.Session].unreadable {
+		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
 			return false
 		}
 	}

@@ -58,6 +58,7 @@ type TeamSessionPage struct {
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
 	closed            bool
+	rosterOnly        bool
 	recordReadNote    string
 	sessionLaunchView `json:"-"`
 }

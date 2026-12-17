@@ -33,7 +33,7 @@ func launchTicketSessions(baseRoot string, roster []RosterSession) map[string]bo
 		}
 		handles := make(map[string]bool)
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
-			if !agent.Human {
+			if !agent.Human && agent.Role != "coordinator" {
 				handles[agent.Handle] = true
 			}
 		}
@@ -70,11 +70,6 @@ func (s Snapshot) fillTeam(m *Model) {
 	launched := launchTicketSessions(s.BaseRoot, m.Roster)
 	for session := range launched {
 		candidates[session] = true
-	}
-	for session := range candidates {
-		if _, recorded := records[session]; !recorded && !launched[session] {
-			delete(candidates, session)
-		}
 	}
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {
@@ -180,9 +175,6 @@ func (s Snapshot) fillTeam(m *Model) {
 		launches[launch.Name] = launch
 	}
 	for _, group := range seats.Sessions {
-		if _, recorded := records[group.Session]; !recorded && !launched[group.Session] {
-			continue
-		}
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
 		var teamSeats []TeamSeat
@@ -196,7 +188,8 @@ func (s Snapshot) fillTeam(m *Model) {
 		if launch, ok := launches[group.Session]; ok {
 			applyLaunchState(&launchView, launch, m.Conversations)
 		}
-		if hasRecord && record.closed && launchView.ResumeAction == nil {
+		closed := record.closed || !hasRecord && (launchView.CloseOutcome == "closed" || launchView.CloseOutcome == "already_closed")
+		if closed && launchView.ResumeAction == nil {
 			continue
 		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
@@ -212,13 +205,13 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			closed: record.closed, sessionLaunchView: launchView,
+			closed: closed, rosterOnly: !hasRecord && !launched[group.Session], sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
+		if !closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]

@@ -56,6 +56,13 @@ func teamOrgViewEnabled(cfg Config, id string) bool {
 
 func buildTeamOrg(m Model) *TeamOrgPage {
 	sessions := openTeamSessions(m.TeamPage.Sessions)
+	chart := sessions[:0]
+	for _, session := range sessions {
+		if !session.rosterOnly {
+			chart = append(chart, session)
+		}
+	}
+	sessions = chart
 	if len(sessions) == 0 {
 		return nil
 	}

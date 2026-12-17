@@ -56,12 +56,91 @@ func TestLaunchedTicketSessionAppearsOnTeamWithoutRecord(t *testing.T) {
 }
 
 func TestRecordlessRosterWithoutLaunchTicketStaysOffTeam(t *testing.T) {
-	model := Model{Roster: []RosterSession{{Session: "ordinary", Agents: []RosterAgent{
-		{RosterEntry: RosterEntry{Session: "ordinary", Handle: "ordinary-lead", Harness: "pi", Role: "lead"}},
+	lead := RosterAgent{RosterEntry: RosterEntry{Session: "ordinary", Handle: "ordinary-lead", Harness: "pi", Role: "lead"}}
+	for _, test := range []struct {
+		name       string
+		agents     []RosterAgent
+		ticket     string
+		badMode    bool
+		closeState *LaunchCloseState
+		emptyPage  bool
+	}{
+		{name: "missing ticket", agents: []RosterAgent{lead}},
+		{name: "unreadable ticket", agents: []RosterAgent{lead}, ticket: "ordinary-lead", badMode: true},
+		{name: "human ticket only", agents: []RosterAgent{lead, {RosterEntry: RosterEntry{Session: "ordinary", Handle: "user", Human: true}}}, ticket: "user"},
+		{name: "ticket outside roster", agents: []RosterAgent{lead}, ticket: "outside-roster"},
+		{name: "closed launch", agents: []RosterAgent{lead}, ticket: "ordinary-lead", closeState: &LaunchCloseState{Outcome: "already_closed"}},
+		{name: "coordinator only", agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "ordinary", Handle: "ordinary-coordinator", Role: "coordinator"}}}, ticket: "ordinary-coordinator", emptyPage: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := t.TempDir()
+			session := filepath.Join(base, "ordinary")
+			if err := fsq.EnsureRootDirs(session); err != nil {
+				t.Fatal(err)
+			}
+			identity, err := fsq.SnapshotDeliveryRoot(session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := fsq.OpenDeliveryRoot(session, identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.ticket != "" {
+				writeLaunchedTeamTicket(t, root, test.ticket, nil)
+			}
+			if err := root.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if test.badMode {
+				if err := os.Chmod(launch.ExecutionTicketPath(session, test.ticket), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			model := Model{Roster: []RosterSession{{Session: "ordinary", Agents: test.agents}}}
+			if test.closeState != nil {
+				model.LaunchSessions = []SessionInfo{{Name: "ordinary", Close: test.closeState}}
+			}
+			(Snapshot{BaseRoot: base}).fillTeam(&model)
+			if org := buildTeamOrg(model); org != nil {
+				t.Fatalf("ineligible session became a chart team: %+v", org)
+			}
+			if test.closeState != nil {
+				if len(model.TeamPage.Sessions) != 1 || !model.TeamPage.Sessions[0].closed {
+					t.Fatalf("closed launch was not retained as closed: %+v", model.TeamPage)
+				}
+				return
+			}
+			if test.emptyPage {
+				if len(model.TeamPage.Sessions) != 0 {
+					t.Fatalf("coordinator-only session became an empty Team page: %+v", model.TeamPage)
+				}
+				return
+			}
+			if len(model.TeamPage.Sessions) != 1 {
+				t.Fatalf("recordless roster left the Team page: %+v", model.TeamPage)
+			}
+			teams, ok := teamViewFields(model)["teams"].([]TeamSessionPage)
+			if !ok || len(teams) != 1 {
+				t.Fatalf("recordless roster left Team JSON: %+v", teamViewFields(model))
+			}
+		})
+	}
+}
+
+func TestRoleLessOnlyLaunchAppearsUnderOthers(t *testing.T) {
+	base := t.TempDir()
+	model := Model{Roster: []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-other", Harness: "pi"}},
 	}}}}
-	(Snapshot{BaseRoot: t.TempDir()}).fillTeam(&model)
-	if org := buildTeamOrg(model); org != nil {
-		t.Fatalf("recordless roster without a launch ticket became a team: %+v", org)
+	writeLaunchedTeamTicketsForModel(t, base, model)
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	org := buildTeamOrg(model)
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Others) != 1 || org.Teams[0].Others[0].Handle != "plain-other" {
+		t.Fatalf("role-less ticket did not recover its seat: %+v", org)
+	}
+	if org.Teams[0].LeadNote != "no lead recorded" {
+		t.Fatalf("role-less launch lead note = %q", org.Teams[0].LeadNote)
 	}
 }
 
