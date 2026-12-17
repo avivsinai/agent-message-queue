@@ -240,6 +240,12 @@ func (c Coverage) Partial() bool {
 	return c.Window != "" || c.Truncated > 0 || c.Skipped > 0 || c.Unresolved > 0
 }
 
+// SeatDoorbell is the managed seat's live-doorbell observation from doctor.
+type SeatDoorbell struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // RosterEntry is one AMQ mailbox, keyed by (session, handle).
 type RosterEntry struct {
 	Session     string `json:"session"`
@@ -275,6 +281,7 @@ type RosterEntry struct {
 	DoorbellParked                 bool                   `json:"doorbell_parked,omitempty"`
 	PiBridge                       string                 `json:"pi_bridge,omitempty"`
 	DoorbellDelivery               *DoorbellDelivery      `json:"doorbell_delivery,omitempty"`
+	Doorbell                       *SeatDoorbell          `json:"doorbell,omitempty"`
 	OldestUnreadAt                 time.Time              `json:"oldest_unread_at,omitzero"`
 	OldestEligibleUnreadAt         time.Time              `json:"oldest_eligible_unread_at,omitzero"`
 	PresenceAt                     time.Time              `json:"presence_at,omitzero"`
