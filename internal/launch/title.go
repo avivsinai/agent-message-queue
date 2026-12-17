@@ -2,7 +2,6 @@ package launch
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -12,9 +11,9 @@ const (
 	seatTitleLabelMaxBytes = 120
 )
 
-// SeatTitle returns the static terminal label for a seat. Role affects only
+// seatTitle returns the static terminal label for a seat. Role affects only
 // this display label; launch identity and trust still use the handle.
-func SeatTitle(session, role, handle string) (string, error) {
+func seatTitle(session, role, handle string) (string, error) {
 	if err := fsq.ValidateHandle(session); err != nil {
 		return "", fmt.Errorf("invalid seat title session: %w", err)
 	}
@@ -35,14 +34,6 @@ func SeatTitle(session, role, handle string) (string, error) {
 	return session + "/" + handle, nil
 }
 
-func validSeatTitle(title string) bool {
-	if len(title) == 0 || len(title) > seatTitleMaxBytes || strings.Count(title, "/") != 1 {
-		return false
-	}
-	session, label, _ := strings.Cut(title, "/")
-	return fsq.ValidateHandle(session) == nil && fsq.ValidateHandle(label) == nil
-}
-
 func boundedTitlePart(part string) string {
 	if len(part) > seatTitleLabelMaxBytes {
 		return part[:seatTitleLabelMaxBytes]
@@ -50,19 +41,12 @@ func boundedTitlePart(part string) string {
 	return part
 }
 
-func safeSessionTitle(session, fallback string) string {
-	if len(session) > 0 && len(session) <= seatTitleMaxBytes && fsq.ValidateHandle(session) == nil {
-		return session
-	}
-	return fallback
-}
-
 func titleForPlanned(session string, seat plannedAgent) (string, error) {
 	role := ""
 	if seat.launch != nil {
 		role = seat.launch.Role
 	}
-	return SeatTitle(session, role, seat.plan.Handle)
+	return seatTitle(session, role, seat.plan.Handle)
 }
 
 func titlesForPlanned(session string, seats []plannedAgent) (map[string]string, error) {
@@ -82,9 +66,9 @@ func titlesForPlanned(session string, seats []plannedAgent) (map[string]string, 
 func tmuxWindowTitle(req CreateRequest, agent AgentPlan, multiSeat bool) string {
 	fallback := boundedTitlePart(agent.Handle)
 	if multiSeat {
-		return safeSessionTitle(req.Session, fallback)
+		return req.Session
 	}
-	if title := req.Titles[agent.Handle]; validSeatTitle(title) {
+	if title := req.Titles[agent.Handle]; title != "" {
 		return title
 	}
 	return fallback
