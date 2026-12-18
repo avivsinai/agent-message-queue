@@ -218,6 +218,9 @@ func scanPiProcesses(output string, collectorPID int, inspect piProcessInspectio
 		if provider == launch.PiProvider {
 			return []piProcess{{PID: pid}}, nil
 		}
+		if provider != "" {
+			continue
+		}
 		uncertain(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
 	}
 	if uncertainty != nil {
