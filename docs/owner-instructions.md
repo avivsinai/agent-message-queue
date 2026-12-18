@@ -117,6 +117,13 @@ asserting the reserved `user` identity.
 
 Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
+This release reads Codex evidence and capture settings for rollback
+compatibility but captures no Codex input. The future Codex writer has a
+temporary remote-client limit: owner typing in a thread bound to the phone
+channel will not be captured; detaching makes terminal input eligible for that
+writer. A later hook that proves turn origin can narrow the refusal to remote
+turns.
+
 A terminal must match its live target, instance, native session, and
 harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
@@ -530,8 +537,17 @@ Promotion, resolution, acceptance, and supersession are `event` messages with
 low priority, passive notification, structured `context.instruction_lifecycle`,
 and immutable `refs` links. An agent action commits its sender outbox before
 owner-inbox delivery. An owner action commits directly to the owner outbox and
-needs no inbox redelivery. An agent outbox-only copy after a crash has no
-lifecycle effect until an identical re-apply, which then counts it once.
+needs no inbox redelivery. An agent outbox-only copy after a crash or a refused
+owner delivery has no lifecycle effect. An agent action's ID is the creation
+stamp of its first attempt, then `_lifecycle_` and a hash of its actor,
+instruction, expected ID, operation and normalized content. `Apply` gives
+every agent action this ID and refuses any other. A retry of the same action
+lists the sender folder once by name, opens only the name that carries its
+hash, and keeps the first stamp. The retry runs the write checks again and
+delivers the waiting copy, which then counts once; the command prints the
+delivered action ID. Two names with one hash are a conflict. A different
+action at the same expected ID is checked on its own, and a waiting copy that
+it makes stale stays without effect.
 Projection uses only the acting sender's matching outbox copy, so agent work is
 not credited to `user`. The channel field is an unpinned-terminal convention,
 not a signature.

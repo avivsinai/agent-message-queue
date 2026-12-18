@@ -102,6 +102,21 @@ func TestParkedCohortOffersNonStackingDeliveryAtBound(t *testing.T) {
 	if plan := state.plan(firstOffer.Add(wakeDoorbellAttentionRetryMax), current); !plan.nonStackingOnly {
 		t.Fatalf("next offer plan = %#v", plan)
 	}
+
+	// A busy draft defers delivery without spending the promotion or moving
+	// the parked offer onto the two-minute retry ladder
+	// (agent-message-queue-pnes).
+	busyAt := firstOffer.Add(wakeDoorbellAttentionRetryMax)
+	wantOffer := busyAt.Add(wakeDoorbellAttentionRetryMax)
+	beforePromotion := state.reminderAttempts
+	state.recordDeferredInputAttempt(busyAt)
+	state.recordDeferredInputAttempt(busyAt)
+	if got := state.nextParkedOffer; !got.Equal(wantOffer) {
+		t.Fatalf("parked offer after busy input = %v, want %v", got, wantOffer)
+	}
+	if state.reminderAttempts != beforePromotion {
+		t.Fatalf("busy input spent the promotion: %d -> %d", beforePromotion, state.reminderAttempts)
+	}
 }
 
 func TestWakeDoorbellStateInjectedAcknowledgementSuppressesUnchangedCohort(t *testing.T) {

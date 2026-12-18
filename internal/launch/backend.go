@@ -291,8 +291,10 @@ type CloseResult struct {
 	// Closed lists individually acknowledged calls. Outcome also covers the
 	// final, backend-wide absence check.
 	Refused []string `json:"refused,omitempty"`
-	Closed  []string `json:"closed,omitempty"`
-	Absent  []string `json:"absent,omitempty"`
+	// Occupied is the subset of Refused whose terminals are proven occupied.
+	Occupied []string `json:"occupied,omitempty"`
+	Closed   []string `json:"closed,omitempty"`
+	Absent   []string `json:"absent,omitempty"`
 	// Uncertain identifies a call whose effect could not be confirmed.
 	Uncertain    []string `json:"uncertain,omitempty"`
 	NotAttempted []string `json:"not_attempted,omitempty"`

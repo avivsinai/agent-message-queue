@@ -1,12 +1,12 @@
 package usage
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -126,6 +126,9 @@ type HistoryMerger struct {
 	more               bool
 	full               bool
 	unindexed          int
+	committed          bool
+	pendingIncremental *historyIncrementalResult
+	incremental        *historyRetained
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -167,6 +170,31 @@ func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
 // m.store.TryLock() for a serialized read/merge/publish cycle.
 func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, error) {
 	return m.mergeLocked(prices, true, nil)
+}
+
+// Commit records that the view of the merge at revision is written and
+// hash-verified, so the next list-price merge may start from it. It reports
+// false when this merger holds no retained state for revision; such a merger
+// cannot start an incremental merge.
+func (m *HistoryMerger) Commit(revision uint64) bool {
+	if m == nil || m.incremental == nil || m.incremental.revision != revision {
+		return false
+	}
+	m.committed = true
+	return true
+}
+
+// ReleaseBuckets drops the merged buckets and responses, the merger's result
+// cache, and an armed selection that holds a previous view. A caller that
+// keeps the merger between passes calls it at the end of every pass: the
+// published view holds the buckets.
+func (m *HistoryMerger) ReleaseBuckets() {
+	if m == nil {
+		return
+	}
+	m.cacheValid = false
+	m.buckets, m.responses = nil, nil
+	m.pendingIncremental = nil
 }
 
 var (
@@ -353,7 +381,19 @@ func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, err
 	return store.LoadIndex()
 }
 
+// mergeLocked runs one merge. An armed incremental selection that exceeds the
+// ordinary merge limits is retried as a full merge, so callers never see
+// errHistoryIncrementalLimit.
 func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+	merged, err := m.mergeOnce(prices, listPrices, responseFilter)
+	if !errors.Is(err, errHistoryIncrementalLimit) {
+		return merged, err
+	}
+	m.pendingIncremental = nil
+	return m.mergeOnce(prices, listPrices, responseFilter)
+}
+
+func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
@@ -372,16 +412,42 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.cacheValid && m.listPrices == listPrices && m.revision == revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
+	if m.pendingIncremental != nil {
+		if m.pendingIncremental.revision != revision || m.pendingIncremental.priceHash != priceHash || responseFilter != nil || !listPrices {
+			m.pendingIncremental = nil
+		}
+	}
+	if m.pendingIncremental == nil && m.cacheValid && m.listPrices == listPrices && m.revision == revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
 		return HistoryMerge{Buckets: m.buckets, Responses: m.responses, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
+	var incremental *historyIncrementalResult
+	if m.pendingIncremental != nil {
+		incremental = m.pendingIncremental
+		m.pendingIncremental = nil
+		index.Files = incremental.selectedFiles
+	}
+	// A full list-price merge rebuilds the retained state; other merges keep
+	// none. A full merge drops the old state first, so it never holds both.
+	var retained *historyRetained
+	if incremental == nil {
+		m.incremental, m.committed = nil, false
+	}
+	if incremental == nil && responseFilter == nil && listPrices {
+		retained = &historyRetained{revision: revision, priceHash: priceHash,
+			files: make(map[string]historyRetainedFile, len(index.Files))}
+	}
 	paths := make([]historyPathEntry, 0, len(index.Files))
 	for path, file := range index.Files {
 		paths = append(paths, historyPathEntry{path: path, missing: file.Missing})
+		if retained != nil {
+			retained.files[path] = historyFileFacts(file)
+		}
 	}
+	indexFiles := index.Files
 	// Release the full HistoryIndex file map before allocating blooms and bucket maps.
 	index = edge.HistoryIndex{}
+	totalRows := 0
 	sort.Slice(paths, func(i, j int) bool { return paths[i].path < paths[j].path })
 
 	loadRecord := func(entry historyPathEntry) (edge.HistoryRecord, bool, error) {
@@ -413,6 +479,10 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		if !found {
 			continue
 		}
+		if retained != nil {
+			retained.files[entry.path] = historyRecordFacts(indexFiles[entry.path], record)
+			totalRows += len(record.Rows)
+		}
 		pass1Sig.noteRecord(entry.path, record)
 		for _, row := range record.Rows {
 			if seen.has(row.Hash) {
@@ -424,6 +494,35 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		}
 	}
 	seen = nil // release before Pass 2
+	if retained != nil {
+		retained.seen = newHistoryBloom(historyRetainedBloomBits(totalRows))
+	}
+	// confirmed collects each row hash seen more than once, with the paths of
+	// the records that hold it, for the retained duplicate links of a
+	// list-price merge.
+	var confirmed map[uint64][]string
+	confirmedOverflow := false
+	if responseFilter == nil && listPrices {
+		confirmed = map[uint64][]string{}
+	}
+	// The first holder of a hash is the winner when its second sighting
+	// arrives, so the union of winner and sighting paths names every holder.
+	confirm := func(hash uint64, winner, path string) {
+		if confirmed == nil || confirmedOverflow {
+			return
+		}
+		paths, ok := confirmed[hash]
+		if !ok && len(confirmed) >= historyMaxDupCandidates {
+			confirmedOverflow = true
+			return
+		}
+		for _, holder := range [2]string{winner, path} {
+			if !slices.Contains(paths, holder) {
+				paths = append(paths, holder)
+			}
+		}
+		confirmed[hash] = paths
+	}
 
 	latestFamily := map[historyFamilyLookup]historyFamilyCandidate{}
 	familyNameCache := map[string]string{}
@@ -440,7 +539,10 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	responseOnly := responseFilter != nil
 	var groupIndex map[historyBucketKey]int
 	var buckets []HistoryBucket
-	var bucketCosts []float64
+	// Bucket costs add exactly, so rows that reach a bucket in a different
+	// order (duplicate resolution, Bloom candidates, an incremental subset)
+	// still give the same total.
+	var bucketCosts []historyCostSum
 	var bucketHasCost []bool
 	costCount := 0
 	if !responseOnly {
@@ -535,7 +637,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 			bucket := HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: sel.subagent, CostKind: counts.CostKind}
 			bucket.Counts.CostKind = counts.CostKind
 			buckets = append(buckets, bucket)
-			bucketCosts = append(bucketCosts, 0)
+			bucketCosts = append(bucketCosts, historyCostSum{})
 			bucketHasCost = append(bucketHasCost, false)
 		}
 		bucket := &buckets[idx]
@@ -551,7 +653,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 				bucketHasCost[idx] = true
 				costCount++
 			}
-			bucketCosts[idx] += *counts.Cost
+			bucketCosts[idx].add(*counts.Cost)
 		}
 	}
 
@@ -609,6 +711,9 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		pass2Sig.noteRecord(path, record)
 		pass2Sigs[fileIndex].noteRecord(path, record)
 		for _, row := range record.Rows {
+			if retained != nil {
+				retained.seen.add(row.Hash)
+			}
 			if anyMaybeDup && maybeDup.has(row.Hash) {
 				dupMasks[fileIndex] |= uint64(1) << (splitmix64(row.Hash) % 64)
 				if dupOverflow {
@@ -616,6 +721,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 				}
 				previous, ok := dupSelected[row.Hash]
 				if ok {
+					confirm(row.Hash, previous.path, path)
 					if row.At > previous.at || row.At == previous.at && path > previous.path {
 						dupSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
 					}
@@ -699,6 +805,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 					}
 					previous, ok := partSelected[row.Hash]
 					if ok {
+						confirm(row.Hash, previous.path, path)
 						if row.At > previous.at || row.At == previous.at && path > previous.path {
 							partSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
 						}
@@ -829,7 +936,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		nextCost := 0
 		for i := range buckets {
 			if bucketHasCost[i] {
-				costPool[nextCost] = bucketCosts[i]
+				costPool[nextCost] = bucketCosts[i].total()
 				buckets[i].Counts.Cost = &costPool[nextCost]
 				nextCost++
 			}
@@ -838,6 +945,9 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	bucketCosts = nil
 	bucketHasCost = nil
 
+	if incremental != nil && (bareOverflow || dupOverflow || confirmedOverflow) {
+		return HistoryMerge{}, errHistoryIncrementalLimit
+	}
 	// Re-check index revision after all passes so concurrent un-locked mutations
 	// cannot publish a torn merge.
 	afterIndex, err := loadHistoryIndexMeta(m.store)
@@ -845,25 +955,28 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		return HistoryMerge{}, fmt.Errorf("history index changed during merge")
 	}
 
-	sort.Slice(buckets, func(i, j int) bool {
-		a, b := buckets[i], buckets[j]
-		if order := a.Time.Compare(b.Time); order != 0 {
-			return order < 0
+	if incremental != nil {
+		buckets, err = m.finishIncremental(incremental, buckets, uniqueRows, confirmed)
+		if err != nil {
+			return HistoryMerge{}, err
 		}
-		for _, pair := range [][2]string{{a.Model, b.Model}, {a.Cwd, b.Cwd}, {a.Session, b.Session}, {a.Harness, b.Harness}, {a.CostKind, b.CostKind}} {
-			if order := cmp.Compare(pair[0], pair[1]); order != 0 {
-				return order < 0
-			}
+		uniqueRows = incremental.retained.rows
+		retained = incremental.retained
+	} else {
+		sortHistoryBuckets(buckets)
+		if retained != nil && !confirmedOverflow {
+			retained.dupHashes = confirmed
+			retained.rows = uniqueRows
+		} else {
+			retained = nil
 		}
-		if a.Subagent != b.Subagent {
-			return !a.Subagent
-		}
-		return false
-	})
+	}
 	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = revision, priceHash, buckets, responses, uniqueRows, listPrices
 	m.cacheValid = true
 	m.responseFilterHash = filterHash
 	m.more, m.full, m.unindexed = more, full, unindexed
+	m.committed = false
+	m.incremental = retained
 	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed}}, nil
 }
 
