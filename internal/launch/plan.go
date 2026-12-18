@@ -424,16 +424,13 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 	return agents
 }
 
-// dropStartupSignalPair removes AMQ-owned launch mechanics from every trust
-// projection. The AMQ executable identity already binds the signal behavior.
+// dropStartupSignalPair removes AMQ-owned launch mechanics from semantic,
+// prepare, and trust digests. The AMQ executable identity binds that behavior.
 // Adjust a trailing initial-input index to preserve the pre-signal subject.
 func (a *staticAgentPlan) dropStartupSignalPair() {
 	for i, arg := range a.Argv {
 		if arg.Dynamic != DynamicArgClaudeStartupSettings && arg.Dynamic != DynamicArgPiStartupExtension {
 			continue
-		}
-		if i == 0 {
-			return
 		}
 		a.Argv = append(append([]canonicalArgument(nil), a.Argv[:i-1]...), a.Argv[i+1:]...)
 		if a.InitialInput != nil && a.InitialInput.ArgvIndex > i {

@@ -1,9 +1,33 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 )
+
+// StartupSignalFileError is a typed refusal for unreadable or unsafe signal files.
+type StartupSignalFileError struct {
+	Code string
+	Path string
+}
+
+func (e *StartupSignalFileError) Error() string { return e.Code + ": " + e.Path }
+
+func startupSignalFilePresent(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, &StartupSignalFileError{Code: "startup_signal_file_unavailable", Path: path}
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || !startupSignalFileOwnedByCurrentUser(info) {
+		return false, &StartupSignalFileError{Code: "startup_signal_file_unsafe", Path: path}
+	}
+	return true, nil
+}
 
 // StartupSignalPath resolves a persisted signal slot to its per-user,
 // launch-local path. It does not create the file or change provider settings.

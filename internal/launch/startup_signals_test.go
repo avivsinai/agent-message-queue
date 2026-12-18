@@ -1,10 +1,12 @@
 package launch
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -60,6 +62,8 @@ func startupSignalPlanFixture(t *testing.T, provider string) (AgentPlan, AgentPl
 // after a rollback, including when its optional signal file is absent.
 func TestStartupSignalReadersAcceptFutureTickets(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("AppData", t.TempDir())
 	for _, provider := range []string{ClaudeProvider, PiProvider} {
 		t.Run(provider, func(t *testing.T) {
 			_, plan := startupSignalPlanFixture(t, provider)
@@ -102,10 +106,27 @@ func TestStartupSignalReadersAcceptFutureTickets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			previousStderr := os.Stderr
+			stderrReader, stderrWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.Stderr = stderrWriter
 			resolved, err := ResolveExecutionArgv(loaded, []string{"LANG=C"})
+			os.Stderr = previousStderr
+			_ = stderrWriter.Close()
+			stderr, readErr := io.ReadAll(stderrReader)
+			_ = stderrReader.Close()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
 			wantWithoutSignal := []string{fixture.provider, "--model", "future", "--session-id", testLaunchNonce}
 			if err != nil || !reflect.DeepEqual(resolved, wantWithoutSignal) {
 				t.Fatalf("missing signal resolved to %v, want %v, err=%v", resolved, wantWithoutSignal, err)
+			}
+			text := string(stderr)
+			if strings.Count(text, "\n") != 1 || !strings.Contains(text, provider) || !strings.Contains(text, string(kind)) || !strings.Contains(text, path) {
+				t.Fatalf("missing-file stderr = %q, want handle, kind, and path on one line", text)
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -117,6 +138,28 @@ func TestStartupSignalReadersAcceptFutureTickets(t *testing.T) {
 			wantWithSignal := []string{fixture.provider, "--model", "future", flag, path, "--session-id", testLaunchNonce}
 			if err != nil || !reflect.DeepEqual(resolved, wantWithSignal) {
 				t.Fatalf("present signal resolved to %v, want %v, err=%v", resolved, wantWithSignal, err)
+			}
+			if err := os.Chmod(path, 0o620); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ResolveExecutionArgv(loaded, []string{"LANG=C"}); err == nil || !strings.Contains(err.Error(), "startup_signal_file_unsafe") {
+				t.Fatalf("group-writable signal error = %v, want typed refusal", err)
+			}
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			target := path + ".target"
+			if err := os.WriteFile(target, []byte("launch-local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ResolveExecutionArgv(loaded, []string{"LANG=C"}); err == nil || !strings.Contains(err.Error(), "startup_signal_file_unsafe") {
+				t.Fatalf("symlink signal error = %v, want typed refusal", err)
 			}
 			committed, err := committedConversationArgs(loaded)
 			if err != nil || !reflect.DeepEqual(committed, []string{"--model", "future"}) {

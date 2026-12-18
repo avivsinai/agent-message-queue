@@ -1543,13 +1543,16 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 			if err != nil {
 				return nil, err
 			}
-			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			present, err := startupSignalFilePresent(path)
+			if err != nil {
+				return nil, err
+			}
+			if !present {
 				// A rollback reader has no launch-local writer. Start the seat
-				// without optional signal arguments when the file is absent.
+				// without optional signal arguments and name the fallback.
+				_, _ = fmt.Fprintf(os.Stderr, "amq launch: %s: %s file is missing; starting without it: %s\n", ticket.Handle, dynamic.Kind, path)
 				dropStartupSignal = dynamic.Index
 				continue
-			} else if err != nil {
-				return nil, err
 			}
 			argv[dynamic.Index] = path
 		default:
