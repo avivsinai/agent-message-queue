@@ -416,17 +416,35 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 		t.Fatalf("new cohort's first offer rang %d times, want one", got)
 	}
 
-	// Review defect: promotions count inside the same eight-attempt cap.
-	h.cfg.doorbell.attemptBudget = wakeDoorbellLifetimeAttemptCap
-	h.cfg.doorbell.reminderAttempts = wakeDoorbellLifetimeAttemptCap
-	for _, name := range []string{"capped-1", "capped-2", "capped-3"} {
-		h.send(name, format.PriorityNormal)
-		h.scan(h.cfg)
-		h.now = h.deadline()
-		h.scan(h.cfg)
-		if got := h.rings(); got != 0 {
-			t.Fatalf("%s rang %d times at the lifetime cap, want zero", name, got)
+	// Review defect: one real cohort with ten undrained additions must stay
+	// inside the cap, with no seeded counters.
+	h = newWakeHoldHarness(t, wakeHoldPolicy{})
+	drive := func() {
+		for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 30; i++ {
+			h.scan(h.cfg)
+			h.rings()
+			if got := h.cfg.doorbell.reminderAttempts; got > wakeDoorbellLifetimeAttemptCap {
+				t.Fatalf("reminder attempts = %d, want at most %d", got, wakeDoorbellLifetimeAttemptCap)
+			}
+			h.advance(wakeDoorbellRetryMax)
 		}
+		for range 2 {
+			h.now = h.deadline()
+			h.scan(h.cfg)
+			h.rings()
+			if got := h.cfg.doorbell.reminderAttempts; got > wakeDoorbellLifetimeAttemptCap {
+				t.Fatalf("reminder attempts = %d, want at most %d", got, wakeDoorbellLifetimeAttemptCap)
+			}
+		}
+	}
+	h.send("first", format.PriorityNormal)
+	drive()
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+		h.send("add-"+name, format.PriorityNormal)
+		drive()
+	}
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellLifetimeAttemptCap {
+		t.Fatalf("drive reached %d attempts, want the cap %d", got, wakeDoorbellLifetimeAttemptCap)
 	}
 }
 
