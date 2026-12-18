@@ -166,6 +166,38 @@ func TestKeepConversationPreflightCanonicalizesProviderExecutable(t *testing.T) 
 	}
 }
 
+func TestKeepConversationRefusesForgedClaudeSettings(t *testing.T) {
+	f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
+	_, provider := testExecutable(t, ClaudeProvider)
+	base := PlanRequest{
+		Handle: "worker", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
+		AMQExecutable: fakeHomebrewAMQ(t), LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled,
+		EnvOverlay: map[string]string{"AMQ_SEAT_STATUS": "1"},
+	}
+	fresh, err := NewClaudeAdapter(provider).PlanFresh(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, arg := range fresh.Argv {
+		if arg == "--settings" && i+1 < len(fresh.Argv) {
+			fresh.Argv[i+1] = `{"hooks":{}}`
+		}
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider,
+		ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged",
+		ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
+		ProviderExecutable: provider, AMQExecutable: base.AMQExecutable,
+		TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := committedConversationArgs(ticket); err == nil {
+		t.Fatal("forged settings were accepted")
+	}
+}
+
 func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T) {
 	f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
 	amqExecutable, err := os.Executable()

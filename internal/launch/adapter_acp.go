@@ -47,6 +47,9 @@ func (adapter *ACPAdapter) Mode() AdapterMode { return AdapterModeUnsupported }
 // ValidateCommittedConfig admits any agent argv, which the plan trust digest
 // binds byte for byte, and the common environment and cwd rules.
 func (adapter *ACPAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, ACPProvider); err != nil {
+		return err
+	}
 	return validateCommittedConfig(CommittedConfigRequest{ProjectRoot: request.ProjectRoot, Cwd: request.Cwd, EnvOverlay: request.EnvOverlay}, commonCommittedEnvRules(), nil, nil)
 }
 

@@ -98,6 +98,9 @@ type AgentPlan struct {
 	Execution    *PrepareExecutionOptions `json:"execution,omitempty"`
 	InitialInput *PlannedInitialInput     `json:"initial_input,omitempty"`
 	Wrapper      *Wrapper                 `json:"wrapper,omitempty"`
+	// SeatStatusWarning is runtime diagnostics only. It never enters a plan
+	// digest, execution ticket, or journal.
+	SeatStatusWarning string `json:"-"`
 }
 
 // DynamicArg marks one runtime-generated argv value. Unmarked argv values are
