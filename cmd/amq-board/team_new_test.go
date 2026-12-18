@@ -90,11 +90,12 @@ func TestTeamNewPreviewUsesExistingPlanAndWritesNoAction(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
 		Models:             map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
-		HarnessModels:      map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}},
+		HarnessModels:      map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"}},
 		LauncherPreference: []string{"tmux", "commands"}}
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
 		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
-			{Type: "coder", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"}}}
+			{Type: "coder", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+			{Type: "coder", Harness: "agy", Model: "gemini-3-pro"}}}
 	prepare := fakeTeamNewPrepare(fixture.project)
 	cfg, warnings := loadConfig(fixture.project)
 	if len(warnings) != 0 {
@@ -104,10 +105,10 @@ func TestTeamNewPreviewUsesExistingPlanAndWritesNoAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.PlanDigest != "sha256:"+strings.Repeat("a", 64) || len(preview.Seats) != 3 {
+	if preview.PlanDigest != "sha256:"+strings.Repeat("a", 64) || len(preview.Seats) != 4 {
 		t.Fatalf("preview = %+v", preview)
 	}
-	for i, harness := range []string{"claude", "codex", "pi"} {
+	for i, harness := range []string{"claude", "codex", "pi", "agy"} {
 		if preview.Seats[i].Harness != harness || !strings.HasPrefix(preview.Seats[i].Executable, "/fake/") {
 			t.Fatalf("seat %d = %+v", i, preview.Seats[i])
 		}
@@ -138,7 +139,7 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 	}
 	repository := board.TeamRepository{Name: "alpha", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
 		Models:             map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
-		HarnessModels:      map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}},
+		HarnessModels:      map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"}},
 		LauncherPreference: []string{"tmux", "commands"}}
 	rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
 	if err != nil {
@@ -148,7 +149,8 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults := teamDefaults{Launcher: "tmux", Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
-		{Type: "coder", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"}}}
+		{Type: "coder", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		{Type: "coder", Harness: "agy", Model: "gemini-3-pro"}}}
 	defaultsPath, err := teamDefaultsPath()
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +183,7 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 	if syncCalls != 1 || !strings.Contains(stdout.String(), "Dry run:") || !strings.Contains(stdout.String(), "Plan digest: sha256:") {
 		t.Fatalf("dry-run output = %q, sync calls = %d", stdout.String(), syncCalls)
 	}
-	for _, harness := range []string{"claude", "codex", "pi"} {
+	for _, harness := range []string{"claude", "codex", "pi", "agy"} {
 		if !strings.Contains(stdout.String(), harness) {
 			t.Fatalf("dry-run omitted %s: %q", harness, stdout.String())
 		}
