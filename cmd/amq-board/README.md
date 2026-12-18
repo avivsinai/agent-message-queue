@@ -255,8 +255,14 @@ root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
 applies its own fleet through
-`amq setup`, then uses the typed launch Prepare/Apply API. An existing
-declaration for another team is preserved and refused. A different prepared
+`amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
+prepared request both enable `recover_exited_seats`, so new board seats record
+holder and conversation evidence for later in-place recovery on tmux, Ghostty
+and Rex. Cmux seats use `amq launch seat replace`. A saved team
+action keeps its original recovery choice when it resumes. An existing
+declaration without the key keeps recovery off; adding the key opts in with one
+trust confirmation per session. An existing declaration for another team is
+preserved and refused. A different prepared
 subject also stops the existing choice before Apply. Only a real stale,
 rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
