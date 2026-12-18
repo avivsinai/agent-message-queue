@@ -110,6 +110,23 @@ func TestBuildSeatAddDeclarationUsesReleasedEntryShapes(t *testing.T) {
 	})
 }
 
+func TestSeatAddMinimumReader(t *testing.T) {
+	for _, tc := range []struct {
+		options launchSeatAddOptions
+		want    string
+	}{
+		{options: launchSeatAddOptions{role: "reviewer"}, want: "v0.209.0"},
+		{options: launchSeatAddOptions{adapter: "grok"}, want: "v0.66.0"},
+		{options: launchSeatAddOptions{adapter: "acp"}, want: "v0.105.0"},
+		{options: launchSeatAddOptions{adapter: "pi"}, want: "v0.108.0"},
+		{options: launchSeatAddOptions{adapter: "claude"}},
+	} {
+		if got := seatAddMinimumReader(tc.options); got != tc.want {
+			t.Fatalf("minimum reader for %+v = %q, want %q", tc.options, got, tc.want)
+		}
+	}
+}
+
 func TestBuildSeatAddDeclarationIdenticalRetryAndConflict(t *testing.T) {
 	path, original, current := seatAddDeclarationFixture(t)
 	options := launchSeatAddOptions{handle: "worker", adapter: "claude", model: "model-x"}

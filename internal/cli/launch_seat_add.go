@@ -30,10 +30,15 @@ func runLaunchSeatAdd(args []string) error {
 	fs.BoolVar(&options.dry, "dry-run", false, "Preview the declaration and launch without writing state")
 	fs.BoolVar(&options.json, "json", false, "Emit JSON")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: amq launch seat add --session SESSION --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]\n")
+		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add --session SESSION --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]\n")
+		_, _ = fmt.Fprintln(fs.Output(), "Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.")
+		_, _ = fmt.Fprintln(fs.Output(), "A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return UsageError("%v", err)
 	}
 	if len(fs.Args()) != 0 {
@@ -81,19 +86,29 @@ func runLaunchSeatAdd(args []string) error {
 }
 
 func writeLaunchSeatAddText(result launchSeatAddResult) error {
+	readerNote := ""
+	if result.MinimumReader != "" {
+		readerNote = " Minimum reader: " + result.MinimumReader + "."
+	}
 	if result.DryRun {
-		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s\n", result.Handle, result.Session, result.DeclarationDigest)
+		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s.%s\n", result.Handle, result.Session, result.DeclarationDigest, readerNote)
 	}
 	if result.ExitCode != 0 {
 		if result.RetryCommand == "" {
-			return writeStdout("Declaration written: %t. %s: %s\n", result.DeclarationWritten, result.Reason, result.Remedy)
+			return writeStdout("Declaration written: %t. %s: %s.%s\n", result.DeclarationWritten, result.Reason, result.Remedy, readerNote)
 		}
-		return writeStdout("Declaration written: %t. %s: %s\nRetry: %s\n", result.DeclarationWritten, result.Reason, result.Remedy, result.RetryCommand)
+		return writeStdout("Declaration written: %t. %s: %s.%s\nRetry: %s\n", result.DeclarationWritten, result.Reason, result.Remedy, readerNote, result.RetryCommand)
 	}
-	return writeStdout("Added %s to %s. Declaration written: %t. Commit .amq/launch.json if changed.\n", result.Handle, result.Session, result.DeclarationWritten)
+	if result.Outcome == string(launch.OutcomeNoAction) {
+		return writeStdout("%s is already declared and launched in %s. Declaration written: no.%s\n", result.Handle, result.Session, readerNote)
+	}
+	return writeStdout("Added %s to %s. Declaration written: %t. Commit .amq/launch.json if changed.%s\n", result.Handle, result.Session, result.DeclarationWritten, readerNote)
 }
 
 func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, error) {
+	if options.explicitRoot != "" && options.session == "" {
+		options.session = filepath.Base(filepath.Clean(options.explicitRoot))
+	}
 	result := newLaunchSeatAddResult(options)
 	pinned, err := openLaunchCloseSession(options.session, options.explicitRoot)
 	if err != nil {
@@ -148,7 +163,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	if alreadyPresent {
 		for _, resource := range binding.Resources.Resources {
 			if resource.Agent == options.handle {
-				result.refuse(ExitActionRequired, "handle_already_launched", "choose a new handle or use the existing seat operations")
+				result.Outcome = string(launch.OutcomeNoAction)
 				return result, nil
 			}
 		}

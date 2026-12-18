@@ -230,6 +230,17 @@ exec /bin/sleep 60
 			waitForProviderLog(t, providerLog, socketDir, tc.evidence)
 			waitForHermeticWakeLock(t, socketDir, sessionRoot, tc.handle)
 			waitForSeatAddHookEvidence(t, sessionRoot, tc.handle, providerLog)
+			if tc.kind == "--adapter" {
+				retryOutput := runRealAMQ(t, amqBinary, project, env, append(args, "--json")...)
+				var retry launchSeatAddResult
+				if err := json.Unmarshal(retryOutput, &retry); err != nil || retry.ExitCode != 0 || retry.Outcome != string(launch.OutcomeNoAction) || retry.DeclarationWritten {
+					t.Fatalf("identical retry = %s, decode=%v", retryOutput, err)
+				}
+				declaration, err := os.ReadFile(filepath.Join(project, setupConfigPath))
+				if err != nil || strings.Count(string(declaration), `"handle": "worker"`) != 1 {
+					t.Fatalf("retry declaration = %s, %v", declaration, err)
+				}
+			}
 		})
 	}
 }

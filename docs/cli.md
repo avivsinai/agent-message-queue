@@ -118,6 +118,7 @@ options not repeated here.
 - [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
+- [amq launch seat add](#amq-launch-seat-add)
 - [amq launch seat replace](#amq-launch-seat-replace)
 - [amq launch seat remove](#amq-launch-seat-remove)
 
@@ -1588,6 +1589,7 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
+  add      Declare and join one managed seat to a running tmux, Rex, or Ghostty layout.
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
@@ -3641,6 +3643,37 @@ Options:
         Emit JSON output
   -root string
         Source AMQ root (default: resolved like other commands)
+```
+
+## amq launch seat add
+
+```text
+$ amq launch seat add --help
+Usage: amq launch seat add --session SESSION --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]
+Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.
+A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.
+  -adapter string
+        Provider adapter
+  -approve-pi
+        Allow the new pi seat to use --approve
+  -dry-run
+        Preview the declaration and launch without writing state
+  -fresh
+        Start a fresh conversation
+  -handle string
+        Managed seat handle
+  -if-generation string
+        Required launch generation
+  -json
+        Emit JSON
+  -model string
+        Provider model for a direct adapter
+  -role string
+        Declared role name
+  -root string
+        Session queue root (advanced; base root when --session is set)
+  -session string
+        Running session
 ```
 
 ## amq launch seat replace

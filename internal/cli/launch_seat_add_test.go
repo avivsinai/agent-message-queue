@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -110,6 +111,135 @@ func TestLaunchSeatAddDryRunShowsDigestWithoutWriting(t *testing.T) {
 	}
 }
 
+func setSeatAddTestBackend(t *testing.T, sessionRoot, backend string) {
+	t.Helper()
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Backend = backend
+	lease, err := launch.AcquireLease(root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLaunchSeatAddRefusalsLeaveDeclarationUntouched(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, backend, adapter string
+		generation, layout             string
+	}{
+		{name: "generation", reason: "generation_mismatch", adapter: "claude", generation: "wrong"},
+		{name: "commands", reason: "backend_join_unsupported", backend: launch.LauncherCommands, adapter: "claude"},
+		{name: "cmux", reason: "backend_join_unsupported", backend: launch.LauncherCMux, adapter: "claude"},
+		{name: "placement", reason: "placement_join_unsupported", adapter: "claude", layout: launch.LayoutMain},
+		{name: "pi approval", reason: "pi_approval_required", adapter: "pi"},
+		{name: "conflicting handle", reason: "declaration_conflict", adapter: "codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, declaration := prepareSeatAddCLI(t)
+			if tc.backend != "" {
+				setSeatAddTestBackend(t, filepath.Join(project, defaultCoopRoot, "collab"), tc.backend)
+			}
+			if tc.layout != "" {
+				data, err := os.ReadFile(declaration)
+				if err != nil {
+					t.Fatal(err)
+				}
+				config, err := launch.ParseProjectConfig(declaration, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				config.Layout.Type = tc.layout
+				data, err = launch.MarshalProjectConfig(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(declaration, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			handle := "worker"
+			if tc.name == "conflicting handle" {
+				handle = "claude"
+			}
+			before, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: handle, adapter: tc.adapter, generation: tc.generation})
+			if err != nil || result.Reason != tc.reason || result.DeclarationWritten {
+				t.Fatalf("result = %+v, error=%v", result, err)
+			}
+			after, err := os.ReadFile(declaration)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("declaration changed: %s, %v", after, err)
+			}
+		})
+	}
+}
+
+func TestLaunchSeatAddIdenticalLiveSeatIsContinuation(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "claude", adapter: "claude"})
+	if err != nil || result.ExitCode != 0 || result.Outcome != string(launch.OutcomeNoAction) || result.DeclarationWritten {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+	after, err := os.ReadFile(declaration)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("declaration changed: %s, %v", after, err)
+	}
+}
+
+func TestLaunchSeatAddACPDryRunUsesFreshJoinPlan(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{
+			"claude": launchFixtureAdapter{available: true},
+			"acp":    launchFixtureAdapter{name: "acp", available: true},
+		}, nil
+	}
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "acp", dry: true})
+	if err != nil || result.ExitCode != 0 || result.DeclarationDigest == "" || result.MinimumReader != "v0.105.0" {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+	after, err := os.ReadFile(declaration)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("dry-run changed declaration: %s, %v", after, err)
+	}
+}
+
+func TestLaunchSeatAddRootDryRunResolvesSession(t *testing.T) {
+	project, _ := prepareSeatAddCLI(t)
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{explicitRoot: filepath.Join(project, defaultCoopRoot, "collab"), handle: "worker", adapter: "claude", dry: true})
+	if err != nil || result.ExitCode != 0 || result.Session != "collab" || result.DeclarationDigest == "" {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+}
+
 func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
@@ -148,7 +278,7 @@ func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
 }
 
 func TestLaunchSeatAddRetryKeepsOneDeclarationAfterLaunchFailure(t *testing.T) {
-	_, declaration := prepareSeatAddCLI(t)
+	project, declaration := prepareSeatAddCLI(t)
 	launchIsTerminal = func() bool { return true }
 	launchInput = func() *bufio.Reader { return bufio.NewReader(bytes.NewBufferString("y\n")) }
 	options := launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"}
@@ -173,6 +303,32 @@ func TestLaunchSeatAddRetryKeepsOneDeclarationAfterLaunchFailure(t *testing.T) {
 	}
 	if bytes.Count(written, []byte(`"handle": "worker"`)) != 1 {
 		t.Fatalf("worker declaration count is not one:\n%s", written)
+	}
+	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := launch.OpenSessionTrustStore(stateDir, project, "", sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, trusted, err := store.LoadForDigest(first.DeclarationDigest); err != nil || !trusted {
+		t.Fatalf("confirmed digest is not trusted for the next plain launch: %t, %v", trusted, err)
+	}
+	clone := t.TempDir()
+	if err := os.Mkdir(filepath.Join(clone, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clone, setupConfigPath), written, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cloneStore, err := launch.OpenSessionTrustStore(stateDir, clone, "", sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, trusted, err := cloneStore.LoadForDigest(first.DeclarationDigest); err != nil || trusted {
+		t.Fatalf("declaration clone inherited trust: %t, %v", trusted, err)
 	}
 	var second launchSeatAddResult
 	_, _, _ = captureEnvOutput(t, func() error {

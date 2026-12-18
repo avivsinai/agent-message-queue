@@ -34,6 +34,7 @@ type launchSeatAddResult struct {
 	CommitRequired     bool   `json:"commit_required"`
 	RetryCommand       string `json:"retry_command,omitempty"`
 	DeclarationDigest  string `json:"declaration_digest,omitempty"`
+	MinimumReader      string `json:"minimum_reader,omitempty"`
 	ExitCode           int    `json:"exit_code"`
 	ActionRequired     bool   `json:"action_required,omitempty"`
 }
@@ -41,13 +42,29 @@ type launchSeatAddResult struct {
 func newLaunchSeatAddResult(options launchSeatAddOptions) launchSeatAddResult {
 	return launchSeatAddResult{
 		Schema: launch.SeatSchema, Operation: "add", Session: options.session, Handle: options.handle,
-		DryRun: options.dry, DeclarationPath: setupConfigPath,
+		DryRun: options.dry, DeclarationPath: setupConfigPath, MinimumReader: seatAddMinimumReader(options),
 	}
 }
 
 func (r *launchSeatAddResult) refuse(code int, reason, remedy string) {
 	r.ExitCode, r.Outcome, r.Reason, r.Remedy = code, "action_required", reason, remedy
 	r.ActionRequired = code == ExitActionRequired
+}
+
+func seatAddMinimumReader(options launchSeatAddOptions) string {
+	if options.role != "" {
+		return "v0.209.0"
+	}
+	switch options.adapter {
+	case launch.GrokProvider:
+		return "v0.66.0"
+	case launch.ACPProvider:
+		return "v0.105.0"
+	case launch.PiProvider:
+		return "v0.108.0"
+	default:
+		return ""
+	}
 }
 
 func seatAddRetryCommand(options launchSeatAddOptions) string {
