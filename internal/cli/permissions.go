@@ -28,7 +28,7 @@ func runPermissions(args []string) error {
 			"status": "amq permissions status [--json]",
 			"list":   "amq permissions list [--json]",
 			"show":   "amq permissions show [--json] <key>",
-			"decide": "amq permissions decide <key> block",
+			"decide": "amq permissions decide <key> block\nThe board records only \"Keep blocked\".",
 			"forget": "amq permissions forget <key>",
 			"reset":  "amq permissions reset",
 		}[args[0]]

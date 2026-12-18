@@ -2185,6 +2185,7 @@ amq permissions show [--json] <key>
 ```text
 $ amq permissions decide --help
 amq permissions decide <key> block
+The board records only "Keep blocked".
 ```
 
 ## amq permissions reset
