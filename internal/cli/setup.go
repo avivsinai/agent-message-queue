@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"golang.org/x/term"
 )
 
@@ -70,22 +71,23 @@ func (e *setupConfigRefusalError) Error() string {
 func (e *setupConfigRefusalError) Unwrap() error { return e.Err }
 
 type setupState struct {
-	projectRoot     string
-	queueRoot       string
-	projectConfig   launch.ProjectConfig
-	roles           []launch.RoleSource
-	localConfig     launch.LocalConfig
-	projectData     []byte
-	localData       []byte
-	amqrcData       []byte
-	gitignoreData   []byte
-	baseConfigData  []byte
-	unionConfigData []byte
-	needsProvision  bool
-	changes         []setupChange
-	available       []string
-	explanations    []string
-	noGitignore     bool
+	projectRoot       string
+	queueRoot         string
+	projectConfig     launch.ProjectConfig
+	roles             []launch.RoleSource
+	localConfig       launch.LocalConfig
+	projectData       []byte
+	localData         []byte
+	amqrcData         []byte
+	gitignoreData     []byte
+	baseConfigData    []byte
+	unionConfigData   []byte
+	needsProvision    bool
+	sessionRootDirect bool
+	changes           []setupChange
+	available         []string
+	explanations      []string
+	noGitignore       bool
 }
 
 func defaultSetupHarnessAdapters() []launch.HarnessAdapter {
@@ -153,7 +155,8 @@ func runSetup(args []string) (returnErr error) {
 	usage := usageWithFlags(fs, "amq setup [options]",
 		"Configure this project after previewing every change.",
 		"Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.",
-		"Launcher detection is probe-only; setup never calls a launcher backend.")
+		"Launcher detection is probe-only; setup never calls a launcher backend.",
+		"When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -429,7 +432,8 @@ func buildSetupState(options setupOptions) (setupState, error) {
 
 	projectConfig := launch.ProjectConfig{
 		Schema: launch.ProjectConfigSchema, DefaultSession: defaultSession, Agents: agents,
-		Layout: launch.LayoutIntent{Type: options.layout},
+		RecoverExitedSeats: true,
+		Layout:             launch.LayoutIntent{Type: options.layout},
 	}
 	if options.fleetExplicit {
 		projectConfig.External = fleet.External
@@ -508,7 +512,8 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
-	needsProvision, err := setupNeedsProvisioning(root, defaultSession, handles)
+	sessionRootDirect := setupExistingSessionRoot(root, defaultSession)
+	needsProvision, err := setupNeedsProvisioning(root, defaultSession, handles, sessionRootDirect)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -517,9 +522,13 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		localConfig: localConfig, projectData: projectData, localData: localData,
 		amqrcData: amqrcData, gitignoreData: gitignoreData,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
-		needsProvision: needsProvision, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
+		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
 	}
-	state.addChange(needsProvision, filepath.Join(root, defaultSession), "ensure queue and roster mailboxes")
+	provisionPath := root
+	if !sessionRootDirect {
+		provisionPath = filepath.Join(root, defaultSession)
+	}
+	state.addChange(needsProvision, provisionPath, "ensure queue and roster mailboxes")
 	state.addChange(!bytes.Equal(currentBaseData, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
 	state.addChange(fileDiffers(setupConfigPath, projectData), setupConfigPath, "write project declaration")
 	state.addChange(!bytes.Equal(unionConfigData, baseConfigData), filepath.Join(root, "meta", "config.json"), "finalize roster")
@@ -1313,12 +1322,41 @@ func projectAgentHandles(agents []launch.ProjectAgentConfig) []string {
 	return result
 }
 
-func setupNeedsProvisioning(root, session string, agents []string) (bool, error) {
-	paths := []string{
-		filepath.Join(root, "agents"), filepath.Join(root, "threads"), filepath.Join(root, "meta"),
-		filepath.Join(root, session, "agents"), filepath.Join(root, session, "threads"), filepath.Join(root, session, "meta"),
+func setupExistingSessionRoot(root, session string) bool {
+	resolved := absPath(resolveRoot(root))
+	if filepath.Base(resolved) != session {
+		return false
 	}
-	for _, base := range []string{root, filepath.Join(root, session)} {
+	parent := filepath.Dir(resolved)
+	defaultParent := filepath.Join(filepath.Dir(parent), route.DefaultRootName)
+	persistentBase := sameTreeIdentity(parent, defaultParent)
+	if !persistentBase {
+		result, err := routeWalker().FindAmqrcForRoot(resolved)
+		if err == nil && result.Config.Root != "" {
+			base := result.Config.Root
+			if !filepath.IsAbs(base) {
+				base = filepath.Join(result.Dir, base)
+			}
+			persistentBase = sameCleanPath(absPath(base), parent)
+		}
+	}
+	if !persistentBase {
+		return false
+	}
+	_, _, skip := classifySessionChild(parent, session)
+	return !skip
+}
+
+func setupNeedsProvisioning(root, session string, agents []string, sessionRootDirect bool) (bool, error) {
+	roots := []string{root}
+	if !sessionRootDirect {
+		roots = append(roots, filepath.Join(root, session))
+	}
+	var paths []string
+	for _, base := range roots {
+		paths = append(paths, filepath.Join(base, "agents"), filepath.Join(base, "threads"), filepath.Join(base, "meta"))
+	}
+	for _, base := range roots {
 		for _, agent := range agents {
 			for _, leaf := range fsq.RequiredMailboxLeaves() {
 				paths = append(paths, filepath.Join(base, "agents", agent, filepath.FromSlash(string(leaf))))
@@ -1398,7 +1436,25 @@ func commitSetup(state setupState) ([]string, error) {
 		return nil
 	}
 	if state.needsProvision {
-		if err := provisionCoopBaseAndSession(state.queueRoot, state.projectConfig.DefaultSession, projectRosterHandles(state.projectConfig)); err != nil {
+		if state.sessionRootDirect {
+			if err := fsq.EnsureRootDirs(state.queueRoot); err != nil {
+				return written, fmt.Errorf("failed to create root directories: %w", err)
+			}
+			identity, err := fsq.SnapshotDeliveryRoot(state.queueRoot)
+			if err != nil {
+				return written, err
+			}
+			sessionRoot, err := fsq.OpenDeliveryRoot(state.queueRoot, identity)
+			if err != nil {
+				return written, err
+			}
+			defer func() { _ = sessionRoot.Close() }()
+			for _, agent := range withReservedHumanHandle(projectRosterHandles(state.projectConfig)) {
+				if err := sessionRoot.EnsureAgentDirs(agent); err != nil {
+					return written, fmt.Errorf("failed to create session mailbox for %s: %w", agent, err)
+				}
+			}
+		} else if err := provisionCoopBaseAndSession(state.queueRoot, state.projectConfig.DefaultSession, projectRosterHandles(state.projectConfig)); err != nil {
 			return written, err
 		}
 		if err := step("provision"); err != nil {

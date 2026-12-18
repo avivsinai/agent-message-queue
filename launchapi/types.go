@@ -204,9 +204,10 @@ type PlacementPreviewV1 struct {
 }
 
 type PrepareRequestV1 struct {
-	RequestVersion int      `json:"request_version"`
-	Target         TargetV1 `json:"target"`
-	Launcher       string   `json:"launcher"`
+	RequestVersion     int      `json:"request_version"`
+	Target             TargetV1 `json:"target"`
+	Launcher           string   `json:"launcher"`
+	RecoverExitedSeats bool     `json:"recover_exited_seats,omitempty"`
 	// ApprovePi asks the pi adapter for process-local project approval. It is
 	// caller input, never part of a repository's committed launch declaration.
 	ApprovePi     bool              `json:"approve_pi,omitempty"`

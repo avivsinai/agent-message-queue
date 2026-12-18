@@ -289,7 +289,7 @@ func (r Record) Verify() Verification {
 	}
 	var wantMethod string
 	switch s.Harness {
-	case "claude":
+	case "claude", "agy", "codex":
 		wantMethod = "UserPromptSubmit"
 	case "pi":
 		wantMethod = "input.interactive"

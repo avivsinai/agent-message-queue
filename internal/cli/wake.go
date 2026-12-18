@@ -1354,7 +1354,10 @@ func deliverNewMessageNotification(
 	}
 	now := cfg.wakeDoorbellNow()
 	previousCohort := cfg.doorbell.cohort
-	plan := cfg.doorbell.planHeld(now, currentPending, cfg.holds)
+	plan := promoteParkedTerminalOffer(cfg, cfg.doorbell.planHeld(now, currentPending, cfg.holds))
+	if plan.progress && cfg.startupReleaseAttempted && wakeCohortDrained(previousCohort, pending.physical) {
+		cfg.startupInputProven = true
+	}
 	persistWakeDoorbellStatusBestEffort(cfg)
 	// The attended check comes before the dialog hold and the native
 	// branch: a held-notice ladder and a native doorbell frame both reach
@@ -1400,7 +1403,7 @@ func deliverNewMessageNotification(
 		// ledger record nor an input attempt.
 		state, readErr := cfg.dialogState()
 		if state != wakeDialogClosed {
-			if plan.nonStackingOnly {
+			if plan.nonStackingOnly || plan.promotedParkedOffer {
 				cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 				persistWakeDoorbellStatusBestEffort(cfg)
 				return nil
@@ -1415,7 +1418,7 @@ func deliverNewMessageNotification(
 		}
 		cfg.dialogHold, cfg.dialogHoldBusy, cfg.dialogHoldGeneration = wakeDialogClosed, false, ""
 	}
-	reminder := plan.submitOnly && shouldDeferBeforeInject(cfg, deferForInput)
+	reminder := (plan.submitOnly || plan.promotedParkedOffer) && shouldDeferBeforeInject(cfg, deferForInput)
 	if wait, held := cfg.preAttemptHold(now, reminder, cfg.cohortIDs); held {
 		cfg.doorbell.recordDialogHold(now, wait)
 		persistWakeDoorbellStatusBestEffort(cfg)
@@ -1429,8 +1432,8 @@ func deliverNewMessageNotification(
 	// process has exited reaches the terminal path, always with a named reason
 	// in both the wake log and attempt ledger (R3, R4). Non-pi seats return
 	// wakePiBridgeNotApplicable and keep existing behavior untouched (R5).
-	// A parked offer skips the attended, native, held-hook and terminal
-	// delivery paths. Only the one-queued-ask bridge can take it.
+	// An unpromoted parked offer skips the attended, native, held-hook and
+	// terminal delivery paths. Only the one-queued-ask bridge can take it.
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
 	cfg.notePiBridgeHold(bridge, pending)
 	cfg.maybePublishPiUrgentSteer(bridge, now)
@@ -1959,6 +1962,24 @@ func shouldInterruptNow(cfg *wakeConfig, now time.Time) bool {
 		return true
 	}
 	return now.Sub(cfg.lastInterrupt) >= cfg.settings.interruptCooldown
+}
+
+// promoteParkedTerminalOffer gives one unchanged parked cohort a single full
+// raw/paste reminder at its first parked offer. Ordinary attempt accounting
+// spends promotedOffer, so a gate that holds delivery does not consume it.
+// Attended, external-injector, native and Pi paths keep their own retry
+// behavior. A live Pi bridge derives its non-stacking offer from parked phase.
+func promoteParkedTerminalOffer(cfg *wakeConfig, plan wakeDoorbellPlan) wakeDoorbellPlan {
+	mode := effectiveInjectMode(cfg)
+	if !plan.nonStackingOnly || cfg.doorbell.promotedOffer || cfg.settings.attended ||
+		cfg.injectVia != "" || isPiNamedSeat(cfg) ||
+		cfg.doorbell.reminderAttempts >= wakeDoorbellLifetimeAttemptCap ||
+		mode != wakeInjectModeRaw && mode != wakeInjectModePaste {
+		return plan
+	}
+	plan.nonStackingOnly = false
+	plan.promotedParkedOffer = true
+	return plan
 }
 
 func effectiveInjectMode(cfg *wakeConfig) string {

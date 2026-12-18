@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,64 @@ func TestInstructionPromiseWrites(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Review finding (#2689 round 2): a retry that delivers the waiting sender
+// copy prints that copy's ID, which the next --expected must name.
+func TestInstructionPromiseRetryPrintsDeliveredActionID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory mode refusal requires Unix permissions")
+	}
+	root, id, current := seedInstructionPromiseCLI(t)
+	redate := []string{"promise", "redate", "--root", root, "--me", "lead", "--expected", current, "--json", id, "1",
+		"--due", "2026-12-17T20:00:00+02:00", "--reason", "the dependency moved"}
+	sent := filepath.Join(root, "agents", "lead", "outbox", "sent")
+	lifecycleCopies := func() int {
+		entries, err := os.ReadDir(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), "_lifecycle_") {
+				count++
+			}
+		}
+		return count
+	}
+	before := lifecycleCopies()
+	inboxNew := filepath.Join(root, "agents", thread.HumanHandle, "inbox", "new")
+	if err := os.Chmod(inboxNew, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(inboxNew, 0o700) })
+	if _, _, err := captureEnvOutput(t, func() error { return runInstruction(redate) }); err == nil {
+		t.Fatal("refused owner delivery succeeded")
+	}
+	if err := os.Chmod(inboxNew, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := captureEnvOutput(t, func() error { return runInstruction(redate) })
+	if err != nil {
+		t.Fatalf("retry: %v\nstderr: %s", err, stderr)
+	}
+	var result instructionMutationResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatal(err)
+	}
+	_, lifecycle, err := instruction.Project(openInstructionTestRoot(t, root), "", id)
+	if err != nil || result.ActionID != lifecycle.CurrentID || len(lifecycle.Promises) != 1 || lifecycle.Promises[0].Due != "2026-12-17T18:00:00Z" {
+		t.Fatalf("retry printed %q, current = %#v, %v", result.ActionID, lifecycle, err)
+	}
+	// The offset due is normalized before the ID is derived, so the retry
+	// delivers the waiting copy instead of writing a second one.
+	if got := lifecycleCopies() - before; got != 1 {
+		t.Fatalf("retry left %d new sender copies, want 1", got)
+	}
+	closeArgs := []string{"promise", "close", "--root", root, "--me", "lead", "--expected", result.ActionID, "--json", id, "1"}
+	if _, stderr, err := captureEnvOutput(t, func() error { return runInstruction(closeArgs) }); err != nil {
+		t.Fatalf("close with printed ID: %v\nstderr: %s", err, stderr)
 	}
 }
 
