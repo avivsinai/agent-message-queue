@@ -70,7 +70,6 @@ func (a *staticAgentPlan) normalizeSessionCarrier(config ProjectAgentConfig, ses
 		a.Execution.Named = false
 		a.Execution = canonicalPlanExecution(a.Execution)
 	}
-	a.dropStartupSignalPair()
 	argv := a.Argv
 	if a.InitialInput != nil && (config.InitialInput != nil || config.ResumeInput != nil) && a.InitialInput.ArgvIndex == len(argv)-1 {
 		// The declaration binds either carrier by exact digest. A fresh plan

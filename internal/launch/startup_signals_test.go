@@ -10,14 +10,15 @@ import (
 
 func startupSignalPlanFixture(t *testing.T, provider string) (AgentPlan, AgentPlan) {
 	t.Helper()
-	request := planRequest(t.TempDir(), provider)
+	project, executable := testExecutable(t, provider)
+	request := planRequest(project, provider)
 	request.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "bootstrap", SHA256: initialInputDigest("bootstrap")}
 	var base AgentPlan
 	var err error
 	if provider == ClaudeProvider {
-		base, err = NewClaudeAdapter("claude").PlanFresh(request)
+		base, err = NewClaudeAdapter(executable).PlanFresh(request)
 	} else {
-		base, err = NewPiAdapter("pi").PlanFresh(request)
+		base, err = NewPiAdapter(executable).PlanFresh(request)
 	}
 	if err != nil {
 		t.Fatal(err)
