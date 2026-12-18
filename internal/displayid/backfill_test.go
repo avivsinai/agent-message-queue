@@ -17,7 +17,7 @@ func TestBackfillAllocatesRecordInLockedWindow(t *testing.T) {
 	done := make(chan error, 1)
 	snapshot := func() ([]BackfillRecord, error) {
 		calls++
-		if calls == 2 {
+		if calls == 3 {
 			if _, err := os.Lstat(filepath.Join(root.Base(), SidecarPath)); !os.IsNotExist(err) {
 				t.Fatalf("sidecar exists inside first backfill: %v", err)
 			}
@@ -31,15 +31,16 @@ func TestBackfillAllocatesRecordInLockedWindow(t *testing.T) {
 		}
 		return []BackfillRecord{{Kind: KindOwnerRecord, Target: existing, Created: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}}, nil
 	}
-	preview, err := Backfill(root, "", snapshot)
+	unchanged := func() (bool, error) { return false, nil }
+	preview, err := Backfill(root, "", snapshot, unchanged)
 	if err != nil || !preview.DryRun || len(preview.Assignments) != 1 {
 		t.Fatalf("preview = %#v, %v", preview, err)
 	}
-	if _, err := Backfill(root, preview.PlanSHA256, snapshot); err != nil {
+	if _, err := Backfill(root, preview.PlanSHA256, snapshot, unchanged); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 2 {
-		t.Fatalf("snapshot calls = %d, want 2", calls)
+	if calls != 3 {
+		t.Fatalf("snapshot calls = %d, want 3", calls)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

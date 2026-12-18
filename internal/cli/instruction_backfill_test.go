@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 type backfillCLIResult struct {
@@ -110,6 +112,14 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, staleStderr, staleErr := runDisplayInstruction(t, "backfill", "--root", root, "--confirm", preview.PlanSHA256, "--json")
+	if GetExitCode(staleErr) != ExitActionRequired || !strings.Contains(staleErr.Error(), "plan_changed") {
+		t.Fatalf("stale confirm error = %v, stderr = %q", staleErr, staleStderr)
+	}
+	afterStale, err := os.ReadFile(filepath.Join(root, displayid.SidecarPath))
+	if err != nil || string(afterStale) != string(before) {
+		t.Fatalf("stale confirm rewrote sidecar: %v", err)
+	}
 	rerun := runBackfillCLI(t, root, "--dry-run")
 	if len(rerun.Assignments) != 0 || rerun.Kinds["owner_record"].Backfill != 0 {
 		t.Fatalf("rerun preview = %#v", rerun)
@@ -173,9 +183,22 @@ func TestInstructionBackfillAppendsAfterImportedHistory(t *testing.T) {
 func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
-	root := initializedSendMailboxRoot(t, "user")
-	capture := writeInstructionCLICapture(t, root, "backfill-promoted-capture", "standing owner words\n", time.Now().UTC())
-	stdout, stderr, err := runDisplayInstruction(t, "promote", "--root", root, "--me", "user", "--kind", "standing-order", "--assignee", "user", "--json", capture.EventID)
+	root := initializedSendMailboxRoot(t, "user", "lead")
+	_, stderr, err := runDisplayInstruction(t, "configure", "--root", root, "--seat", "lead", "--harness", "pi",
+		"--native-session", "sess-backfill", "--target-id", "pi:lead", "--instance", "inst-backfill",
+		"--max-records", "2", "--max-age", "168h", "--enable", "--json")
+	if err != nil {
+		t.Fatalf("configure capture: %v, stderr = %q", err, stderr)
+	}
+	pinned := reopenCLIImportRoot(t, root)
+	input := instruction.TerminalInput{Harness: "pi", Seat: "lead", NativeSession: "sess-backfill",
+		TargetID: "pi:lead", Instance: "inst-backfill", EventID: "backfill-promoted-capture",
+		Interactive: true, ObservedAt: time.Now().UTC(), Words: "standing owner words\n"}
+	captured, err := instruction.CaptureTerminal(pinned, input)
+	if err != nil || !captured.Captured {
+		t.Fatalf("capture = %#v, %v", captured, err)
+	}
+	stdout, stderr, err := runDisplayInstruction(t, "promote", "--root", root, "--me", "user", "--kind", "standing-order", "--assignee", "user", "--json", input.EventID)
 	if err != nil {
 		t.Fatalf("promote: %v, stdout = %q, stderr = %q", err, stdout, stderr)
 	}
@@ -184,5 +207,5 @@ func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 		t.Fatalf("capture preview = %#v", preview)
 	}
 	runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
-	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), capture.EventID)
+	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), input.EventID)
 }

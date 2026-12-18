@@ -56,20 +56,38 @@ type BackfillPlan struct {
 }
 
 // Backfill computes the same deterministic plan for preview and confirmation.
-// Confirmation holds the alias lock before the snapshot and commits one atomic
-// sidecar write. Existing and imported aliases never change.
-func Backfill(base *fsq.DeliveryRoot, confirmDigest string, snapshot func() ([]BackfillRecord, error)) (BackfillPlan, error) {
+// Confirmation scans before the alias lock, rechecks history names under it,
+// and rescans only a changed history. One atomic write commits the sidecar.
+// Existing and imported aliases never change.
+func Backfill(base *fsq.DeliveryRoot, confirmDigest string, snapshot func() ([]BackfillRecord, error), unchanged func() (bool, error)) (BackfillPlan, error) {
 	if confirmDigest == "" {
-		return buildBackfillPlan(base, true, snapshot)
+		records, err := snapshot()
+		if err != nil {
+			return BackfillPlan{}, errorf("unavailable", "unreadable", "%v", err)
+		}
+		return buildBackfillPlan(base, true, records)
 	}
 	normalized, err := importDigest(confirmDigest)
 	if err != nil {
 		return BackfillPlan{}, errorf("malformed", "invalid_confirm_digest", "%q", confirmDigest)
 	}
+	records, err := snapshot()
+	if err != nil {
+		return BackfillPlan{}, errorf("unavailable", "unreadable", "%v", err)
+	}
 	var plan BackfillPlan
 	err = withAliasLock(base, func() error {
-		var err error
-		plan, err = buildBackfillPlan(base, false, snapshot)
+		same, err := unchanged()
+		if err != nil {
+			return errorf("unavailable", "unreadable", "%v", err)
+		}
+		if !same {
+			records, err = snapshot()
+			if err != nil {
+				return errorf("unavailable", "unreadable", "%v", err)
+			}
+		}
+		plan, err = buildBackfillPlan(base, false, records)
 		if err != nil {
 			return err
 		}
@@ -84,7 +102,7 @@ func Backfill(base *fsq.DeliveryRoot, confirmDigest string, snapshot func() ([]B
 	return plan, err
 }
 
-func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, snapshot func() ([]BackfillRecord, error)) (BackfillPlan, error) {
+func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRecord) (BackfillPlan, error) {
 	doc, raw, found, err := readImportWriter(base, true)
 	if err != nil {
 		return BackfillPlan{}, err
@@ -109,10 +127,6 @@ func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, snapshot func() ([]B
 		}
 	}
 	advanceNext(&doc, maxima)
-	records, err := snapshot()
-	if err != nil {
-		return BackfillPlan{}, errorf("unavailable", "unreadable", "%v", err)
-	}
 	plan := BackfillPlan{
 		Schema: backfillPlanSchema, DryRun: dryRun, Ordering: "created_then_id_append_after_existing",
 		StartsNumbering: !found, StartNumberingAfter: "no_op",

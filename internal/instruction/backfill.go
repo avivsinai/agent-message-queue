@@ -1,9 +1,13 @@
 package instruction
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
@@ -13,19 +17,82 @@ import (
 
 // Backfill numbers existing native records in one stable base-root batch.
 func Backfill(base *fsq.DeliveryRoot, confirmDigest string) (displayid.BackfillPlan, error) {
-	return displayid.Backfill(base, confirmDigest, func() ([]displayid.BackfillRecord, error) {
-		return backfillRecords(base)
+	revision := ""
+	snapshot := func() ([]displayid.BackfillRecord, error) {
+		current, err := backfillRevision(base)
+		if err != nil {
+			return nil, err
+		}
+		records, err := backfillRecords(base)
+		if err != nil {
+			return nil, err
+		}
+		revision = current
+		return records, nil
+	}
+	unchanged := func() (bool, error) {
+		current, err := backfillRevision(base)
+		return current == revision, err
+	}
+	return displayid.Backfill(base, confirmDigest, snapshot, unchanged)
+}
+
+// backfillRevision changes for every new or removed owner-history filename.
+// Records and lifecycle actions are immutable, so names are the cheap recheck.
+func backfillRevision(base *fsq.DeliveryRoot) (string, error) {
+	var names strings.Builder
+	err := visitBackfillRoots(base, func(root *fsq.DeliveryRoot, targetRoot string) error {
+		for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+			dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+			entries, err := root.ReadDir(dir)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				name := entry.Name()
+				if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
+					continue
+				}
+				names.WriteString(targetRoot)
+				names.WriteByte(0)
+				names.WriteString(string(leaf))
+				names.WriteByte(0)
+				names.WriteString(name)
+				names.WriteByte(0)
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(names.String()))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func backfillRecords(base *fsq.DeliveryRoot) ([]displayid.BackfillRecord, error) {
-	records, err := backfillRootRecords(base, "base")
-	if err != nil {
-		return nil, err
+	var records []displayid.BackfillRecord
+	err := visitBackfillRoots(base, func(root *fsq.DeliveryRoot, targetRoot string) error {
+		rootRecords, err := backfillRootRecords(root, targetRoot)
+		if err != nil {
+			return err
+		}
+		records = append(records, rootRecords...)
+		return nil
+	})
+	return records, err
+}
+
+func visitBackfillRoots(base *fsq.DeliveryRoot, visit func(*fsq.DeliveryRoot, string) error) error {
+	if err := visit(base, "base"); err != nil {
+		return err
 	}
 	entries, err := base.ReadDir(".")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || fsq.BaseOwnsDirName(entry.Name()) {
@@ -33,7 +100,7 @@ func backfillRecords(base *fsq.DeliveryRoot) ([]displayid.BackfillRecord, error)
 		}
 		session, err := base.OpenDirectChild(entry.Name())
 		if err != nil {
-			return nil, err
+			return err
 		}
 		outbox := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 		_, statErr := session.Stat(outbox)
@@ -43,16 +110,15 @@ func backfillRecords(base *fsq.DeliveryRoot) ([]displayid.BackfillRecord, error)
 		}
 		if statErr != nil {
 			_ = session.Close()
-			return nil, statErr
+			return statErr
 		}
-		sessionRecords, err := backfillRootRecords(session, "session/"+entry.Name())
+		err = visit(session, "session/"+entry.Name())
 		_ = session.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		records = append(records, sessionRecords...)
 	}
-	return records, nil
+	return nil
 }
 
 func backfillRootRecords(root *fsq.DeliveryRoot, targetRoot string) ([]displayid.BackfillRecord, error) {

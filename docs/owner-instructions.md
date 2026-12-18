@@ -253,15 +253,24 @@ amq instruction backfill --root /path/to/queue --me user --confirm <plan-sha256>
 The preview binds the exact assignments and shows counts and number ranges.
 Missing native records append in `(created, canonical ID, target root)` order.
 Imported and existing native aliases never move, so native source times do not
-interleave with legacy imported numbers. One alias lock covers the confirmed
-snapshot and one atomic write. After confirmation, new native records number
-exactly as after `start-numbering`; running `start-numbering` later returns
+interleave with legacy imported numbers. Import first, then backfill. A later
+import whose legacy numbers overlap backfilled numbers refuses with
+`duplicate_number` instead of moving aliases. Confirmation scans before the
+alias lock, rechecks only history filenames under it, and rescans only when
+those names changed. One atomic write commits the batch. After confirmation,
+new native records number exactly as after `start-numbering`; running
+`start-numbering` later returns
 `started: false` without rewriting the sidecar. A changed plan requires a new
 dry-run. Repeating the dry-run and confirmation after a commit is a no-op.
 
-A native record committed during a long backfill can exceed its 750 ms alias
+A native record committed during a backfill can still exceed its 750 ms alias
 lock wait and defer its alias. Run backfill again to repair any deferred
-alias. The sidecar has a 16 MiB whole-batch limit. An oversized root stays
+alias. Backfill refuses with `unavailable: unreadable` when any record or
+lifecycle projection fails. `amq instruction list --root /path/to/queue --json`
+names the bad canonical record and its `error_code`; run
+`amq doctor --root /path/to/queue --json` for queue damage. Repair the named
+evidence conflict before rerunning. The root stays canonical-ID-only rather
+than skipping that record. The sidecar has a 16 MiB whole-batch limit. An oversized root stays
 canonical-ID-only: move future work to a new base root and start numbering
 there. Numbering the old root requires a separate sidecar format or retention
 change, not a partial backfill.
