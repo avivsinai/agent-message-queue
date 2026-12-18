@@ -741,8 +741,11 @@ func validateSetupCommittedConfig(cfg launch.ProjectConfig, projectRoot string, 
 			if err != nil {
 				return err
 			}
-			if provider == launch.PiProvider {
+			switch provider {
+			case launch.PiProvider:
 				adapter, ok = launch.NewPiAdapter(agent.Command[0]), true
+			case launch.AgyProvider:
+				adapter, ok = launch.NewAgyAdapter(agent.Command[0]), true
 			}
 		}
 		if !ok {

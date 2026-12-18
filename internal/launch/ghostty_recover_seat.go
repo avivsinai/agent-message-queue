@@ -393,7 +393,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	}
 	if t.Handle != handle || t.Backend != LauncherGhostty || t.Profile != base.Profile ||
 		t.ProjectIdentity != projectID || t.SessionIdentity != sessionID ||
-		t.GhosttySeat.Layout != base.LaunchNonce || t.GhosttySeat.Terminal == "" && t.LaunchNonce != base.LaunchNonce || t.GhosttySeat.Terminal != "" && t.GhosttySeat.Terminal != old ||
+		t.GhosttySeat.Layout != base.LaunchNonce || t.GhosttySeat.Terminal != "" && t.GhosttySeat.Terminal != old ||
 		target.record.Identity.Provider != t.Provider {
 		return fmt.Errorf("seat %s lacks a matching Ghostty execution ticket", handle)
 	}

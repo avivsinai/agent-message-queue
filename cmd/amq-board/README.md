@@ -203,6 +203,8 @@ fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Focus reveals an off-screen card, and page replacement
 restores its frame position. Phone, print, and no-script views retain the list.
 The chart adds no execution controls or another data read.
+Team panel behavior, interaction, accessibility, and fallbacks follow the
+[board product contract](../../internal/board/web/PRODUCT.md).
 
 ## New team
 
