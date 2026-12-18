@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -751,6 +752,156 @@ func seedPendingAgyExecution(t *testing.T, fixture executionFixture, nonce strin
 	}
 	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
 		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}}
+}
+
+func seedPendingAgyResumeExecution(t *testing.T, fixture executionFixture, nonce, nativeID string) (ExecutionTicket, ExecutionEnvelope) {
+	t.Helper()
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "agy", LaunchNonce: nonce, Mode: AdapterModeCapture, Provider: AgyProvider,
+		ProviderVersion: AgyInitVerifiedVersion, ConversationID: nativeID,
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
+		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
+		TargetArgv:  []string{fixture.provider, "--conversation", nativeID},
+		DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}}, TargetEnv: map[string]string{"LANG": "C"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	olderNonce := "00000000-0000-4000-8000-000000000000"
+	if err := WriteConversation(fixture.root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "agy", State: CaptureReady,
+		ProviderVersion: AgyInitVerifiedVersion, LaunchNonce: olderNonce,
+		Identity: ConversationIdentity{Provider: AgyProvider, ID: nativeID},
+		ExecutionEvidence: &ConversationExecutionEvidence{
+			Backend: CommandsBackendName, Profile: CommandsProfile().Identity(), Outcome: OutcomeCreated,
+			LaunchNonce: olderNonce, ConversationID: nativeID,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
+		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}}
+}
+
+func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	recordPath := ConversationPath(fixture.root.Base(), "agy")
+	before, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil {
+		t.Fatalf("agy resume ticket = %#v, %v", ticket, err)
+	}
+	afterAcknowledge, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(afterAcknowledge, before) {
+		t.Fatalf("ordinary agy resume rewrote its older ready record: %v", err)
+	}
+	if err := RevertExecution(fixture.root, "agy", nonce); err != nil {
+		t.Fatalf("revert agy resume exec failure: %v", err)
+	}
+	ticket, err = LoadExecutionTicket(fixture.root, "agy")
+	if err != nil || ticket.State != ExecutionPending || ticket.ProviderProcess != nil {
+		t.Fatalf("reverted agy resume ticket = %#v, %v", ticket, err)
+	}
+	afterRevert, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(afterRevert, before) {
+		t.Fatalf("agy exec-failure revert rewrote its older ready record: %v", err)
+	}
+}
+
+func TestAgyResumeAcknowledgementCrashReplay(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.PID = 999999
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "agy", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
+		ticket.ProviderProcess = &provider
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil || ticket.ProviderProcess.PID != os.Getpid() {
+		t.Fatalf("replayed agy acknowledgement = %#v, %v", ticket, err)
+	}
+}
+
+func TestAgyResumeReplayRefusesLiveRecordedProcess(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "12121212-1212-4212-8212-121212121212"
+	nativeID := "11111111-1111-4111-8111-111111111111"
+	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	// https://github.com/avivsinai/agent-message-queue/pull/2710: a live recorded agy process is never replaced.
+	provider, err := HolderOf(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "agy", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
+		ticket.ProviderProcess = &provider
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := LoadConversation(fixture.root, "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareExecution(fixture.root, "agy", nonce, envelope); err == nil {
+		t.Fatal("replayed agy acknowledgement replaced a live recorded process")
+	}
+	afterTicket, err := LoadExecutionTicket(fixture.root, "agy")
+	if err != nil || afterTicket.State != ExecutionSpawnAttempted || !reflect.DeepEqual(afterTicket.ProviderProcess, ticket.ProviderProcess) {
+		t.Fatalf("live-holder retry changed ticket: before=%#v after=%#v, %v", ticket, afterTicket, err)
+	}
+	afterRecord, err := LoadConversation(fixture.root, "agy")
+	if err != nil || !reflect.DeepEqual(afterRecord, before) {
+		t.Fatalf("live-holder retry changed record: before=%#v after=%#v, %v", before, afterRecord, err)
+	}
 }
 
 func seedPendingCursorExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {

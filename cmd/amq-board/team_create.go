@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -131,12 +132,23 @@ func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository)
 	if request.SchemaVersion == 2 {
 		return teamFleetSchema2(request, repository)
 	}
+	return teamFleetEncoding(request, repository, false)
+}
+
+func legacyTeamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	if request.SchemaVersion == 2 {
+		return teamFleetSchema2Recovery(request, repository, false)
+	}
+	return teamFleetEncoding(request, repository, true)
+}
+
+func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRepository, legacy bool) (internallaunch.ProjectConfig, []byte, error) {
 	leadModel := repository.LeadModel()
 	if leadModel == "" {
 		return internallaunch.ProjectConfig{}, nil, errors.New("a lead model is required by the repository configuration")
 	}
 	named := true
-	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named,
+	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: !legacy,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: []internallaunch.ProjectAgentConfig{{
 			Handle: request.Name + "-lead", Command: []string{repository.Harness, "--model", leadModel}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
 		}}}
@@ -161,31 +173,39 @@ func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository)
 	return fleet, append(encoded, '\n'), nil
 }
 
-func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) error {
+// teamDeclarationCheck reports whether an existing same-name declaration keeps
+// its released recovery value (key absent, so false).
+func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) (bool, error) {
 	path := filepath.Join(root, ".amq", "launch.json")
 	raw, err := fsq.ReadRegularNoFollowBounded(path, teamDeclarationMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return errors.New("existing team declaration could not be read")
+		return false, errors.New("existing team declaration could not be read")
 	}
 	declaration, err := internallaunch.ParseProjectConfig(path, raw)
 	if err != nil {
-		return errors.New("existing team declaration could not be validated")
+		return false, errors.New("existing team declaration could not be validated")
 	}
 	if declaration.DefaultSession != request.Name {
-		return teamDeclarationConflict{name: declaration.DefaultSession}
+		return false, teamDeclarationConflict{name: declaration.DefaultSession}
 	}
+	legacy := !declaration.RecoverExitedSeats
+	declaration.RecoverExitedSeats = fleet.RecoverExitedSeats
 	if !reflect.DeepEqual(declaration, fleet) {
-		return errors.New("the existing same-name declaration differs from the requested team")
+		return false, errors.New("the existing same-name declaration differs from the requested team")
 	}
-	return nil
+	return legacy, nil
 }
 
 func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	return teamFleetSchema2Recovery(request, repository, true)
+}
+
+func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
 	named := true
-	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named,
+	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: recoverExited,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: make([]internallaunch.ProjectAgentConfig, 0, len(request.Seats))}
 	for i, seat := range request.Seats {
 		catalog := repository.HarnessModels[seat.Harness]
@@ -312,8 +332,14 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if !hasManagedLauncher {
 		return teamCreatePlan{}, errors.New("repository configuration requires a managed launcher, not commands")
 	}
-	if err := teamDeclarationCheck(repository.ProjectRoot, request, fleet); err != nil {
+	legacy, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
+	if err != nil {
 		return teamCreatePlan{}, err
+	}
+	if legacy {
+		if fleet, data, err = legacyTeamFleet(request, repository); err != nil {
+			return teamCreatePlan{}, err
+		}
 	}
 	present, err := team.RecordEntryExists(store.BaseRoot, request.Name)
 	if err != nil {
@@ -361,6 +387,12 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 		return plan, errors.New("team progress repository is invalid")
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
+	if err == nil && !bytes.Equal(data, plan.FleetData) {
+		fleet, data, err = legacyTeamFleet(request, plan.Repository)
+		if err == nil && bytes.Equal(data, plan.FleetData) {
+			log.Printf("team create: resumed omitted-false declaration")
+		}
+	}
 	if err != nil || !bytes.Equal(data, plan.FleetData) {
 		return plan, errors.New("team progress declaration is invalid")
 	}
@@ -804,6 +836,12 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 		return "", errors.New("the team setup preflight could not prepare its declaration")
 	}
 	_, launcher, err := prepareTeamSetup(ctx, env, plan)
+	if errors.Is(err, errTeamProjectRootConflict) {
+		return "", errTeamProjectRootConflict
+	}
+	if err != nil {
+		err = teamCreatePathFreeError(err, plan.FleetPath)
+	}
 	return launcher, err
 }
 
@@ -822,7 +860,7 @@ func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (
 	}
 	preview := result.Preview
 	if preview.ProjectRoot != plan.Repository.ProjectRoot || preview.QueueRoot != plan.SessionRoot || preview.DefaultSession != plan.Request.Name ||
-		preview.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
+		preview.RecoverExitedSeats != plan.Fleet.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
 		return teamSetupPreviewResult{}, "", errors.New("team setup identity differs from the approved request")
 	}
 	_, err := hex.DecodeString(strings.TrimPrefix(preview.Digest, "sha256:"))
@@ -914,8 +952,8 @@ func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (
 		participants = append(participants, participant)
 	}
 	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
-		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, BaseRoot: store.BaseRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
-		Launcher: plan.Launcher, AMQExecutable: amqExecutable,
+		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
+		Launcher: plan.Launcher, RecoverExitedSeats: plan.Fleet.RecoverExitedSeats, AMQExecutable: amqExecutable,
 		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
 		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil
 }

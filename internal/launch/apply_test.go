@@ -81,6 +81,96 @@ func TestApplyPostPrepareAuthorityDriftKeepsAuthorizedIdentity(t *testing.T) {
 	}
 }
 
+func TestBuildApplyReconcileRequestCarriesPreparedRecovery(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "session")
+	if err := fsq.EnsureRootDirs(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	participant := PrepareParticipant{Handle: "claude", Runnable: true, Provider: "claude", Executable: "claude", ResumePolicy: ResumeEnabled}
+	request, err := buildApplyReconcileRequest(context.Background(), PrepareRequest{Target: PrepareTarget{Session: "collab"}, RecoverExitedSeats: true}, []PrepareParticipant{participant}, ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		AdapterFor: func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
+	}}, root, nil, nil, PrepareResult{Participants: []PreparedParticipant{{Handle: "claude", Runnable: true}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !request.Config.RecoverExitedSeats {
+		t.Fatal("Apply dropped the prepared recovery flag")
+	}
+}
+
+// Board-style Prepare/Apply must produce real holder evidence.
+func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	for _, path := range []string{project, filepath.Join(root, "mail")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, executable := testExecutable(t, ClaudeProvider)
+	backend := &reconcileBackend{name: LauncherGhostty, inspect: InspectAbsent}
+	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := PrepareRequest{
+		Target:   PrepareTarget{ProjectRoot: project, SessionRoot: filepath.Join(root, "mail", "collab"), Session: "collab"},
+		Launcher: LauncherGhostty, RecoverExitedSeats: true, IntentDigest: "sha256:" + string(bytes.Repeat([]byte{'a'}, 64)),
+		Participants: []PrepareParticipant{{Handle: "claude", Provider: ClaudeProvider, Executable: executable, Runnable: true, Cwd: project, ResumePolicy: ResumeEnabled}},
+	}
+	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		Backends: map[string]Backend{LauncherGhostty: backend}, Preferences: []string{LauncherGhostty}, TrustStore: store,
+		AdapterFor: func(provider, executable string) HarnessAdapter {
+			return reconcileAdapter{name: provider, mode: AdapterModeMint, available: true}
+		},
+		HostIdentity: "host:test",
+	}}
+	prepared, err := Prepare(context.Background(), prepare, dependencies.PrepareDependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ApplyRequest{Prepare: prepare, SubjectDigest: prepared.SubjectDigest}
+	for _, action := range prepared.RequiredActions {
+		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
+	}
+	result, err := Apply(context.Background(), request, dependencies)
+	if err != nil || result.Outcome != ApplyOutcomeApplied {
+		t.Fatalf("Apply = %#v, %v", result, err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(prepare.Target.SessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(prepare.Target.SessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	ticket, err := LoadExecutionTicket(deliveryRoot, "claude")
+	if err != nil || ticket.GhosttySeat == nil {
+		t.Fatalf("recovery Apply ticket = %+v, %v; want Ghostty seat evidence", ticket, err)
+	}
+	if _, err := PrepareExecution(deliveryRoot, "claude", ticket.LaunchNonce, ExecutionEnvelope{
+		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
+		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = LoadExecutionTicket(deliveryRoot, "claude")
+	if err != nil || ticket.GhosttySeat.Holder == nil || ticket.GhosttySeat.Holder.PID != os.Getpid() || ticket.GhosttySeat.Holder.BootID == "" {
+		t.Fatalf("spawn holder = %+v, %v", ticket.GhosttySeat.Holder, err)
+	}
+}
+
 func TestApplyRestartsAfterBaseCreationBeforeSessionPublication(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
