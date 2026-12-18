@@ -11,7 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
-// Replacing the mapped path must not supply a different process version.
+// Regression: PR #2695 review (comment 7826075833), replacing the mapped path must not supply a different process version.
 func TestRunningImageVersionRejectsReplacedMappedPath(t *testing.T) {
 	dir := evalSymlinksFatal(t, t.TempDir())
 	runningExe := filepath.Join(dir, "amq-board")

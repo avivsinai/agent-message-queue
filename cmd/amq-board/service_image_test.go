@@ -140,7 +140,7 @@ func startVersionedImage(t *testing.T, path, version string) int {
 	return cmd.Process.Pid
 }
 
-// A new watch publication must not make an older serve process look current.
+// Regression: PR #2695 review (comment 7822772216), a new watch publication must not make an older serve process look current.
 func TestServeRefreshUsesProcessVersionNotPublication(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
@@ -204,7 +204,7 @@ func TestServeRefreshUsesProcessVersionNotPublication(t *testing.T) {
 	}
 }
 
-// Refresh remedies must use the running process release and its own held record.
+// Regression: PR #2695 review (comment 7817046022), refresh remedies must use the running process release and its own held record.
 func TestRunningImageRemedyUsesProcessRefreshEvidence(t *testing.T) {
 	digest, exe := installImageStatusFixture(t, false)
 	if err := os.Remove(exe); err != nil {
@@ -256,7 +256,7 @@ func TestRunningImageRemedyUsesProcessRefreshEvidence(t *testing.T) {
 	}
 }
 
-// Stale unit content must keep its install remedy when the process image also differs.
+// Regression: PR #2695 review (comment 7817046022), stale unit content must keep its install remedy when the process image also differs.
 func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
 	for _, serve := range []bool{false, true} {
 		t.Run(fmt.Sprintf("serve_%t", serve), func(t *testing.T) {
@@ -299,7 +299,7 @@ func TestStaleUnitKeepsInstallRemedyAfterImageDrift(t *testing.T) {
 	}
 }
 
-// Drift must keep the restart remedy consistent between service status and review routes.
+// Regression: PR #2695 review (comment 7817046022), drift must keep the restart remedy consistent between status and review routes.
 func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
 	dir := evalSymlinksFatal(t, t.TempDir())
 	t.Chdir(dir)
@@ -320,7 +320,7 @@ func TestReviewRouteUsesImageRestartRemedy(t *testing.T) {
 	}
 }
 
-// Process-image drift must be detected, and an unreadable PID or image must fail closed.
+// Regression: PR #2695 review (comment 7822772216), process-image drift must be detected and unreadable identity must fail closed.
 func TestServiceStatusChecksRunningImage(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

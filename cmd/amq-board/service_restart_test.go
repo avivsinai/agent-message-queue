@@ -176,7 +176,7 @@ func TestBoardServiceRestartLoadsOwnedUnits(t *testing.T) {
 	}
 }
 
-// Restart must refuse a working-directory fallback when the requested store is unresolved.
+// Regression: PR #2695 review (comment 7817046022), restart must refuse an unresolved store fallback.
 func TestBoardServiceRestartRefusesUnresolvedStore(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
@@ -191,7 +191,7 @@ func TestBoardServiceRestartRefusesUnresolvedStore(t *testing.T) {
 	}
 }
 
-// Restart must wait for the new serve discovery record before reporting success.
+// Regression: PR #2695 review, restart must wait for the new serve discovery record before reporting success.
 func TestBoardServiceRestartWaitsForServeURL(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")

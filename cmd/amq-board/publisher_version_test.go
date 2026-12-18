@@ -7,7 +7,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
-// Only releases containing board self-refresh may report a pending refresh.
+// Regression: PR #2695 review (comment 7822772216), only capable releases may report a pending refresh.
 func TestBoardSelfRefreshCapabilityUsesRunningRelease(t *testing.T) {
 	if boardSelfRefreshCapable("0.226.0") || !boardSelfRefreshCapable("0.227.0") {
 		t.Fatal("running release capability does not match the self-refresh boundary")
