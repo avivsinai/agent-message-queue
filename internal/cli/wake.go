@@ -2010,23 +2010,26 @@ func promoteParkedTerminalOffer(cfg *wakeConfig, plan wakeDoorbellPlan) wakeDoor
 	mode := effectiveInjectMode(cfg)
 	// The one doorbell_turns_failed terminal line is the operator signal a
 	// parked cohort still owes: promote the parked plan so the line is typed
-	// even though a live Pi bridge derives its own non-stacking offer.
-	budgetLine := cfg.piBridgeFailed || cfg.piBridgeFailures >= wakePiBridgeDoorbellFailureBudget
-	if !plan.nonStackingOnly && !budgetLine || cfg.doorbell.promotedOffer || cfg.settings.attended ||
-		cfg.injectVia != "" || (isPiNamedSeat(cfg) && !budgetLine) ||
-		cfg.doorbell.reminderAttempts >= wakeDoorbellLifetimeAttemptCap ||
+	// even though a live Pi bridge derives its own non-stacking offer. The
+	// line promotes without the promotedOffer or lifetime-attempt caps, but
+	// only once per cohort and only while it is unspent: after it fires,
+	// every parked offer stays quiet.
+	budgetLine := !cfg.piBridgeFailed && cfg.piBridgeFailures >= wakePiBridgeDoorbellFailureBudget
+	if !plan.nonStackingOnly {
+		return plan
+	}
+	if cfg.settings.attended || cfg.injectVia != "" ||
 		mode != wakeInjectModeRaw && mode != wakeInjectModePaste {
 		return plan
 	}
-	if budgetLine && plan.nonStackingOnly {
+	if budgetLine || !isPiNamedSeat(cfg) && !cfg.doorbell.promotedOffer &&
+		cfg.doorbell.reminderAttempts < wakeDoorbellLifetimeAttemptCap {
 		plan.nonStackingOnly = false
+		if !budgetLine {
+			plan.promotedParkedOffer = true
+		}
 		return plan
 	}
-	if budgetLine && !plan.nonStackingOnly {
-		return plan
-	}
-	plan.nonStackingOnly = false
-	plan.promotedParkedOffer = true
 	return plan
 }
 

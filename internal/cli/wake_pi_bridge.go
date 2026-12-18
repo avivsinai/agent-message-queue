@@ -891,9 +891,10 @@ func (cfg *wakeConfig) checkPiBridgeTerminalWrite() (string, error) {
 	sort.Strings(ids)
 	now := cfg.wakeDoorbellNow()
 	facts := cfg.piBridgeDoorbellFacts(ids, now)
-	// The one doorbell_turns_failed terminal line must pass this gate, so
-	// the post-terminal quiet flag stays out of the write authorization.
-	facts.DoorbellFailures = cfg.piBridgeFailures
+	// The gate authorizes every terminal write, not only the budget line:
+	// once the one doorbell_turns_failed line is spent, no later write -
+	// interrupt keys included - may reach the terminal.
+	facts.DoorbellFailures, facts.DoorbellFailed = cfg.piBridgeFailures, cfg.piBridgeFailed
 	decision := decidePiBridge(facts)
 	switch decision.action {
 	case piBridgeActionNotApplicable:
@@ -1260,6 +1261,9 @@ func (cfg *wakeConfig) notePiBridgeFailure(ids []string, attemptID string) {
 // when the ask was published, for an attempt whose cohort record is already
 // spent. It counts only while that key is still the unread cohort.
 func (cfg *wakeConfig) notePiBridgeFailureByKey(cohortKey, attemptID string) {
+	if cfg.piBridgeFailureCounted == nil {
+		cfg.piBridgeFailureCounted = map[string]bool{}
+	}
 	if cohortKey != cfg.piBridgeFailureCohort {
 		delete(cfg.piBridgeAttemptCohort, attemptID)
 		return
@@ -1434,7 +1438,9 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 		}
 	}
 	for id := range cfg.piBridgeFailureCounted {
-		if _, err := os.Stat(filepath.Join(dir, id+".json")); err != nil {
+		_, reqErr := os.Stat(filepath.Join(dir, id+".json"))
+		_, turnErr := os.Stat(filepath.Join(dir, id+".turn.json"))
+		if reqErr != nil && turnErr != nil {
 			delete(cfg.piBridgeFailureCounted, id)
 		}
 	}

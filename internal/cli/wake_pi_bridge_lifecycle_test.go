@@ -1195,6 +1195,69 @@ func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
 	}
 }
 
+// TestWakePiBridgeBudgetLineSurvivesRevivedCohort: parked-cohort revives can
+// spend the lifetime reminder-attempt cap before any doorbell turn fails;
+// the failure-budget line must still type through those attempts, exactly once.
+func TestWakePiBridgeBudgetLineSurvivesRevivedCohort(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	cycle := func(phase string) {
+		heartbeat()
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, phase)
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	// Four claimed presentations park the cohort.
+	for i := 0; i < 4; i++ {
+		h.advance(20 * time.Second)
+		heartbeat()
+		cycle("ended")
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("setup: doorbell phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	// Revived cohorts spend the lifetime reminder-attempt cap before any
+	// turn fails; emulate the post-revive ladder at its cap.
+	h.cfg.doorbell.reminderAttempts = wakeDoorbellLifetimeAttemptCap
+	// Three failed turns on the unread cohort.
+	for i := 0; i < 3; i++ {
+		h.advance(20 * time.Second)
+		heartbeat()
+		cycle("ended")
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+	// Exactly one line through the parked plan despite the spent cap.
+	typed := 0
+	for i := 0; i < 8; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+		if len(h.typedChunks()) > 0 {
+			typed++
+		}
+	}
+	if typed != 1 {
+		t.Fatalf("budget line typed %d times with attempts=%d, want exactly 1", typed, h.cfg.doorbell.reminderAttempts)
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
+	}
+}
+
 // TestWakePiBridgeCountsFailureWithFreshCountState: a fresh wake process can
 // meet failure evidence before any decision pass created the count state;
 // counting must not panic on the nil map and must still count.
@@ -1217,5 +1280,62 @@ func TestWakePiBridgeCountsFailureWithFreshCountState(t *testing.T) {
 	h.deliver()
 	if got := h.cfg.piBridgeFailures; got != 1 {
 		t.Fatalf("failures = %d, want 1 from a fresh wake's first collector pass", got)
+	}
+}
+
+// TestWakePiBridgeSpentBudgetHoldsEveryTerminalWrite: once the one
+// doorbell_turns_failed line is spent, no later write - an interrupt key
+// for urgent mail included - may reach the terminal.
+func TestWakePiBridgeSpentBudgetHoldsEveryTerminalWrite(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	h.cfg.interruptKey = "\x03"
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	cycle := func(phase string) {
+		heartbeat()
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, phase)
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	cycle("running")
+	for i := 0; i < 3; i++ {
+		h.advance(20 * time.Second)
+		heartbeat()
+		cycle("ended")
+	}
+	for i := 0; i < 10 && !h.cfg.piBridgeFailed; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("setup: the budget line was never spent")
+	}
+	h.typedChunks() // drain the spent line
+	// A non-coop pi seat runs the interrupt path for the still-unread
+	// cohort on every cooldown window; the spent budget must hold every
+	// terminal write.
+	h.cfg.wakeOwner = nil
+	for i := 0; i < 3; i++ {
+		h.advance(90 * time.Second)
+		heartbeat()
+		h.cfg.lastInterrupt = time.Time{}
+		if _, err := injectWakeInterruptKey(h.cfg, []string{"urgent.md"}, h.pendingFiles()); err != nil {
+			t.Fatalf("interrupt pass %d: %v", i, err)
+		}
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("interrupt pass %d typed after the budget line: %q", i, got)
+		}
 	}
 }
