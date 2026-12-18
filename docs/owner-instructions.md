@@ -117,6 +117,13 @@ asserting the reserved `user` identity.
 
 Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
+This release reads Codex evidence and capture settings for rollback
+compatibility but captures no Codex input. The future Codex writer has a
+temporary remote-client limit: owner typing in a thread bound to the phone
+channel will not be captured; detaching makes terminal input eligible for that
+writer. A later hook that proves turn origin can narrow the refusal to remote
+turns.
+
 A terminal must match its live target, instance, native session, and
 harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
@@ -232,7 +239,11 @@ The zero-padded spelling of `OR-12` resolves the same owner record. Owner
 aliases print with at least four digits. Standing orders use `S3`, without
 padding. The alias kind follows the original record: todos, captures, and
 plain owner decisions use OR; a native standing-order decision uses `S<n>`; a
-terminal capture keeps its OR number after promotion to any type. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
+terminal capture keeps its OR number after promotion to any type. Only local
+owner-channel records receive aliases. A todo routed to another project and a
+decision carrying both `standing-order` and `standing-order-withdrawn` receive
+none. A withdrawal carrying only `standing-order-withdrawn` remains a decision
+and receives an OR alias. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
 release reads and writes that index. Start numbering on an empty base root
 with:
 
@@ -259,9 +270,9 @@ import whose legacy numbers overlap backfilled numbers refuses with
 alias lock, rechecks only history filenames under it, and rescans only when
 those names changed. One atomic write commits the batch. After confirmation,
 new native records number exactly as after `start-numbering`; running
-`start-numbering` later returns
-`started: false` without rewriting the sidecar. A changed plan requires a new
-dry-run. Repeating the dry-run and confirmation after a commit is a no-op.
+`start-numbering` later returns `started: false` without rewriting the
+sidecar. A changed plan requires a new dry-run. Repeating the dry-run and
+confirmation after a commit is a no-op.
 
 A native record committed during a backfill can still exceed its 750 ms alias
 lock wait and defer its alias. Run backfill again to repair any deferred
@@ -270,33 +281,37 @@ lifecycle projection fails. `amq instruction list --root /path/to/queue --json`
 names the bad canonical record and its `error_code`; run
 `amq doctor --root /path/to/queue --json` for queue damage. Repair the named
 evidence conflict before rerunning. The root stays canonical-ID-only rather
-than skipping that record. The sidecar has a 16 MiB whole-batch limit. An oversized root stays
-canonical-ID-only: move future work to a new base root and start numbering
-there. Numbering the old root requires a separate sidecar format or retention
-change, not a partial backfill.
+than skipping that record. The sidecar has a 16 MiB whole-batch limit. An
+oversized root stays canonical-ID-only: move future work to a new base root
+and start numbering there. Numbering the old root requires a separate sidecar
+format or retention change, not a partial backfill.
 
 Backfill reads Claude and Pi capture records through the same record path.
 agy records join when its capture writer lands. Codex capture remains
 unsupported until that writer exists.
 
-This writer ships after a release that contains the display-alias reader.
-Hosts that run `amq-zap` on a numbered root need that reader release or newer.
+Writer use requires a release that contains the display-alias reader. Hosts
+that run `amq-zap` on a numbered root need that reader release or newer.
 The reader requires only `schema` and `aliases` and ignores other top-level
 fields inside schema 1. A native rewrite preserves every unrecognized
 top-level value as raw JSON.
 
 The native writer allocates after the canonical owner-outbox or capture commit.
 It never changes an existing alias. The canonical record and alias index are
-separate commits, so a crash, lock timeout, staged capture, or import
-reservation can leave an alias missing until backfill. This never rolls back
-the canonical record.
+separate commits, so a crash, lock timeout, or staged capture can leave an
+alias missing until a later backfill. This never rolls back the canonical
+record. During a pending import, a native record still commits without an
+alias. Rerun the pending import to clear the reservation. Import completion
+does not allocate an alias for that native record. Run backfill after the
+import completes to allocate it. Later native records can receive aliases
+after the import completes.
 
 Writer fields have these meanings:
 
 | Field | Meaning |
 | --- | --- |
 | `next` | The next unused positive number for each kind. It is greater than every allocated or imported number of that kind. |
-| `import_pending` | True while one reserved import is incomplete. Native records still commit; their aliases wait for backfill. |
+| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases. Rerun the pending import to clear the reservation, then run backfill for those records and allow later native aliases. |
 | `import_batch` | Present only while pending. `sha256`, `max`, and `reserved_at` bind the exact bundle and its reserved maxima. |
 | `last_import_abort` | Reserved for a future import abort. This release preserves it but never writes it. The reserved range stays used, so numbers are not reused. |
 
@@ -610,8 +625,17 @@ Promotion, resolution, acceptance, and supersession are `event` messages with
 low priority, passive notification, structured `context.instruction_lifecycle`,
 and immutable `refs` links. An agent action commits its sender outbox before
 owner-inbox delivery. An owner action commits directly to the owner outbox and
-needs no inbox redelivery. An agent outbox-only copy after a crash has no
-lifecycle effect until an identical re-apply, which then counts it once.
+needs no inbox redelivery. An agent outbox-only copy after a crash or a refused
+owner delivery has no lifecycle effect. An agent action's ID is the creation
+stamp of its first attempt, then `_lifecycle_` and a hash of its actor,
+instruction, expected ID, operation and normalized content. `Apply` gives
+every agent action this ID and refuses any other. A retry of the same action
+lists the sender folder once by name, opens only the name that carries its
+hash, and keeps the first stamp. The retry runs the write checks again and
+delivers the waiting copy, which then counts once; the command prints the
+delivered action ID. Two names with one hash are a conflict. A different
+action at the same expected ID is checked on its own, and a waiting copy that
+it makes stale stays without effect.
 Projection uses only the acting sender's matching outbox copy, so agent work is
 not credited to `user`. The channel field is an unpinned-terminal convention,
 not a signature.

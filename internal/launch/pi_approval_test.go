@@ -240,13 +240,77 @@ func TestPiApprovalMissingWorktreeKeepsSymlinkedParentDenial(t *testing.T) {
 	}
 }
 
+func TestPiExplicitDenialSkipsSavedTrust(t *testing.T) {
+	for _, flag := range []string{"--no-approve", "-na"} {
+		t.Run(flag, func(t *testing.T) {
+			project, executable := testExecutable(t, PiProvider)
+			agentDir := t.TempDir()
+			t.Setenv(piAgentDirEnv, agentDir)
+			if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), []byte("invalid"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			request := planRequest(project, PiProvider)
+			request.ApprovePi = true
+			request.BypassArgs = []string{flag}
+			plan, err := NewPiAdapter(executable).PlanFresh(request)
+			if err != nil {
+				t.Fatalf("explicit denial read the saved trust store: %v", err)
+			}
+			if countArg(plan.Argv, "--approve") != 0 || countArg(plan.Argv, flag) != 1 {
+				t.Fatalf("denial flag %q built argv %v", flag, plan.Argv)
+			}
+		})
+	}
+}
+
+// #2718: launch.json could approve project code over a saved operator denial.
+func TestReconcileRefusesCommittedPiApproval(t *testing.T) {
+	for _, flag := range []string{"--approve", "-a"} {
+		t.Run(flag, func(t *testing.T) {
+			_, executable := testExecutable(t, PiProvider)
+			agentDir := t.TempDir()
+			t.Setenv(piAgentDirEnv, agentDir)
+			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+			request := reconcileFixture(t, backend)
+			request.Config.Agents[0].Adapter = PiProvider
+			request.Config.Agents[0].Command = []string{"pi", flag}
+			request.Config.Agents[0].ResumePolicy = ResumeFresh
+			pi := NewPiAdapter(executable)
+			pi.probe = fakeCommandProbe{path: executable, outputs: map[string]string{"--version": "1.2.0", "--help": "--session-id"}}
+			request.Adapters[PiProvider] = pi
+			request.ApprovePi = false
+			data, err := json.Marshal(map[string]bool{request.ProjectRoot: false})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Reconcile(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.AggregateCode != 6 || result.Reason != "pi_approval_requires_operator" || len(result.Agents) != 1 || result.Agents[0].Code != 6 ||
+				!strings.Contains(result.Detail, flag) || !strings.Contains(result.Detail, "--approve-pi") {
+				t.Fatalf("committed approval result = %#v", result)
+			}
+			if backend.creates != 0 {
+				t.Fatalf("committed approval started %d seats", backend.creates)
+			}
+		})
+	}
+}
+
+// #2718: this row detects a removed replay guard through unexpected trust pinning.
 func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		mismatch bool
+		userFlag string
 	}{
 		{name: "changed opt-in refuses", mismatch: true},
-		{name: "new saved denial removes approval"},
+		{name: "new saved denial removes automatic approval"},
+		{name: "new saved denial preserves user no-approval", userFlag: "--no-approve"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, executable := testExecutable(t, PiProvider)
@@ -256,6 +320,9 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 			request := reconcileFixture(t, backend)
 			request.Config.Agents[0].Adapter = PiProvider
 			request.Config.Agents[0].Command = []string{"pi"}
+			if test.userFlag != "" {
+				request.Config.Agents[0].Command = append(request.Config.Agents[0].Command, test.userFlag)
+			}
 			request.Config.Agents[0].ResumePolicy = ResumeFresh
 			pi := NewPiAdapter(executable)
 			pi.probe = fakeCommandProbe{path: executable, outputs: map[string]string{"--version": "1.2.0", "--help": "--session-id"}}
@@ -277,8 +344,16 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !journal.ApprovePi || journal.Plan.Agents[0].EnvOverlay[piAgentDirEnv] != agentDir {
-				t.Fatalf("journal approval or pinned environment missing: %#v", journal.Plan.Agents[0])
+			if !journal.ApprovePi {
+				t.Fatal("journal approval missing")
+			}
+			if test.userFlag == "" && journal.Plan.Agents[0].EnvOverlay[piAgentDirEnv] != agentDir {
+				t.Fatalf("journal pinned environment missing: %#v", journal.Plan.Agents[0])
+			}
+			if test.userFlag != "" {
+				if countArg(journal.Plan.Agents[0].Argv, test.userFlag) != 1 || countArg(journal.Plan.Agents[0].Argv, "--approve") != 0 {
+					t.Fatalf("journal duplicated or replaced user flag: %#v", journal.Plan.Agents[0].Argv)
+				}
 			}
 			if test.mismatch {
 				request.ApprovePi = false
@@ -306,8 +381,20 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 				}
 				return
 			}
-			if result.AggregateCode != 0 || slices.Contains(replayed.Argv, "--approve") || replayed.EnvOverlay[piAgentDirEnv] != agentDir {
+			expectedDenials := 0
+			if test.userFlag == "--no-approve" {
+				expectedDenials = 1
+			}
+			if result.AggregateCode != 0 || countArg(replayed.Argv, "--approve") != 0 || countArg(replayed.Argv, "--no-approve") != expectedDenials {
 				t.Fatalf("denial replay result=%#v plan=%#v", result, replayed)
+			}
+			if test.userFlag == "" && replayed.EnvOverlay[piAgentDirEnv] != agentDir {
+				t.Fatalf("denial replay environment missing: %#v", replayed)
+			}
+			if test.userFlag != "" {
+				if _, pinned := replayed.EnvOverlay[piAgentDirEnv]; pinned {
+					t.Fatalf("explicit denial revalidated saved trust: %#v", replayed.EnvOverlay)
+				}
 			}
 		})
 	}

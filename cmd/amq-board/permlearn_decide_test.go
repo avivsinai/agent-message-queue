@@ -132,7 +132,7 @@ func TestPermlearnBoardBlockDoesNotRetryDifferentDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
-	if response.Code != http.StatusConflict {
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "recorded kind block") {
 		t.Fatalf("different-decision response = %d %s", response.Code, response.Body.String())
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {

@@ -216,6 +216,9 @@ type PlanRequest struct {
 	// logDecisions is true only while building argv for an actual start.
 	// Prepare and dry-run planning must not claim that approval was added.
 	logDecisions bool
+	// nativeAdoptionBase is the same opened base root guarded by the
+	// adoption lock. It is never persisted or sent to a provider.
+	nativeAdoptionBase *fsq.DeliveryRoot
 	// Command is the committed command, executable first. An adapter that
 	// is not selected by its executable (acp) plans from it.
 	Command       []string
@@ -430,10 +433,14 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	default:
 		return nil, nil, fmt.Errorf("unknown provider %q", provider)
 	}
+	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
+		return nil, nil, err
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if _, ok := bypassAllowed[arg]; ok {
-			bypass = append(bypass, arg)
+		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
+			bypass = append(bypass, args[i:i+count]...)
+			i += count - 1
 			continue
 		}
 		rule, _, inline, ok := argumentRuleFor(arg, argRules)
@@ -452,10 +459,35 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	return committed, bypass, nil
 }
 
+// staticBypassArgCount recognizes one exact token or an allow-listed
+// two-token form such as "--permission-mode bypassPermissions".
+func staticBypassArgCount(args []string, index int, allowed map[string]struct{}) int {
+	if _, ok := allowed[args[index]]; ok && !strings.Contains(args[index], " ") {
+		return 1
+	}
+	if index+1 < len(args) {
+		if _, ok := allowed[args[index]+" "+args[index+1]]; ok {
+			return 2
+		}
+	}
+	return 0
+}
+
 func validateStaticProviderArgs(args []string, rules map[string]argumentRule, bypassAllowed map[string]struct{}) error {
+	if _, pi := bypassAllowed["--no-approve"]; pi {
+		if err := validatePiStaticApprovalArgs(args); err != nil {
+			return err
+		}
+	}
+	if _, ok := rules["--permission-mode"]; ok {
+		if err := validateSingleStaticArgument(args, "--permission-mode"); err != nil {
+			return err
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if _, ok := bypassAllowed[arg]; ok {
+		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
+			i += count - 1
 			continue
 		}
 		rule, inlineValue, inline, ok := argumentRuleFor(arg, rules)
@@ -586,10 +618,12 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 	if err := validateCommittedArgs(request.CommittedArgs, argRules); err != nil {
 		return "", err
 	}
-	for _, arg := range request.BypassArgs {
-		if _, ok := bypassAllowed[arg]; !ok {
-			return "", fmt.Errorf("unrecognized operator bypass argument %q", arg)
+	for i := 0; i < len(request.BypassArgs); {
+		count := staticBypassArgCount(request.BypassArgs, i, bypassAllowed)
+		if count == 0 {
+			return "", fmt.Errorf("unrecognized operator bypass argument %q", request.BypassArgs[i])
 		}
+		i += count
 	}
 	if err := validateCommittedEnv(request.EnvOverlay, envRules); err != nil {
 		return "", err
@@ -638,8 +672,8 @@ func validatePlanWorkingDirectory(request PlanRequest) error {
 	return nil
 }
 
-func validateCommittedConfig(request CommittedConfigRequest, envRules map[string]valueRule, argRules map[string]argumentRule) error {
-	if err := validateCommittedArgs(request.Args, argRules); err != nil {
+func validateCommittedConfig(request CommittedConfigRequest, envRules map[string]valueRule, argRules map[string]argumentRule, operatorArgs map[string]struct{}) error {
+	if err := validateStaticProviderArgs(request.Args, argRules, operatorArgs); err != nil {
 		return err
 	}
 	if err := validateCommittedEnv(request.EnvOverlay, envRules); err != nil {

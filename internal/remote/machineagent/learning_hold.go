@@ -182,7 +182,7 @@ func (s *Agent) undoLearningWriteLocked(a askReply) (bool, string, string, error
 		return true, location, "Not recorded. Answer in the terminal.", err
 	}
 	if recorded {
-		s.reconcileLearningAskLockedWithConsent(location, a.id, now, permlearn.AutoAllowConsentEnabled())
+		s.reconcileLearningAskLocked(location, a.id, now)
 		if stored.Decision.Kind == permlearn.KindWrite {
 			return true, location, fmt.Sprintf("Write already recorded; Undo is closed. Run `amq permissions forget %s` to remove a verified rule.", stored.Key), nil
 		}

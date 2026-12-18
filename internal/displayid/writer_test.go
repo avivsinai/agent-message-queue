@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -92,6 +93,34 @@ func TestAllocateDefersDuringImportWithoutRewriting(t *testing.T) {
 	}
 }
 
+func TestReserveCompletedBatchIsNoOp(t *testing.T) {
+	root := writerRoot(t)
+	digest := strings.Repeat("a", 64)
+	assignments := []Assignment{{Kind: KindOwnerRecord, Number: 1, Target: Target{Root: "base", ID: testMessageID}}}
+	if err := Reserve(root, digest, assignments); err != nil {
+		t.Fatal(err)
+	}
+	if err := ImportBatch(root, digest, assignments); err != nil {
+		t.Fatal(err)
+	}
+	before := readWriterBytes(t, root)
+	if err := Reserve(root, digest, assignments); err != nil {
+		t.Fatal(err)
+	}
+	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
+		t.Fatalf("completed rerun rewrote sidecar at reserve:\nbefore %s\nafter  %s", before, after)
+	}
+	if err := ImportBatch(root, digest, assignments); err != nil {
+		t.Fatal(err)
+	}
+	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
+		t.Fatalf("completed rerun rewrote sidecar at completion:\nbefore %s\nafter  %s", before, after)
+	}
+	if alias := allocateForTest(t, root, KindOwnerRecord, Target{Root: "base", ID: "next"}); alias != fmt.Sprintf("OR-%04d", 2) {
+		t.Fatalf("allocation after completed rerun = %q", alias)
+	}
+}
+
 func TestAllocateDoesNotStartNumberingWithoutSidecar(t *testing.T) {
 	root := writerRoot(t)
 	_, err := Allocate(root, KindOwnerRecord, Target{Root: "base", ID: testMessageID})
@@ -130,45 +159,6 @@ func TestAllocateRecordUsesBaseForSession(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(sessionPath, SidecarPath)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("session sidecar created: %v", err)
-	}
-}
-
-func TestStartNumberingInitializesOnce(t *testing.T) {
-	root := writerRoot(t)
-	started, err := StartNumbering(root, func() (bool, error) { return false, nil })
-	if err != nil || !started {
-		t.Fatalf("StartNumbering = %v, %v", started, err)
-	}
-	var doc struct {
-		Next map[string]uint64 `json:"next"`
-	}
-	readWriterDocument(t, root, &doc)
-	if doc.Next[string(KindOwnerRecord)] != 1 || doc.Next[string(KindStandingOrder)] != 1 {
-		t.Fatalf("next = %#v", doc.Next)
-	}
-	before := readWriterBytes(t, root)
-	started, err = StartNumbering(root, func() (bool, error) {
-		t.Fatal("idempotent start rescanned records")
-		return false, nil
-	})
-	if err != nil || started {
-		t.Fatalf("second StartNumbering = %v, %v", started, err)
-	}
-	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
-		t.Fatalf("second start rewrote document:\nbefore %s\nafter  %s", before, after)
-	}
-}
-
-func TestStartNumberingRefusesRecordsBeforeLock(t *testing.T) {
-	root := writerRoot(t)
-	started, err := StartNumbering(root, func() (bool, error) { return true, nil })
-	if started || ErrorCode(err) != "unavailable" || ErrorReason(err) != "records_exist" {
-		t.Fatalf("StartNumbering = %v, %v", started, err)
-	}
-	for _, name := range []string{SidecarPath, SidecarLockPath} {
-		if _, err := os.Lstat(filepath.Join(root.Base(), name)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("refusal created %s: %v", name, err)
-		}
 	}
 }
 

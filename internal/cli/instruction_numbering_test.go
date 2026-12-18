@@ -105,6 +105,68 @@ func TestInstructionStartNumbering(t *testing.T) {
 	})
 }
 
+// Maintainer review: non-record owner messages must not consume display numbers.
+func TestCrossProjectOwnerTodoDoesNotAllocateDisplayAlias(t *testing.T) {
+	tests := []struct {
+		name    string
+		message outgoingMessage
+	}{
+		{name: "cross-project todo", message: outgoingMessage{me: "user", kind: "todo", sourceProject: "source-project", targetProject: "peer-project"}},
+		{name: "withdrawn standing order", message: outgoingMessage{me: "user", kind: "decision", labels: []string{"standing-order", "standing-order-withdrawn"}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rootPath := initializedSendMailboxRoot(t, "user", "codex")
+			setOptionalEnv(t, envMe, "", false)
+			clearInstructionAgentMarkers(t)
+			if _, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", rootPath, "--json"); err != nil {
+				t.Fatalf("start: %v %s", err, stderr)
+			}
+			root := openDeliveryRootForCLITest(t, rootPath)
+			m := test.message
+			m.sourceFS = root
+			if err := allocateOutgoingDisplayAlias(m, displayTestID); err != nil {
+				t.Fatal(err)
+			}
+			index, err := displayid.Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []displayid.Kind{displayid.KindOwnerRecord, displayid.KindStandingOrder} {
+				if alias, found := index.Lookup(kind, displayid.Target{Root: "base", ID: displayTestID}); found {
+					t.Fatalf("non-record received alias %q", alias)
+				}
+			}
+		})
+	}
+}
+
+// Maintainer review: pending imports warn with the released import-resume remedy.
+func TestImportPendingSendWarnsOnce(t *testing.T) {
+	rootPath := initializedSendMailboxRoot(t, "user")
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	if _, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", rootPath, "--json"); err != nil {
+		t.Fatalf("start: %v %s", err, stderr)
+	}
+	root := openDeliveryRootForCLITest(t, rootPath)
+	assignments := []displayid.Assignment{{Kind: displayid.KindOwnerRecord, Number: 1, Target: displayid.Target{Root: "base", ID: "imported"}}}
+	if err := displayid.Reserve(root, strings.Repeat("a", 64), assignments); err != nil {
+		t.Fatal(err)
+	}
+	var sendErr error
+	_, stderr := captureOutput(t, func() error {
+		sendErr = runSend([]string{"--root", rootPath, "--me", "user", "--to", "user", "--allow-self", "--kind", "todo", "--body", "written during import", "--json"})
+		return nil
+	})
+	if sendErr != nil {
+		t.Fatal(sendErr)
+	}
+	if strings.Count(stderr, "display alias deferred") != 1 || !strings.Contains(stderr, "rerun amq instruction import") {
+		t.Fatalf("pending-import stderr = %q", stderr)
+	}
+}
+
 // PR review: owner dispatch created an instruction without an alias.
 func TestOwnerDispatchAllocatesDisplayAlias(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "coordinator", "user", "seat")

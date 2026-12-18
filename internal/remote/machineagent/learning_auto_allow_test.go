@@ -15,30 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
-func TestLearningWriteChoiceWaitsForConsentGate(t *testing.T) {
-	f, root, event, post, claim := learningQuestion(t)
-	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
-	state := learningClaimState(t, f, claim.TaskRef)
-	if state.Answer == nil || state.LearningApplyFailed {
-		t.Fatalf("closed-gate apply state = %+v", state)
-	}
-	record := learningRecord(t, root, event)
-	if record.Decision != nil {
-		t.Fatalf("closed-gate decision = %+v", record.Decision)
-	}
-	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
-		t.Fatalf("closed gate wrote settings: %v", err)
-	}
-	f.s.askTick(state.LearningAfter.Add(learningWriteGrace))
-	if len(f.s.asks.holdNotices) != 0 {
-		t.Fatal("closed gate armed a hold notice")
-	}
-	if record := learningRecord(t, root, event); record.Decision != nil {
-		t.Fatalf("closed gate recorded a decision: %+v", record.Decision)
-	}
-}
-
 func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
 	record := learningRecord(t, root, event)

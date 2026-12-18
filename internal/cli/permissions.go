@@ -17,9 +17,6 @@ import (
 )
 
 func runPermissions(args []string) error {
-	if len(args) > 0 && args[0] == "forget" && !permlearn.AutoAllowConsentEnabled() {
-		return UsageError("unknown permissions subcommand %q", args[0])
-	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		return printGroupUsage(findCommand("permissions"))
 	}
@@ -28,7 +25,7 @@ func runPermissions(args []string) error {
 			"status": "amq permissions status [--json]",
 			"list":   "amq permissions list [--json]",
 			"show":   "amq permissions show [--json] <key>",
-			"decide": "amq permissions decide <key> block",
+			"decide": "amq permissions decide <key> block\nThe board records only \"Keep blocked\".",
 			"forget": "amq permissions forget <key>",
 			"reset":  "amq permissions reset",
 		}[args[0]]

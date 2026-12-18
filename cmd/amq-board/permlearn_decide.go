@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -85,6 +86,14 @@ func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, cred
 	return hex.EncodeToString(digest[:]), nil
 }
 
+func permlearnAlreadyDecidedReason(decision *permlearn.Decision) string {
+	kind := "unknown"
+	if decision != nil && decision.Kind != "" {
+		kind = string(decision.Kind)
+	}
+	return fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)
+}
+
 func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	message, record, learningStore, err := boardLearningRecord(state, q.Item)
@@ -147,10 +156,17 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 	if record.Decision != nil {
 		existing := *record.Decision
 		if existing.Kind != decision.Kind || existing.AutoAllowRule != decision.AutoAllowRule || !reflect.DeepEqual(existing.Proof, decision.Proof) {
-			return refuse("permission-learning question was already decided")
+			return refuse(permlearnAlreadyDecidedReason(&existing))
 		}
 	} else if err := learningStore.Record(decision); err != nil {
-		return refuse("permission-learning question was already decided")
+		if !errors.Is(err, permlearn.ErrDecisionExists) {
+			return refuse(err.Error())
+		}
+		record, showErr := learningStore.Show(record.Key)
+		if showErr != nil {
+			return refuse(showErr.Error())
+		}
+		return refuse(permlearnAlreadyDecidedReason(record.Decision))
 	}
 	applyErr := error(nil)
 	if decision.Kind == permlearn.KindWrite {

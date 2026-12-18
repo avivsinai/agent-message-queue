@@ -16,11 +16,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
-// Deferred reports the expected no-write outcomes while numbering is not
-// initialized or an import owns the numbering range.
+// Deferred reports only the expected absence of numbering state. Pending
+// imports are visible so the operator knows to finish the import.
 func Deferred(err error) bool {
-	reason := ErrorReason(err)
-	return reason == "not_initialized" || reason == "import_pending"
+	return ErrorReason(err) == "not_initialized"
 }
 
 // AllocateRecord finds the record's existing base root and keeps all numbering
@@ -58,8 +57,8 @@ type writerDocument struct {
 	ImportBatch   *importBatchState          `json:"import_batch,omitempty"`
 }
 
-// Allocate assigns a stable alias after the canonical record is durable. This
-// writer ships after a release containing the display-alias reader. It never nests the alias lock with an owner-evidence lock. Send and capture call
+// Allocate assigns a stable alias after the canonical record is durable. It
+// never nests the alias lock with an owner-evidence lock. Send and capture call
 // it only after releasing evidence locks. Zap admission remains outermost;
 // cleanup and zap archive scans do not take this alias lock. Failures defer the
 // alias; they never roll back or rewrite the canonical message.
@@ -93,7 +92,7 @@ func Allocate(base *fsq.DeliveryRoot, kind Kind, target Target) (alias string, e
 			return errorf("unavailable", "unreadable", "%v", err)
 		}
 		if doc.ImportPending {
-			return errorf("unavailable", "import_pending", "%s", SidecarPath)
+			return errorf("unavailable", "import_pending", "%s; rerun amq instruction import with the pending bundle", SidecarPath)
 		}
 		for _, existingKind := range kinds {
 			for existingAlias, existingTarget := range doc.Aliases[existingKind] {

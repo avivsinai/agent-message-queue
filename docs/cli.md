@@ -72,6 +72,7 @@ options not repeated here.
 - [amq permissions list](#amq-permissions-list)
 - [amq permissions show](#amq-permissions-show)
 - [amq permissions decide](#amq-permissions-decide)
+- [amq permissions forget](#amq-permissions-forget)
 - [amq permissions reset](#amq-permissions-reset)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
@@ -229,6 +230,7 @@ Usage:
 Configure this project after previewing every change.
 Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.
 Launcher detection is probe-only; setup never calls a launcher backend.
+When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.
 
 Options:
   -agents string
@@ -600,6 +602,7 @@ Subcommands:
   list    List permission-learning records
   show    Show one permission-learning record
   decide  Record an owner-terminal block decision
+  forget  Remove an AMQ-added auto-mode allow rule
   reset   Preserve and reset permission-learning state
 
 Use "amq permissions <subcommand> --help" for details.
@@ -2239,6 +2242,14 @@ amq permissions show [--json] <key>
 ```text
 $ amq permissions decide --help
 amq permissions decide <key> block
+The board records only "Keep blocked".
+```
+
+## amq permissions forget
+
+```text
+$ amq permissions forget --help
+amq permissions forget <key>
 ```
 
 ## amq permissions reset
