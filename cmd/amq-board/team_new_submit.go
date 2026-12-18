@@ -98,10 +98,8 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if slices.Contains(cfg.RejectedKeys, "team") {
 		return exitcode.ActionRequiredError("board team configuration is invalid; fix team.roots before team new")
 	}
-	for _, warning := range warnings {
-		if strings.Contains(warning, "using defaults") {
-			return exitcode.ActionRequiredError("board configuration could not be read: %s", warning)
-		}
+	if cfg.ReadFailed {
+		return exitcode.ActionRequiredError("board configuration could not be read: %s", strings.Join(warnings, "; "))
 	}
 	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
 	if err != nil {
@@ -128,6 +126,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		defaults, haveDefaults, err = readTeamDefaults(defaultsPath)
 		if err != nil {
 			return err
+		}
+		if options.yes && !haveDefaults && options.lead == "" {
+			return exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults")
 		}
 		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan {
 			defaults, err = hooks.questions(input, stdout, repository)
@@ -216,10 +217,17 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	deadline := hooks.now().Add(teamNewCreationTimeout)
 	unprotect := func() {}
 	defer func() { unprotect() }()
-	preview.afterCommit = func() {
+	protected := false
+	protect := func(operation string) {
+		if protected {
+			return
+		}
+		protected = true
 		unprotect = hooks.protect()
-		_, _ = fmt.Fprintf(stdout, "Launch committed. Ctrl-C and SIGHUP are ignored until %s while Mission delivery finishes.\n", deadline.UTC().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(stdout, "Launch committed. Ctrl-C and SIGHUP are ignored until %s while %s finishes.\n", deadline.UTC().Format(time.RFC3339), operation)
 	}
+	preview.afterCommit = func() { protect("Mission delivery") }
+	preview.afterUndo = func() { protect("undo") }
 	if saveDefaults {
 		if err := hooks.saveDefaults(defaultsPath, defaults); err != nil {
 			return err
@@ -285,7 +293,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		return result
 	}
 	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit}
+		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}

@@ -90,6 +90,7 @@ type teamNewPreview struct {
 
 	trustConfirmation bool
 	afterCommit       func()
+	afterUndo         func()
 }
 
 type teamNewSeatPreview struct {

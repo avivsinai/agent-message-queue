@@ -167,6 +167,7 @@ func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {
 	}
 }
 
+// Review finding: browser schema-2 creation bypassed terminal trust confirmation.
 func TestTeamCreateSchemaTwoBoardRefusesBeforeReserve(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",

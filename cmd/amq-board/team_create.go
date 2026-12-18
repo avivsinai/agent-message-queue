@@ -121,6 +121,7 @@ type teamCreateOperations struct {
 	beforeSetupApply   func()
 	beforeMission      func()
 	afterLaunchCommit  func()
+	afterUndo          func()
 }
 
 var errTeamProjectRootConflict = errors.New("the selected project .amqrc selects a different queue root")
@@ -764,7 +765,9 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
 	if record.State == teamApplied || record.State == teamMissionSent || record.State == teamCompensating {
-		if operations.afterLaunchCommit != nil {
+		if record.State == teamCompensating && operations.afterUndo != nil {
+			operations.afterUndo()
+		} else if operations.afterLaunchCommit != nil {
 			operations.afterLaunchCommit()
 		}
 		return runTeamMission(ctx, store, env, record, q, plan, operations)

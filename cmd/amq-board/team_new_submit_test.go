@@ -29,7 +29,7 @@ func newTeamNewCommandFixture(t *testing.T, lead, coder string) teamNewCommandFi
 	installTeamNewFakeProviders(t)
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	writeTeamNewHostID(t)
-	for _, args := range [][]string{{"init", "-q", fixture.project}, {"-C", fixture.project, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "init"}} {
+	for _, args := range [][]string{{"init", "-q", fixture.project}, {"-C", fixture.project, "-c", "user.email=a@b", "-c", "user.name=a", "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "init"}} {
 		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, output)
 		}
@@ -385,6 +385,54 @@ func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	}
 }
 
+// Review finding: an undo resume printed a Mission-delivery protection reason.
+func TestTeamNewResumeUndoPrintsUndoProtectionReason(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	q := reserveTeamNewAction(t, fixture, teamNewDefaultMission)
+	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found {
+		t.Fatalf("saved action: found=%t err=%v", found, err)
+	}
+	var plan teamCreatePlan
+	if err := json.Unmarshal(record.Payload, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := teamSaveProgress(fixture.store, q, teamSetupApplied, teamCompensating, board.AnswerResult{ActionID: q.ActionID}, plan); err != nil {
+		t.Fatal(err)
+	}
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return true, nil }
+	protects := 0
+	hooks.protect = func() func() { protects++; return func() {} }
+	hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+		return continueTeamCreate(ctx, store, env, board.OwnerActionRecord{State: teamCompensating}, q, preview.Plan,
+			teamCreateOperations{afterUndo: preview.afterUndo})
+	}
+	var stdout bytes.Buffer
+	_ = runTeamNewWithHooks(teamNewOptions{actionID: q.ActionID, coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &stdout, fixture.resolve, hooks)
+	if protects != 1 || !strings.Contains(stdout.String(), "while undo finishes") || strings.Contains(stdout.String(), "while Mission delivery finishes") {
+		t.Fatalf("protects=%d output=%q", protects, stdout.String())
+	}
+}
+
+// Review finding: scripted creation without defaults asked questions and returned EOF.
+func TestTeamNewYesWithoutDefaultsOrLeadRefuses(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	path, err := teamDefaultsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	err = runTeamNewWithHooks(teamNewOptions{yes: true, trust: "sha256:unused", coders: -1}, strings.NewReader(""), &bytes.Buffer{}, fixture.resolve, quietTeamNewHooks(t))
+	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "--lead") || !strings.Contains(err.Error(), "amq-board team defaults") || strings.Contains(err.Error(), "EOF") {
+		t.Fatalf("no-defaults --yes error = %v", err)
+	}
+}
+
 // Review finding: a resume after launch commit sent Mission with Ctrl-C and SIGHUP live.
 func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
@@ -400,6 +448,7 @@ func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	}
 }
 
+// Review finding: Enter granted trust without naming that authority in the prompt.
 func TestTeamNewConfirmationPromptGrantsTrust(t *testing.T) {
 	input := newTeamNewInput(strings.NewReader(""))
 	input.trustConfirmation, input.trustSession = true, "alpha"
@@ -429,6 +478,7 @@ func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	}
 }
 
+// Review finding: the documented mixed-provider example was not configured by roots add.
 func TestTeamNewDocumentedClaudeDefaults(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "claude")
 	t.Chdir(fixture.project)

@@ -213,7 +213,7 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 			installTeamNewFakeProviders(t)
 			fixture := newTeamCreateTestEnvWithMode(t, "")
 			writeTeamNewHostID(t)
-			for _, args := range [][]string{{"init", "-q", fixture.project}, {"-C", fixture.project, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "init"}} {
+			for _, args := range [][]string{{"init", "-q", fixture.project}, {"-C", fixture.project, "-c", "user.email=a@b", "-c", "user.name=a", "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "init"}} {
 				if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 					t.Fatalf("git %v: %v: %s", args, err, output)
 				}

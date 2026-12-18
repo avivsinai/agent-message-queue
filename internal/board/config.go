@@ -55,6 +55,7 @@ type FileConfig struct {
 	// RejectedKeys lists top-level keys whose values or required entries were
 	// rejected. Warnings remain human-readable; callers use this for authority.
 	RejectedKeys []string `json:"-"`
+	ReadFailed   bool     `json:"-"`
 
 	// Deprecations is non-fatal configuration noise a reader of this file
 	// wants logged once and does not want treated as a refused edit. The
@@ -117,6 +118,7 @@ type rawConfig struct {
 	Team      *rawTeam      `json:"team"`
 
 	RejectedKeys []string
+	ReadFailed   bool
 }
 
 type rawOwnerAudit struct {
@@ -166,10 +168,14 @@ func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 	if raw, ok := readRawConfig(userPath, warn); ok {
 		applyUser(&cfg, raw, userPath, warn)
 		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
+	} else {
+		cfg.ReadFailed = raw.ReadFailed
 	}
 	if raw, ok := readRawConfig(projectPath, warn); ok {
 		applyProject(&cfg, raw, projectPath, warn)
 		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
+	} else {
+		cfg.ReadFailed = cfg.ReadFailed || raw.ReadFailed
 	}
 	return cfg, warnings
 }
@@ -185,6 +191,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 	}
 	if err != nil {
 		warn("%s: %v; using defaults", path, err)
+		raw.ReadFailed = true
 		return raw, false
 	}
 	// Decode the file as one object per key, then re-decode each known key
@@ -195,6 +202,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		warn("%s: %v; using defaults", path, err)
+		raw.ReadFailed = true
 		return raw, false
 	}
 	decode := func(key string, dst any) {
