@@ -138,8 +138,9 @@ structured identity controls how source records are grouped.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
 
-- Owner instructions lists open and deviated, explicitly promoted records, not
-  unclassified captures or plain legacy owner mail. Each row shows exact words,
+- Owner instructions lists open and deviated promoted or imported records, not
+  unclassified captures or plain legacy owner mail. Imported rows are read-only
+  evidence and have no lifecycle clock. Each row shows exact words,
   capture source seat, promoter, lifecycle, assignee and age. A live owner can
   resolve a current open row Done or send its exact words to the assignee again
   with the instruction ref. The message format appends a final newline when the
