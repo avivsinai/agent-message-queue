@@ -124,7 +124,7 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 		action.Created = action.Created.Add(time.Duration(step) * time.Minute)
 		action.Due = "2026-12-17T18:00:00Z"
 		action.Reason = "deliver or move"
-		_, lifecycle, err := Apply(root, action)
+		_, lifecycle, _, err := Apply(root, action)
 		if err != nil {
 			t.Fatalf("setup %s: %v", operation, err)
 		}
@@ -178,7 +178,7 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 			third.Due = "2026-12-18T18:00:00Z"
 			third.Reason = "the dependency moved again"
 			third.EscalationID = question.Header.ID
-			_, lifecycle, err := Apply(root, third)
+			_, lifecycle, _, err := Apply(root, third)
 			if tt.name != "valid" {
 				if !errors.Is(err, ErrConflict) {
 					t.Fatalf("invalid escalation = %v", err)
@@ -237,7 +237,7 @@ func TestPromiseWritesRejectOutOfOrder(t *testing.T) {
 			add.MessageID = "zz-order-add"
 			add.Due = "2026-12-16T18:00:00Z"
 			add.Reason = "deliver"
-			if _, _, err := Apply(root, add); err != nil {
+			if _, _, _, err := Apply(root, add); err != nil {
 				t.Fatal(err)
 			}
 			redate := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, add.MessageID, 1)
@@ -245,7 +245,7 @@ func TestPromiseWritesRejectOutOfOrder(t *testing.T) {
 			redate.Created = tt.created(add.Created)
 			redate.Due = "2026-12-17T18:00:00Z"
 			redate.Reason = "clock moved"
-			if _, _, err := Apply(root, redate); !errors.Is(err, ErrConflict) {
+			if _, _, _, err := Apply(root, redate); !errors.Is(err, ErrConflict) {
 				t.Fatalf("out-of-order re-date = %v", err)
 			}
 			path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", redate.MessageID+".md")
@@ -277,7 +277,7 @@ func TestPromiseWrites(t *testing.T) {
 			if operation != ActionPromiseClose {
 				action.Due = "2026-12-17T18:00:00Z"
 			}
-			_, lifecycle, err := Apply(root, action)
+			_, lifecycle, _, err := Apply(root, action)
 			if err != nil {
 				t.Fatalf("released writer: %v", err)
 			}

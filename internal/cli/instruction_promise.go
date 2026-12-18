@@ -225,7 +225,7 @@ func runInstructionPromiseAction(common *commonFlags, session string, ignorePin 
 	action := instruction.Action{Schema: instruction.LifecycleSchema, Operation: "promise_" + operation,
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected, Promise: number,
 		Due: strings.TrimSpace(due), Trigger: trigger, EscalationID: escalation, MessageID: actionID, Created: now, Reason: body}
-	record, lifecycle, err := instruction.Apply(root, action)
+	record, lifecycle, committedID, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)
 	}
@@ -233,6 +233,6 @@ func runInstructionPromiseAction(common *commonFlags, session string, ignorePin 
 		return err
 	}
 	record.Type = lifecycle.Type
-	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Operation: action.Operation, InstructionID: record.MessageID,
+	return writeJSON(os.Stdout, instructionMutationResult{ActionID: committedID, Operation: action.Operation, InstructionID: record.MessageID,
 		Channel: channel, Record: record, Lifecycle: lifecycle, Permission: "not_granted"})
 }

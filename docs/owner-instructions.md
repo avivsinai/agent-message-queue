@@ -530,8 +530,11 @@ Promotion, resolution, acceptance, and supersession are `event` messages with
 low priority, passive notification, structured `context.instruction_lifecycle`,
 and immutable `refs` links. An agent action commits its sender outbox before
 owner-inbox delivery. An owner action commits directly to the owner outbox and
-needs no inbox redelivery. An agent outbox-only copy after a crash has no
-lifecycle effect until an identical re-apply, which then counts it once.
+needs no inbox redelivery. An agent outbox-only copy after a crash or a refused
+owner delivery has no lifecycle effect. A retry of the same action with any ID
+runs the write checks again and delivers the waiting copy, which then counts
+once; the command prints the delivered action ID. While a copy waits, a
+different action at the same expected ID is refused.
 Projection uses only the acting sender's matching outbox copy, so agent work is
 not credited to `user`. The channel field is an unpinned-terminal convention,
 not a signature.
