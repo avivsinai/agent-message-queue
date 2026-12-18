@@ -146,7 +146,10 @@ func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
 }
 
 // joinRefusalRemedy says what to do when live seats cannot be joined.
-func joinRefusalRemedy(reason, session string) string {
+func joinRefusalRemedy(reason, session, backend string) string {
+	if backend == LauncherGhostty && reason == PlacementUnsupportedReason {
+		return "Ghostty adds one seat per launch; declare one new seat and run amq launch again"
+	}
 	if reason != callerContextDiffersReason {
 		return ""
 	}

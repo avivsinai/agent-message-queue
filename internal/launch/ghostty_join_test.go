@@ -53,8 +53,8 @@ func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
 	}
 }
 
-// Live-seat preview: multiple missing Ghostty seats must be refused in every
-// created row, matching Apply instead of returning early.
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
+// requires one new Ghostty seat per launch and refusal rows for every extra seat.
 func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 	_, request, binding := seedGhosttyJoinRequest(t)
 	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "demo-3", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
@@ -80,8 +80,8 @@ func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 	}
 }
 
-// Crash retry: a recorded split requires acknowledgement or an explicit
-// terminal close, and must never receive a second dispatch.
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
+// requires a recorded split to avoid a second dispatch on retry.
 func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
 	for _, acknowledged := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unacknowledged", true: "acknowledged"}[acknowledged], func(t *testing.T) {
@@ -123,9 +123,9 @@ func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
 	}
 }
 
-// Crash retry after backend_created: an acknowledged terminal closed before
-// retry must be reopened and dispatched, never adopted as an empty seat.
-func TestGhosttyJoinRetryReopensClosedAcknowledgedTerminal(t *testing.T) {
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
+// requires an acknowledged ticket without holder proof to refuse a reopen.
+func TestGhosttyJoinRetryRefusesClosedAcknowledgedTerminalWithoutHolder(t *testing.T) {
 	fake, request, _ := seedGhosttyJoinRequest(t)
 	request.CrashHook = func(stage string) error {
 		if stage == "backend_created" {
@@ -142,8 +142,8 @@ func TestGhosttyJoinRetryReopensClosedAcknowledgedTerminal(t *testing.T) {
 	fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
 	fake.mu.Unlock()
 	result, err := Reconcile(request)
-	if err != nil || result.AggregateCode != 0 {
-		t.Fatalf("retry with a closed acknowledged terminal = %+v, %v", result, err)
+	if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "no holder proof") {
+		t.Fatalf("retry without holder proof = %+v, %v", result, err)
 	}
 	splits, inputs := 0, 0
 	for _, call := range fake.ops() {
@@ -154,13 +154,17 @@ func TestGhosttyJoinRetryReopensClosedAcknowledgedTerminal(t *testing.T) {
 			inputs++
 		}
 	}
-	if splits != 3 || inputs != 2 {
-		t.Fatalf("retry splits=%d new-seat inputs=%d, want 3 and 2", splits, inputs)
+	if splits != 2 || inputs != 1 {
+		t.Fatalf("retry splits=%d new-seat inputs=%d, want 2 and 1", splits, inputs)
+	}
+	ticket, loadErr := LoadExecutionTicket(request.Root, "demo-2")
+	if loadErr != nil || ticket.State != ExecutionAcknowledged {
+		t.Fatalf("acknowledged ticket was rewritten: %+v, %v", ticket, loadErr)
 	}
 }
 
-// Holder proof: Ghostty may forget a terminal while its agent process remains
-// live. Reopening requires proof that the recorded process is gone.
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
+// requires stale-holder proof before reopening a recorded terminal.
 func TestGhosttyJoinRetryRequiresStaleHolderBeforeReopening(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -278,8 +282,8 @@ func acknowledgeGhosttyJoinTicket(t *testing.T, root *fsq.DeliveryRoot, handle s
 	}
 }
 
-// Generation inspection: probe errors and missing tokens are unknown, never
-// proof that the live window is absent.
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
+// requires generation probe errors and missing tokens to remain unknown.
 func TestGhosttyInspectOnlyProvenGenerationChangeIsAbsent(t *testing.T) {
 	for _, test := range []struct {
 		name           string

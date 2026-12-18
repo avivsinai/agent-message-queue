@@ -756,7 +756,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
-				result.Remedy = joinRefusalRemedy(reason, request.Session)
+				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend)
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
 				return result, nil
@@ -900,7 +900,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					if err != nil && !errors.Is(err, os.ErrNotExist) {
 						return result, err
 					}
-					acknowledged = err == nil && ticket.LaunchNonce == agent.plan.LaunchNonce && (ticket.State == ExecutionAcknowledged || ticket.SeatExecHolder() != nil)
+					acknowledged = err == nil && ticket.LaunchNonce == agent.plan.LaunchNonce && (ticket.State == ExecutionAcknowledged || ticket.State == ExecutionSpawnAttempted || ticket.SeatExecHolder() != nil)
 				}
 				if !acknowledged {
 					ticketAgents = append(ticketAgents, agent)

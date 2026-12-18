@@ -80,7 +80,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		}
 	}
 	if len(unknown) != 0 {
-		return fail(fmt.Errorf("an interrupted launch may have opened Ghostty terminal %s; close only the unclassified split, then run amq launch again", unknown[0]))
+		return fail(fmt.Errorf("an interrupted launch may have opened Ghostty terminal %s; close the unclassified split, or move it to another window if it is yours, then run amq launch again", unknown[0]))
 	}
 	terminalID := joined
 	if terminalID != "" {
@@ -102,6 +102,8 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 				if state, detail := InspectHolder(*holder); state != LeaseStale {
 					return fail(fmt.Errorf("seat %s lost Ghostty terminal %s but process %d is not proven gone (%s); after it exits, run amq launch again", agent.Handle, journaled, holder.PID, detail))
 				}
+			} else if prior.State != ExecutionPending {
+				return fail(fmt.Errorf("seat %s lost Ghostty terminal %s with no holder proof for ticket state %s; verify the agent is stopped, inspect amq cleanup --launch-journal --root %s --dry-run, then launch again", agent.Handle, journaled, prior.State, shellQuote(req.Root.Base())))
 			}
 		}
 		opened = true
