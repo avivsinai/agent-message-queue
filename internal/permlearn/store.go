@@ -176,8 +176,7 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 		return false, ErrInvalidDecision
 	}
 	copy := decision
-	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board" ||
-		decision.Proof.Channel == "terminal" && decision.Proof.QuestionID != ""
+	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board"
 	if questionProof {
 		if record.Status != Pending || record.Question == nil || !record.Published ||
 			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {

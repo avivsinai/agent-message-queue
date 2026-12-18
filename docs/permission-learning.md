@@ -69,10 +69,12 @@ write recorded without a hold is never auto-applied after upgrade; restart the
 machine agent before using the write choice. During a mixed upgrade, a machine
 agent running v0.281.0 or v0.282.0 can keep showing `Writing in 15 s` without
 a decision or settings write until it restarts. Restart the machine agent
-after the upgrade so held writes complete. A process older than v0.281.0 can
-instead record `applied=false` and close the answer without a rule or warning;
-use `amq permissions show <key>` and restart instead of treating that outcome
-as Remember-only.
+after the upgrade so held writes complete. A process running v0.276.0 to
+v0.280.x can instead record `applied=false` and close the answer without a
+rule or warning; use `amq permissions show <key>` and restart instead of
+treating that outcome as Remember-only. On those versions, a failed first
+apply followed by the new binary starting within two seconds of that failure
+can write without an Undo window.
 
 Phone Deny requires two distinct signed events. The first arms confirmation
 only in memory; the second must reply to the confirmation notice. A restart or
@@ -183,10 +185,11 @@ compatibility.
 
 Board write proof carries the channel, question ID, question digest, and
 write label, with no answer or event ID. Readers require the exact
-question rule and a published decision at or after publication. Released
-readers that do not know this shape fail closed on the whole learning store;
-a reset on such an older binary can move that store aside, so apply board
-writes only after every local reader upgrades.
+question rule and a published decision at or after publication. Phone and
+board writes store `kind: write`. A v0.275.0 or older reader fails closed on
+the whole learning store. Reset on such a binary moves the store aside, after
+which forget loses ownership of AMQ-added rules. Apply phone or board writes
+only after every local reader upgrades.
 
 Publication commits the question ID, thread, creation time, actor, content
 digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes
