@@ -242,11 +242,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			return ok, err
 		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
-			data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
-			if err != nil {
-				return false, err
-			}
-			if err := writeStdout("Launch plan (%s):\n%s\n", digest, data); err != nil {
+			if err := printLaunchPlan(plan, cfg, digest, false); err != nil {
 				return false, err
 			}
 			admission.Release()
@@ -276,11 +272,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		result.Reason = launch.ReasonNoAgentLaunched
 	}
 	if *dryRunFlag && !common.JSON && result.Plan != nil {
-		data, err := json.MarshalIndent(trustPlanWithRoles(*result.Plan, cfg), "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := writeStdout("Launch plan (dry-run, %s):\n%s\n", result.SemanticDigest, data); err != nil {
+		if err := printLaunchPlan(*result.Plan, cfg, result.SemanticDigest, true); err != nil {
 			return err
 		}
 	}
@@ -337,6 +329,57 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 		view.Agents[i] = trustAgentView{AgentPlan: agent, Role: seat.Role, RoleFile: seat.RoleFile, RoleFileResolved: seat.RoleFileResolved}
 	}
 	return view
+}
+
+func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, dryRun bool) error {
+	data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := printAuthorityBlock(planAuthorityLines(plan, cfg)); err != nil {
+		return err
+	}
+	label := fmt.Sprintf("Launch plan (%s):", digest)
+	if dryRun {
+		label = fmt.Sprintf("Launch plan (dry-run, %s):", digest)
+	}
+	return writeStdout("%s\n%s\n", label, data)
+}
+
+func planAuthorityLines(plan launch.Plan, cfg launch.ProjectConfig) []string {
+	declared := make(map[string]launch.ProjectAgentConfig, len(cfg.Agents))
+	for _, seat := range cfg.Agents {
+		declared[seat.Handle] = seat
+	}
+	var lines []string
+	for _, agent := range plan.Agents {
+		seat := declared[agent.Handle]
+		lines = append(lines, launch.AuthorityLines(seat, &agent)...)
+	}
+	return lines
+}
+
+func projectAuthorityLines(cfg launch.ProjectConfig) []string {
+	var lines []string
+	for _, agent := range cfg.Agents {
+		lines = append(lines, launch.AuthorityLines(agent, nil)...)
+	}
+	return lines
+}
+
+func printAuthorityBlock(lines []string) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	if err := writeStdout("Authority:\n"); err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if err := writeStdout("  %s\n", line); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
