@@ -3,6 +3,7 @@
 package terminalrelay
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -34,16 +35,57 @@ func TestMain(m *testing.M) {
 			}
 			_, _ = os.Stdout.WriteString("raw byte " + string(data[:]) + "\n")
 			os.Exit(23)
+		case "relay-output-target":
+			_, _ = os.Stdout.WriteString("target output\n")
+			os.Exit(23)
+		case "relay-output-error-outer":
+			_, started, err := RunWithTargetStart(os.Args[0], []string{os.Args[0], "relay-output-target"}, os.Environ(), failingRelayOutput{})
+			if started && err != nil {
+				os.Exit(73)
+			}
+			os.Exit(1)
 		case "relay-outer":
-			code, err := Run(os.Args[0], []string{os.Args[0], "relay-target"}, os.Environ(), os.Stdout)
+			code, started, err := RunWithTargetStart(os.Args[0], []string{os.Args[0], "relay-target"}, os.Environ(), os.Stdout)
 			if err != nil {
 				_, _ = os.Stderr.WriteString(err.Error())
+				os.Exit(1)
+			}
+			if !started {
+				_, _ = os.Stderr.WriteString("target start was not reported")
 				os.Exit(1)
 			}
 			os.Exit(code)
 		}
 	}
 	os.Exit(m.Run())
+}
+
+type failingRelayOutput struct{}
+
+func (failingRelayOutput) Write([]byte) (int, error) { return 0, errors.New("output refused") }
+
+// #2733 CI: a post-start relay error must not look like a provider start failure.
+func TestTargetStartSurvivesRelayOutputError(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "relay-output-error-outer")
+	master, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, master)
+		close(done)
+	}()
+	waitErr := cmd.Wait()
+	_ = master.Close()
+	<-done
+	if waitErr == nil || cmd.ProcessState.ExitCode() != 73 {
+		t.Fatalf("relay did not preserve the post-start boundary: %v", waitErr)
+	}
 }
 
 // P4 pre-merge review, agent-message-queue-feh (relay stop/resume): a direct

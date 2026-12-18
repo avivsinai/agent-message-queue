@@ -206,11 +206,16 @@ func runStartupProviderRelay(root, handle string, marker wakeDialogMarker, hold 
 	if err := flushStartupTerminalInput(); err != nil {
 		_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", err)
 	}
-	code, err := terminalrelay.Run(binaryPath, argv, env, output)
+	code, targetStarted, err := terminalrelay.RunWithTargetStart(binaryPath, argv, env, output)
 	sinkMu.Lock()
 	cleanup()
 	sinkMu.Unlock()
 	if err != nil {
+		if targetStarted {
+			// The provider owns its exit after a successful start. Reverting the
+			// launch here would erase the ready conversation during team close.
+			os.Exit(code)
+		}
 		return err
 	}
 	os.Exit(code)
