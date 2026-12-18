@@ -458,6 +458,7 @@ func (ticket ExecutionTicket) Validate() error {
 	seenDynamic := make(map[int]struct{}, len(ticket.DynamicArgv))
 	identityKeys := make(map[string]bool)
 	conversationSlots := 0
+	startupSignalSlots := 0
 	for i, dynamic := range ticket.DynamicArgv {
 		if dynamic.Index <= 0 || dynamic.Index >= len(ticket.TargetArgv) {
 			return fmt.Errorf("dynamic argv[%d] index is invalid", i)
@@ -489,6 +490,21 @@ func (ticket ExecutionTicket) Validate() error {
 		case DynamicArgCodexMailboxesPath:
 			if ticket.TargetArgv[dynamic.Index] != codexMailboxesArgPrefix+codexMailboxesToken {
 				return fmt.Errorf("dynamic codex mailbox slot does not hold the token")
+			}
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			startupSignalSlots++
+			if startupSignalSlots > 1 {
+				return fmt.Errorf("duplicate startup signal slot")
+			}
+			provider, flag := ClaudeProvider, "--settings"
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				provider, flag = PiProvider, "--extension"
+			}
+			if ticket.Provider != provider || dynamic.Index < 2 || ticket.TargetArgv[dynamic.Index-1] != flag {
+				return fmt.Errorf("startup signal slot does not match %s", provider)
+			}
+			if ticket.TargetArgv[dynamic.Index] != StartupSignalPlaceholder {
+				return fmt.Errorf("dynamic startup signal slot does not hold the token")
 			}
 		default:
 			return fmt.Errorf("dynamic argv[%d] kind is invalid", i)
@@ -1542,6 +1558,7 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 		return nil, fmt.Errorf("pre-spawn execution identity is not acknowledged")
 	}
 	argv := append([]string(nil), ticket.TargetArgv...)
+	dropStartupSignal := -1
 	for _, dynamic := range ticket.DynamicArgv {
 		switch dynamic.Kind {
 		case DynamicArgLaunchNonce:
@@ -1563,9 +1580,31 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 				return nil, err
 			}
 			argv[dynamic.Index] = filled
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			path, err := StartupSignalPath(ticket, dynamic.Kind)
+			if err != nil {
+				return nil, err
+			}
+			present, err := startupSignalFilePresent(path)
+			if err != nil {
+				return nil, err
+			}
+			if !present {
+				// A rollback reader has no launch-local writer. Start the seat
+				// without optional signal arguments and name the fallback.
+				_, _ = fmt.Fprintf(os.Stderr, "amq launch: %s: %s file is missing; starting without it: %s\n", ticket.Handle, dynamic.Kind, path)
+				dropStartupSignal = dynamic.Index
+				continue
+			}
+			argv[dynamic.Index] = path
 		default:
 			return nil, fmt.Errorf("unsupported dynamic argv kind %q", dynamic.Kind)
 		}
+	}
+	if dropStartupSignal >= 0 {
+		// Resolve every original dynamic index before removing the pair. The
+		// positional initial input moves with argv and needs no separate index.
+		argv = append(argv[:dropStartupSignal-1], argv[dropStartupSignal+1:]...)
 	}
 	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
 		argv = CodexDaemonTerminalArgv(ticket, argv)
