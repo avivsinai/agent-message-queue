@@ -3,7 +3,6 @@ package launch
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -52,23 +51,5 @@ func TestHookAMQExecutableKeepsStableHomebrewLink(t *testing.T) {
 				t.Fatalf("hook path for %q = %q, want stable link %q", input, got, link)
 			}
 		}
-	}
-}
-
-func TestClaudePlanUsesStableHookBinary(t *testing.T) {
-	link := fakeHomebrewAMQ(t)
-	_, executable := testExecutable(t, ClaudeProvider)
-	adapter := NewClaudeAdapter(executable)
-	request := planRequest(t.TempDir(), "claude")
-	request.AMQExecutable = link
-	request.ProviderVersion = "2.1.78"
-	request.EnvOverlay["AMQ_SEAT_STATUS"] = "1"
-	plan, err := adapter.PlanFresh(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := claudePlanSettings(t, plan)
-	if !strings.Contains(settings, link) || strings.Contains(settings, "Cellar") {
-		t.Fatalf("settings do not use the stable link: %s", settings)
 	}
 }

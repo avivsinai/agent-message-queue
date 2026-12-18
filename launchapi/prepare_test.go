@@ -135,7 +135,12 @@ func TestSeatStatusWarningRequiresNegotiatedFeature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture.request.AMQExecutable = filepath.Join(fixture.root, "amq")
+	dir, err := os.MkdirTemp(os.TempDir(), "amq-seat-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	fixture.request.AMQExecutable = filepath.Join(dir, "amq")
 	if err := os.WriteFile(fixture.request.AMQExecutable, raw, 0o700); err != nil {
 		t.Fatal(err)
 	}

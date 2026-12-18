@@ -216,21 +216,6 @@ func TestClaudePlansRenderSeatStatusFromAdmittedVersion(t *testing.T) {
 		t.Fatalf("supported settings events = %v, err=%v", hooks, err)
 	}
 
-	for _, version := range []string{"2.1.77", ""} {
-		older := request
-		older.ProviderVersion = version
-		plan, err := adapter.PlanFresh(older)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var settings struct {
-			Hooks map[string][]json.RawMessage `json:"hooks"`
-		}
-		if err := json.Unmarshal([]byte(claudePlanSettings(t, plan)), &settings); err != nil || len(settings.Hooks) != 3 {
-			t.Fatalf("version %q settings = %+v, err=%v", version, settings, err)
-		}
-	}
-
 	off := request
 	off.EnvOverlay["AMQ_SEAT_STATUS"] = "0"
 	plan, err := adapter.PlanFresh(off)
@@ -244,16 +229,13 @@ func TestClaudePlansRenderSeatStatusFromAdmittedVersion(t *testing.T) {
 	}
 }
 
-func TestSeatStatusSwitchIsAcceptedByTargetProviders(t *testing.T) {
-	for name, rules := range map[string]map[string]valueRule{
-		ClaudeProvider: claudeEnvRules(),
-		CodexProvider:  codexEnvRules(),
-		PiProvider:     piEnvRules(),
-		AgyProvider:    agyEnvRules(),
-	} {
+func TestSeatStatusSwitchIsRefusedWithoutReporter(t *testing.T) {
+	for _, provider := range []string{CodexProvider, AgyProvider} {
 		for _, value := range []string{"0", "1"} {
-			if err := validateCommittedEnv(map[string]string{"AMQ_SEAT_STATUS": value}, rules); err != nil {
-				t.Errorf("%s rejected AMQ_SEAT_STATUS=%s: %v", name, value, err)
+			_, err := ValidateStaticProviderInput(provider, nil, map[string]string{"AMQ_SEAT_STATUS": value})
+			var refused *SeatStatusUnsupportedError
+			if !errors.As(err, &refused) || refused.Provider != provider {
+				t.Errorf("%s AMQ_SEAT_STATUS=%s error = %#v", provider, value, err)
 			}
 		}
 	}

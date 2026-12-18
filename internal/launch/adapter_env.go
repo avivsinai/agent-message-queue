@@ -22,8 +22,24 @@ func commonCommittedEnvRules() map[string]valueRule {
 	}
 }
 
-// seatStatusEnvRules admits the common off switch for every harness whose
-// automatic turn reporting is part of the seat-status rollout.
+// SeatStatusUnsupportedError refuses a switch whose provider has no
+// turn-status reporter. Accepting it would silently launch without reporting.
+type SeatStatusUnsupportedError struct {
+	Provider string
+}
+
+func (err *SeatStatusUnsupportedError) Error() string {
+	return fmt.Sprintf("seat_status_unsupported: AMQ_SEAT_STATUS is not supported for %s", err.Provider)
+}
+
+func validateSeatStatusProvider(env map[string]string, provider string) error {
+	if _, present := env["AMQ_SEAT_STATUS"]; present && (provider == CodexProvider || provider == AgyProvider) {
+		return &SeatStatusUnsupportedError{Provider: provider}
+	}
+	return nil
+}
+
+// seatStatusEnvRules admits the switch only for providers with a reporter.
 func seatStatusEnvRules() map[string]valueRule {
 	rules := commonCommittedEnvRules()
 	rules["AMQ_SEAT_STATUS"] = oneOf("0", "1")

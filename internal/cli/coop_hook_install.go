@@ -309,7 +309,7 @@ func runCoopInstallHooks(args []string) error {
 	var statusHooks []hookfile.CommandHook
 	if *seatStatus || seatStatusInstalled {
 		version, versionKnown := dialogguard.InstalledClaudeVersion()
-		statusHooks = coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, versionKnown)
+		statusHooks = coopSeatStatusHooks(bin, version, versionKnown)
 		hooks = append(hooks, statusHooks...)
 	}
 	if *dryRun {

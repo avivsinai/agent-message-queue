@@ -1265,6 +1265,11 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		CommittedArgs: slices.Clone(participant.Args), BypassArgs: slices.Clone(participant.BypassArgs), EnvOverlay: cloneEnv(participant.EnvOverlay),
 		Wrapper: cloneWrapper(participant.Wrapper),
 	}
+	if participant.Provider == ClaudeProvider {
+		// The public compiler's admitted release renders the same optional
+		// hooks through Prepare and Apply without executing the provider.
+		base.ProviderVersion = ProviderStaticInputCapabilities(participant.Provider).VerifiedProviderVersion
+	}
 	if participant.InitialInput != nil {
 		digest := initialInputDigest(participant.InitialInput.Text)
 		base.InitialInput = &InitialInputRequest{Kind: participant.InitialInput.Kind, Value: participant.InitialInput.Text, SHA256: digest}

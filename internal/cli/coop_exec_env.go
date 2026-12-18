@@ -41,12 +41,12 @@ func buildCoopExecEnvironment(base []string, root, me, session string) []string 
 	return setOrUnsetEnvVar(env, envBaseRootID, baseRootID)
 }
 
-// withDirectSeatHostOwner gives a direct no-wake hook the same process
-// authority a wake lock would supply. Managed launches and wake-owning seats
-// never inherit this fallback.
-func withDirectSeatHostOwner(env []string, root, me string, owner wakeOwner, directNoWake bool) ([]string, error) {
+// withDirectSeatHostOwner gives every no-wake hook the same process
+// authority a wake lock would supply. Wake-owning seats never inherit this
+// fallback.
+func withDirectSeatHostOwner(env []string, root, me string, owner wakeOwner, noWake bool) ([]string, error) {
 	env = unsetEnvVar(env, envSeatHostOwner)
-	if !directNoWake {
+	if !noWake {
 		return env, nil
 	}
 	record := seatHostOwner{

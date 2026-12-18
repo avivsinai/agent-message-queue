@@ -19,8 +19,8 @@ const coopSeatStatusHookMarker = seatstatus.ClaudeHookMarker
 
 var coopSeatStatusHookEvents = seatstatus.ClaudeHookEvents
 
-func coopSeatStatusHooks(bin, store string, version dialogguard.ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
-	return seatstatus.ClaudeHooks(bin, store, seatstatus.ClaudeVersion(version), versionKnown)
+func coopSeatStatusHooks(bin string, version dialogguard.ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
+	return seatstatus.ClaudeHooks(bin, seatstatus.ClaudeVersion(version), versionKnown)
 }
 
 type claudeSeatStatusInput struct {

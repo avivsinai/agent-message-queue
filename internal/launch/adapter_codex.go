@@ -85,6 +85,9 @@ func (adapter *CodexAdapter) Name() string      { return CodexProvider }
 func (adapter *CodexAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *CodexAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, CodexProvider); err != nil {
+		return err
+	}
 	return validateCommittedConfig(request, codexEnvRules(), codexArgRules())
 }
 
@@ -249,7 +252,7 @@ func (adapter *CodexAdapter) CaptureIdentity(request CaptureRequest) CaptureResu
 	return captureCodexIdentity(request)
 }
 
-func codexEnvRules() map[string]valueRule { return seatStatusEnvRules() }
+func codexEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
 
 func codexArgRules() map[string]argumentRule {
 	return map[string]argumentRule{

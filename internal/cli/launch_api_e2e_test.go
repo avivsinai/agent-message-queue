@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -527,7 +528,15 @@ func testSiblingWorktreeExactRoot(t *testing.T, amqBinary, binDir string) {
 set -eu
 if [ -n "${AM_ME:-}" ]; then
   case "$AM_ME" in
-    claude) exec amq --no-update-check send --root "$AM_ROOT" --me claude --to codex --body "exact-root-message" ;;
+    claude)
+      settings=
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = "--settings" ]; then settings=$2; shift 2; else shift; fi
+      done
+      [ -n "$settings" ]
+      hook=$(node -e 'const s=JSON.parse(process.argv[1]); const groups=s.hooks.UserPromptSubmit; if (!Array.isArray(groups) || groups.length !== 1 || groups[0].hooks.length !== 1) process.exit(64); process.stdout.write(groups[0].hooks[0].command);' "$settings")
+      printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"inline-managed-proof"}' | /bin/sh -c "$hook"
+      exec amq --no-update-check send --root "$AM_ROOT" --me claude --to codex --body "exact-root-message" ;;
     codex) exec amq --no-update-check drain --root "$AM_ROOT" --me codex --include-body ;;
     *) exit 64 ;;
   esac
@@ -666,6 +675,12 @@ exec "$@"
 	}
 	if _, err := os.Stat(filepath.Join(canonicalSibling, defaultCoopRoot)); !os.IsNotExist(err) {
 		t.Fatalf("sibling-local queue exists under %s: %v", canonicalSibling, err)
+	}
+	// Pull request #2737: this managed no-wake shape installed hooks without
+	// an owner record, so the exact inline command wrote nothing.
+	record, err := presence.Read(sessionRoot, "claude")
+	if err != nil || record.HookActivity == nil || record.HookActivity.State != "running" {
+		t.Fatalf("managed no-wake inline hook activity = %+v, err=%v", record.HookActivity, err)
 	}
 }
 

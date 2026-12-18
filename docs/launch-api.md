@@ -178,15 +178,15 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
-- Claude Code, Codex, pi, and agy accept `AMQ_SEAT_STATUS` as `0` or `1`.
-  Claude managed launches add inline `--settings` hooks only when it is `1`.
-  A missing key keeps the released no-settings plan and trust digest. Set
-  `AMQ_SEAT_STATUS=1` in `env_overlay` to opt in. Codex and agy have no
-  turn-status reporter yet. The JSON contains only
-  AMQ's hooks and does not edit Claude's settings files, permissions, model,
-  or permission mode. Choosing the Prepare/Apply base template does not
-  execute the provider; Apply's normal capability probe runs only after its
-  containment and identity checks. Direct Reconcile adds optional events
+- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Codex and agy
+  refuse either value with `seat_status_unsupported`. Claude managed launches
+  add inline `--settings` hooks only when it is `1`. A missing key keeps the
+  released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
+  `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
+  edit Claude's settings files, permissions, model, or permission mode.
+  Prepare and Apply use the compiler's admitted provider release without
+  executing the provider; Apply's normal capability probe runs only after
+  its containment and identity checks. Direct Reconcile adds optional events
   when the admitted Claude version supports them.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without

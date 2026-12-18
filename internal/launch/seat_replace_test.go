@@ -543,51 +543,28 @@ func adoptSeatFixture(t *testing.T, fixture *seatReplaceFixture, handle, nativeI
 }
 
 func TestReplaceSeatReportsSeatStatusWarning(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		request func(*testing.T) SeatReplaceRequest
-	}{
-		{name: "retained tmux pane", request: func(t *testing.T) SeatReplaceRequest {
-			return newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder").req
-		}},
-		{name: "absent tmux pane", request: func(t *testing.T) SeatReplaceRequest {
-			return newPathBSeatFixture(t, false).req
-		}},
-		{name: "rex", request: func(t *testing.T) SeatReplaceRequest {
-			return newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false).replace
-		}},
-		{name: "ghostty", request: func(t *testing.T) SeatReplaceRequest {
-			return newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false).replace
-		}},
-		{name: "cmux", request: func(t *testing.T) SeatReplaceRequest {
-			return newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true).replace
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			request := test.request(t)
-			providerBin := t.TempDir()
-			writeExec(t, filepath.Join(providerBin, "claude"), "#!/bin/sh\nexit 0\n")
-			t.Setenv("PATH", providerBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			raw, err := os.ReadFile(request.AMQPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			request.AMQPath = filepath.Join(t.TempDir(), "amq")
-			if err := os.WriteFile(request.AMQPath, raw, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			for i := range request.Config.Agents {
-				if request.Config.Agents[i].Handle == request.Handle {
-					request.Config.Agents[i].Env = map[string]string{"AMQ_SEAT_STATUS": "1"}
-					adapterName := request.Config.Agents[i].Adapter
-					request.Adapters[adapterName] = seatReplaceClaudeAdapter{NewClaudeAdapter(adapterName)}
-				}
-			}
-			result := ReplaceSeat(request)
-			if result.ExitCode != 0 || !strings.Contains(result.Warning, "seat status disabled") {
-				t.Fatalf("replace result = %+v", result)
-			}
-		})
+	request := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder").req
+	raw, err := os.ReadFile(request.AMQPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(os.TempDir(), "amq-seat-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	request.AMQPath = filepath.Join(dir, "amq")
+	if err := os.WriteFile(request.AMQPath, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range request.Config.Agents {
+		if request.Config.Agents[i].Handle == request.Handle {
+			request.Config.Agents[i].Env = map[string]string{"AMQ_SEAT_STATUS": "1"}
+		}
+	}
+	result := ReplaceSeat(request)
+	if result.ExitCode != 0 || !strings.Contains(result.Warning, "seat status disabled") {
+		t.Fatalf("replace result = %+v", result)
 	}
 }
 

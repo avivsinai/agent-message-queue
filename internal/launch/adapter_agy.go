@@ -25,6 +25,9 @@ func (adapter *AgyAdapter) Name() string      { return harness.Agy }
 func (adapter *AgyAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *AgyAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, AgyProvider); err != nil {
+		return err
+	}
 	return validateCommittedConfig(request, agyEnvRules(), agyArgRules())
 }
 
@@ -121,7 +124,7 @@ func agyArgRules() map[string]argumentRule {
 	}
 }
 
-func agyEnvRules() map[string]valueRule { return seatStatusEnvRules() }
+func agyEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
 
 // Bypass flags are explicit owner-trusted input. Adapter grammar owns protocol.
 func agyBypassArgs() map[string]struct{} {

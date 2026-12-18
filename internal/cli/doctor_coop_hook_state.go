@@ -96,7 +96,7 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				pathErr = errors.Join(pathErr, err)
 			} else if installed {
 				version, known := dialogguard.InstalledClaudeVersion()
-				want = append(want, coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, known)...)
+				want = append(want, coopSeatStatusHooks(bin, version, known)...)
 			}
 		}
 		check := doctorCheck{Name: label, Status: "warn"}

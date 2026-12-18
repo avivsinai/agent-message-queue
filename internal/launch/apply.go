@@ -694,9 +694,9 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			if seatStatusVersions == nil {
 				seatStatusVersions = map[string]string{}
 			}
-			// Prepare uses the unknown-version base template rather than
-			// executing a provider before its authorization is checked.
-			seatStatusVersions[participant.Handle] = ""
+			// Pin the public compiler's admitted release. Reconcile must not
+			// replace the authorized hook document with a live probe result.
+			seatStatusVersions[participant.Handle] = ProviderStaticInputCapabilities(participant.Provider).VerifiedProviderVersion
 		}
 		key := participant.Executable
 		command := append([]string{participant.Executable}, participant.Args...)

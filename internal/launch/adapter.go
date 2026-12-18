@@ -369,6 +369,9 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	default:
 		return "", fmt.Errorf("executable %q does not select an adapter-known provider", executable)
 	}
+	if err := validateSeatStatusProvider(env, provider); err != nil {
+		return "", err
+	}
 	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
 		return "", err
 	}
@@ -566,6 +569,9 @@ func ValidateAdapterCapabilities(adapter HarnessAdapter, capabilities AdapterCap
 }
 
 func validatePlanRequest(request PlanRequest, executable, provider string, envRules map[string]valueRule, argRules map[string]argumentRule, bypassAllowed map[string]struct{}) (string, error) {
+	if err := validateSeatStatusProvider(request.EnvOverlay, provider); err != nil {
+		return "", err
+	}
 	if err := validateResumeInput(request, provider); err != nil {
 		return "", err
 	}

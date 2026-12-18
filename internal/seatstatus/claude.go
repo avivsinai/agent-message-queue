@@ -29,26 +29,18 @@ func (v ClaudeVersion) atLeast(floor ClaudeVersion) bool {
 	return true
 }
 
-// ClaudeHooks returns the separate status chain installed in user settings.
-// The binding-file gate preserves joined sessions; managed inline settings
-// use the narrower AM_ME-only gate below.
-func ClaudeHooks(bin, store string, version ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
+// ClaudeHooks returns the status chain shared by user settings and managed
+// inline settings. AM_ME admits a managed seat; the binding files preserve
+// joined sessions. Both installation paths use this exact command string.
+func ClaudeHooks(bin string, version ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
 	bound := func(env string) string {
-		return `[ -e ` + hookfile.ShellQuote(store+"/") + `"${` + env + `-}".json ]`
+		return `[ -e "${HOME-}/.amq/claude-sessions/sessions/${` + env + `-}.json" ]`
 	}
-	gate := `[ -n "${AM_ME-}" ] || ` + bound(sessionguard.ClaudeSessionEnv) + ` || ` + bound(sessionguard.ClaudeHostSessionEnv) + ` || exit 0; `
-	return claudeHooks(bin, version, versionKnown, gate)
-}
-
-// ClaudeInlineHooks returns the status chain for one managed Claude process.
-// Only its AM_ME environment admits it, so no other session can use a binding.
-func ClaudeInlineHooks(bin string, version ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
-	return claudeHooks(bin, version, versionKnown, `[ -n "${AM_ME-}" ] || exit 0; `)
-}
-
-func claudeHooks(bin string, version ClaudeVersion, versionKnown bool, identityGate string) []hookfile.CommandHook {
+	identityGate := `[ -n "${AM_ME-}" ] || ` + bound(sessionguard.ClaudeSessionEnv) + ` || ` + bound(sessionguard.ClaudeHostSessionEnv) + ` || exit 0; `
 	gate := ClaudeHookMarker + `[ "${AMQ_SEAT_STATUS-1}" != 0 ] || exit 0; ` + identityGate
 	command := gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook seat-status --host-pid \"$PPID\"") + " >/dev/null || true"
+	// ClaudeInlineHooks is the same chain by construction, not a second
+	// command template that can drift from installed user settings.
 	owns := func(command string) bool { return strings.HasPrefix(command, ClaudeHookMarker) }
 	hook := func(event, matcher string) hookfile.CommandHook {
 		return hookfile.CommandHook{Event: event, Matcher: matcher, Marker: ClaudeHookMarker, Command: command, Timeout: 2, Owns: owns}
@@ -133,6 +125,11 @@ func ValidateClaudeSettingsJSON(raw string) error {
 		}
 	}
 	return nil
+}
+
+// ClaudeInlineHooks returns the shared chain for managed inline settings.
+func ClaudeInlineHooks(bin string, version ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
+	return ClaudeHooks(bin, version, versionKnown)
 }
 
 func claudeSettingsExecutable(command string) (string, error) {
