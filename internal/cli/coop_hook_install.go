@@ -290,14 +290,11 @@ func runCoopInstallHooks(args []string) error {
 	if *seatStatus && codex {
 		return UsageError("--seat-status is supported only with --harness claude")
 	}
-	bin, warning, err := launch.HookAMQExecutable("", "")
+	// Installation writes the selected command. Launch reports PATH durability
+	// through its per-seat warning contract.
+	bin, _, err := launch.HookAMQExecutable("", "")
 	if err != nil {
 		return fmt.Errorf("resolve the amq binary for the co-op hooks: %w", err)
-	}
-	if warning != "" {
-		if err := writeStderr("warning: amq hook path: %s\n", warning); err != nil {
-			return err
-		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
