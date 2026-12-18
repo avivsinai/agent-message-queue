@@ -241,6 +241,7 @@ const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[d
 // #2682 part 3 review: selection moves the original server-rendered article, never a clone.
 const leadOpen = leadCard.querySelector("[data-team-org-open]");
 assert(leadOpen && leadOpen.tag === "button" && leadOpen.textContent === "" && leadCard.querySelector(".team-org-card-text").textContent.includes("lead-a"), "JavaScript did not separate the lead panel button from its text");
+(windowListeners.resize || []).forEach(listener => listener());
 assert(leadOpen.getAttribute("aria-expanded") === "true", "route-open panel lost its lead card on the next sync");
 click(current.close); assert(document.activeElement === leadOpen, "route-open Close did not return focus to the lead card");
 click(leadOpen);
