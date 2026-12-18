@@ -37,7 +37,7 @@ var supportedCaptureHarnesses = []string{"claude", "pi"}
 
 // readerCaptureHarnesses also accepts formats whose writer ships in a later
 // release. Reading a newer config must not make the older writer offer it.
-var readerCaptureHarnesses = []string{"claude", "pi", "agy"}
+var readerCaptureHarnesses = []string{"claude", "pi", "agy", "codex"}
 
 // SupportedCaptureHarnesses returns the harness identifiers accepted by
 // `amq instruction configure --harness`. Callers must treat the result as
