@@ -458,6 +458,7 @@ func (ticket ExecutionTicket) Validate() error {
 	seenDynamic := make(map[int]struct{}, len(ticket.DynamicArgv))
 	identityKeys := make(map[string]bool)
 	conversationSlots := 0
+	startupSignalSlots := 0
 	for i, dynamic := range ticket.DynamicArgv {
 		if dynamic.Index <= 0 || dynamic.Index >= len(ticket.TargetArgv) {
 			return fmt.Errorf("dynamic argv[%d] index is invalid", i)
@@ -489,6 +490,21 @@ func (ticket ExecutionTicket) Validate() error {
 		case DynamicArgCodexMailboxesPath:
 			if ticket.TargetArgv[dynamic.Index] != codexMailboxesArgPrefix+codexMailboxesToken {
 				return fmt.Errorf("dynamic codex mailbox slot does not hold the token")
+			}
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			startupSignalSlots++
+			if startupSignalSlots > 1 {
+				return fmt.Errorf("duplicate startup signal slot")
+			}
+			provider, flag := ClaudeProvider, "--settings"
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				provider, flag = PiProvider, "--extension"
+			}
+			if ticket.Provider != provider || dynamic.Index < 2 || ticket.TargetArgv[dynamic.Index-1] != flag {
+				return fmt.Errorf("startup signal slot does not match %s", provider)
+			}
+			if ticket.TargetArgv[dynamic.Index] != StartupSignalPlaceholder {
+				return fmt.Errorf("dynamic startup signal slot does not hold the token")
 			}
 		default:
 			return fmt.Errorf("dynamic argv[%d] kind is invalid", i)
@@ -1095,9 +1111,28 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		if err != nil {
 			return ticket, fmt.Errorf("identify provider process: %w", err)
 		}
-		return compareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
+		if ticket.State == ExecutionSpawnAttempted && ticket.Provider == AgyProvider && ticket.ConversationID != "" {
+			// A future agy seat backend must refresh its seat holder in this same write.
+			// Rebind only this process or a holder proven dead after a crash.
+			prior := ticket.ProviderProcess
+			if prior == nil {
+				return ticket, fmt.Errorf("agy resume replay has no recorded provider process; start a new launch")
+			}
+			if !sameProcessHolder(*prior, provider) {
+				if state, detail := InspectHolder(*prior); state != LeaseStale {
+					return ticket, fmt.Errorf("agy resume is still owned by process %d (%s); stop it, then retry", prior.PID, detail)
+				}
+			}
+			ticket.ProviderProcess = &provider
+			return acknowledgeAgyResume(root, lease, ticket)
+		}
+		ticket, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = &provider
 		})
+		if err != nil || ticket.Provider != AgyProvider || ticket.ConversationID == "" {
+			return ticket, err
+		}
+		return acknowledgeAgyResume(root, lease, ticket)
 	case AdapterModeMint:
 		if ticket.PiAlias() != "" {
 			return dispatchPiAlias(root, lease, ticket)
@@ -1141,6 +1176,24 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	default:
 		return ticket, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
 	}
+}
+
+func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket) (ExecutionTicket, error) {
+	if ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Provider != AgyProvider || ticket.ConversationID == "" || ticket.ProviderProcess == nil {
+		return ticket, errors.New("agy resume acknowledgement requires an embedded ticket with a bound provider process")
+	}
+	record, err := LoadConversation(root, ticket.Handle)
+	if err != nil {
+		return ticket, err
+	}
+	if record.State == CapturePending {
+		return ticket, NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("pending agy conversation requires native adoption proof"))
+	} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
+		return ticket, errors.New("ready conversation does not match agy resume target")
+	}
+	return compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", func(next *ExecutionTicket) {
+		next.ProviderProcess = ticket.ProviderProcess
+	})
 }
 
 func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
@@ -1500,6 +1553,7 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 		return nil, fmt.Errorf("pre-spawn execution identity is not acknowledged")
 	}
 	argv := append([]string(nil), ticket.TargetArgv...)
+	dropStartupSignal := -1
 	for _, dynamic := range ticket.DynamicArgv {
 		switch dynamic.Kind {
 		case DynamicArgLaunchNonce:
@@ -1521,9 +1575,31 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 				return nil, err
 			}
 			argv[dynamic.Index] = filled
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			path, err := StartupSignalPath(ticket, dynamic.Kind)
+			if err != nil {
+				return nil, err
+			}
+			present, err := startupSignalFilePresent(path)
+			if err != nil {
+				return nil, err
+			}
+			if !present {
+				// A rollback reader has no launch-local writer. Start the seat
+				// without optional signal arguments and name the fallback.
+				_, _ = fmt.Fprintf(os.Stderr, "amq launch: %s: %s file is missing; starting without it: %s\n", ticket.Handle, dynamic.Kind, path)
+				dropStartupSignal = dynamic.Index
+				continue
+			}
+			argv[dynamic.Index] = path
 		default:
 			return nil, fmt.Errorf("unsupported dynamic argv kind %q", dynamic.Kind)
 		}
+	}
+	if dropStartupSignal >= 0 {
+		// Resolve every original dynamic index before removing the pair. The
+		// positional initial input moves with argv and needs no separate index.
+		argv = append(argv[:dropStartupSignal-1], argv[dropStartupSignal+1:]...)
 	}
 	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
 		argv = CodexDaemonTerminalArgv(ticket, argv)
@@ -1616,7 +1692,11 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 			_, err = CompareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionIdentityAcquired, "spawn_failed")
 			return err
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
+		from := ExecutionSpawnAttempted
+		if ticket.Provider == AgyProvider && ticket.State == ExecutionAcknowledged {
+			from = ExecutionAcknowledged
+		}
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = nil
 		})
 		return err
