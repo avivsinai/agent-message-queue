@@ -123,9 +123,11 @@ func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	}
 	harness := `
 const vm = require("vm");
-const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return [alpha, beta]; return [];}};
+const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; return [];}};
+const articles = [];
 const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
 const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
+articles.push(alpha, beta);
 const title = {textContent:"alpha"};
 const empty = {hidden:true, textContent:""};
 const chartSelections = [];
@@ -159,6 +161,10 @@ if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].at
 assert.strictEqual(links[2].href, "#team/alpha", "encoded top-level Teams link");
 assert.strictEqual(empty.hidden, true, "valid team hides notice");
 assert.strictEqual(chartSelections.at(-1), "alpha", "valid team restores chart");
+articles.length = 0;
+context.window.location.hash = "";
+context.window.amqRestoreTeamChat(view);
+assert.strictEqual(empty.textContent, "No teams are available.", "an empty Team page claims the route is not a team name");
 `
 	runPageScript(t, harness, string(data))
 }

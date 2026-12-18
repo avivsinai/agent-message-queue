@@ -88,6 +88,8 @@ func TestLoadBindingFailsClosed(t *testing.T) {
 		{"downgrade", `{"version":0}`, "unsupported binding version 0"},
 		{"unknown field", `{"version":1,"backend":"x","host_identity":"h","instance_identity":"i","profile":"p","launch_nonce":"n","resources":{"version":1,"resources":[]},"extra":true}`, "unknown field"},
 		{"resource downgrade", `{"version":1,"backend":"x","host_identity":"h","instance_identity":"i","profile":"p","launch_nonce":"n","resources":{"version":0,"resources":[]}}`, "unsupported resource identity set version 0"},
+		// Review of #2651: close would have closed the user's own pane.
+		{"owned rex launcher", `{"version":1,"backend":"rex","host_identity":"h","instance_identity":"i","profile":"p","launch_nonce":"n","placement":{"effective":{"target":"current_window","layout":"columns","launcher_pane":"block:01a28425-cc58-7a73-836c-af2df95b227d"}},"resources":{"version":1,"resources":[{"opaque_id":"rex:v1:block:01a28425-cc58-7a73-836c-af2df95b227d","agent":"lead"}]}}`, "must not be an owned resource"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

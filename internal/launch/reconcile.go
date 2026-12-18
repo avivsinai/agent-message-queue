@@ -128,6 +128,8 @@ type ReconcileRequest struct {
 	Placement *Placement
 	// consultantHighWater is derived from binding+journal+config for this apply.
 	consultantHighWater int
+	// nativeAdoptionBase is opened only while the base-root adoption lock is held.
+	nativeAdoptionBase *fsq.DeliveryRoot
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive map[string]string
 	// joinLayout is the launch nonce of the running layout that new seats join.
@@ -437,7 +439,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if launcher == "" {
 				launcher = boundLauncher
 			}
-			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
+			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, false)
 		}
 		return result, nil
 	}
@@ -553,6 +555,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err := lease.LockHandles(handles...); err != nil {
 		return result, err
 	}
+	// The lock starts before the first source recheck and backend choice. Moving
+	// it after chooseReconcileBackend would leave that proof outside exclusion.
+	releaseNativeAdoption, err := acquireNativeAdoptionBaseLock(&request, planned)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if releaseNativeAdoption != nil {
+			returnErr = errors.Join(returnErr, releaseNativeAdoption())
+		}
+	}()
 	if err := callCrashHook(request.CrashHook, "lease_acquired"); err != nil {
 		return result, err
 	}
@@ -756,6 +769,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
+				result.Remedy = joinRefusalRemedy(reason, request.Session)
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
 				return result, nil
@@ -777,6 +791,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 				slices.Sort(joinKept)
 				markJoinRows(binding, planned, &result)
+				if err := markExitedRexSeats(request, binding, &result); err != nil {
+					recordRexSeatRefusal(&result, err)
+					return result, nil
+				}
 				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
 					joinBinding = nil
 				}
@@ -813,7 +831,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
 					result.AggregateCode = aggregateReconcileCode(result.Agents)
-					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName)
+					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName, request.Config.RecoverExitedSeats)
 					return result, nil
 				}
 				markPlannedAgents(&result, planned, 6, result.Reason)
@@ -823,9 +841,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 	}
 	result.Backend = backendName
-	tmuxJoinJournal := joinBinding != nil && backendName == LauncherTMux
-	if _, ok := backend.(*TmuxBackend); !ok {
-		tmuxJoinJournal = false
+	joinJournal := false
+	switch backend.(type) {
+	case *TmuxBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherTMux
+	case *RexBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherRex
 	}
 	persistCandidate := func(candidate BindingRecord) error {
 		candidate.BootID = journal.BootID
@@ -853,14 +874,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
 			return result, err
 		}
-		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || tmuxJoinJournal) {
+		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || joinJournal) {
 			journal, err = NewLaunchJournal(request, backendName, detect, plan, planDigest, nonce, plannedAgentResults(result.Agents, planned), plannedConversations(planned), time.Now())
 			if err != nil {
 				return result, err
 			}
 			journal.BootID = lease.holder.BootID
-			if tmuxJoinJournal {
-				migrated, err := tmuxJoinBaseline(request, lease, *joinBinding, detect)
+			if joinJournal {
+				migrated, err := joinBaseline(request, lease, *joinBinding, detect)
 				if err != nil {
 					return result, err
 				}
@@ -868,6 +889,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				copied := *joinBinding
 				journal.JoinBinding = &copied
 				journal.JoinKept = joinKept
+				if rex, ok := backend.(*RexBackend); ok {
+					if journal.JoinNeighbors, err = rex.joinNeighbors(request.Context, migrated); err != nil {
+						return result, err
+					}
+				}
 			}
 			if err := writeJournalReplacing(request.Root, lease, journal, foreignJournalBytes); err != nil {
 				return result, err
@@ -885,6 +911,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := writeExecutionTickets(ticketRequest, lease, ticketAgents, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
 			return result, err
 		}
+		if releaseNativeAdoption != nil {
+			if err := releaseNativeAdoption(); err != nil {
+				return result, err
+			}
+			releaseNativeAdoption = nil
+		}
 		createPlan := plan
 		if joinBinding != nil {
 			createPlan = Plan{RecoverExitedSeats: plan.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0)}
@@ -893,9 +925,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		var joinProgress func(JoinDelta) error
-		if journalActive && tmuxJoinJournal {
+		if journalActive && joinJournal {
 			joinProgress = func(delta JoinDelta) error {
-				journal.JoinDeltas = append(journal.JoinDeltas, delta)
+				// A retry that reopens a seat replaces its record.
+				journal.JoinDeltas = append(slices.DeleteFunc(slices.Clone(journal.JoinDeltas),
+					func(prior JoinDelta) bool { return prior.Handle == delta.Handle }), delta)
 				if err := WriteJournal(request.Root, lease, journal); err != nil {
 					return err
 				}
@@ -929,6 +963,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
+			JoinRetry:        joinBinding != nil && hasJournal,
+			JoinNeighbors:    journal.JoinNeighbors,
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
 			PersistCandidate: candidateHook,
 		})
@@ -999,6 +1035,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if create.Outcome == OutcomeCreated {
 		if journalActive && journal.Phase == JournalCreated {
 			candidate = journal.Binding
+			if joinBinding != nil {
+				// The retry may have opened a recorded seat again.
+				joined := *journal.Binding
+				joined.Resources = create.Binding.Resources
+				candidate = &joined
+			}
 			result.Placement = journal.Binding.Placement
 		} else {
 			candidate, err = finalizeCreatedState(request.Root, create, backendName, detect, nonce, request.CallerContext, planned, &result, joinBinding)
@@ -1093,7 +1135,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if launcher == "" && create.Outcome == OutcomeCreated {
 		launcher = backendName
 	}
-	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
+	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher, false)
 	return result, nil
 }
 
@@ -1476,6 +1518,8 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 	ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
 	if request.joinLayout != "" && ticket.Backend == LauncherTMux {
 		ticket.SeatLayoutNonce = request.joinLayout
+	} else if request.joinLayout != "" && ticket.Backend == LauncherRex {
+		ticket.RexSeat = &rexExecution{Layout: request.joinLayout}
 	}
 	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
 		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle)
@@ -2448,7 +2492,7 @@ func reconcileErrorCode(err error) int {
 
 // tmuxJoinBaseline freezes the persisted identity before a new join.
 // Recovery compares the whole baseline, including its host.
-func tmuxJoinBaseline(request ReconcileRequest, lease *Lease, base BindingRecord, detect DetectResult) (BindingRecord, error) {
+func joinBaseline(request ReconcileRequest, lease *Lease, base BindingRecord, detect DetectResult) (BindingRecord, error) {
 	if base.HostIdentity == detect.HostIdentity {
 		return base, nil
 	}
@@ -2456,19 +2500,19 @@ func tmuxJoinBaseline(request ReconcileRequest, lease *Lease, base BindingRecord
 	if !detect.Available || compareHostIdentity(base.HostIdentity, host) != identityMatch ||
 		(request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, host) != identityMatch) ||
 		base.InstanceIdentity != detect.InstanceIdentity || base.Profile != detect.Profile.Identity() {
-		return BindingRecord{}, fmt.Errorf("tmux join identity changed before creating the journal")
+		return BindingRecord{}, fmt.Errorf("join identity changed before creating the journal")
 	}
 	if _, exists, err := loadOptionalJournal(request.Root); err != nil {
 		return BindingRecord{}, err
 	} else if exists {
-		return BindingRecord{}, fmt.Errorf("cannot migrate tmux join binding with a pending journal")
+		return BindingRecord{}, fmt.Errorf("cannot migrate a join binding with a pending journal")
 	}
 	current, err := LoadBinding(request.Root)
 	if err != nil {
 		return BindingRecord{}, err
 	}
 	if !reflect.DeepEqual(current, base) {
-		return BindingRecord{}, fmt.Errorf("tmux join binding changed before migration")
+		return BindingRecord{}, fmt.Errorf("join binding changed before migration")
 	}
 	return migrateLegacyBindingToMachine(request.Root, lease, base, detect)
 }

@@ -29,6 +29,7 @@
 .team-org-node.station-waits { --plate: var(--warning-bg); border-color: var(--wait); }
 a.team-org-node:hover .team-org-handle, a.team-org-node:focus-visible .team-org-handle { text-decoration: underline; }
 .team-org-handle { font-weight: 600; }
+.team-org-lead-team { display: block; margin-bottom: 2px; font-weight: 700; }
 .team-org-model, .team-org-waiting { color: var(--muted); }
 .team-org-state { display: inline-flex; align-self: flex-start; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--tint); color: var(--muted); font-size: 12px; font-weight: 600; }
 .team-org-missing { color: var(--muted); font-size: 13px; }
@@ -56,4 +57,48 @@ a.team-org-node:hover .team-org-handle, a.team-org-node:focus-visible .team-org-
   .team-org-leads, .team-org-consultants { flex: 0 0 auto; }
   .team-org-consultants > ul { flex-direction: column; flex-wrap: nowrap; }
   .team-org-tree li li { padding-left: 16px; }
+}
+
+.team-org-controls, .team-org-canvas-hint { display: none; }
+.team-org-controls { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.team-org-percent { min-width: 48px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.team-org-canvas-hint { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+.team-org-stage { transform-origin: 0 0; }
+.team-org-edges { display: none; }
+@media screen and (min-width: 601px) {
+  .team-org[data-team-org-enhanced="true"] .team-org-controls { display: flex; }
+  .team-org[data-team-org-enhanced="true"].is-canvas .team-org-canvas-hint { display: block; }
+  .team-org.is-canvas .team-org-canvas-frame { position: relative; height: clamp(420px,65vh,760px); overflow: hidden; overflow: clip; touch-action: none; background: var(--surface); cursor: grab; }
+  .team-org.is-canvas .team-org-canvas-frame.is-dragging { cursor: grabbing; user-select: none; }
+  .team-org.is-canvas .team-org-stage { position: absolute; left: 0; top: 0; }
+  .team-org.is-canvas .team-org-edges { display: block; position: absolute; left: 0; top: 0; pointer-events: none; }
+  .team-org-edge { position: absolute; left: 0; top: 0; transform: translate(var(--x),var(--y)); }
+  .team-org-edge-h { width: var(--w); height: 0; border-top: 2px solid var(--control); }
+  .team-org-edge-v { width: 0; height: var(--h); border-left: 2px solid var(--control); }
+  .team-org-edge-h[data-team-org-waits="true"] { border-top: 3px dashed var(--wait); }
+  .team-org-edge-v[data-team-org-waits="true"] { border-left: 3px dashed var(--wait); }
+  .team-org.is-canvas .team-org-tree { display: block; position: relative; z-index: 1; width: 100%; height: 100%; }
+  .team-org.is-canvas .team-org-root, .team-org.is-canvas .team-org-team { position: absolute; left: 0; top: 0; flex-basis: auto; transform: translate(var(--x),var(--y)); }
+  .team-org.is-canvas .team-org-root { width: 260px; }
+  .team-org.is-canvas .team-org-team { width: var(--team-width); }
+  .team-org.is-canvas .team-org-root::before, .team-org.is-canvas .team-org-root::after,
+  .team-org.is-canvas .team-org-team::before, .team-org.is-canvas .team-org-team::after,
+  .team-org.is-canvas .team-org-tree li li::before, .team-org.is-canvas .team-org-tree li li::after { display: none; }
+  .team-org.is-canvas .team-org-role { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  .team-org.is-canvas .team-org-name { display: inline-block; position: relative; z-index: 1; padding-left: 0; background: var(--surface); }
+  .team-org.is-canvas .team-org-team > ul { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+  .team-org.is-canvas .team-org-team > ul > li { min-width: 0; }
+  .team-org.is-canvas .team-org-leads { grid-column: 1; }
+  .team-org.is-canvas .team-org-consultants { grid-column: 2; }
+  .team-org.is-canvas .team-org-coders, .team-org.is-canvas .team-org-others, .team-org.is-canvas .team-org-missing { grid-column: 1 / -1; }
+  .team-org.is-canvas .team-org-tree li li { padding-left: 0; }
+  .team-org.is-canvas .team-org-coders > ul, .team-org.is-canvas .team-org-others > ul { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .team-org.is-canvas .team-org-consultants > ul { display: flex; flex-direction: column; flex-wrap: nowrap; }
+}
+@media screen and (max-width: 600px) {
+  .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
+}
+@media print {
+  .team-org-controls, .team-org-canvas-hint, .team-org-edges { display: none !important; }
+  .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
 }

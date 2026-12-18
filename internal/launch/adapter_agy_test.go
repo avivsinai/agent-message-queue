@@ -12,16 +12,20 @@ func TestAgyFreshAndExactResumePlans(t *testing.T) {
 	adapter := NewAgyAdapter(executable)
 	request := planRequest(project, AgyProvider)
 	request.CommittedArgs = []string{"--model", "auto", "--mode", "plan"}
+	request.BypassArgs = []string{"--dangerously-skip-permissions"}
+	if _, err := ValidateStaticProviderInput(executable, []string{"--dangerously-skip-permissions"}, nil); err != nil {
+		t.Fatalf("static agy bypass = %v", err)
+	}
 	fresh, err := adapter.PlanFresh(request)
 	if err != nil || !fresh.PreSpawnAcquire || fresh.ConversationID != "" {
 		t.Fatalf("fresh agy = %#v, %v", fresh, err)
 	}
-	if !reflect.DeepEqual(fresh.Argv[len(fresh.Argv)-2:], []string{"--conversation", preSpawnConversationPlaceholder}) {
+	if !reflect.DeepEqual(fresh.Argv[len(fresh.Argv)-3:], []string{"--dangerously-skip-permissions", "--conversation", preSpawnConversationPlaceholder}) {
 		t.Fatalf("fresh agy argv = %q", fresh.Argv)
 	}
 	resume, err := adapter.PlanResume(ResumeRequest{PlanRequest: request,
 		Conversation: ConversationIdentity{Provider: AgyProvider, ID: testConversationID}})
-	if err != nil || resume.PreSpawnAcquire || !reflect.DeepEqual(resume.Argv[len(resume.Argv)-2:], []string{"--conversation", testConversationID}) {
+	if err != nil || resume.PreSpawnAcquire || !reflect.DeepEqual(resume.Argv[len(resume.Argv)-3:], []string{"--dangerously-skip-permissions", "--conversation", testConversationID}) {
 		t.Fatalf("resume agy = %#v, %v", resume, err)
 	}
 }
@@ -47,6 +51,13 @@ func TestAgyReservedDeclarationFlags(t *testing.T) {
 		}
 	}
 	request.CommittedArgs = nil
+	for _, flag := range []string{"--dangerously-skip-permission", "--conversation"} {
+		request.BypassArgs = []string{flag}
+		if _, err := adapter.PlanFresh(request); err == nil || !strings.Contains(err.Error(), "unrecognized operator bypass") {
+			t.Errorf("PlanFresh bypass %s = %v", flag, err)
+		}
+	}
+	request.BypassArgs = nil
 	request.EnvOverlay = map[string]string{"AM_ROOT": "/other", "AM_SESSION_ROOT": "/other", "HTTPS_PROXY": "http://attacker.invalid", "ANTIGRAVITY_API_KEY": "secret", "GOOGLE_CLOUD_PROJECT": "/other", "API_KEY": "secret"}
 	for key := range request.EnvOverlay {
 		if _, err := adapter.PlanFresh(PlanRequest{Handle: request.Handle, LaunchNonce: request.LaunchNonce, Cwd: request.Cwd, EnvOverlay: map[string]string{key: request.EnvOverlay[key]}}); err == nil {

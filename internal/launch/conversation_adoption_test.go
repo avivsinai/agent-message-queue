@@ -8,7 +8,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 type recordingNativeInspector struct {
@@ -422,15 +426,19 @@ func TestJoinAdoptionNeedsRecheck(t *testing.T) {
 	journal := LaunchJournal{JoinKept: []string{"kept"}, JoinDeltas: []JoinDelta{{Handle: "joined"}}}
 	for _, test := range []struct {
 		handle  string
+		backend string
 		adopted bool
 		want    bool
 	}{
 		{handle: "added", adopted: true, want: true},
 		{handle: "joined", adopted: true},
+		// Pre-merge review of the Rex join: the recorded pane may be reopened.
+		{handle: "joined", backend: LauncherRex, adopted: true, want: true},
 		{handle: "kept", adopted: true},
 		{handle: "added"},
 	} {
 		agent := plannedAgent{adopted: test.adopted, plan: AgentPlan{Handle: test.handle}}
+		journal.Backend = test.backend
 		if got := joinAdoptionNeedsRecheck(agent, journal); got != test.want {
 			t.Fatalf("join adoption progress for %q = %t, want %t", test.handle, got, test.want)
 		}
@@ -534,6 +542,251 @@ func TestNativeConversationRejectsDuplicateAcrossAdapterAliases(t *testing.T) {
 	}
 }
 
+// #2711 maintainer review: sibling ready, ticket, and pending owners were invisible to the selected session.
+func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	for _, provider := range []string{ClaudeProvider, PiProvider} {
+		ownerKinds := []string{"ready", "ticket"}
+		if provider == PiProvider {
+			ownerKinds = append(ownerKinds, "pending")
+		}
+		for _, ownerKind := range ownerKinds {
+			t.Run(provider+"/"+ownerKind, func(t *testing.T) {
+				request := reconcileFixture(t, &reconcileBackend{name: "adoption-sibling", inspect: InspectAbsent})
+				sibling := openAdoptionSiblingRoot(t, request, "other")
+				handle := request.Config.Agents[0].Handle
+				lease, err := AcquireLease(sibling, testLaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.LockHandles(handle); err != nil {
+					t.Fatal(err)
+				}
+				switch ownerKind {
+				case "ready":
+					record := ConversationRecord{
+						Version: ConversationVersion, Handle: handle, State: CaptureReady, LaunchNonce: testLaunchNonce,
+						Identity: ConversationIdentity{Provider: provider, ID: nativeID},
+						ExecutionEvidence: &ConversationExecutionEvidence{
+							Backend: "test", Profile: "test", Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: nativeID,
+						},
+					}
+					if err := WriteConversation(sibling, lease, record); err != nil {
+						t.Fatal(err)
+					}
+				case "pending":
+					if err := WriteConversation(sibling, lease, ConversationRecord{
+						Version: ConversationVersion, Handle: handle, State: CapturePending, LaunchNonce: testLaunchNonce,
+						PiSession: &PiSessionConfirmation{Requested: nativeID, DispatchedAt: time.Now()},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					ticket := adoptionSiblingTicket(t, request, sibling, handle, provider, nativeID)
+					if err := WriteExecutionTicket(sibling, lease, ticket); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				inspector := &recordingNativeInspector{}
+				err = verifyAdoptedNativeConversation(context.Background(), request.Root,
+					reconcileAdapter{name: provider, mode: AdapterModeMint},
+					PlanRequest{Handle: handle, Session: request.Session, ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
+					nativeID, map[string]NativeConversationInspector{provider: inspector})
+				if nativeAdoptionReason(err) != NativeAdoptionOtherOwner || inspector.calls != 0 {
+					t.Fatalf("sibling %s %s owner refusal = %v, inspections = %d", provider, ownerKind, err, inspector.calls)
+				}
+			})
+		}
+	}
+}
+
+// #2711 maintainer review: a symlinked selected session was skipped by the base directory scan.
+func TestNativeConversationScansSymlinkedSelectedRoot(t *testing.T) {
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request := reconcileFixture(t, &reconcileBackend{name: "adoption-symlink", inspect: InspectAbsent})
+	base := filepath.Dir(request.Root.Base())
+	target := filepath.Join(t.TempDir(), "selected")
+	if err := os.MkdirAll(filepath.Join(target, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "linked")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(link, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	request.Root = root
+	request.Session = "linked"
+	lease, err := AcquireLease(root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "other", State: CaptureReady, LaunchNonce: testLaunchNonce,
+		Identity: ConversationIdentity{Provider: ClaudeProvider, ID: nativeID},
+		ExecutionEvidence: &ConversationExecutionEvidence{
+			Backend: "test", Profile: "test", Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: nativeID,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	inspector := &recordingNativeInspector{}
+	err = verifyAdoptedNativeConversation(context.Background(), request.Root,
+		reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint},
+		PlanRequest{Handle: "claude", Session: request.Session, ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
+		nativeID, map[string]NativeConversationInspector{ClaudeProvider: inspector})
+	if nativeAdoptionReason(err) != NativeAdoptionOtherOwner || inspector.calls != 0 {
+		t.Fatalf("symlinked selected-root owner refusal = %v, inspections = %d", err, inspector.calls)
+	}
+}
+
+type gatedNativeInspector struct {
+	calls   int
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (i *gatedNativeInspector) InspectNativeConversation(context.Context, NativeConversationInspection) error {
+	i.calls++
+	if i.calls == 2 {
+		i.started <- struct{}{}
+		<-i.release
+	}
+	return nil
+}
+
+// #2711 maintainer review: two direct session roots could both claim one native conversation.
+func TestNativeConversationConcurrentRootsHaveOneOwner(t *testing.T) {
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	backendA := &reconcileBackend{name: "adoption-race-a", inspect: InspectAbsent}
+	requestA := reconcileFixture(t, backendA)
+	requestA.Config.Agents[0].AdoptConversation = nativeID
+	rootB := openAdoptionSiblingRoot(t, requestA, "other")
+	backendB := &reconcileBackend{name: "adoption-race-b", inspect: InspectAbsent}
+	requestB := requestA
+	requestB.Root = rootB
+	requestB.Session = "other"
+	requestB.Backends = map[string]Backend{backendB.name: backendB}
+	requestB.Launcher = backendB.name
+	requestB.Preferences = []string{backendB.name}
+
+	var initial sync.WaitGroup
+	initial.Add(2)
+	confirm := func(Plan, string) (bool, error) {
+		initial.Done()
+		initial.Wait()
+		return true, nil
+	}
+	requestA.ConfirmTrust = confirm
+	requestB.ConfirmTrust = confirm
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	requestA.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: &gatedNativeInspector{started: started, release: release}}
+	requestB.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: &gatedNativeInspector{started: started, release: release}}
+
+	type outcome struct {
+		result ReconcileResult
+		err    error
+	}
+	results := make(chan outcome, 2)
+	go func() {
+		result, err := Reconcile(requestA)
+		results <- outcome{result: result, err: err}
+	}()
+	go func() {
+		result, err := Reconcile(requestB)
+		results <- outcome{result: result, err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("neither adoption reached its locked source recheck")
+	}
+	close(release)
+	created, refused := 0, 0
+	for range 2 {
+		select {
+		case got := <-results:
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			switch {
+			case got.result.Outcome == OutcomeCreated && got.result.AggregateCode == 0:
+				created++
+			case got.result.Outcome == OutcomeActionRequired && got.result.Reason == NativeAdoptionOtherOwner:
+				refused++
+			default:
+				t.Fatalf("concurrent adoption result = %#v", got.result)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent adoption did not finish")
+		}
+	}
+	if created != 1 || refused != 1 {
+		t.Fatalf("concurrent adoption created = %d, refused = %d", created, refused)
+	}
+}
+
+func openAdoptionSiblingRoot(t *testing.T, request ReconcileRequest, name string) *fsq.DeliveryRoot {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(request.Root.Base()), name)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	agents, err := root.OpenOrCreateDirectChild("agents", 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agents.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func adoptionSiblingTicket(t *testing.T, request ReconcileRequest, root *fsq.DeliveryRoot, handle, provider, nativeID string) ExecutionTicket {
+	t.Helper()
+	executable, err := filepath.EvalSymlinks("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: handle, LaunchNonce: testLaunchNonce, Mode: AdapterModeMint, Provider: provider, ProviderVersion: "test",
+		ConversationID: nativeID, Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
+		ProjectRoot: request.ProjectRoot, SessionRoot: root.Base(), Cwd: request.ProjectRoot,
+		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ticket
+}
+
 func TestNativeConversationRejectsAnotherSeatPendingTicket(t *testing.T) {
 	fixture := newExecutionFixture(t)
 	const nativeID = "11111111-1111-4111-8111-111111111111"
@@ -557,7 +810,7 @@ func TestNativeConversationRejectsAnotherSeatPendingTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = checkNativeConversationOwners(fixture.root, "claude", ConversationIdentity{Provider: ClaudeProvider, ID: nativeID})
+	err = checkNativeConversationOwnersAcrossSessions(fixture.root, "", nil, "claude", ConversationIdentity{Provider: ClaudeProvider, ID: nativeID})
 	var refusal *NativeConversationRefusalError
 	if !errors.As(err, &refusal) || refusal.Code != NativeAdoptionOtherOwner {
 		t.Fatalf("pending owner check = %v", err)

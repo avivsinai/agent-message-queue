@@ -134,8 +134,14 @@ func placementSupported(backend string, requested Placement) bool {
 	case LauncherRex:
 		// Rex creates the whole layout in one atomic call, so a stagger
 		// between panes cannot be honored.
-		return requested.Target == PlacementTargetNewWindow &&
-			requested.LauncherPane == "" && requested.StaggerMS == 0 &&
+		if requested.Target == PlacementTargetCurrentWindow {
+			if _, err := parseRexID(requested.LauncherPane, "block"); err != nil {
+				return false
+			}
+		} else if requested.Target != PlacementTargetNewWindow || requested.LauncherPane != "" {
+			return false
+		}
+		return requested.StaggerMS == 0 &&
 			(requested.Layout == PlacementLayoutColumns || requested.Layout == PlacementLayoutRows)
 	case LauncherCMux:
 		return requested.Target == PlacementTargetCurrentWindow &&

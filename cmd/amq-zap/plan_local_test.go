@@ -38,6 +38,8 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	}
 	host := planPeer(t, root)
 	mustOK(t, zapgate.SlotAdd(root, filepath.Join(dir, "control"), "demo", "local"))
+	put(t, filepath.Join(root, "meta", "display-aliases.json"), displayAliasBytes())
+	put(t, filepath.Join(root, "meta", "display-aliases.lock"), nil)
 	before := tree(t, dir)
 	gate, marker, err := zapgate.Status(root)
 	mustOK(t, err)

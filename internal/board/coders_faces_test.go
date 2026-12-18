@@ -113,6 +113,22 @@ func codersFixture(t *testing.T) (Model, map[string]Message) {
 	return model, out
 }
 
+func TestCodersExpireStaleActivity(t *testing.T) {
+	for _, harness := range []string{"claude", "codex", "pi", "agy"} {
+		model, messages := codersFixture(t)
+		model.Roster[0].Agents[1].Harness = harness
+		model.Stations[0].HookActivity.ObservedAt = model.GeneratedAt.Add(-FreshnessWindow(model.Config) - time.Minute).Format(time.RFC3339Nano)
+		view := readCoders(model, readTeam(model.Roster, model.Stations, model.Usage), messages)
+		if len(view.Rows) == 0 {
+			t.Fatalf("%s: no coder rows", harness)
+		}
+		row := view.Rows[0]
+		if row.Handle != "coder-one" || row.State != "on" || row.StateClass != "on" || row.Activity != nil {
+			t.Fatalf("%s: stale running stayed current: %+v", harness, row)
+		}
+	}
+}
+
 func TestCodersUseDeclaredAliasesAndActualPerSeatModels(t *testing.T) {
 	model, messages := codersFixture(t)
 	model.Roster[0].Agents = append(model.Roster[0].Agents,
@@ -133,7 +149,7 @@ func TestCodersUseDeclaredAliasesAndActualPerSeatModels(t *testing.T) {
 	if !slices.Equal(handles, []string{"coder-one", "coder-two", "coder-five", "coder-six", "coder-seven", "alpha-roleless-1", "coder-four", "coder-three"}) {
 		t.Fatalf("declared coder roles = %v", handles)
 	}
-	if !slices.Equal(states, []string{"running", "waits for you", "on", "unknown", "unknown", "unknown", "off", "finished"}) {
+	if !slices.Equal(states, []string{"running", "waits for you", "on", "unknown", "unknown", "unknown", "off", "on"}) {
 		t.Fatalf("states = %v", states)
 	}
 	row := view.Rows[0]

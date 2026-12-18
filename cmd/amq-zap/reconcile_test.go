@@ -29,6 +29,7 @@ func TestReconcileReclaimedFamily(t *testing.T) {
 	}
 	want := map[string][]byte{
 		"meta/config.json":                           []byte(`{"version":1,"created_utc":"2026-01-01T00:00:00Z","agents":["alice","bob"]}`),
+		"meta/display-aliases.json":                  displayAliasBytes(),
 		"alpha/agents/bob/inbox/new/one.md":          mail("one"),
 		"agents/bob/inbox/cur/two.md":                mail("two"),
 		"agents/bob/receipts/two__bob__drained.json": encoded(t, receipt.New("two", "work/test", "alice", "bob", "drained", "")),
@@ -85,6 +86,9 @@ func TestReconcileReclaimedFamily(t *testing.T) {
 		h, err := zapgate.Admit(s.Root + "/alpha")
 		mustOK(t, err)
 		defer h.Release()
+		if _, err := os.Lstat(filepath.Join(s.Root, "meta", "display-aliases.json")); !os.IsNotExist(err) {
+			t.Errorf("alias sidecar stayed on retired source: %v", err)
+		}
 		for _, dir := range []string{"alpha/agents/bob/inbox/new", "agents/bob/inbox/cur", "agents/bob/receipts", "alpha/agents/bob/receipts"} {
 			files, err := os.ReadDir(filepath.Join(s.Root, dir))
 			mustOK(t, err)

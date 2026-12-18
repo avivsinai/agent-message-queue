@@ -45,6 +45,12 @@ func launchWindowName(projectRoot, session, nonce string) (string, error) {
 		truncateTMuxPart(tmuxSlug(session), 16), nonce), nil
 }
 
+// launchedWindowName reports whether label has the shape launchWindowName gives.
+func launchedWindowName(label string) bool {
+	at := len(label) - len("00000000-0000-0000-0000-000000000000")
+	return at > 0 && strings.HasPrefix(label, "amq-") && validUUID(label[at:])
+}
+
 func tmuxSlug(value string) string {
 	var out strings.Builder
 	for _, r := range strings.ToLower(value) {

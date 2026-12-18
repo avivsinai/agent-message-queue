@@ -18,7 +18,7 @@ func ownerCommand(name string) func([]string) int {
 	return func(args []string) int { return runOwner(name, args) }
 }
 
-var serviceCommands = []string{"install", "status", "uninstall"}
+var serviceCommands = []string{"install", "status", "restart", "uninstall"}
 
 var boardCommands = []boardCommand{
 	{name: "statusline", runIO: statusline},

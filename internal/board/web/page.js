@@ -2016,7 +2016,7 @@
     var anchor = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0, id:"", top:0};
     var best = null;
     document.querySelectorAll(".view:not([hidden]) [id]").forEach(function (node) {
-      if (!node.id || typeof node.getBoundingClientRect !== "function") { return; }
+      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]")) { return; }
       if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
       var top = node.getBoundingClientRect().top;
       if (top <= 0 && (!best || top > best.top)) { best = {node:node, top:top}; }

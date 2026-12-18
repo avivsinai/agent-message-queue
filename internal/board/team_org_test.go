@@ -245,23 +245,103 @@ func TestTeamOrgCoordinatorNotesRetainEverySeat(t *testing.T) {
 	}
 }
 
+// Regression: #2682 cards review, dialog objects with none or not_assessed states must not report a waiting prompt.
+func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	opened := now.Add(-30 * time.Minute).Format(time.RFC3339)
+	cases := []struct {
+		handle, dialog, want string
+		retained             bool
+	}{
+		{"s-open", "open", "waits on a prompt", false},
+		{"s-unconfirmed", "unconfirmed", "prompt state not confirmed", false},
+		{"s-retained", "open", "prompt state not confirmed", true},
+		{"s-none", "none", "prompt state not reported", false},
+		{"s-notassessed", "not_assessed", "prompt state not reported", false},
+		{"s-nil", "", "prompt state not reported", false},
+	}
+	var stations []Station
+	agents := []teamAgentFace{{Handle: "lead-a", Role: "lead", State: "working"}}
+	for _, test := range cases {
+		agent := RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: test.handle, ValidHandle: true, Counted: true,
+			PresenceSource: "notifier_live", RetainedDialog: test.retained}}
+		if test.dialog != "" {
+			agent.Dialog = &RosterDialog{State: test.dialog, OpenedAt: opened}
+		}
+		station := newStation(&Model{}, agent, true, now, cfg, now)
+		stations = append(stations, station)
+		face := teamAgentFace{Handle: test.handle, Role: "coder", State: string(station.State)}
+		if test.handle == "s-nil" {
+			face.Waiting = []TeamOwnerQuestion{{ID: "owner-question"}}
+		}
+		agents = append(agents, face)
+	}
+	m := Model{Config: cfg, GeneratedAt: now, TeamPage: TeamViewPage{recordsPresent: true,
+		Sessions: []TeamSessionPage{{Session: "alpha", Agents: agents}}}, Stations: stations}
+	org := buildTeamOrg(m)
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != len(cases) {
+		t.Fatalf("chart = %+v", org)
+	}
+	m.TeamPage.Org = org
+	for i, test := range cases {
+		if got := org.Teams[0].Coders[i].PromptNote; got != test.want {
+			t.Errorf("%s prompt note = %q, want %q", test.handle, got, test.want)
+		}
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	start := strings.Index(html, `<section class="team-org"`)
+	if start < 0 {
+		t.Fatal("chart section is missing")
+	}
+	end := strings.Index(html[start:], `</section>`)
+	if end < 0 {
+		t.Fatal("chart section is missing")
+	}
+	chart := html[start : start+end]
+	if !strings.Contains(chart, "prompt state not reported") || strings.Contains(chart, "no prompt") {
+		t.Fatalf("unmeasured prompt text is untruthful or missing")
+	}
+	if !strings.Contains(chart, `<span class="team-org-lead-team">alpha</span>`) || strings.Contains(chart, `<span class="team-org-name">alpha</span>`) {
+		t.Fatalf("lead card does not name its team, or a duplicate header remains")
+	}
+}
+
 func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {
 	m := Model{TeamPage: TeamViewPage{recordsPresent: true, Sessions: []TeamSessionPage{
 		{Session: "two-leads", Conversation: TeamConversation{LeadStatus: "ambiguous", LeadCount: 2}, Agents: []teamAgentFace{
 			{Handle: "lead-a", Role: "lead", State: "unknown"},
 			{Handle: "lead-b", Role: "lead", State: "unknown"},
 		}},
+		{Session: "one-lead-ambiguous", Conversation: TeamConversation{LeadStatus: "ambiguous", LeadCount: 2}, Agents: []teamAgentFace{
+			{Handle: "lead-c", Role: "lead", State: "unknown"},
+		}},
 		{Session: "empty"},
 	}}}
 	org := buildTeamOrg(m)
-	if org == nil || len(org.Teams) != 2 {
+	if org == nil || len(org.Teams) != 3 {
 		t.Fatalf("chart = %+v", org)
 	}
 	if got := org.Teams[0].LeadNote; got != "2 leads: ambiguous" {
 		t.Fatalf("ambiguous lead note = %q", got)
 	}
-	if got := org.Teams[1]; got.LeadNote != "no lead recorded" || got.SeatNote != "no seats" {
+	if got := org.Teams[2]; got.LeadNote != "no lead recorded" || got.SeatNote != "no seats" {
 		t.Fatalf("empty team notes = %+v", got)
+	}
+	m.TeamPage.Org = org
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	// #2682 cards review: an ambiguous lead count keeps the team name outside every lead card.
+	for _, name := range []string{"two-leads", "one-lead-ambiguous"} {
+		if !strings.Contains(page.String(), `<span class="team-org-name">`+name+`</span>`) || strings.Contains(page.String(), `<span class="team-org-lead-team">`+name+`</span>`) {
+			t.Errorf("ambiguous team %q lost its separate name header", name)
+		}
 	}
 }
 
@@ -391,7 +471,7 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			resumable = &m.TeamPage.Sessions[i]
 		}
 	}
-	if resumable == nil || !resumable.closed || resumable.ResumeAction == nil || len(resumable.Agents) != 1 || resumable.Agents[0].RoleLabel != "Unknown" {
+	if resumable == nil || !resumable.Closed || resumable.ResumeAction == nil || len(resumable.Agents) != 1 || resumable.Agents[0].RoleLabel != "Unknown" {
 		t.Fatalf("closed resumable role-less team = %+v", resumable)
 	}
 	for _, chartTeam := range m.TeamPage.Org.Teams {
@@ -596,7 +676,7 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 		large.TeamPage.Sessions = append(large.TeamPage.Sessions, session)
 	}
 	large.TeamPage.Sessions = append(large.TeamPage.Sessions, TeamSessionPage{
-		Session: "closed-resumable", closed: true,
+		Session: "closed-resumable", Closed: true,
 		sessionLaunchView: sessionLaunchView{ResumeAction: &pageSessionAction{Enabled: true}},
 		Agents:            []teamAgentFace{{Handle: "coder", Role: "coder", State: "off"}},
 	})
