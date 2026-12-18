@@ -194,7 +194,7 @@ func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, del
 	// the same trimmed stream into SHA-256 so the spliced source is the file
 	// the publisher verified, without buffering the old view.
 	hash := sha256.New()
-	tw := &trimmedHashWriter{h: hash}
+	tw := edge.NewTrimmedJSONHashWriter(hash)
 	dec := json.NewDecoder(io.TeeReader(old, tw))
 	for {
 		token, err := dec.Token()
@@ -398,48 +398,4 @@ func EncodeHistoryView(view HistoryViewSnapshot) ([]byte, error) {
 		raw = raw[:len(raw)-1]
 	}
 	return raw, nil
-}
-
-// trimmedHashWriter hashes JSON bytes with leading and trailing whitespace
-// removed, matching the store's trimmed-view digest.
-type trimmedHashWriter struct {
-	h       io.Writer
-	started bool
-	pending []byte
-}
-
-func isSpliceJSONSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
-}
-
-func (w *trimmedHashWriter) Write(p []byte) (int, error) {
-	n := len(p)
-	if !w.started {
-		i := 0
-		for i < len(p) && isSpliceJSONSpace(p[i]) {
-			i++
-		}
-		p = p[i:]
-		if len(p) == 0 {
-			return n, nil
-		}
-		w.started = true
-	}
-	end := len(p)
-	for end > 0 && isSpliceJSONSpace(p[end-1]) {
-		end--
-	}
-	if end == 0 {
-		w.pending = append(w.pending, p...)
-		return n, nil
-	}
-	if len(w.pending) > 0 {
-		_, _ = w.h.Write(w.pending)
-		w.pending = w.pending[:0]
-	}
-	_, _ = w.h.Write(p[:end])
-	if end < len(p) {
-		w.pending = append(w.pending, p[end:]...)
-	}
-	return n, nil
 }

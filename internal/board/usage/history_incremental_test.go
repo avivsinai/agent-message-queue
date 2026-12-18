@@ -74,7 +74,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				a.Counts.In = 30
 				return []spliceCheck{
 					{name: "source digest mismatch", old: []HistoryBucket{x}, replace: SessionRef{Harness: "claude", ID: "x"}, delta: []HistoryBucket{xDelta}, rows: 1, wrongDigest: true},
-					{name: "replaced session removes its later buckets", old: []HistoryBucket{xOld, a}, replace: SessionRef{Harness: "claude", ID: "x"}, delta: []HistoryBucket{xDelta}, rows: 2, want: []HistoryBucket{xDelta, a}},
+					{name: "replaced session removes its later buckets", old: []HistoryBucket{a, xOld}, replace: SessionRef{Harness: "claude", ID: "x"}, delta: []HistoryBucket{xDelta}, rows: 2, want: []HistoryBucket{xDelta, a}},
 					{name: "responses without output buckets", old: []HistoryBucket{x}, replace: SessionRef{Harness: "claude", ID: "x"}, rows: 5},
 				}
 			}(),

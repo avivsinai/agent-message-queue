@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -197,26 +196,25 @@ func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
 		return zero, false, err
 	}
 	defer func() { _ = f.Close() }()
-	hw := &trimmedHashWriter{h: sha256.New()}
+	hw := edge.NewTrimmedJSONHashWriter(sha256.New())
 	limited := io.LimitReader(f, maxHistoryIndex+1)
 	if err := hashHistoryViewStream(hw, limited); err != nil {
 		return zero, false, err
 	}
-	if !hw.started {
+	if !hw.Started() {
 		return zero, false, fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
 	}
 	var sum [32]byte
-	hw.h.Sum(sum[:0])
+	hw.Sum(sum[:0])
 	return sum, true, nil
 }
 
-func hashHistoryViewStream(hw *trimmedHashWriter, r io.Reader) error {
+func hashHistoryViewStream(hw *edge.TrimmedJSONHashWriter, r io.Reader) error {
 	buf := make([]byte, 32<<10)
 	for {
 		n, readErr := r.Read(buf)
 		if n > 0 {
-			hw.total += int64(n)
-			if hw.total > maxHistoryIndex {
+			if hw.Total > maxHistoryIndex {
 				return fmt.Errorf("%s: %w: over %d bytes", historyViewFile, edge.ErrCorrupt, maxHistoryIndex)
 			}
 			_, _ = hw.Write(buf[:n])
@@ -246,61 +244,18 @@ func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]b
 	}
 	var sum [32]byte
 	_, err := fsq.WriteStateFileStream(s.dir, historyViewFile, 0600, func(w io.Writer) error {
-		hw := &trimmedHashWriter{h: sha256.New()}
+		hw := edge.NewTrimmedJSONHashWriter(sha256.New())
 		lw := &boundedStreamWriter{name: historyViewFile, limit: maxHistoryIndex, w: w, h: hw}
 		if err := write(lw); err != nil {
 			return err
 		}
-		if !hw.started {
+		if !hw.Started() {
 			return fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
 		}
-		hw.h.Sum(sum[:0])
+		hw.Sum(sum[:0])
 		return nil
 	})
 	return sum, err
-}
-
-type trimmedHashWriter struct {
-	h       hash.Hash
-	started bool
-	pending []byte
-	total   int64
-}
-
-func isJSONSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
-}
-
-func (w *trimmedHashWriter) Write(p []byte) (int, error) {
-	n := len(p)
-	if !w.started {
-		i := 0
-		for i < len(p) && isJSONSpace(p[i]) {
-			i++
-		}
-		p = p[i:]
-		if len(p) == 0 {
-			return n, nil
-		}
-		w.started = true
-	}
-	end := len(p)
-	for end > 0 && isJSONSpace(p[end-1]) {
-		end--
-	}
-	if end == 0 {
-		w.pending = append(w.pending, p...)
-		return n, nil
-	}
-	if len(w.pending) > 0 {
-		_, _ = w.h.Write(w.pending)
-		w.pending = w.pending[:0]
-	}
-	_, _ = w.h.Write(p[:end])
-	if end < len(p) {
-		w.pending = append(w.pending, p[end:]...)
-	}
-	return n, nil
 }
 
 type boundedStreamWriter struct {
