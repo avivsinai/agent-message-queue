@@ -550,21 +550,26 @@ capabilities needed to establish that visibility; otherwise adoption refuses.
 
 ### agy native source proof
 
-agy adoption requires agy 1.5.32 or newer, matching the captured native
-metadata layout. The inspector reads the declared `ANTIGRAVITY_APP_DATA_DIR`,
+agy adoption requires installed agy 1.5.32 or newer so AMQ can require the
+verified metadata layout. This minimum installed-version floor does not prove
+which agy version wrote an existing conversation. The inspector reads the
+declared `ANTIGRAVITY_APP_DATA_DIR`,
 the launcher process environment's value when the seat does not declare one,
 or `~/.gemini/antigravity-cli`. It requires the per-conversation SQLite DB and
 transcript to predate the current OS boot. It also requires full host process
 visibility and zero agy processes, then repeats the file and process checks
-before the claim commits. A non-empty WAL is read through a private DB/WAL
-copy; the inspector never opens the provider DB in place or creates provider
-sidecars. `/usr/bin/sqlite3` must exist. A sqlite3 installed only in another
-location is a temporary platform limit and refuses `adoption_source_unreadable`.
+before the claim commits. SQLite opens only a private DB/WAL copy read-write,
+including a WAL-mode DB whose clean exit left no sidecars. The DB and WAL each
+have a 256 MiB copy limit. The inspector never opens the provider DB in place
+or creates provider sidecars. `sqlite3` must be available on `PATH`; a missing
+tool refuses with `adoption_source_unreadable`.
 
 The exact cwd comes from the `trajectory_metadata_blob` row `id=main`, not the
 summary display name. All workspace URIs must name the same declared
-directory and stable directory identity. The transcript must end with a
-completed `MODEL / PLANNER_RESPONSE / DONE` turn. Missing or corrupt metadata,
+directory and stable directory identity. Only protobuf fields 5 and 6 prove
+parent or root links; field 3 is opaque. The transcript must end with a
+completed `MODEL / PLANNER_RESPONSE / DONE` or `MODEL / GENERIC / DONE` turn.
+Missing or corrupt metadata,
 legacy transcripts without the per-conversation DB, multiple workspaces,
 subagent or parent-linked conversations, incomplete turns, rollback journals,
 and live or same-boot sources refuse with a typed adoption reason and a

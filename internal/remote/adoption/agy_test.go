@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ const (
 
 func TestAgyRealFixtureProof(t *testing.T) {
 	db, transcript := agyFixturePaths(t)
-	assertAgyFixtureHash(t, db, "0fe98ecfe047817de3e3cdc5ab3d87ac88aa7c3eb9a21504f446c6aa4a246a2c")
+	assertAgyFixtureHash(t, db, "c4dae77c5ab60745f2ea71dc34c9927a254bbe928b485e36bc85ce6f86d3dd94")
 	assertAgyFixtureHash(t, transcript, "a481ed7f0650a8f9a0a00c1cb680ca686b56fbd8d6ab6707556b42a63cf6a7f3")
 	proof, err := readAgyConversationProof(context.Background(), db, transcript, agyFixtureID)
 	if err != nil {
@@ -62,11 +63,16 @@ func TestAgyWorkspaceMetadataRefusals(t *testing.T) {
 
 	subagent := bytes.Clone(metadata)
 	otherID := []byte("22222222-2222-4222-8222-222222222222")
-	index = bytes.Index(subagent, []byte(zeroUUID))
-	if index < 0 {
-		t.Fatal("real fixture parent sentinel missing")
+	parentFound := false
+	if err := walkAgyProtobuf(subagent, func(field int, wire int, value []byte) error {
+		if !parentFound && (field == 5 || field == 6) && wire == 2 && len(value) == len(otherID) {
+			copy(value, otherID)
+			parentFound = true
+		}
+		return nil
+	}); err != nil || !parentFound {
+		t.Fatalf("real fixture parent link missing: %v", err)
 	}
-	copy(subagent[index:index+len(zeroUUID)], otherID)
 
 	for _, tc := range []struct {
 		name     string
@@ -105,12 +111,15 @@ func TestAgyTranscriptRefusesIncompleteFinalTurn(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("real transcript rows = %d", len(lines))
 	}
+	generic := bytes.Replace(lines[1], []byte(`"type":"PLANNER_RESPONSE"`), []byte(`"type":"GENERIC"`), 1)
+	genericNonDone := bytes.Replace(bytes.Clone(generic), []byte(`"status":"DONE"`), []byte(`"status":"ERROR"`), 1)
 	for _, tc := range []struct {
 		name string
 		raw  []byte
 	}{
 		{name: "later user step", raw: append(append(bytes.Clone(lines[1]), '\n'), lines[0]...)},
 		{name: "non done model", raw: bytes.Replace(lines[1], []byte(`"status":"DONE"`), []byte(`"status":"ERROR"`), 1)},
+		{name: "non done generic", raw: genericNonDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -120,6 +129,49 @@ func TestAgyTranscriptRefusesIncompleteFinalTurn(t *testing.T) {
 			_, err := readAgyTranscriptCompletion(context.Background(), path)
 			assertNativeRefusalCode(t, err, launch.NativeAdoptionSourceIncomplete)
 		})
+	}
+}
+
+func TestAgyTranscriptAcceptsGenericDone(t *testing.T) {
+	_, transcript := agyFixturePaths(t)
+	raw, err := os.ReadFile(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"type":"PLANNER_RESPONSE"`), []byte(`"type":"GENERIC"`), 1)
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	complete, err := readAgyTranscriptCompletion(context.Background(), path)
+	if err != nil || !complete {
+		t.Fatalf("GENERIC / DONE completion = %v, %v", complete, err)
+	}
+}
+
+func TestAgyMetadataUsesSQLiteFromPATH(t *testing.T) {
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(sqlite, filepath.Join(bin, "sqlite3")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	db, _ := agyFixturePaths(t)
+	if _, err := readAgyMetadata(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgyMetadataRequiresSQLiteOnPATH(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	db, _ := agyFixturePaths(t)
+	_, err := readAgyMetadata(context.Background(), db)
+	assertNativeRefusalCode(t, err, launch.NativeAdoptionSourceUnreadable)
+	if !strings.Contains(err.Error(), "sqlite3 is required on PATH for agy native adoption") {
+		t.Fatalf("missing sqlite3 refusal = %v", err)
 	}
 }
 
@@ -356,7 +408,11 @@ func newAgyInspectorFixture(t *testing.T, boot time.Time) (*agyInspector, launch
 	if bytes.Equal(updated, metadata) {
 		t.Fatal("workspace URI sentinel missing")
 	}
-	if out, err := exec.Command("/usr/bin/sqlite3", db,
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(sqlite, db,
 		fmt.Sprintf("UPDATE trajectory_metadata_blob SET data=X'%s' WHERE id='main';", hex.EncodeToString(updated))).CombinedOutput(); err != nil {
 		t.Fatalf("rewrite test workspace URI: %v: %s", err, out)
 	}

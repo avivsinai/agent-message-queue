@@ -26,7 +26,7 @@ const (
 	AgyAdoptionRequiresPreviousBoot = "agy_adoption_requires_previous_boot"
 	AgyAdoptionConversationInUse    = "agy_conversation_in_use"
 
-	agyAdoptionMaxDBBytes        = 64 << 20
+	agyAdoptionMaxDBBytes        = 256 << 20
 	agyAdoptionMaxMetadataBytes  = 1 << 20
 	agyAdoptionMaxTranscriptSize = 64 << 20
 	agyAdoptionMaxJSONOutput     = 2*agyAdoptionMaxMetadataBytes + 64<<10
@@ -223,6 +223,10 @@ func readAgyConversationProof(ctx context.Context, dbPath, transcriptPath, nativ
 }
 
 func readAgyMetadata(ctx context.Context, dbPath string) ([]byte, error) {
+	sqlitePath, err := exec.LookPath("sqlite3")
+	if err != nil {
+		return nil, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("sqlite3 is required on PATH for agy native adoption"))
+	}
 	tempDir, err := os.MkdirTemp("", "amq-agy-adoption-")
 	if err != nil {
 		return nil, refuse(launch.NativeAdoptionSourceUnreadable, err)
@@ -233,15 +237,22 @@ func readAgyMetadata(ctx context.Context, dbPath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	uri := (&url.URL{Scheme: "file", Path: privateDB, RawQuery: "mode=ro"}).String()
+	uri := (&url.URL{Scheme: "file", Path: privateDB, RawQuery: "mode=rw"}).String()
 	queryCtx, cancel := context.WithTimeout(ctx, agyAdoptionSQLiteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(queryCtx, "/usr/bin/sqlite3", "-batch", "-init", os.DevNull, "-readonly", "-json", "-cmd", ".timeout 500", uri,
-		"SELECT hex(data) AS data, (SELECT count(*) FROM parent_references) AS parent_count FROM trajectory_metadata_blob WHERE id='main';")
+	cmd := exec.CommandContext(queryCtx, sqlitePath, "-batch", "-init", os.DevNull, "-json", "-cmd", ".timeout 500", uri,
+		"SELECT hex(data) AS data FROM trajectory_metadata_blob WHERE id='main';")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &boundedAgyBuffer{buffer: &stdout, limit: agyAdoptionMaxJSONOutput}
 	cmd.Stderr = &boundedAgyBuffer{buffer: &stderr, limit: 64 << 10}
 	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if len(detail) > 4<<10 {
+			detail = detail[:4<<10]
+		}
+		if detail != "" {
+			return nil, refuse(launch.NativeAdoptionSourceUnreadable, fmt.Errorf("read a private copy of agy conversation metadata: %w: %s", err, detail))
+		}
 		return nil, refuse(launch.NativeAdoptionSourceUnreadable, fmt.Errorf("read a private copy of agy conversation metadata: %w", err))
 	}
 	for _, snapshot := range snapshots {
@@ -250,14 +261,10 @@ func readAgyMetadata(ctx context.Context, dbPath string) ([]byte, error) {
 		}
 	}
 	var rows []struct {
-		Data        string `json:"data"`
-		ParentCount int    `json:"parent_count"`
+		Data string `json:"data"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].Data == "" {
 		return nil, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("agy trajectory_metadata_blob must contain exactly one non-empty main row"))
-	}
-	if rows[0].ParentCount != 0 {
-		return nil, refuse(launch.NativeAdoptionSourceIncomplete, errors.New("agy parent-linked conversations cannot be adopted"))
 	}
 	metadata, err := hex.DecodeString(rows[0].Data)
 	if err != nil || len(metadata) == 0 || len(metadata) > agyAdoptionMaxMetadataBytes {
@@ -375,7 +382,7 @@ func parseAgyWorkspaceMetadata(data []byte, nativeID string) (string, error) {
 				return errors.New("agy metadata needs both primary workspace fields")
 			}
 			primary = append(primary, nested...)
-		case 3, 5, 6:
+		case 5, 6:
 			if wire != 2 {
 				return errors.New("agy parent/root link is not a string")
 			}
@@ -540,7 +547,7 @@ func readAgyTranscriptCompletion(ctx context.Context, path string) (bool, error)
 			return false, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("malformed agy transcript row"))
 		}
 		rows++
-		complete = row.Source == "MODEL" && row.Type == "PLANNER_RESPONSE" && row.Status == "DONE"
+		complete = row.Source == "MODEL" && (row.Type == "PLANNER_RESPONSE" || row.Type == "GENERIC") && row.Status == "DONE"
 	}
 	if err := file.Close(); err != nil {
 		return false, refuse(launch.NativeAdoptionSourceUnreadable, err)
@@ -550,7 +557,7 @@ func readAgyTranscriptCompletion(ctx context.Context, path string) (bool, error)
 		return false, refuse(launch.NativeAdoptionSourceUnverified, errors.New("agy transcript changed during inspection"))
 	}
 	if rows == 0 || !complete {
-		return false, refuse(launch.NativeAdoptionSourceIncomplete, errors.New("agy transcript does not end with a completed MODEL / PLANNER_RESPONSE / DONE turn"))
+		return false, refuse(launch.NativeAdoptionSourceIncomplete, errors.New("agy transcript does not end with a completed MODEL / PLANNER_RESPONSE or GENERIC / DONE turn"))
 	}
 	return true, nil
 }

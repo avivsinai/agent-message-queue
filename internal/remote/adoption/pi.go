@@ -195,6 +195,10 @@ func scanProviderProcesses(output string, collectorPID int, wantedProvider strin
 			uncertain(fmt.Errorf("inspect process %d executable: %w", pid, err))
 			continue
 		}
+		base := strings.TrimSuffix(strings.ToLower(filepath.Base(executable)), ".exe")
+		if wantedProvider == launch.AgyProvider && base == "antigravity" {
+			return []providerProcess{{PID: pid}}, nil
+		}
 		provider, err := launch.ManagedProvider(executable)
 		if err != nil {
 			uncertain(fmt.Errorf("identify process %d provider: %w", pid, err))
@@ -203,7 +207,6 @@ func scanProviderProcesses(output string, collectorPID int, wantedProvider strin
 		if provider == wantedProvider {
 			return []providerProcess{{PID: pid}}, nil
 		}
-		base := strings.TrimSuffix(strings.ToLower(filepath.Base(executable)), ".exe")
 		if base != "node" && base != "nodejs" && base != "bun" && base != "deno" {
 			continue
 		}
