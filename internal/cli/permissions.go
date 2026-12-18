@@ -17,9 +17,6 @@ import (
 )
 
 func runPermissions(args []string) error {
-	if len(args) > 0 && args[0] == "forget" && !permlearn.AutoAllowConsentEnabled() {
-		return UsageError("unknown permissions subcommand %q", args[0])
-	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		return printGroupUsage(findCommand("permissions"))
 	}

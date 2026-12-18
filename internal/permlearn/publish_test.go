@@ -627,14 +627,17 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 		labels = append(labels, option.Label)
 	}
 	wantOptions := []format.DecisionOption{
-		{Label: LabelAllow, Summary: "Remembered only. No settings change now."},
-		{Label: LabelTool, Summary: "Remembered only. No settings change now."},
-		{Label: LabelTeach, Summary: "Remembered only. No settings change now."},
-		{Label: LabelBlock, Summary: "Keep this pattern blocked."},
+		{Label: RememberOnlyDecisionLabel(), Summary: "Default. Record the choice and write no settings."},
+		{Label: WriteDecisionLabel(), Summary: WriteDecisionSummary(record.Question)},
+		{Label: DenyDecisionLabel(), Summary: "Deny. Write no settings."},
 	}
 	for _, option := range decision.Options {
-		if utf8.RuneCountInString(option.Summary) > format.DecisionWriteSummaryMax {
-			t.Fatalf("published summary exceeds the deployed-reader limit: %+v", option)
+		limit := format.DecisionWriteSummaryMax
+		if strings.HasPrefix(option.Summary, LabelWritePrefix) {
+			limit = 2300
+		}
+		if utf8.RuneCountInString(option.Summary) > limit {
+			t.Fatalf("published summary exceeds the consent limit: %+v", option)
 		}
 	}
 	context, err := json.Marshal(message.Header.Context)
@@ -644,9 +647,9 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	if strings.Contains(string(context), `"effect"`) {
 		t.Fatalf("published decision wrote an effect before deployed readers accepted it: %s", context)
 	}
-	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
+	want := []string{RememberOnlyDecisionLabel(), WriteDecisionLabel(), DenyDecisionLabel()}
 	if !reflect.DeepEqual(labels, want) || !reflect.DeepEqual(decision.Options, wantOptions) ||
-		decision.Recommended != LabelBlock || decision.Why != "The choice is remembered without changing settings." {
+		decision.Recommended != RememberOnlyDecisionLabel() || decision.Why != "Remember only is the default. Settings change requires the separate explicit write option." {
 		t.Fatalf("published decision = %+v", decision)
 	}
 	wire, err := json.Marshal(message.Header.Context[format.DecisionKey])

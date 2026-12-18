@@ -258,7 +258,7 @@ func TestLearningCrashAfterApplyDoesNotRearmOrUndo(t *testing.T) {
 		held.Answer.Label, held.QuestionDigest, held.Answer.At); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyLearningAutoAllowEnabled(root, questionID, true); err != nil {
+	if err := applyLearningAutoAllow(root, questionID); err != nil {
 		t.Fatal(err)
 	}
 	held.LearningAfter = time.Now().UTC().Add(-time.Hour)
@@ -379,7 +379,7 @@ func TestLearningUndoAndCommitSerialize(t *testing.T) {
 		defer f.s.asks.mu.Unlock()
 		for _, candidate := range []string{dir, filepath.Join(dir, "done")} {
 			if _, found, err := readAskPost(candidate, questionID); err == nil && found {
-				f.s.reconcileLearningAskLockedWithConsent(candidate, questionID, commitAt, true)
+				f.s.reconcileLearningAskLocked(candidate, questionID, commitAt)
 				return
 			}
 		}

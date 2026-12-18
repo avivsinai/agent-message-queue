@@ -571,8 +571,12 @@ func ValidateDecisionForWrite(context map[string]any) error {
 		}
 	}
 	for i, option := range decision.Options {
-		if utf8.RuneCountInString(option.Summary) > DecisionWriteSummaryMax {
-			return fmt.Errorf("%s.options[%d].summary: longer than %d code points", decisionContextPath, i, DecisionWriteSummaryMax)
+		summaryMax := DecisionWriteSummaryMax
+		if strings.HasPrefix(option.Summary, DecisionSettingsConsentSummaryPrefix) {
+			summaryMax = decisionConsentSummaryMax
+		}
+		if utf8.RuneCountInString(option.Summary) > summaryMax {
+			return fmt.Errorf("%s.options[%d].summary: longer than %d code points", decisionContextPath, i, summaryMax)
 		}
 		if strings.ContainsFunc(option.Summary, IsControl) {
 			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)

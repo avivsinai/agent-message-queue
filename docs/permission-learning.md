@@ -43,9 +43,9 @@ the local writer gate keeps those write controls hidden and refused in this
 release. Remember-only choices stay on the phone or in the terminal question
 flow.
 
-The new three-answer shape adds `Remember and write user rule` with the exact
-rule and final settings path in its signed option text. The phone shape and
-its write kind and proof stay off until the separate phone consent gate opens.
+The three-answer shape adds `Remember and write user rule` with the exact
+rule and final settings path in its signed option text. Phone publication and
+apply emit this shape. Board and terminal writers remain closed in this change.
 The write option is also absent when the approved action has no faithful bounded shape. Records still carry
 `project_root` and `action_exact` while the gate is closed so events recorded
 by this release retain their project and exact-action eligibility when the
@@ -69,7 +69,12 @@ re-arming; Undo then names the recorded write and the `amq permissions forget`
 command. A relay slow enough to exceed the sleep threshold keeps re-arming the
 window instead of committing; restore timely delivery to finish the write. A
 write recorded without a hold is never auto-applied after upgrade; restart the
-machine agent before using the write choice.
+machine agent before using the write choice. During a mixed upgrade, a #2670
+machine agent can keep showing `Writing in 15 s` without a decision or settings
+write until it restarts. Restart the machine agent after the upgrade so held
+writes complete. A pre-#2670 process can instead record `applied=false` and
+close the answer without a rule or warning; use `amq permissions show <key>`
+and restart instead of treating that outcome as Remember-only.
 
 Phone Deny requires two distinct signed events. The first arms confirmation
 only in memory; the second must reply to the confirmation notice. A restart or
@@ -98,7 +103,9 @@ stored identity, not the login service or terminal environment. Apply
 re-verifies the delivered question bytes, committed digest, and visible
 identity before writing. A relative
 `CLAUDE_CONFIG_DIR` produces a remembered-only question. AMQ never writes
-project, local, or managed settings.
+project, local, or managed settings. Codex, Pi, and agy have no learned-rule
+writer because they have no Claude-style settings allow list. Follow-up issue:
+pending.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the exact normalized action, and the canonical
@@ -238,6 +245,7 @@ amq permissions status --json
 amq permissions list [--json]
 amq permissions show [--json] <key>
 amq permissions decide <key> block
+amq permissions forget <key>
 amq permissions reset
 ```
 
@@ -245,9 +253,10 @@ amq permissions reset
 sessions are refused through `ownerproof.GuardWrite`. Identical replays are
 idempotent and conflicting decisions are refused.
 
-The `amq permissions forget <key>` command is registered only when the
-mixed-reader consent gate opens. Its lifecycle removes only the exact rule
-that AMQ verifiably added and whose text is unchanged. It leaves `$defaults`, lookalike rules, and
+The `amq permissions forget <key>` command is registered. It fits terminal
+Block-only because it only narrows permissions: its lifecycle removes only
+the exact rule that AMQ verifiably added and whose text is unchanged. It never
+records a terminal write decision. It leaves `$defaults`, lookalike rules, and
 every other setting in place. If the same rule existed before AMQ's answer or
 an unforgotten decision in any queue uses it, forget leaves it and says why.
 The last verified shared reference can remove an AMQ-added rule. A missing or
