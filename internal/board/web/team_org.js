@@ -205,8 +205,8 @@
       teamPanel.card.setAttribute("aria-expanded", "true");
       teamPanel.card.setAttribute("aria-controls", node.id);
     }
-    Array.prototype.forEach.call(node.querySelectorAll("[data-team-agent]"), function (agent) {
-      var selected = !!handle && agent.getAttribute("data-team-agent") === handle;
+    Array.prototype.forEach.call(view.querySelectorAll("[data-team-agent]"), function (agent) {
+      var selected = node.contains(agent) && !!handle && agent.getAttribute("data-team-agent") === handle;
       agent.classList.toggle("is-selected", selected);
       if (selected) { agent.setAttribute("aria-current", "true"); }
       else { agent.removeAttribute("aria-current"); }
@@ -277,7 +277,7 @@
     } else if (selected) {
       var session = selected.dataset.teamSession;
       var lead = cards.filter(function (entry) { return entry.getAttribute("data-team-session") === session && entry.hasAttribute("data-team-org-lead"); })[0];
-      openTeamPanel(view, session, "", lead, false);
+      openTeamPanel(view, session, lead ? lead.getAttribute("data-team-handle") || "" : "", lead, false);
     }
   }
   function bindTeamPanel(view) {

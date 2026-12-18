@@ -176,9 +176,10 @@ function makeView() {
   const composer = element("textarea"); composer.setAttribute("data-owner-send-text", ""); composer.value = ""; article.append(composer);
   const coordinator = element("section"); coordinator.id = "team-coordinator"; coordinator.className = "team-coordinator-detail"; coordinator.setAttribute("data-team-coordinator", ""); coordinator.hidden = false;
   const otherArticle = element("article"); otherArticle.className = "team-session"; otherArticle.id = "team/session-5"; otherArticle.dataset = {teamSession:"session-5", teamName:"session-5"}; otherArticle.hidden = true;
-  const index = element("nav"), indexLink = element("a"); index.className = "team-index"; indexLink.setAttribute("href", "#team%2fsession-0"); index.append(indexLink);
+  const otherLeadAgent = element("div"); otherLeadAgent.className = "team-agent"; otherLeadAgent.setAttribute("data-team-agent", "lead-e"); otherArticle.append(otherLeadAgent);
+  const index = element("nav"), indexLink = element("a"), otherIndexLink = element("a"); index.className = "team-index"; indexLink.setAttribute("href", "#team%2fsession-0"); otherIndexLink.setAttribute("href", "#team%2fsession-5"); index.append(indexLink, otherIndexLink);
   home.append(article, otherArticle); view.append(index, workspace, panel, coordinator, home);
-  return {view, container, frame, stage, edges, tree, percent, workspace, panel, panelBody, get close() { return panel.querySelector("[data-team-detail-close]"); }, home, article, otherArticle, indexLink, agent, coderAgent, composer, coordinator};
+  return {view, container, frame, stage, edges, tree, percent, workspace, panel, panelBody, get close() { return panel.querySelector("[data-team-detail-close]"); }, home, article, otherArticle, otherLeadAgent, indexLink, otherIndexLink, agent, coderAgent, composer, coordinator};
 }
 function seat(session, handle, waiting = 0) { return {session, handle, model:"fake-model", state:waiting ? "waits" : "working", state_word:waiting ? "waits for you" : "running", waiting_count:waiting}; }
 function makeModel() {
@@ -240,6 +241,8 @@ const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[d
 // #2682 part 3 review: selection moves the original server-rendered article, never a clone.
 const leadOpen = leadCard.querySelector("[data-team-org-open]");
 assert(leadOpen && leadOpen.tag === "button" && leadOpen.textContent === "" && leadCard.querySelector(".team-org-card-text").textContent.includes("lead-a"), "JavaScript did not separate the lead panel button from its text");
+assert(leadOpen.getAttribute("aria-expanded") === "true", "route-open panel lost its lead card on the next sync");
+click(current.close); assert(document.activeElement === leadOpen, "route-open Close did not return focus to the lead card");
 click(leadOpen);
 assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article) && current.article.id === "team/session-0", "lead selection did not move the original article");
 click(current.close);
@@ -276,6 +279,10 @@ window.location.hash = "#view-team"; current.view.dataset = {teamSelected:"team/
 click(otherCoder); (windowListeners.resize || []).forEach(listener => listener());
 assert(current.panelBody.children.includes(current.otherArticle) && otherCoder.getAttribute("aria-expanded") === "true", "#view-team resize replaced the selected coder with the route lead");
 click(current.close); window.location.hash = "#team/session-0";
+model.team_org.teams[5].leads = [seat("session-5", "lead-e")]; model.team_org.teams[5].lead_note = ""; encoded.textContent = JSON.stringify(model); render();
+click(current.otherIndexLink); window.location.hash = "#team/session-5"; current.view.dataset = {teamSelected:"team/session-5"}; current.article.hidden = true; current.otherArticle.hidden = false; render();
+assert(current.otherLeadAgent.classList.contains("is-selected") && current.otherLeadAgent.getAttribute("aria-current") === "true" && !current.agent.classList.contains("is-selected") && current.agent.getAttribute("aria-current") == null, "index route did not move Agents selection to the new lead");
+click(current.close); window.location.hash = "#team/session-0"; current.view.dataset = {teamSelected:"team/session-0"}; current.article.hidden = false; current.otherArticle.hidden = true; render();
 const coordinatorOpen = current.tree.querySelector(".team-org-root").querySelector("[data-team-org-open]"); click(coordinatorOpen);
 assert(current.panelBody.children.includes(current.coordinator) && current.article.hidden, "coordinator selection did not use its server-rendered section");
 (windowListeners.resize || []).forEach(listener => listener());
@@ -285,7 +292,7 @@ assert(current.panelBody.children.includes(current.coordinator), "List and Canva
 click(current.close);
 assert(current.coordinator.hidden && !current.panelBody.children.includes(current.coordinator) && !current.article.hidden, "coordinator Close did not restore its section and the selected team article");
 click(coordinatorOpen); click(current.indexLink);
-assert(current.panelBody.children.includes(current.article) && leadOpen.getAttribute("aria-expanded") === "true" && current.coordinator.hidden, "same-team index did not replace the coordinator with the lead panel");
+assert(current.panelBody.children.includes(current.article) && current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]").getAttribute("aria-expanded") === "true" && current.coordinator.hidden, "same-team index did not replace the coordinator with the lead panel");
 click(current.close);
 assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includes("lead-a"), "lead card lost its team name or handle");
 assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
@@ -433,7 +440,7 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
   const teams = current.tree.querySelectorAll("[data-team-org-session]");
   assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
-model.team_org.teams[1].leads = [{session:"session-0",handle:"team-name",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
+model.team_org.teams[1].leads = [{session:"session-0",handle:"team",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
 encoded.textContent = JSON.stringify(model); render();
 const ambiguousName = current.tree.querySelectorAll(".team-org-name-toggle").find(node => node.getAttribute("data-team-session") === "session-0"), ambiguousHash = window.location.hash;
 assert(ambiguousName && ambiguousName.getAttribute("aria-label") === "Open session-0 team details" && ambiguousName.parentElement.textContent === "session-0", "two leads did not expose the team-name panel button beside its text");
