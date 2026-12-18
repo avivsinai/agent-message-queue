@@ -120,30 +120,13 @@ exec /bin/sleep 60
 	if err != nil {
 		t.Fatal(err)
 	}
-	declarationPath := filepath.Join(project, ".amq", "launch.json")
-	declarationBytes, err := os.ReadFile(declarationPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declaration, err := launch.ParseProjectConfig(declarationPath, declarationBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declaration.RecoverExitedSeats = true
-	declarationBytes, err = launch.MarshalProjectConfig(declaration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(declarationPath, declarationBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	adapter := launch.NewClaudeAdapter(launch.ClaudeProvider)
 	freshPlan, err := adapter.PlanFresh(launch.PlanRequest{Handle: "worker", Session: "source", ProjectRoot: project, Cwd: project, LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a1", Named: true, ResumePolicy: launch.ResumeEnabled})
 	if err != nil {
 		t.Fatal(err)
 	}
 	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
-	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, RecoverExitedSeats: true, Agents: []launch.AgentPlan{freshPlan}})
+	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}})
 	f.run("launch", "--session", "source", "--launcher", "tmux", "--json")
 	type conversationRow struct {
 		Handle string `json:"handle"`
@@ -227,7 +210,7 @@ exec /bin/sleep 60
 	if err != nil {
 		t.Fatal(err)
 	}
-	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, RecoverExitedSeats: true, Agents: []launch.AgentPlan{resumePlan}})
+	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{resumePlan}})
 	q = board.AnswerRequest{Action: board.ActionResumeSession, ActionID: ownerSendTestID("A-000000000032"), Session: "source"}
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "started" {
 		t.Fatalf("board resume = %+v", result)

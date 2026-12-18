@@ -127,6 +127,8 @@ func TestPublicLaunchPlanAppliesWithEmptyDecisionsWhenReady(t *testing.T) {
 	}
 }
 
+// #2699 head 42a0dcf0e (https://github.com/avivsinai/agent-message-queue/pull/2699/commits/42a0dcf0e3969c291d4544ba3c58155c446ddc1d)
+// broke the documented two-step CLI flow by copying recovery into --plan without exposing it.
 func TestPublicLaunchTwoStepApplyIgnoresDeclarationRecovery(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	path := filepath.Join(project, setupConfigPath)

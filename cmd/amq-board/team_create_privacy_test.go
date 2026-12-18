@@ -86,6 +86,8 @@ func (teamPreflightErrorRunner) Run(_ context.Context, _ string, argv []string) 
 	return nil, fmt.Errorf("preflight failed at %s", teamTestFlag(argv, "--fleet"))
 }
 
+// #2699 preview-path nit (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// the temporary preflight fleet path never reaches the board log.
 func TestTeamSetupPreflightScrubsTemporaryFleetPath(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	f.env.Run = teamPreflightErrorRunner{}

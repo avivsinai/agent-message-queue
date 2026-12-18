@@ -173,30 +173,30 @@ func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRep
 	return fleet, append(encoded, '\n'), nil
 }
 
-func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig, data []byte) (internallaunch.ProjectConfig, []byte, error) {
+// teamDeclarationCheck reports whether an existing same-name declaration keeps
+// its released recovery value (key absent, so false).
+func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) (bool, error) {
 	path := filepath.Join(root, ".amq", "launch.json")
 	raw, err := fsq.ReadRegularNoFollowBounded(path, teamDeclarationMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return fleet, data, nil
+		return false, nil
 	}
 	if err != nil {
-		return fleet, data, errors.New("existing team declaration could not be read")
+		return false, errors.New("existing team declaration could not be read")
 	}
 	declaration, err := internallaunch.ParseProjectConfig(path, raw)
 	if err != nil {
-		return fleet, data, errors.New("existing team declaration could not be validated")
+		return false, errors.New("existing team declaration could not be validated")
 	}
 	if declaration.DefaultSession != request.Name {
-		return fleet, data, teamDeclarationConflict{name: declaration.DefaultSession}
+		return false, teamDeclarationConflict{name: declaration.DefaultSession}
 	}
-	recovery := declaration.RecoverExitedSeats
+	legacy := !declaration.RecoverExitedSeats
 	declaration.RecoverExitedSeats = fleet.RecoverExitedSeats
 	if !reflect.DeepEqual(declaration, fleet) {
-		return fleet, data, errors.New("the existing same-name declaration differs from the requested team")
+		return false, errors.New("the existing same-name declaration differs from the requested team")
 	}
-	fleet.RecoverExitedSeats = recovery
-	data, err = internallaunch.MarshalProjectConfig(fleet)
-	return fleet, data, err
+	return legacy, nil
 }
 
 func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
@@ -332,9 +332,14 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if !hasManagedLauncher {
 		return teamCreatePlan{}, errors.New("repository configuration requires a managed launcher, not commands")
 	}
-	fleet, data, err = teamDeclarationCheck(repository.ProjectRoot, request, fleet, data)
+	legacy, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
 	if err != nil {
 		return teamCreatePlan{}, err
+	}
+	if legacy {
+		if fleet, data, err = legacyTeamFleet(request, repository); err != nil {
+			return teamCreatePlan{}, err
+		}
 	}
 	present, err := team.RecordEntryExists(store.BaseRoot, request.Name)
 	if err != nil {

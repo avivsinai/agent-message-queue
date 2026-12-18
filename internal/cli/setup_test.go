@@ -218,6 +218,8 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	}
 }
 
+// #2699's existing-declaration ruling (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// canonical setup rewrites never add recovery to an existing no-key declaration.
 func TestSetupRewritePreservesExistingRecoveryOptOut(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

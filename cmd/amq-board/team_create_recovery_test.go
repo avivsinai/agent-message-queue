@@ -44,70 +44,54 @@ func realTeamRecoveryFixture(t *testing.T) (teamRealCLIFixture, board.AnswerRequ
 	return f, q, request, operations
 }
 
+// #2699 B2 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// adding false to a recorded no-key declaration is an owner edit that Abort preserves.
 func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		legacy bool
-	}{
-		{name: "owner adds false to released omitted declaration", legacy: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newTeamCreateTestEnvWithMode(t, "")
-			plan := f.plan
-			if tc.legacy {
-				fleet, data, err := legacyTeamFleet(f.request, plan.Repository)
-				if err != nil {
-					t.Fatal(err)
-				}
-				plan.Fleet, plan.FleetData = fleet, data
-			}
-			expected, err := teamDeclarationBytes(plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			files, created, err := teamDeclarationSnapshot(plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan.DeclarationFiles, plan.DeclarationDirCreated = files, created
-			canonical := expected[".amq/launch.json"]
-			recorded := canonical
-			var actual []byte
-			if tc.legacy {
-				recorded = canonical
-				actual = bytes.Replace(recorded, []byte("  \"schema\":"), []byte("  \"recover_exited_seats\": false,\n  \"schema\":"), 1)
-			} else {
-				actual = bytes.Replace(canonical, []byte("  \"recover_exited_seats\": true,\n"), nil, 1)
-			}
-			if bytes.Equal(recorded, actual) {
-				t.Fatal("recovery-only edit did not change the declaration")
-			}
-			for i := range plan.DeclarationFiles {
-				if plan.DeclarationFiles[i].Path == ".amq/launch.json" {
-					plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(recorded))
-				}
-			}
-			for name, data := range expected {
-				if name == ".amq/launch.json" {
-					data = actual
-				}
-				path := filepath.Join(f.project, name)
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, data, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			result := rollbackTeamDeclaration(plan)
-			if !slices.Contains(result.Kept, ".amq/launch.json") {
-				t.Fatalf("recovery-only owner edit was not kept: %+v", result)
-			}
-			after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json"))
-			if err != nil || !bytes.Equal(after, actual) {
-				t.Fatalf("owner-edited declaration changed: %v", err)
-			}
-		})
+	f := newTeamCreateTestEnvWithMode(t, "")
+	plan := f.plan
+	fleet, data, err := legacyTeamFleet(f.request, plan.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Fleet, plan.FleetData = fleet, data
+	expected, err := teamDeclarationBytes(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, created, err := teamDeclarationSnapshot(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.DeclarationFiles, plan.DeclarationDirCreated = files, created
+	canonical := expected[".amq/launch.json"]
+	actual := bytes.Replace(canonical, []byte("  \"schema\":"), []byte("  \"recover_exited_seats\": false,\n  \"schema\":"), 1)
+	if bytes.Equal(canonical, actual) {
+		t.Fatal("recovery-only edit did not change the declaration")
+	}
+	for i := range plan.DeclarationFiles {
+		if plan.DeclarationFiles[i].Path == ".amq/launch.json" {
+			plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(canonical))
+		}
+	}
+	for name, data := range expected {
+		if name == ".amq/launch.json" {
+			data = actual
+		}
+		path := filepath.Join(f.project, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := rollbackTeamDeclaration(plan)
+	if !slices.Contains(result.Kept, ".amq/launch.json") {
+		t.Fatalf("recovery-only owner edit was not kept: %+v", result)
+	}
+	after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json"))
+	if err != nil || !bytes.Equal(after, actual) {
+		t.Fatalf("owner-edited declaration changed: %v", err)
 	}
 }
 

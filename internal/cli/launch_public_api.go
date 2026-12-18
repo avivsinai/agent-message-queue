@@ -246,8 +246,7 @@ func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.T
 	if err != nil {
 		return launchapi.TargetV1{}, err
 	}
-	target := launchapi.TargetV1{ProjectRoot: filepath.Clean(projectRoot), SessionRoot: filepath.Clean(root), Session: session}
-	return target, nil
+	return launchapi.TargetV1{ProjectRoot: filepath.Clean(projectRoot), SessionRoot: filepath.Clean(root), Session: session}, nil
 }
 
 func decodePublicPlacement(raw string) (*launchapi.PlacementV1, error) {

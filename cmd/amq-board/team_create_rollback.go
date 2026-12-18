@@ -101,30 +101,19 @@ func teamDeclarationSnapshot(plan teamCreatePlan) ([]teamDeclarationFileState, b
 	return files, created, nil
 }
 
-func teamDeclarationHashes(plan teamCreatePlan) (map[string]string, error) {
-	expected, err := teamDeclarationBytes(plan)
-	if err != nil {
-		return nil, err
-	}
-	current := make(map[string]string, len(expected))
-	for name, data := range expected {
-		current[name] = fmt.Sprintf("%x", sha256.Sum256(data))
-	}
-	return current, nil
-}
-
 func validateTeamDeclarationFiles(plan teamCreatePlan) error {
 	if plan.DeclarationFiles == nil {
 		return nil
 	}
-	current, err := teamDeclarationHashes(plan)
+	expected, err := teamDeclarationBytes(plan)
 	if err != nil || len(plan.DeclarationFiles) != len(teamDeclarationPaths) {
 		return errors.New("team progress declaration rollback state is invalid")
 	}
-	seen := make(map[string]bool, len(current))
+	seen := make(map[string]bool, len(expected))
 	for _, file := range plan.DeclarationFiles {
-		_, ok := current[file.Path]
-		if !ok || seen[file.Path] || file.Existing && file.SHA256 != "" || !file.Existing && file.SHA256 != current[file.Path] {
+		data, ok := expected[file.Path]
+		hash := fmt.Sprintf("%x", sha256.Sum256(data))
+		if !ok || seen[file.Path] || file.Existing && file.SHA256 != "" || !file.Existing && file.SHA256 != hash {
 			return errors.New("team progress declaration rollback state is invalid")
 		}
 		seen[file.Path] = true
@@ -198,10 +187,7 @@ func rollbackTeamDeclaration(plan teamCreatePlan) teamRollbackResult {
 		}
 		if readErr != nil {
 			result.keep(root, file.Path, readErr, false)
-			continue
-		}
-		actualHash := fmt.Sprintf("%x", sha256.Sum256(data))
-		if actualHash != file.SHA256 {
+		} else if file.SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
 			result.Kept = append(result.Kept, file.Path)
 		} else {
 			if teamRollbackBeforeDelete != nil {

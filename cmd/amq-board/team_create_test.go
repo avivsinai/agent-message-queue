@@ -210,11 +210,6 @@ func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if tc.option == launchapi.DecisionAbort {
-				if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
 			answer := f.answer
 			answer.Item, answer.Option = first.Choices[0].ActionID, string(tc.option)
 			ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, false)

@@ -1,7 +1,6 @@
 package launch
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -84,37 +83,6 @@ func TestProjectConfigRejectsDuplicateJSONKeys(t *testing.T) {
 	}
 }
 
-// A canonical rewrite preserves the released value and omits the key when off.
-func TestProjectConfigRecoveryDefaultAndOptOutRoundTrip(t *testing.T) {
-	for _, tc := range []struct {
-		name, document string
-		want, wantKey  bool
-	}{
-		{name: "missing stays off", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`},
-		{name: "explicit false stays off", document: `{"schema":1,"recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`},
-		{name: "explicit true stays on", document: `{"schema":1,"recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`, want: true, wantKey: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := ParseProjectConfig(".amq/launch.json", []byte(tc.document))
-			if err != nil || cfg.RecoverExitedSeats != tc.want {
-				t.Fatalf("ParseProjectConfig recovery = %t, %v; want %t", cfg.RecoverExitedSeats, err, tc.want)
-			}
-			encoded, err := MarshalProjectConfig(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(encoded, &fields); err != nil || (fields["recover_exited_seats"] != nil) != tc.wantKey {
-				t.Fatalf("canonical recovery key = %v, want %t: %s, %v", fields["recover_exited_seats"] != nil, tc.wantKey, encoded, err)
-			}
-			replayed, err := ParseProjectConfig(".amq/launch.json", encoded)
-			if err != nil || replayed.RecoverExitedSeats != tc.want {
-				t.Fatalf("round-trip recovery = %t, %v; want %t", replayed.RecoverExitedSeats, err, tc.want)
-			}
-		})
-	}
-}
-
 func TestProjectConfigNativeAdoptionGrammarAndUniqueness(t *testing.T) {
 	const nativeID = "11111111-1111-4111-8111-111111111111"
 	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"agents":[{"handle":"claude","command":["claude"],"adopt_conversation":"`+nativeID+`"}]}`))
@@ -167,6 +135,8 @@ func TestProjectConfigWithoutResumeInputKeepsRosterDigest(t *testing.T) {
 	if digest != beforeResumeInput {
 		t.Fatalf("roster digest = %s, want pre-resume-input digest %s", digest, beforeResumeInput)
 	}
+	// #2699's crash-journal ruling (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+	// a released explicit-true declaration keeps its roster digest and resumes its journal.
 	cfg.RecoverExitedSeats = true
 	const releasedRecovery = "840b95ab49b15d979709064c7437e98c1e336366e934d2611727d3ae36aedc73"
 	if got, err := projectConfigDigest(cfg); err != nil || got != releasedRecovery {
