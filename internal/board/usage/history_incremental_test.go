@@ -1,7 +1,11 @@
 package usage
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -257,6 +261,13 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := historyTestStore(t)
+			streamStore := store.(interface {
+				edge.HistoryPersistence
+				SaveHistoryView([]byte) error
+				SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
+				LoadHistoryView() ([]byte, bool, error)
+				HashHistoryView() ([32]byte, bool, error)
+			})
 			files := map[string]edge.HistoryFile{}
 			records := map[string]*edge.HistoryRecord{}
 			revision := uint64(0)
@@ -291,9 +302,16 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				t.Fatal(err)
 			}
 			merger.Commit(previous.Stats.Revision)
+			previousJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: previous, SourceTime: time.Unix(1, 0)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := streamStore.SaveHistoryView(previousJSON); err != nil {
+				t.Fatal(err)
+			}
 			for _, st := range tc.steps {
 				st.change(save, records)
-				fast, err := merger.PrepareIncrementalListPrices(shipped, previous)
+				fast, err := merger.PrepareIncrementalListPrices(shipped, previous.Stats.Revision)
 				if err != nil {
 					t.Fatalf("%s preparation: %v", st.name, err)
 				}
@@ -305,6 +323,36 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					t.Fatalf("%s merge: %v", st.name, err)
 				}
 				got.Stats.Elapsed = 0
+				splicedFast := fast && got.Delta != nil
+				if splicedFast {
+					if got.Buckets != nil {
+						t.Fatalf("%s delta merge returned full buckets", st.name)
+					}
+					delta := *got.Delta
+					delta.PreviousBuckets = previous.Stats.BucketCount
+					var spliced int
+					delta.WrittenBuckets = &spliced
+					head := got
+					head.Delta = nil
+					hash, err := streamStore.SaveHistoryViewStream(func(w io.Writer) error {
+						return SpliceHistoryView(w, bytes.NewReader(previousJSON), HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: head, SourceTime: time.Unix(1, 0)}, delta)
+					})
+					if err != nil {
+						t.Fatalf("%s splice: %v", st.name, err)
+					}
+					got.Stats.BucketCount = spliced
+					previousJSON, _, err = streamStore.LoadHistoryView()
+					if err != nil || hash != sha256.Sum256(previousJSON) {
+						t.Fatalf("%s splice hash: %v", st.name, err)
+					}
+					var splicedView HistoryViewSnapshot
+					if err := json.Unmarshal(previousJSON, &splicedView); err != nil {
+						t.Fatal(err)
+					}
+					got.Buckets = splicedView.Merge.Buckets
+				} else if got.Delta != nil {
+					t.Fatalf("%s full fallback returned a delta", st.name)
+				}
 				if tc.wantCost != 0 {
 					total := 0.0
 					for _, bucket := range got.Buckets {
@@ -332,6 +380,32 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					}
 					if string(gotJSON) != string(fullJSON) {
 						t.Fatalf("%s incremental view differs from full merge %d\n got=%.600s\nfull=%.600s", st.name, run, gotJSON, fullJSON)
+					}
+					if splicedFast {
+						splicedHash, found, err := streamStore.HashHistoryView()
+						if err != nil || !found {
+							t.Fatalf("%s read spliced hash: found=%t %v", st.name, found, err)
+						}
+						fullHash, err := streamStore.SaveHistoryViewStream(func(w io.Writer) error {
+							return WriteHistoryView(w, HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: full, SourceTime: time.Unix(1, 0)})
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						if splicedHash != fullHash {
+							t.Fatalf("%s spliced view differs from fresh full write", st.name)
+						}
+						previousJSON, _, err = streamStore.LoadHistoryView()
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						if _, err := streamStore.SaveHistoryViewStream(func(w io.Writer) error {
+							return WriteHistoryView(w, HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: full, SourceTime: time.Unix(1, 0)})
+						}); err != nil {
+							t.Fatal(err)
+						}
+						previousJSON = fullJSON
 					}
 				}
 				// A merge whose duplicates exceed the retained limit keeps no

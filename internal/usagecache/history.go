@@ -229,6 +229,12 @@ func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
 // through a writer callback without an extra Marshal/TrimSpace buffer copy,
 // enforcing the size bound and returning the SHA-256 digest of the trimmed JSON
 // bytes.
+// OpenHistoryView opens the current view for streaming inside a publication
+// callback. The atomic writer has not renamed its temporary file yet.
+func (s *HistoryStore) OpenHistoryView() (io.ReadCloser, error) {
+	return os.Open(filepath.Join(s.dir, historyViewFile))
+}
+
 func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
 	if err := s.ensureDir(); err != nil {
 		return [32]byte{}, err

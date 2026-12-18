@@ -42,6 +42,8 @@ type HistoryMergeStats struct {
 	// Full marks a readable capacity-limited subset, never a complete zero.
 	Full           bool
 	UnindexedFiles int
+	// BucketCount is publisher state, not part of the persisted view.
+	BucketCount int `json:"-"`
 }
 
 // HistoryMerge is a machine-wide merged view of retained local records.
@@ -101,8 +103,23 @@ func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+// HistoryMergeDelta replaces the buckets of the named sessions in a verified
+// previous view. Buckets is sorted in the same total order as a full merge.
+type HistoryMergeDelta struct {
+	Replaced map[SessionRef]struct{}
+	Buckets  []HistoryBucket
+	// PreviousBuckets is supplied by the publisher from its last full write.
+	PreviousBuckets int
+	// WrittenBuckets optionally receives the actual output count for the next
+	// publisher pass. Neither count is part of the persisted JSON.
+	WrittenBuckets *int
+}
+
 type HistoryMerge struct {
 	Buckets []HistoryBucket
+	// Delta is set only for an incremental list-price merge. The publisher
+	// splices it into the verified previous view instead of decoding that view.
+	Delta *HistoryMergeDelta `json:"-"`
 	// Responses is the same deduplicated evidence before hour bucketing.
 	// The compact index has no response or request IDs, so those fields stay
 	// empty. Native session IDs stay in memory and never enter persisted JSON.
@@ -393,6 +410,10 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		return merged, err
 	}
 	m.pendingIncremental, m.preparedIndex = nil, nil
+	// The previous delta has no full bucket cache. Do not serve it as a full
+	// result when the new index revision happens to be unchanged.
+	m.cacheValid = false
+	m.buckets, m.responses = nil, nil
 	return m.mergeOnce(prices, listPrices, responseFilter)
 }
 
@@ -982,11 +1003,13 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 		return HistoryMerge{}, fmt.Errorf("history index changed during merge")
 	}
 
+	var delta *HistoryMergeDelta
 	if incremental != nil {
-		buckets, err = m.finishIncremental(incremental, buckets, uniqueRows, confirmed)
+		delta, err = m.finishIncremental(incremental, buckets, uniqueRows, confirmed)
 		if err != nil {
 			return HistoryMerge{}, err
 		}
+		buckets = nil
 		uniqueRows = incremental.retained.rows
 		retained = incremental.retained
 	} else {
@@ -998,13 +1021,15 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 			retained = nil
 		}
 	}
+	// A delta has no full bucket cache: the publisher splices the verified
+	// on-disk view. The full retry above supplies a full result when needed.
 	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = revision, priceHash, buckets, responses, uniqueRows, listPrices
-	m.cacheValid = true
+	m.cacheValid = delta == nil
 	m.responseFilterHash = filterHash
 	m.more, m.full, m.unindexed = more, full, unindexed
 	m.committed = false
 	m.incremental = retained
-	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed}}, nil
+	return HistoryMerge{Buckets: buckets, Delta: delta, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed, BucketCount: len(buckets)}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {
