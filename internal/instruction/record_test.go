@@ -116,6 +116,9 @@ func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
 		method   string
 	}{
 		{name: "pi", harness: "pi", target: "pi:lead", instance: "instance-1", method: "input.interactive"},
+		// Released readers return invalid_provenance for agy evidence written
+		// before a writer rollback.
+		{name: "agy", harness: "agy", target: "agy:lead", instance: "instance-1", method: "UserPromptSubmit"},
 		// Released readers return invalid_provenance for Codex evidence written
 		// before a writer rollback.
 		{name: "codex", harness: "codex", target: "codex:01a165af5f6d7270bb60671490b46ea1", instance: "0123456789abcdef0123456789abcdef", method: "UserPromptSubmit"},
