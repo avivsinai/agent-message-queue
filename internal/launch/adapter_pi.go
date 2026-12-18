@@ -188,7 +188,7 @@ func piArgRules() map[string]argumentRule {
 func validatePiStaticApprovalArgs(args []string) error {
 	for _, arg := range args {
 		if arg == "--approve" || arg == "-a" {
-			return fmt.Errorf("Pi %s cannot approve project code; use operator --approve-pi", arg)
+			return fmt.Errorf("pi %s cannot approve project code; use operator --approve-pi", arg)
 		}
 	}
 	return nil
