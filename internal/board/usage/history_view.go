@@ -89,12 +89,51 @@ func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
 	return view, nil
 }
 
-// WriteHistoryView validates and writes a compact JSON view (with trailing newline) to w.
+// WriteHistoryView validates and writes a compact JSON view (with trailing
+// newline) to w. It writes the same bytes as json.Encoder.Encode of view, but
+// encodes one bucket at a time instead of buffering the whole document.
 func WriteHistoryView(w io.Writer, view HistoryViewSnapshot) error {
 	if err := ValidateHistoryView(view); err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(view)
+	buckets := view.Merge.Buckets
+	if len(buckets) == 0 {
+		return json.NewEncoder(w).Encode(view)
+	}
+	view.Merge.Buckets = nil
+	var frame bytes.Buffer
+	if err := json.NewEncoder(&frame).Encode(view); err != nil {
+		return err
+	}
+	// Buckets is the first member of the merge, so its first null is the cut.
+	before, after, ok := bytes.Cut(frame.Bytes(), []byte(`"Buckets":null`))
+	if !ok {
+		return errors.New("history view: missing buckets field")
+	}
+	if _, err := w.Write(before); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.WriteString(`"Buckets":[`)
+	enc := json.NewEncoder(&buf)
+	for i := range buckets {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if err := enc.Encode(&buckets[i]); err != nil {
+			return err
+		}
+		buf.Truncate(buf.Len() - 1)
+		if buf.Len() >= 32<<10 {
+			if _, err := buf.WriteTo(w); err != nil {
+				return err
+			}
+		}
+	}
+	buf.WriteByte(']')
+	buf.Write(after)
+	_, err := buf.WriteTo(w)
+	return err
 }
 
 // EncodeHistoryView validates a view before its atomic local write.

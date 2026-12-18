@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -205,6 +206,39 @@ func TestTeamCreateDetectsHubRosterChange(t *testing.T) {
 	}
 	if teamHubUnchanged(f.plan, f.store) {
 		t.Fatal("hub roster change was not detected")
+	}
+}
+
+// #2699 ruling (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// a team over an existing same-name declaration without the key keeps
+// recovery off, and its launch choice resumes.
+func TestTeamCreateAdoptsSameNameReleasedDeclaration(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	fleet, _, err := legacyTeamFleet(f.request, f.plan.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released, err := internallaunch.MarshalProjectConfig(fleet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.project, ".amq", "launch.json")
+	if err := os.WriteFile(path, released, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, false)
+	first := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if first.Indeterminate || len(first.Choices) != 1 {
+		t.Fatalf("same-name start = %+v", first)
+	}
+	answer := f.answer
+	answer.Item, answer.Option = first.Choices[0].ActionID, string(launchapi.DecisionAcceptDegraded)
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+	if result.Indeterminate || result.ID != "message-one" || f.applyCall != 1 {
+		t.Fatalf("same-name resume = %+v, applies=%d", result, f.applyCall)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, released) {
+		t.Fatalf("existing declaration changed: %v", err)
 	}
 }
 

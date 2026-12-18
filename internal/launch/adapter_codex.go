@@ -85,7 +85,7 @@ func (adapter *CodexAdapter) Name() string      { return CodexProvider }
 func (adapter *CodexAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *CodexAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, codexEnvRules(), codexArgRules())
+	return validateCommittedConfig(request, codexEnvRules(), codexArgRules(), codexBypassArgs())
 }
 
 // probe returns the Codex CLI's standard capability report, plus the
@@ -377,7 +377,10 @@ func validateCodexConfigOverrides(args []string) error {
 }
 
 func codexBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--dangerously-bypass-approvals-and-sandbox": {}}
+	return map[string]struct{}{
+		"--dangerously-bypass-approvals-and-sandbox": {},
+		"--yolo": {},
+	}
 }
 
 func codexVersion(output string) string {

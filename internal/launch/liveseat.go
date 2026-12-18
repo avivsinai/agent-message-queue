@@ -100,11 +100,11 @@ func classifyOneLiveSeat(facts SeatFacts) SeatDisposition {
 }
 
 // joinPlacementSupported reports whether new seats can join the bound layout
-// as requested: anywhere in a tmux session, and in the bound tab of Rex while
-// the request does not ask for another target or layout.
+// as requested: anywhere in a tmux session or Ghostty window, and in the bound
+// tab of Rex while the request does not ask for another target or layout.
 func joinPlacementSupported(binding BindingRecord, placement *Placement) bool {
 	if placement == nil {
-		return binding.Backend == LauncherTMux || binding.Backend == LauncherRex
+		return binding.Backend == LauncherTMux || binding.Backend == LauncherRex || binding.Backend == LauncherGhostty
 	}
 	if binding.Backend != LauncherRex {
 		return false
@@ -138,7 +138,7 @@ func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
 			missing = append(missing, agent.Handle)
 		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 || binding.Backend == LauncherGhostty && len(missing) != 1 {
 		return ""
 	}
 	return fmt.Sprintf("the running layout has no seat for %s; to keep its live seats and open the missing ones, run amq launch --session %s --on-live %s",
@@ -146,7 +146,13 @@ func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
 }
 
 // joinRefusalRemedy says what to do when live seats cannot be joined.
-func joinRefusalRemedy(reason, session string) string {
+func joinRefusalRemedy(reason, session, backend string, placement *Placement, created int) string {
+	if backend == LauncherGhostty && reason == PlacementUnsupportedReason {
+		if created == 1 && placement != nil {
+			return "Ghostty live join cannot add a seat with an explicit or declared placement; remove --placement if you passed it, or close with amq launch close --session " + shellQuote(session) + " and launch again"
+		}
+		return "Ghostty adds one seat per launch; declare one new seat and run amq launch again"
+	}
 	if reason != callerContextDiffersReason {
 		return ""
 	}
@@ -276,6 +282,8 @@ func decideLiveSeats(participants []PrepareParticipant, binding BindingRecord, i
 		return seats, false, ""
 	}
 	switch {
+	case binding.Backend == LauncherGhostty && created != 1:
+		reason = PlacementUnsupportedReason
 	case !joinPlacementSupported(binding, placement):
 		reason = PlacementUnsupportedReason
 	case binding.Backend == LauncherRex && !reflect.DeepEqual(callerContext, binding.CallerContext):

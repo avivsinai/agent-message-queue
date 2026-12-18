@@ -84,8 +84,7 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	return learningQuestionInHome(t, nil)
 }
 
-// replyToLearningWritePost first exercises the real closed-gate owner path,
-// then replays that signed claim through the enabled inner reconciliation.
+// replyToLearningWritePost drives a signed write answer through production reconciliation.
 func replyToLearningWritePost(t *testing.T, f *standaloneFixture, root *fsq.DeliveryRoot, event permlearn.Event, post nostr.Event, at time.Time) {
 	t.Helper()
 	replyToDecisionPost(t, f, post, "2", at)
@@ -160,7 +159,7 @@ func reconcileLearningWriteForTest(t *testing.T, f *standaloneFixture, root *fsq
 		if !f.s.writeLearningStateLocked(candidate, questionID, claim) {
 			t.Fatal("could not reset the test learning claim")
 		}
-		f.s.reconcileLearningAskLockedWithConsent(candidate, questionID, now, true)
+		f.s.reconcileLearningAskLocked(candidate, questionID, now)
 		return
 	}
 	t.Fatal("learning claim is missing")
@@ -190,8 +189,8 @@ func shortLearningConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event per
 			t.Fatal(err)
 		}
 		decision, ok, err := format.ParseDecision(message.Header.Context)
-		if err != nil || !ok || len(decision.Options) != 4 {
-			t.Fatalf("record-only fixture options = %+v, %t, %v", decision.Options, ok, err)
+		if err != nil || !ok || len(decision.Options) != 3 {
+			t.Fatalf("write-consent fixture options = %+v, %t, %v", decision.Options, ok, err)
 		}
 		write := format.DecisionOption{Label: permlearn.WriteDecisionLabel(), Summary: permlearn.WriteDecisionSummary(question)}
 		decision.Options = []format.DecisionOption{

@@ -666,7 +666,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		approved := *snapshot.AMQExecutable
 		authorizedAMQ, amqPath = &approved, approved.Path
 	}
-	config := ProjectConfig{Schema: ProjectConfigSchema, DefaultSession: prepared.Target.Session, Layout: LayoutIntent{Type: LayoutColumns}}
+	config := ProjectConfig{Schema: ProjectConfigSchema, DefaultSession: prepared.Target.Session, RecoverExitedSeats: prepared.RecoverExitedSeats, Layout: LayoutIntent{Type: LayoutColumns}}
 	adapters := make(map[string]HarnessAdapter, len(runnable))
 	executionOptions := make(map[string]PrepareExecutionOptions, len(runnable))
 	authorizedIdentities := make(map[string]AuthorizedParticipantIdentity, len(snapshot.Participants))

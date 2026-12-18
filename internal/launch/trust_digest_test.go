@@ -9,6 +9,48 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+// #2699 follow-up (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7830238764):
+// production planTrust gives explicit-false and no-key declarations the same released subject.
+func TestRecoveryDeclarationKeepsReleasedTrustSubject(t *testing.T) {
+	project, provider := testExecutable(t, ClaudeProvider)
+	_, root := harnessRoot(t)
+	amqPath, amqIdentity, err := canonicalFile(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := NewClaudeAdapter(provider)
+	planRequest := planRequest(project, "claude")
+	planRequest.AMQExecutable = provider
+	fresh, err := adapter.PlanFresh(planRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := ""
+	for _, document := range []string{
+		`{"schema":1,"recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`,
+		`{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`,
+	} {
+		config, err := ParseProjectConfig(".amq/launch.json", []byte(document))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := ReconcileRequest{ProjectRoot: project, Session: "collab", Root: root, AMQPath: provider,
+			Config: config, TrustDeclaration: true,
+			AuthorizedAMQ: &PreparedExecutable{Path: amqPath, Identity: amqIdentity}}
+		trust, err := request.planTrust(Plan{Version: PlanVersion, Agents: []AgentPlan{fresh}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if released == "" {
+			released = trust.current
+			continue
+		}
+		if trust.current != released {
+			t.Fatalf("no-key trust subject = %q, explicit-false released subject = %q", trust.current, released)
+		}
+	}
+}
+
 func TestExecutionTrustDigestBindsSessionAndPhysicalRoot(t *testing.T) {
 	_, firstRoot := openTestRoot(t)
 	_, secondRoot := openTestRoot(t)

@@ -365,11 +365,9 @@ func TestParkedHoldRechecksWithoutCountingAnOffer(t *testing.T) {
 	}
 }
 
-// Issue #1660: informational mail must stay readable without triggering
-// a turn, even when the hook channel has to fall back to terminal input.
-// sd9k: a parked cohort has no queueable delivery for a non-pi seat. The
-// bridge's NotApplicable result must not fall through and type at its bound.
-func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
+// #2714 and its observed case supersede #1772's no-terminal-offer rule:
+// one bounded reminder prevents an idle seat from waiting 27 minutes for mail.
+func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.send("pending", format.PriorityNormal)
 	for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 20; i++ {
@@ -382,11 +380,11 @@ func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
 	}
 	h.now = h.deadline()
 	h.scan(h.cfg)
-	if got := h.rings(); got != 0 {
-		t.Fatalf("parked non-pi seat typed %d doorbells", got)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("parked non-pi seat typed %d doorbells, want one", got)
 	}
-	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellInitialAttemptBudget {
-		t.Fatalf("typed attempt count = %d, want unchanged cap %d", got, wakeDoorbellInitialAttemptBudget)
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellInitialAttemptBudget+1 {
+		t.Fatalf("typed attempt count = %d, want one promoted attempt", got)
 	}
 	wantNextOffer := h.now.Add(wakeDoorbellAttentionRetryMax)
 	if got := h.deadline(); !got.Equal(wantNextOffer) {
@@ -399,6 +397,90 @@ func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
 	if h.cfg.doorbell.phase != wakeDoorbellParked {
 		t.Fatalf("phase = %v, want parked", h.cfg.doorbell.phase)
 	}
+	h.now = h.deadline()
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("unchanged cohort typed %d later offers, want zero", got)
+	}
+
+	h.send("new-message", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("new message rang %d times, want one", got)
+	}
+	h.now = h.deadline()
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("new cohort's first offer rang %d times, want one", got)
+	}
+
+	// Review cap case (https://github.com/avivsinai/agent-message-queue/pull/2714#issuecomment-7829001974):
+	// one real cohort with ten undrained additions and no seeded counters.
+	h = newWakeHoldHarness(t, wakeHoldPolicy{})
+	drive := func() {
+		for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 30; i++ {
+			h.scan(h.cfg)
+			h.rings()
+			if got := h.cfg.doorbell.reminderAttempts; got > wakeDoorbellLifetimeAttemptCap {
+				t.Fatalf("reminder attempts = %d, want at most %d", got, wakeDoorbellLifetimeAttemptCap)
+			}
+			h.advance(wakeDoorbellRetryMax)
+		}
+		for range 2 {
+			h.now = h.deadline()
+			h.scan(h.cfg)
+			h.rings()
+			if got := h.cfg.doorbell.reminderAttempts; got > wakeDoorbellLifetimeAttemptCap {
+				t.Fatalf("reminder attempts = %d, want at most %d", got, wakeDoorbellLifetimeAttemptCap)
+			}
+		}
+	}
+	h.send("first", format.PriorityNormal)
+	drive()
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+		h.send("add-"+name, format.PriorityNormal)
+		drive()
+	}
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellLifetimeAttemptCap {
+		t.Fatalf("drive reached %d attempts, want the cap %d", got, wakeDoorbellLifetimeAttemptCap)
+	}
+
+	// Review deferral case (https://github.com/avivsinai/agent-message-queue/pull/2714#issuecomment-7833460724):
+	// an input-guard deferral must not become immediately due on every scan.
+	t.Run("deferred promoted attempt", func(t *testing.T) {
+		current := wakeDoorbellTestFiles(t, "pending.md")
+		now := time.Unix(1_800_000_000, 0)
+		state := wakeDoorbellState{}
+		state.arm(current)
+		for range wakeDoorbellInitialAttemptBudget {
+			state.recordAttempt(now)
+		}
+		cfg := wakeConfig{injectMode: wakeInjectModeRaw, doorbell: state}
+		offer := now.Add(wakeDoorbellAttentionRetryMax)
+		plan := promoteParkedTerminalOffer(&cfg, cfg.doorbell.planHeld(offer, current, nil))
+		if !plan.promotedParkedOffer {
+			t.Fatal("first parked offer was not promoted")
+		}
+		cfg.lastAttemptTransientAttention = true
+		recordWakeAttempt(&cfg, offer, current, nil)
+		if cfg.doorbell.promotedOffer {
+			t.Fatal("deferred outcome spent the promotion")
+		}
+		deadline, ok := cfg.doorbell.nextDeadline()
+		if !ok || !deadline.After(offer) {
+			t.Fatalf("deferred deadline = %v, %v, want a future deadline", deadline, ok)
+		}
+		attempts := cfg.doorbell.attempts
+		for range 5 {
+			plan := promoteParkedTerminalOffer(&cfg, cfg.doorbell.planHeld(offer, current, nil))
+			if plan.attempt {
+				recordWakeAttempt(&cfg, offer, current, nil)
+			}
+		}
+		if cfg.doorbell.attempts != attempts {
+			t.Fatalf("attempts grew from %d to %d without a due offer", attempts, cfg.doorbell.attempts)
+		}
+	})
 }
 
 func TestWakePassiveMailStaysQuietAfterHoldAndRestart(t *testing.T) {
@@ -448,7 +530,11 @@ func TestWakePassiveAdditionLeavesCohortUnchanged(t *testing.T) {
 			if got := h.rings(); got != 1 {
 				t.Fatalf("legacy message rang %d times", got)
 			}
-			h.cfg.doorbell.phase = tc.phase
+			if tc.phase == wakeDoorbellParked {
+				h.cfg.doorbell.parkCurrentCohort(h.now)
+			} else {
+				h.cfg.doorbell.phase = tc.phase
+			}
 			before := h.cfg.doorbell
 			h.deliver("fyi.md", "fyi", format.PriorityNormal, format.NotifyPassive, nil)
 			h.scan(h.cfg)

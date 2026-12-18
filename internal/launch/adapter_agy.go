@@ -25,7 +25,7 @@ func (adapter *AgyAdapter) Name() string      { return harness.Agy }
 func (adapter *AgyAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *AgyAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, agyEnvRules(), agyArgRules())
+	return validateCommittedConfig(request, agyEnvRules(), agyArgRules(), agyBypassArgs())
 }
 
 func (adapter *AgyAdapter) Capabilities(ctx context.Context) AdapterCapabilities {

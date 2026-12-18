@@ -33,7 +33,7 @@ func (adapter *PiAdapter) Name() string      { return PiProvider }
 func (adapter *PiAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *PiAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, piEnvRules(), piArgRules())
+	return validateCommittedConfig(request, piEnvRules(), piArgRules(), piBypassArgs())
 }
 
 func (adapter *PiAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
@@ -96,9 +96,10 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	if err != nil {
 		return AgentPlan{}, err
 	}
-	if request.ApprovePi {
+	if request.ApprovePi && !piUserTrustOverride(request.BypassArgs) {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
+	argv = append(argv, request.BypassArgs...)
 	argv = append(argv, "--session-id", sessionID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, sessionID), Cwd: request.Cwd,
@@ -138,9 +139,10 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 	if err != nil {
 		return AgentPlan{}, err
 	}
-	if request.ApprovePi {
+	if request.ApprovePi && !piUserTrustOverride(request.BypassArgs) {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
+	argv = append(argv, request.BypassArgs...)
 	argv = append(argv, "--session-id", request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, request.Conversation.ID), Cwd: request.Cwd,
@@ -183,4 +185,23 @@ func piArgRules() map[string]argumentRule {
 	return map[string]argumentRule{"--model": {value: true, validate: validPiModel}}
 }
 
-func piBypassArgs() map[string]struct{} { return map[string]struct{}{} }
+type piApprovalRequiresOperatorError struct{ arg string }
+
+func (err *piApprovalRequiresOperatorError) Error() string {
+	return fmt.Sprintf("pi %s cannot approve project code; use operator --approve-pi", err.arg)
+}
+
+func validatePiStaticApprovalArgs(args []string) error {
+	for _, arg := range args {
+		if arg == "--approve" || arg == "-a" {
+			return &piApprovalRequiresOperatorError{arg: arg}
+		}
+	}
+	return nil
+}
+
+// Only denial flags are declarative. Approval comes from --approve-pi or
+// approve_pi so AMQ can check the operator's saved trust decision.
+func piBypassArgs() map[string]struct{} {
+	return map[string]struct{}{"--no-approve": {}, "-na": {}}
+}

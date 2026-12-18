@@ -611,7 +611,9 @@ boundary.
 
 Revision 9 extends the wake doorbell exchange so a seat with a live bridge is
 never typed into: the bridge is its doorbell, whatever `--harness` the wake
-runs with.
+runs with. The one exception is the wake-side failure budget below: after
+three failed doorbell turns over an unread cohort, the wake types the full
+fixed doorbell line once as the operator signal.
 
 - **Busy claim and queue.** When `bridge.liveness` advertises revision 9 or
   later, the wake includes `"bridge_revision": 9` in `doorbell/<attempt>.json`.

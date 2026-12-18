@@ -277,6 +277,45 @@ func TestApplyUnreadableStateIsSchemaValidEarlyRefusal(t *testing.T) {
 	}
 }
 
+// #2699 follow-up (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7830238764):
+// one changed recovery value refuses before writing execution state.
+func TestApplyRecoveryFlagChangeRefusesSubjectChange(t *testing.T) {
+	fixture := newPublicPrepareFixture(t, false)
+	fixture.request.RecoverExitedSeats = true
+	prepared, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := func() map[string]bool {
+		out := map[string]bool{}
+		_ = filepath.WalkDir(fixture.root, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				out[path] = true
+			}
+			return err
+		})
+		return out
+	}
+	before := paths()
+	fixture.request.RecoverExitedSeats = false
+	result, err := Apply(context.Background(), ApplyRequestV1{
+		RequestVersion: RequestVersionV1, Prepare: fixture.request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest,
+		Decisions: decisionsForPreparedActions(prepared),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ReasonCode != "subject_changed" {
+		t.Fatalf("changed recovery flag result = %#v", result)
+	}
+	for path := range paths() {
+		if !before[path] && filepath.Ext(path) != ".lock" {
+			t.Fatalf("changed recovery flag wrote execution state at %s", path)
+		}
+	}
+}
+
 // #1159: an embedder of launchapi is not amq, so managed panes must run the
 // AMQ executable the request names instead of the embedding binary.
 func TestApplyRunsTheRequestedAMQExecutable(t *testing.T) {

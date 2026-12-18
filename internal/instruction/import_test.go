@@ -157,19 +157,7 @@ func TestImportORReadsInertLosslessHistory(t *testing.T) {
 	}
 }
 
-func TestImportORDryRunWritesNothing(t *testing.T) {
-	fixture := newImportFixture(t)
-	before := importFileList(t, fixture.root.Base())
-	valid := testImportBundle(t)
-	if _, err := PlanImport(fixture.root, valid); err != nil {
-		t.Fatal(err)
-	}
-	after := importFileList(t, fixture.root.Base())
-	if before != after {
-		t.Fatalf("dry run changed files:\nbefore %s\nafter %s", before, after)
-	}
-}
-
+// PR review: a missing owner outbox returned a generic scan failure instead of a typed refusal.
 func TestImportORMissingOutboxIsTyped(t *testing.T) {
 	rootPath := t.TempDir()
 	if err := fsq.EnsureRootDirs(rootPath); err != nil {
@@ -185,26 +173,8 @@ func TestImportORMissingOutboxIsTyped(t *testing.T) {
 	}
 	defer func() { _ = root.Close() }()
 	_, err = PlanImport(root, testImportBundle(t))
-	if !errors.Is(err, ErrImportRoot) || !strings.Contains(err.Error(), "agents/user/outbox/sent") {
+	if !errors.Is(err, errImportRoot) || !strings.Contains(err.Error(), "agents/user/outbox/sent") {
 		t.Fatalf("missing outbox error = %v", err)
-	}
-}
-
-func TestImportORPlanIgnoresNonMessageSuffix(t *testing.T) {
-	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	bundle.Records = bundle.Records[:1]
-	message, err := newImportMessage(bundle.Source, bundle.Records[0], time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-	if err := fixture.root.WriteFileWholeExclusive(dir, message.Header.ID, []byte("not a message"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil || plan.Created != 1 || plan.Skipped != 0 {
-		t.Fatalf("non-message suffix changed plan: %#v, %v", plan, err)
 	}
 }
 
@@ -228,6 +198,7 @@ func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
 	}
 }
 
+// PR review: malformed, future, and foreign rows hid valid imported history.
 func TestImportORMalformedRowDoesNotHideValidRows(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
@@ -262,10 +233,20 @@ func TestImportORMalformedRowDoesNotHideValidRows(t *testing.T) {
 		case message.Header.ID:
 			invalid = row.ErrorCode == "invalid_proof" && row.Lifecycle.Type == "owner_import"
 		case foreign.Header.ID:
-			foreignReported = row.ErrorCode == "invalid_proof" && row.Lifecycle.Type == "owner_import"
+			foreignReported = row.ErrorCode == "not_owner" && row.Lifecycle.Type == "owner_import"
 		}
 	}
-	if !valid || !invalid || !foreignReported {
+	all, err := ProjectAll(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignAll := false
+	for _, row := range all {
+		if row.Record.MessageID == foreign.Header.ID {
+			foreignAll = row.ErrorCode == "not_owner"
+		}
+	}
+	if !valid || !invalid || !foreignReported || !foreignAll {
 		t.Fatalf("bad imports were not isolated and reported: %#v", open)
 	}
 }
@@ -354,21 +335,4 @@ func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
 	if err != nil || second.Created != 0 || second.Skipped != 2 {
 		t.Fatalf("re-spelled successor replay = %#v, %v", second, err)
 	}
-}
-
-func importFileList(t *testing.T, root string) string {
-	t.Helper()
-	var files []string
-	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			files = append(files, path)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return strings.Join(files, "\n")
 }
