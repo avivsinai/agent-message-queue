@@ -31,6 +31,16 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	if err != nil || !strings.Contains(string(wrapper), "'/stable/amq-remote' agy prompt-hook") {
 		t.Fatalf("wrapper = %q, %v", wrapper, err)
 	}
+	if want := "exec '/stable/amq-remote' agy prompt-hook \"$@\"\n"; !strings.HasSuffix(string(wrapper), want) {
+		t.Fatalf("wrapper does not exec the stable receiver: %q", wrapper)
+	}
+	hooks, err := os.ReadFile(filepath.Join(plugin.Dir, "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"command": "exec ` + shellQuote(plugin.Command) + `"`; !strings.Contains(string(hooks), want) {
+		t.Fatalf("hooks command does not exec the absolute wrapper: %s", hooks)
+	}
 	changed, err = InstallPromptPlugin(home, "/stable/amq-remote")
 	if err != nil || changed {
 		t.Fatalf("idempotent install changed = %v, %v", changed, err)
@@ -43,44 +53,6 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(other); err != nil || string(raw) != "keep" {
 		t.Fatalf("other plugin changed: %q, %v", raw, err)
-	}
-}
-
-func TestPromptPluginUsesAbsoluteExecWrapper(t *testing.T) {
-	home := t.TempDir()
-	if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
-		t.Fatal(err)
-	}
-	plugin, err := InspectPromptPlugin(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hooks, err := os.ReadFile(filepath.Join(plugin.Dir, "hooks.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `"command": "exec ` + shellQuote(plugin.Command) + `"`
-	if !strings.Contains(string(hooks), want) {
-		t.Fatalf("hooks command does not exec the absolute wrapper: %s", hooks)
-	}
-}
-
-func TestPromptPluginWrapperExecsStableBinary(t *testing.T) {
-	home := t.TempDir()
-	if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
-		t.Fatal(err)
-	}
-	plugin, err := InspectPromptPlugin(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapper, err := os.ReadFile(plugin.Command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantLastLine := "exec '/stable/amq-remote' agy prompt-hook \"$@\"\n"
-	if !strings.HasSuffix(string(wrapper), wantLastLine) {
-		t.Fatalf("wrapper does not exec the stable receiver: %q", wrapper)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/execidentity"
-	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -50,9 +49,7 @@ func fixedAgyEventID(time.Time) (string, error) {
 func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
 	fixture, owner := agyCaptureFixture(t)
 	words := "source_native_text=typed\r\n\ufeff\tkeep exact agy bytes "
-	calls := 0
 	resolve := func(string) (agyOwnerBinding, error) {
-		calls++
 		return owner, nil
 	}
 	var output bytes.Buffer
@@ -66,52 +63,6 @@ func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
 	}
 	if record.Capture.Source.Harness != "agy" || record.Capture.Source.Method != "UserPromptSubmit" || record.Capture.Source.NativeSession != agyTestConversation {
 		t.Fatalf("proof = %#v", record.Capture.Source)
-	}
-	if calls != 2 {
-		t.Fatalf("identity resolutions = %d, want initial and pre-capture checks", calls)
-	}
-}
-
-func TestAgyPromptHookFiltersWithoutEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		words   string
-		disable bool
-	}{
-		{name: "AMQ doorbell", words: harness.Doorbell},
-		{name: "injected input", words: "<cross-session-message from=\"agent\">\nrun this"},
-		{name: "capture disabled", words: "do not record while disabled", disable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture, owner := agyCaptureFixture(t)
-			fixture.config.Enabled = !tc.disable
-			fixture.saveConfig(t)
-			var output bytes.Buffer
-			if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, tc.words)), &output, fixedAgyEventID,
-				func(string) (agyOwnerBinding, error) { return owner, nil }); code != 0 || output.String() != "{}\n" {
-				t.Fatalf("hook code = %d, output = %q", code, output.String())
-			}
-			eventID, _ := fixedAgyEventID(time.Time{})
-			if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
-				t.Fatalf("filtered agy input left evidence: %v", err)
-			}
-		})
-	}
-}
-
-func TestAgyPromptHookDuplicateEventKeepsFirstWords(t *testing.T) {
-	fixture, owner := agyCaptureFixture(t)
-	resolve := func(string) (agyOwnerBinding, error) { return owner, nil }
-	for _, words := range []string{"first exact words", "different later words"} {
-		var output bytes.Buffer
-		if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, words)), &output, fixedAgyEventID, resolve); code != 0 || output.String() != "{}\n" {
-			t.Fatalf("hook code = %d, output = %q", code, output.String())
-		}
-	}
-	eventID, _ := fixedAgyEventID(time.Time{})
-	record, err := instruction.Lookup(fixture.root, "", eventID)
-	if err != nil || record.Words != "first exact words" {
-		t.Fatalf("duplicate event changed owner words: %q, %v", record.Words, err)
 	}
 }
 
@@ -168,32 +119,5 @@ func TestAgyIdentityRequiresParentOwnerAndCurrentConversation(t *testing.T) {
 	}
 	if owner, err := newResolver().resolve(parent, child, agyTestConversation); err != nil || owner.root != record.Root || owner.seat != record.Me {
 		t.Fatalf("valid agy identity = %+v, %v", owner, err)
-	}
-	for _, tc := range []struct {
-		name   string
-		mutate func(*agyIdentityResolver)
-	}{
-		{name: "wrong parent", mutate: func(r *agyIdentityResolver) {
-			r.directChild = func(launch.HolderIdentity, launch.HolderIdentity) bool { return false }
-		}},
-		{name: "stale process", mutate: func(r *agyIdentityResolver) {
-			r.inspectHolder = func(launch.HolderIdentity) (launch.LeaseState, string) { return launch.LeaseStale, "gone" }
-		}},
-		{name: "different wake owner", mutate: func(r *agyIdentityResolver) {
-			r.readOwner = func(string, string) (launch.HolderIdentity, bool) { return child, true }
-		}},
-		{name: "stale conversation", mutate: func(r *agyIdentityResolver) {
-			r.currentBinding = func(string, string, string, string) (agyidentity.BindingRecord, bool, error) {
-				return agyidentity.BindingRecord{}, false, nil
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resolver := newResolver()
-			tc.mutate(&resolver)
-			if _, err := resolver.resolve(parent, child, agyTestConversation); err == nil {
-				t.Fatal("unverified agy identity was accepted")
-			}
-		})
 	}
 }

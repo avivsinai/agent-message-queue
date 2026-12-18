@@ -42,7 +42,7 @@ var liveAgyIdentity = agyIdentityResolver{
 }
 
 func sameAgyProcess(a, b launch.HolderIdentity) bool {
-	return a.PID > 0 && a.PID == b.PID && a.ProcessStart != "" && a.ProcessStart == b.ProcessStart && a.BootID == b.BootID
+	return a.PID > 0 && a.PID == b.PID && a.ProcessStart != "" && a.ProcessStart == b.ProcessStart && launch.CompareBootID(a.BootID, b.BootID) == launch.BootIDMatch
 }
 
 func (r agyIdentityResolver) resolve(parent, child launch.HolderIdentity, conversation string) (agyOwnerBinding, error) {
@@ -200,9 +200,9 @@ func agySubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 1
 		}
 		if changed {
-			say(stdout, "agy owner-input plugin installed\n")
+			say(stdout, "agy owner-input plugin installed")
 		} else {
-			say(stdout, "agy owner-input plugin already current\n")
+			say(stdout, "agy owner-input plugin already current")
 		}
 		return 0
 	case "uninstall-prompt-hook":
@@ -210,7 +210,7 @@ func agySubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 			say(os.Stderr, "uninstall-prompt-hook: %v\n", err)
 			return 1
 		}
-		say(stdout, "agy owner-input plugin removed\n")
+		say(stdout, "agy owner-input plugin removed")
 		return 0
 	default:
 		say(os.Stderr, "unknown agy subcommand %q\n", args[0])
