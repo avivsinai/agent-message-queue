@@ -367,8 +367,8 @@ func TestParkedHoldRechecksWithoutCountingAnOffer(t *testing.T) {
 
 // Issue #1660: informational mail must stay readable without triggering
 // a turn, even when the hook channel has to fall back to terminal input.
-// The 2026-12-17 observed case supersedes #1772's no-terminal-offer rule:
-// one bounded reminder prevents an idle seat from waiting for new mail.
+// #2714 and its observed case supersede #1772's no-terminal-offer rule:
+// one bounded reminder prevents an idle seat from waiting 27 minutes for mail.
 func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.send("pending", format.PriorityNormal)
@@ -403,6 +403,30 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 	h.scan(h.cfg)
 	if got := h.rings(); got != 0 {
 		t.Fatalf("unchanged cohort typed %d later offers, want zero", got)
+	}
+
+	h.send("new-message", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("new message rang %d times, want one", got)
+	}
+	h.now = h.deadline()
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("new cohort's first offer rang %d times, want one", got)
+	}
+
+	// Review defect: promotions count inside the same eight-attempt cap.
+	h.cfg.doorbell.attemptBudget = wakeDoorbellLifetimeAttemptCap
+	h.cfg.doorbell.reminderAttempts = wakeDoorbellLifetimeAttemptCap
+	for _, name := range []string{"capped-1", "capped-2", "capped-3"} {
+		h.send(name, format.PriorityNormal)
+		h.scan(h.cfg)
+		h.now = h.deadline()
+		h.scan(h.cfg)
+		if got := h.rings(); got != 0 {
+			t.Fatalf("%s rang %d times at the lifetime cap, want zero", name, got)
+		}
 	}
 }
 

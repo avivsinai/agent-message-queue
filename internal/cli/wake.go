@@ -1424,7 +1424,7 @@ func deliverNewMessageNotification(
 		}
 		cfg.dialogHold, cfg.dialogHoldBusy, cfg.dialogHoldGeneration = wakeDialogClosed, false, ""
 	}
-	reminder := plan.submitOnly && shouldDeferBeforeInject(cfg, deferForInput)
+	reminder := (plan.submitOnly || plan.promotedParkedOffer) && shouldDeferBeforeInject(cfg, deferForInput)
 	if wait, held := cfg.preAttemptHold(now, reminder, cfg.cohortIDs); held {
 		cfg.doorbell.recordDialogHold(now, wait)
 		persistWakeDoorbellStatusBestEffort(cfg)
@@ -1438,8 +1438,8 @@ func deliverNewMessageNotification(
 	// process has exited reaches the terminal path, always with a named reason
 	// in both the wake log and attempt ledger (R3, R4). Non-pi seats return
 	// wakePiBridgeNotApplicable and keep existing behavior untouched (R5).
-	// A parked offer skips the attended, native, held-hook and terminal
-	// delivery paths. Only the one-queued-ask bridge can take it.
+	// An unpromoted parked offer skips the attended, native, held-hook and
+	// terminal delivery paths. Only the one-queued-ask bridge can take it.
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
 	cfg.notePiBridgeHold(bridge, pending)
 	cfg.maybePublishPiUrgentSteer(bridge, now)
@@ -1984,11 +1984,13 @@ func shouldInterruptNow(cfg *wakeConfig, now time.Time) bool {
 // promoteParkedTerminalOffer gives one unchanged parked cohort a single full
 // raw/paste reminder at its first parked offer. Ordinary attempt accounting
 // spends promotedOffer, so a gate that holds delivery does not consume it.
-// Attended and native paths keep their existing behavior. A live Pi bridge
-// still derives its non-stacking offer from the parked phase.
+// Attended, external-injector, native and Pi paths keep their own retry
+// behavior. A live Pi bridge derives its non-stacking offer from parked phase.
 func promoteParkedTerminalOffer(cfg *wakeConfig, plan wakeDoorbellPlan) wakeDoorbellPlan {
 	mode := effectiveInjectMode(cfg)
 	if !plan.nonStackingOnly || cfg.doorbell.promotedOffer || cfg.settings.attended ||
+		cfg.injectVia != "" || isPiNamedSeat(cfg) ||
+		cfg.doorbell.reminderAttempts >= wakeDoorbellLifetimeAttemptCap ||
 		mode != wakeInjectModeRaw && mode != wakeInjectModePaste {
 		return plan
 	}
