@@ -166,7 +166,7 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 		}
 		if ticket.GhosttySeat.Holder == nil {
 			if ticket.LaunchNonce != binding.LaunchNonce {
-				if ticket.State == ExecutionPending {
+				if ticket.State == ExecutionPending && ticket.GhosttySeat.Layout == binding.LaunchNonce {
 					return handle, "joined_seat_never_started"
 				}
 				return handle, "current_boot_seat_closed"

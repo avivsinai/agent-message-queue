@@ -322,6 +322,7 @@ func TestAbsentLayoutHolderEvidenceRules(t *testing.T) {
 		name       string
 		mutate     func(*ExecutionTicket)
 		corrupt    bool
+		joinAnchor bool
 		wantStatus string
 		wantReason string
 		wantRemedy string
@@ -330,9 +331,10 @@ func TestAbsentLayoutHolderEvidenceRules(t *testing.T) {
 			ticket.State = ExecutionPending
 			ticket.GhosttySeat.Holder = nil
 		}, wantStatus: "eligible", wantReason: "previous_boot_layout_absent"},
-		{name: "post-pending replacement refuses", mutate: func(ticket *ExecutionTicket) {
-			ticket.State = ExecutionSpawnAttempted
+		{name: "pending replacement refuses", mutate: func(ticket *ExecutionTicket) {
+			ticket.State = ExecutionPending
 			ticket.GhosttySeat.Holder = nil
+			ticket.GhosttySeat.Layout = "019c5a10-75d8-7eef-8db7-000000000001"
 			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-000000000099"
 		}, wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
 		// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7835253271
@@ -341,7 +343,7 @@ func TestAbsentLayoutHolderEvidenceRules(t *testing.T) {
 			ticket.State = ExecutionPending
 			ticket.GhosttySeat.Holder = nil
 			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-000000000099"
-		}, wantStatus: "action_required", wantReason: "joined_seat_never_started", wantRemedy: "was joined but never started"},
+		}, wantStatus: "action_required", wantReason: "joined_seat_never_started", wantRemedy: "was joined but never started", joinAnchor: true},
 		{name: "unreadable ticket refuses", corrupt: true, wantStatus: "action_required", wantReason: "seat_evidence_unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,6 +360,9 @@ func TestAbsentLayoutHolderEvidenceRules(t *testing.T) {
 				}
 			} else {
 				tc.mutate(&ticket)
+				if tc.joinAnchor {
+					ticket.GhosttySeat.Layout = f.binding(t).LaunchNonce
+				}
 				lease, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
 				if err != nil {
 					t.Fatal(err)
