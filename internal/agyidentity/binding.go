@@ -295,7 +295,7 @@ func CurrentBinding(root, rootID, me, conversationID string) (BindingRecord, boo
 	if err != nil {
 		return BindingRecord{}, false, err
 	}
-	if rec.Root != root || rec.RootID != rootID || rec.Me != me ||
+	if !sameSeatRoot(rec.Root, rec.RootID, root, rootID) || rec.Me != me ||
 		!confirmedBinding(dir, conversationID, root, rootID, me) {
 		return BindingRecord{}, false, nil
 	}

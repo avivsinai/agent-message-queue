@@ -102,6 +102,10 @@ func matchCaptureConfig(root *fsq.DeliveryRoot, req ipc.PromptRequest, warn func
 // never changes its reply, and it requires the live bound terminal as well as
 // the operator's enabled capture configuration before writing owner evidence.
 func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) func(ipc.PromptRequest) ipc.PromptReply {
+	return captureOwnerPromptForSeat(verify, "", root, stderr, optionalWarnings...)
+}
+
+func captureOwnerPromptForSeat(verify func(core.PromptReport) bool, expectedSeat, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) func(ipc.PromptRequest) ipc.PromptReply {
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -148,6 +152,10 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 		}
 		warnings.clear(captureMatchWarningKey(req))
 		if !matched {
+			return ipc.PromptReply{CaptureStatus: "refused"}
+		}
+		if expectedSeat != "" && cfg.Seat != expectedSeat {
+			warn(errors.New("resolved native seat does not match the enabled capture seat"))
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		report := promptReport(req)

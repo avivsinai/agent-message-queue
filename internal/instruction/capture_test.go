@@ -140,6 +140,9 @@ func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
 	if err != nil || !got.Enabled || got.Harness != "codex" || got.NativeSession != cfg.NativeSession || got.TargetID != cfg.TargetID || got.Instance != cfg.Instance {
 		t.Fatalf("Codex reader config = %+v, %v", got, err)
 	}
+	if err := WriteCaptureConfig(root, cfg); err == nil {
+		t.Fatal("the reader-only config writer accepted Codex")
+	}
 	input.Harness = cfg.Harness
 	input.NativeSession = cfg.NativeSession
 	input.TargetID = cfg.TargetID
@@ -151,6 +154,39 @@ func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
 	}
 	if _, err := Lookup(root, root.Base(), input.EventID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reader-only Codex input wrote evidence: %v", err)
+	}
+
+	input.SourceBodySHA256 = Digest(input.Words)
+	proof, stagedData, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare Codex capture = %q, %v", reason, err)
+	}
+	msg, err := format.ParseMessage(stagedData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Header.Context = map[string]any{CaptureContext: proof}
+	stagedData, err = msg.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageCaptureMessage(root, input.EventID, stagedData); err != nil {
+		t.Fatal(err)
+	}
+	before, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestStagedCaptures(root)
+	after, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Writes != before.Writes {
+		t.Fatalf("reader-only staged ingestion advanced writes from %d to %d", before.Writes, after.Writes)
+	}
+	if _, err := lookupCaptureRecord(root, input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reader-only Codex staged record became visible: %v", err)
 	}
 }
 

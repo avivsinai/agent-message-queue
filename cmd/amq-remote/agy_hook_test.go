@@ -115,6 +115,40 @@ func TestAgyPromptHookDuplicateEventKeepsFirstWords(t *testing.T) {
 	}
 }
 
+func TestAgyPromptHookRefusesDifferentConfigSeat(t *testing.T) {
+	fixture, owner := agyCaptureFixture(t)
+	fixture.config.Enabled = false
+	fixture.saveConfig(t)
+	other := fixture.config
+	other.Seat = "other"
+	other.Enabled = true
+	if err := instruction.WriteCaptureConfig(fixture.root, other); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, "must stay with the resolved seat")), &output, fixedAgyEventID,
+		func(string) (agyOwnerBinding, error) { return owner, nil }); code != 0 || output.String() != "{}\n" {
+		t.Fatalf("hook code = %d, output = %q", code, output.String())
+	}
+	eventID, _ := fixedAgyEventID(time.Time{})
+	if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
+		t.Fatalf("different config seat received agy evidence: %v", err)
+	}
+}
+
+func TestAgyPromptHookAnswersDoctorProbe(t *testing.T) {
+	t.Setenv(hookProbeEnv, "1")
+	called := false
+	var output bytes.Buffer
+	if code := agyPromptHookWithResolver(bytes.NewReader(nil), &output, fixedAgyEventID,
+		func(string) (agyOwnerBinding, error) { called = true; return agyOwnerBinding{}, nil }); code != 0 || output.String() != "amq-remote "+version+"\n" {
+		t.Fatalf("doctor probe code = %d, output = %q", code, output.String())
+	}
+	if called {
+		t.Fatal("doctor probe resolved an owner without prompt input")
+	}
+}
+
 func TestAgyIdentityRequiresParentOwnerAndCurrentConversation(t *testing.T) {
 	parent := launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}
 	child := launch.HolderIdentity{PID: 4243, ProcessStart: "child-start", BootID: "boot"}

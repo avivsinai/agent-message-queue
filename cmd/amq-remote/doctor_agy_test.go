@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -6,6 +8,15 @@ import (
 
 	remoteagy "github.com/avivsinai/agent-message-queue/internal/remote/agy"
 )
+
+func TestDoctorAgySkipsMissingHookWithoutAgy(t *testing.T) {
+	t.Setenv("PATH", "")
+	notes := 0
+	row := doctorAgyPromptHook(t.TempDir(), func(_, _, _, _ string) {}, func(_, _, _, _ string) { notes++ })
+	if len(row) != 0 || notes != 0 {
+		t.Fatalf("doctor reported an absent agy integration: row = %+v, notes = %d", row, notes)
+	}
+}
 
 func TestDoctorAgyPromptHookProbe(t *testing.T) {
 	for _, tc := range []struct {

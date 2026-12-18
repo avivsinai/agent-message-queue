@@ -1,3 +1,5 @@
+//go:build unix
+
 package agy
 
 import (
@@ -41,6 +43,25 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(other); err != nil || string(raw) != "keep" {
 		t.Fatalf("other plugin changed: %q, %v", raw, err)
+	}
+}
+
+func TestPromptPluginUsesAbsoluteExecWrapper(t *testing.T) {
+	home := t.TempDir()
+	if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := InspectPromptPlugin(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := os.ReadFile(filepath.Join(plugin.Dir, "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"command": "exec ` + shellQuote(plugin.Command) + `"`
+	if !strings.Contains(string(hooks), want) {
+		t.Fatalf("hooks command does not exec the absolute wrapper: %s", hooks)
 	}
 }
 

@@ -1366,16 +1366,22 @@ amq-remote agy uninstall-prompt-hook   # removes only that AMQ plugin
 amq-remote agy prompt-hook             # the receiver the plugin runs
 ```
 
-The plugin handles `UserPromptSubmit` with a five-second timeout. Its local
-wrapper runs the stable installed `amq-remote`, prints `{}` if that binary is
-absent, and never adds context or blocks a prompt. The receiver has a
-four-second budget. It records owner evidence only when the direct parent is
+Capture currently supports macOS only. Agy runs the command through its
+native tool shell; the wrapper requires POSIX `/bin/sh` and is named by an
+absolute path. The plugin handles `UserPromptSubmit` with a five-second
+timeout (the native field's unit is seconds). Its wrapper runs the stable
+installed `amq-remote`, prints `{}` if that binary is absent, and never adds
+context or blocks a prompt. The receiver has a four-second budget for the
+whole capture attempt. It records owner evidence only when the direct parent is
 the seat's live wake owner and the payload's conversation is that seat's
 current, certain agy binding. Capture remains subject to the explicit
 `amq instruction configure` consent and exact binding described in
 `docs/owner-instructions.md`. Installation never changes repository plugins,
 launch declarations, or setup digests. Doctor probes the installed receiver
 and names the install command as the remedy for a missing or stale path.
+Before downgrading to an `amq-remote` without the `agy` subcommand, run the
+uninstall command while the newer binary is still installed. Otherwise the
+old binary exits 2 with usage text instead of returning `{}`.
 
 ### Approvals from the Buzz channel
 

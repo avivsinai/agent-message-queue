@@ -40,7 +40,9 @@ func doctorMachine(stateDir string, all []binding.Binding, report map[string]any
 	machine := machineOf(time.Now())
 	report["hooks"] = doctorHooks(claudeSettingsFiles(stateDir, all), all, nativeConfigured(stateDir, all), machine, fail, note)
 	home, _ := os.UserHomeDir()
-	report["agy_prompt_hook"] = doctorAgyPromptHook(home, fail, note)
+	if row := doctorAgyPromptHook(home, fail, note); len(row) != 0 {
+		report["agy_prompt_hook"] = row
+	}
 	report["machine_agent"] = doctorMachineAgent(machine, fail, note)
 	if channels := doctorChannels(all, fail, note); len(channels) > 0 {
 		report["channels"] = channels
@@ -278,6 +280,9 @@ func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
 	}
 	row := map[string]any{"state": plugin.State, "plugin": plugin.Dir}
 	if plugin.State == remoteagy.PluginMissing {
+		if _, err := exec.LookPath("agy"); err != nil {
+			return nil
+		}
 		note("agy_prompt_hook", plugin.Dir, "agy owner-input capture has no installed plugin", "run `amq-remote agy install-prompt-hook` to enable the native receiver")
 		return row
 	}

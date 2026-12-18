@@ -47,15 +47,17 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func promptPluginFiles(executable string) map[string]pluginFile {
+func promptPluginFiles(dir, executable string) map[string]pluginFile {
 	manifest, _ := json.MarshalIndent(map[string]any{
 		"name":        pluginDirName,
 		"description": "AMQ owner-input evidence capture",
 	}, "", "  ")
+	// agy's embedded hooks.md defines timeout in seconds. An absolute
+	// executable path does not depend on the hook working directory.
 	hooks, _ := json.MarshalIndent(map[string]any{
 		pluginDirName: map[string]any{
 			"UserPromptSubmit": []any{map[string]any{
-				"type": "command", "command": "exec ./" + pluginCommand, "timeout": 5,
+				"type": "command", "command": "exec " + shellQuote(filepath.Join(dir, pluginCommand)), "timeout": 5,
 			}},
 		},
 	}, "", "  ")
@@ -130,7 +132,7 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 		}
 	}
 	changed := !exists
-	for name, want := range promptPluginFiles(executable) {
+	for name, want := range promptPluginFiles(dir, executable) {
 		path := filepath.Join(dir, name)
 		current, info, err := readPluginFile(path)
 		if err == nil {
@@ -160,7 +162,7 @@ func UninstallPromptPlugin(home string) error {
 		return err
 	}
 	names := []string{pluginMarker}
-	for name := range promptPluginFiles("/unused") {
+	for name := range promptPluginFiles(dir, "/unused") {
 		names = append(names, name)
 	}
 	allowed := make(map[string]bool, len(names))
@@ -224,7 +226,7 @@ func InspectPromptPlugin(home string) (PromptPlugin, error) {
 	named, ok := hooks[pluginDirName]
 	handlers := named.UserPromptSubmit
 	if !ok || len(handlers) != 1 || handlers[0].Type != "command" ||
-		handlers[0].Command != "exec ./"+pluginCommand || handlers[0].Timeout != 5 {
+		handlers[0].Command != "exec "+shellQuote(out.Command) || handlers[0].Timeout != 5 {
 		return out, nil
 	}
 	info, err := os.Lstat(out.Command)

@@ -117,8 +117,11 @@ asserting the reserved `user` identity.
 
 Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
-Agy capture uses an explicitly installed user-level plugin, never a repository
-plugin. Install it and enable the exact conversation binding:
+Agy capture currently supports macOS only. Agy runs plugin commands through
+its native tool shell; AMQ's wrapper requires POSIX `/bin/sh` and uses an
+absolute path, so the hook working directory does not matter. The plugin uses
+an explicitly installed user-level directory, never a repository plugin.
+Install it and enable the exact conversation binding:
 
 ```sh
 amq-remote agy install-prompt-hook
@@ -133,7 +136,10 @@ certain agy binding. It checks both again before capture. A child `agy-stream`,
 a stale conversation, an unmanaged process, or another seat records nothing.
 The five-second plugin timeout and four-second receiver budget bound each
 attempt. Every receiver failure returns `{}` and leaves the prompt unchanged.
-Remove only AMQ's plugin with `amq-remote agy uninstall-prompt-hook`.
+Remove only AMQ's plugin with `amq-remote agy uninstall-prompt-hook`. Run that
+uninstall step **before** downgrading to an older `amq-remote`: an older release
+without the `agy` subcommand exits 2 with usage text instead of the fail-open
+`{}` response.
 
 AMQ reads Codex evidence and capture settings for rollback compatibility but
 captures no Codex input. The future Codex writer has a

@@ -126,28 +126,40 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 		_, _ = io.WriteString(stdout, "{}\n")
 		return 0
 	}
-	owner, err := resolve(in.ConversationID)
-	if err != nil {
-		_, _ = io.WriteString(stdout, "{}\n")
-		return 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		owner, err := resolve(in.ConversationID)
+		if err != nil {
+			say(os.Stderr, "agy owner-input capture refused: %v\n", err)
+			return
+		}
+		at := time.Now().UTC()
+		eventID, err := newMessageID(at)
+		if err != nil {
+			return
+		}
+		verify := func(core.PromptReport) bool {
+			current, err := resolve(in.ConversationID)
+			return err == nil && current == owner
+		}
+		capture := captureOwnerPromptForSeat(verify, owner.seat, owner.root, os.Stderr)
+		left := time.Until(deadline)
+		if left < 0 {
+			left = 0
+		}
+		capture(ipc.PromptRequest{
+			TargetID: owner.target, Instance: owner.instance, NativeSession: in.ConversationID,
+			Harness: "agy", Mode: "interactive", WaitMS: int(left / time.Millisecond),
+			Words: in.Words, EventID: eventID, ObservedAt: at.Format(time.RFC3339Nano),
+			SourceBodySHA256: instruction.Digest(in.Words),
+		})
+	}()
+	select {
+	case <-done:
+	case <-timer.C:
 	}
-	at := time.Now().UTC()
-	eventID, err := newMessageID(at)
-	if err != nil {
-		_, _ = io.WriteString(stdout, "{}\n")
-		return 0
-	}
-	verify := func(core.PromptReport) bool {
-		current, err := resolve(in.ConversationID)
-		return err == nil && current == owner
-	}
-	capture := captureOwnerPrompt(verify, owner.root, io.Discard)
-	capture(ipc.PromptRequest{
-		TargetID: owner.target, Instance: owner.instance, NativeSession: in.ConversationID,
-		Harness: "agy", Mode: "interactive", WaitMS: int(time.Until(deadline) / time.Millisecond),
-		Words: in.Words, EventID: eventID, ObservedAt: at.Format(time.RFC3339Nano),
-		SourceBodySHA256: instruction.Digest(in.Words),
-	})
 	_, _ = io.WriteString(stdout, "{}\n")
 	return 0
 }
