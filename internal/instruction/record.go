@@ -15,7 +15,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -65,15 +68,19 @@ type Capture struct {
 // Capture is evidence until an explicit later promoter changes its instruction
 // classification; it is not an instruction merely because it was captured.
 type Record struct {
-	ID         string   `json:"id"`
-	MessageID  string   `json:"message_id"`
-	Namespace  string   `json:"namespace"`
-	Type       string   `json:"type"`
-	Words      string   `json:"words"`
-	Created    string   `json:"created"`
-	Kind       string   `json:"kind"`
-	BodySHA256 string   `json:"body_sha256"`
-	Capture    *Capture `json:"capture,omitempty"`
+	ID            string          `json:"id"`
+	MessageID     string          `json:"message_id"`
+	Namespace     string          `json:"namespace"`
+	Type          string          `json:"type"`
+	Words         string          `json:"words"`
+	Created       string          `json:"created"`
+	Kind          string          `json:"kind"`
+	BodySHA256    string          `json:"body_sha256"`
+	DisplayNumber string          `json:"display_number,omitempty"`
+	DisplayStatus string          `json:"display_status,omitempty"`
+	DisplayReason string          `json:"display_reason,omitempty"`
+	Capture       *Capture        `json:"capture,omitempty"`
+	Import        *ImportEvidence `json:"import,omitempty"`
 }
 
 // Verification is separate from classification. A legacy typed owner message
@@ -113,12 +120,21 @@ func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool, collect
 		return Record{}, err
 	}
 	base := filepath.Clean(root.Base())
-	kind, err := classify(message)
+	var kind string
+	var imported *ImportEvidence
+	if _, claimed := message.Context[ImportContext]; claimed {
+		imported, err = decodeImportEvidence(message)
+		if err == nil {
+			kind = imported.Record.RecordKind
+		}
+	} else {
+		kind, err = classify(message)
+	}
 	if err != nil {
 		return Record{}, err
 	}
 	out := Record{ID: base + "#" + id, MessageID: id, Namespace: base,
-		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind, BodySHA256: Digest(message.Body)}
+		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind, BodySHA256: Digest(message.Body), Import: imported}
 	if message.Kind == format.KindEvent {
 		var c Capture
 		if err := decodeCapture(message.Context, &c); err != nil {
@@ -175,11 +191,16 @@ func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool, co
 	if message.ContextError != "" {
 		return thread.Entry{}, fmt.Errorf("%w: repeated context key %q", ErrInvalidProof, message.ContextError)
 	}
-	if _, claimed := message.Context[CaptureContext]; claimed {
+	_, nativeClaim := message.Context[CaptureContext]
+	_, importClaim := message.Context[ImportContext]
+	if nativeClaim || importClaim {
 		// Header selection and copy collection are separate reads. Bind native
-		// evidence to a complete outbox/sent copy, not to an earlier path.
+		// or imported evidence to a complete outbox/sent copy, not to an earlier path.
 		sent, err := format.ReadMessageFileRoot(root, filepath.Join("agents", thread.HumanHandle, string(fsq.MailboxOutboxSent), id+".md"))
 		if errors.Is(err, fs.ErrNotExist) {
+			if importClaim && !nativeClaim {
+				return thread.Entry{}, fmt.Errorf("%w: imported evidence is outside owner outbox/sent", ErrInvalidProof)
+			}
 			return thread.Entry{}, fmt.Errorf("%w: native evidence is outside owner outbox/sent", ErrInvalidProof)
 		}
 		if err != nil {
@@ -238,6 +259,11 @@ func decodeCapture(context map[string]any, out *Capture) error {
 // It does not decide approval or authority to execute anything.
 func (r Record) Verify() Verification {
 	v := Verification{Checked: true}
+	if r.Import != nil {
+		v.State = "imported_evidence"
+		v.Reason = "historical import evidence is not native owner-channel proof"
+		return v
+	}
 	if r.Capture == nil {
 		v.State = "missing_provenance"
 		v.Reason = "this owner message has no native terminal attestation"
@@ -263,7 +289,7 @@ func (r Record) Verify() Verification {
 	}
 	var wantMethod string
 	switch s.Harness {
-	case "claude":
+	case "claude", "agy":
 		wantMethod = "UserPromptSubmit"
 	case "pi":
 		wantMethod = "input.interactive"
@@ -321,6 +347,16 @@ func QualifiedID(namespace, id string) string {
 // ParseID separates the existing root-qualified form without allowing a lone
 // prefix or an alternate root to select the message.
 func ParseID(value string) (namespace, id string, err error) {
+	if !strings.Contains(value, "#") && value != "" {
+		first, _ := utf8.DecodeRuneInString(value)
+		last, _ := utf8.DecodeLastRuneInString(value)
+		if unicode.IsSpace(first) || unicode.Is(unicode.Cf, first) || unicode.IsSpace(last) || unicode.Is(unicode.Cf, last) {
+			return "", "", fmt.Errorf("canonical message ID has leading or trailing whitespace or format characters")
+		}
+	}
+	if displayid.AliasIntent(value) {
+		return "", "", fmt.Errorf("aliases are display-only; pass the canonical ID")
+	}
 	at := strings.LastIndexByte(value, '#')
 	if at < 0 {
 		return "", value, nil

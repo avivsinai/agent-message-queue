@@ -22,6 +22,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
 
+func TestSetupHarnessAdaptersIncludesAgy(t *testing.T) {
+	for _, adapter := range defaultSetupHarnessAdapters() {
+		if adapter.Name() == launch.AgyProvider {
+			return
+		}
+	}
+	t.Fatal("setup has no agy adapter")
+}
+
 type setupFixtureAdapter struct{ name string }
 
 type setupValidatingFixtureAdapter struct {
@@ -106,6 +115,9 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	}
 	if got := projectAgentHandles(projectConfig.Agents); !slices.Equal(got, []string{"claude", "codex", "grok"}) {
 		t.Fatalf("roster = %v", got)
+	}
+	if !first.Preview.RecoverExitedSeats || !projectConfig.RecoverExitedSeats || !bytes.Contains(projectRaw, []byte(`"recover_exited_seats": true`)) {
+		t.Fatalf("setup did not write explicit recovery: preview=%t declaration=%s", first.Preview.RecoverExitedSeats, projectRaw)
 	}
 	if projectConfig.DefaultSession != "work" {
 		t.Fatalf("default session = %q", projectConfig.DefaultSession)
@@ -203,6 +215,50 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 		if string(got) != string(stored) {
 			t.Fatalf("setup %s rewrote the stored Cursor entry:\n%s", selection, got)
 		}
+	}
+}
+
+// #2699's existing-declaration ruling (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// canonical setup rewrites never add recovery to an existing no-key declaration.
+func TestSetupRewritePreservesExistingRecoveryOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		external bool
+	}{{name: "no-op rewrite"}, {name: "real rewrite", external: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude")
+			args := []string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--json"}
+			if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(project, setupConfigPath)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.Replace(raw, []byte("  \"recover_exited_seats\": true,\n"), nil, 1)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := slices.Clone(raw)
+			if tc.external {
+				args = append(args, "--external", "observer")
+			}
+			if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+				t.Fatal(err)
+			}
+			raw, err = os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, err := launch.ParseProjectConfig(path, raw)
+			if err != nil || config.RecoverExitedSeats || bytes.Contains(raw, []byte(`"recover_exited_seats"`)) {
+				t.Fatalf("existing declaration gained recovery: %t, %s, %v", config.RecoverExitedSeats, raw, err)
+			}
+			if !tc.external && !bytes.Equal(raw, before) {
+				t.Fatalf("no-op rewrite changed the declaration: before %s, after %s", before, raw)
+			}
+		})
 	}
 }
 

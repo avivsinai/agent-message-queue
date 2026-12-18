@@ -91,6 +91,32 @@ func clearBoardOwnerIdentity(t *testing.T) {
 	}
 }
 
+func boardTestPathWithoutProviders(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return os.Getenv("SystemRoot") + `\System32`
+	}
+	tools := t.TempDir()
+	if tmux, err := exec.LookPath("tmux"); err == nil {
+		if err := os.Symlink(tmux, filepath.Join(tools, "tmux")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tools + string(os.PathListSeparator) + "/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+func boardTestEnvironmentWithoutProviders(t *testing.T) []string {
+	t.Helper()
+	environment := []string{}
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, "PATH") {
+			environment = append(environment, entry)
+		}
+	}
+	return append(environment, "PATH="+boardTestPathWithoutProviders(t))
+}
+
 func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	clearBoardOwnerIdentity(t)
@@ -103,7 +129,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		t.Fatalf("init scratch project: %v: %s", err, out)
 	}
 	base := filepath.Join(dir, ".agent-mail")
-	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"}}
+	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + boardTestPathWithoutProviders(t), "SystemRoot=" + os.Getenv("SystemRoot"), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"}}
 	if replyStartedURL != "" {
 		// Only the disconnect case interposes a signal before forwarding to the real CLI.
 		runner.amqExe, err = os.Executable()

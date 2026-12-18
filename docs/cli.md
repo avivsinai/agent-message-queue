@@ -60,6 +60,7 @@ options not repeated here.
 - [amq instruction accept](#amq-instruction-accept)
 - [amq instruction supersede](#amq-instruction-supersede)
 - [amq instruction promise](#amq-instruction-promise)
+- [amq instruction import](#amq-instruction-import)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -224,7 +225,7 @@ Usage:
   amq setup [options]
 
 Configure this project after previewing every change.
-Detects Claude, Codex, Cursor, Grok, and pi through their adapter capability probes.
+Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.
 Launcher detection is probe-only; setup never calls a launcher backend.
 
 Options:
@@ -498,6 +499,7 @@ Subcommands:
   accept     Accept the exact current deviation through the unpinned owner terminal
   supersede  Link an instruction successor through the unpinned owner terminal
   promise    List promises and record doer due-time changes
+  import     Validate inert owner-history bundles from the unpinned owner terminal
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -1690,9 +1692,10 @@ $ amq instruction list --help
 Usage:
   amq instruction list [--state open] [--include-deviations] --json [options]
 
-List owner records and their lifecycle. --state open selects explicitly promoted open records.
+List owner records and their lifecycle. --state open selects promoted or imported open records.
 --include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
+Display aliases come from the base-root index; canonical records remain visible without it.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
@@ -1709,7 +1712,7 @@ Options:
   -session string
         Owner session under the resolved base root
   -state string
-        Set to open for explicitly promoted open records
+        Set to open for promoted or imported open records
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
@@ -1722,6 +1725,9 @@ Usage:
   amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]
 
 Read the exact immutable words and origin evidence of one owner instruction or terminal capture.
+OR-12 and its zero-padded form resolve the same owner-record display alias.
+The base-root index stores each target root and canonical ID. Wrong-root reads name the exact rerun.
+Instruction writes take canonical IDs only; aliases are display-only and never grant authority.
 
 A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.
 No inbox message is claimed or moved and no receipt is changed.
@@ -1966,6 +1972,33 @@ Usage:
 List shows open promises by default. Promise text stays at the owner instruction boundary.
 Add, re-date and close require the assignee and the exact --expected action ID.
 From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID. Its options are exactly GO and NO GO; indeterminate question history is refused.
+```
+
+## amq instruction import
+
+```text
+$ amq instruction import --help
+Usage:
+  amq instruction import --from FILE --expect-sha256 <digest> --dry-run --json [options]
+
+Validate and print an inert owner-history import plan for the base root.
+The owner terminal, exact bundle digest and --dry-run are required. Imported records remain unverified history.
+
+Options:
+  -dry-run
+        Validate and print the import plan without writing
+  -expect-sha256 string
+        SHA-256 of the exact bundle
+  -from string
+        Generic owner-history bundle, or - for stdin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
 ```
 
 ## amq thread open

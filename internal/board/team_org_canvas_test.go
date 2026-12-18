@@ -21,7 +21,7 @@ func TestTeamOrgCanvasInputAndPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []string{"@media screen and (min-width: 601px)", "height: clamp(420px,65vh,760px)", "overflow: clip", "touch-action: none", "background: var(--surface)", "@media screen and (max-width: 600px)", "@media print", "transform: none !important"} {
+	for _, rule := range []string{".team-org.is-canvas .team-org-leads { grid-column: 1; }", ".team-org.is-canvas .team-org-consultants { grid-column: 2; }", "grid-template-columns: 1fr; gap: 10px;", "@media screen and (min-width: 601px)", "height: clamp(420px,65vh,760px)", "overflow: clip", "touch-action: none", "background: var(--surface)", "@media screen and (max-width: 600px)", "@media print", "transform: none !important"} {
 		if !strings.Contains(string(css), rule) {
 			t.Fatalf("chart canvas CSS lacks %q", rule)
 		}
@@ -108,7 +108,7 @@ class FakeElement {
     const children = this.children.filter(child => child.tag);
     if (!children.length) return this._text ? 24 : 0;
     if (this.tag === "ul" && this.parentElement && (this.parentElement.classList.contains("team-org-coders") || this.parentElement.classList.contains("team-org-others"))) {
-      const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
+      const columns = 1;
       let height = 0;
       for (let i = 0; i < children.length; i += columns) height += Math.max(...children.slice(i, i + columns).map(child => child.offsetHeight)) + 10;
       return Math.max(0, height - 10);
@@ -120,8 +120,9 @@ class FakeElement {
     if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
     if (this.tag !== "li" || !this.parentElement || this.parentElement.tag !== "ul") return 0;
     const group = this.parentElement.parentElement;
+    if (group && group.classList.contains("team-org-consultants")) return 260;
     if (!group || (!group.classList.contains("team-org-coders") && !group.classList.contains("team-org-others"))) return 0;
-    const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1), index = this.parentElement.children.indexOf(this);
+    const columns = 1, index = this.parentElement.children.indexOf(this);
     return (index % columns) * (this.children[0].offsetWidth + 10);
   }
   get offsetTop() {
@@ -135,6 +136,7 @@ class FakeElement {
     }
     if (this.tag === "li" && this.parentElement && this.parentElement.tag === "ul") {
       const group = this.parentElement.parentElement, index = this.parentElement.children.indexOf(this);
+      if (group && group.classList.contains("team-org-consultants")) return 0;
       let top = 0;
       if (group && (group.classList.contains("team-org-coders") || group.classList.contains("team-org-others"))) {
         const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
@@ -167,7 +169,7 @@ function makeModel() {
   const teams = [];
   for (let t = 0; t < 6; t++) {
     const session = "session-" + t;
-    teams.push({session, name:session, lead_note:"No guide declared", consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
+    teams.push({session, name:session, lead_note:t === 0 ? "" : t === 1 || t === 2 ? "2 leads: ambiguous" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : t === 1 ? [seat(session, "lead-b"), seat(session, "lead-c")] : t === 2 ? [seat(session, "lead-d")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
   }
   return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
 }
@@ -196,15 +198,30 @@ function point(node) {
   if (top) { x += Number(top.style.values["--x"].slice(0, -2)); y += Number(top.style.values["--y"].slice(0, -2)); }
   const view = transform(); return {x:(x + node.offsetWidth / 2) * view.k + view.dx, y:(y + node.offsetHeight / 2) * view.k + view.dy};
 }
+function worldPoint(node) { const p = point(node), v = transform(); return {x:(p.x - v.dx) / v.k, y:(p.y - v.dy) / v.k}; }
 function assert(ok, message) { if (!ok) throw new Error(message); }
+function clamp2(k) { return Math.max(0.5, Math.min(2, k)); }
 hiddenView = true; render(); hiddenView = false; render();
 { const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
 render();
 assert(current.container.classList.contains("is-canvas"), "default canvas mode was not applied");
-assert(current.tree.querySelectorAll("[data-team-org-node]").length === 122, "one DOM lost seats or notes");
+assert(current.tree.querySelectorAll("[data-team-org-node]").length === 126, "one DOM lost seats or notes");
 assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
 assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
-assert(current.tree.querySelectorAll("[data-team-org-session]")[0].style.values["--columns"] === "3", "coders did not use three columns");
+assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelector(".team-org-name") && current.tree.querySelectorAll("[data-team-org-session]")[1].querySelector(".team-org-name"), "single-lead team kept a duplicate name header");
+const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
+assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includes("lead-a"), "lead card lost its team name or handle");
+assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
+const consultantCard = current.tree.querySelector(".team-org-consultants").querySelector("[data-team-org-node]"), leadCenter = worldPoint(leadCard), consultantCenter = worldPoint(consultantCard), waitY = (leadCenter.y + consultantCenter.y) / 2;
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-h") && edge.getAttribute("data-team-org-waits") === "true" && Math.abs(parseFloat(edge.style.values["--y"]) - waitY) < 0.001 && parseFloat(edge.style.values["--w"]) > 0), "lead-to-consultant wait connector collapsed: " + JSON.stringify({waitY, edges:current.edges.children.map(edge => edge.style.values)}));
+// #2682 cards review: a single unambiguous lead is the coordinator's target; ambiguous teams use the team top.
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === leadCenter.x && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - leadCenter.y) < 0.001), "coordinator edge missed the single lead's centre");
+const ambiguousTeam = current.tree.querySelectorAll("[data-team-org-session]")[1], teamX = Number(ambiguousTeam.style.values["--x"].slice(0, -2)), teamY = Number(ambiguousTeam.style.values["--y"].slice(0, -2)), hubX = teamX + Number(ambiguousTeam.style.values["--team-width"].slice(0, -2)) / 2;
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === hubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - teamY) < 0.001), "an ambiguous team used its first lead as the command hub");
+const notedTeam = current.tree.querySelectorAll("[data-team-org-session]")[2], notedLead = notedTeam.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
+assert(notedTeam.querySelector(".team-org-name") && !notedLead.querySelector(".team-org-lead-team"), "an ambiguous lead note lost the separate team name or named the lead card");
+const notedX = Number(notedTeam.style.values["--x"].slice(0, -2)), notedY = Number(notedTeam.style.values["--y"].slice(0, -2)), notedHubX = notedX + Number(notedTeam.style.values["--team-width"].slice(0, -2)) / 2;
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === notedHubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - notedY) < 0.001), "a lead-note team used its only lead as the command hub");
 assert(transform().k >= 0.75, "initial fit is unreadable");
 const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
 const edgeCount = current.edges.children.length;
@@ -212,9 +229,9 @@ render();
 assert(JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values)) === layoutBefore && current.edges.children.length === edgeCount, "layout changed on identical render");
 assert((current.frame.listeners.wheel || []).length === 1 && (current.container.listeners.click || []).length === 1, "render duplicated listeners");
 const longHandle = "long-" + "x".repeat(160), oldHeight = current.stage.style.height;
-model.team_org.teams[0].coders[0].handle = longHandle;
+model.team_org.teams.forEach(team => { team.coders[0].handle = longHandle; });
 encoded.textContent = JSON.stringify(model); render();
-assert(Number(current.stage.style.height.slice(0, -2)) > Number(oldHeight.slice(0, -2)), "wrapped card did not change measured layout");
+assert(Number(current.stage.style.height.slice(0, -2)) > Number(oldHeight.slice(0, -2)), "wrapped card did not change measured layout: " + oldHeight + " -> " + current.stage.style.height);
 const beforePlain = current.stage.style.transform, plain = wheel({deltaY:100});
 assert(!plain.defaultPrevented && current.stage.style.transform === beforePlain && frames.length === 0, "plain wheel did not scroll the page");
 const beforeZoom = transform(), modified = wheel({deltaY:-10, ctrlKey:true});
@@ -225,6 +242,29 @@ wheel({deltaY:-10000, metaKey:true}); flushFrames(); assert(transform().k === 2,
 wheel({deltaY:10000, ctrlKey:true}); flushFrames(); assert(transform().k === 0.5, "zoom minimum is not 0.5");
 click(current.container.querySelector("[data-team-org-fit]")); assert(transform().k >= 0.5 && current.percent.textContent !== "", "Fit did not update the view");
 const card = current.tree.querySelector('[data-session="session-5"]');
+const beforeKeys = transform();
+const leftKey = event("keydown", {key:"ArrowLeft"}); current.frame.dispatchEvent(leftKey);
+assert(leftKey.defaultPrevented && transform().dx === beforeKeys.dx + 48, "focused-frame ArrowLeft did not pan");
+const rightKey = event("keydown", {key:"ArrowRight"}); current.frame.dispatchEvent(rightKey);
+assert(rightKey.defaultPrevented && transform().dx === beforeKeys.dx, "focused-frame ArrowRight did not pan back");
+const upKey = event("keydown", {key:"ArrowUp"}); current.frame.dispatchEvent(upKey);
+assert(upKey.defaultPrevented && transform().dy === beforeKeys.dy + 48, "focused-frame ArrowUp did not pan");
+const downKey = event("keydown", {key:"ArrowDown"}); current.frame.dispatchEvent(downKey);
+assert(downKey.defaultPrevented && transform().dy === beforeKeys.dy, "focused-frame ArrowDown did not pan back");
+const plusKey = event("keydown", {key:"+"}); current.frame.dispatchEvent(plusKey);
+assert(plusKey.defaultPrevented && transform().k === beforeKeys.k * 1.25, "focused-frame + did not zoom");
+const minusKey = event("keydown", {key:"-"}); current.frame.dispatchEvent(minusKey);
+assert(minusKey.defaultPrevented && transform().k === beforeKeys.k, "focused-frame - did not zoom back");
+const zeroKey = event("keydown", {key:"0"}); current.frame.dispatchEvent(zeroKey);
+assert(zeroKey.defaultPrevented && transform().k === 0.5, "focused-frame 0 did not fit");
+["0", "=", "-", "ArrowLeft"].forEach(key => ["ctrlKey", "metaKey", "altKey"].forEach(modifier => {
+  const before = current.stage.style.transform, e = event("keydown", {key, [modifier]:true}); current.frame.dispatchEvent(e);
+  assert(!e.defaultPrevented && current.stage.style.transform === before, "focused frame took the browser shortcut " + modifier + "+" + key); }));
+{ const fitTransform = current.stage.style.transform, fitK = transform().k; current.frame.dispatchEvent(event("keydown", {key:"="}));
+  assert(transform().k === fitK * 1.25, "= did not zoom"); current.frame.dispatchEvent(event("keydown", {key:"ArrowLeft"})); current.frame.dispatchEvent(event("keydown", {key:"0"}));
+  assert(current.stage.style.transform === fitTransform, "0 did not return to Fit"); }
+const beforeCardKey = current.stage.style.transform, cardKey = event("keydown", {key:"ArrowLeft"}); card.dispatchEvent(cardKey);
+assert(!cardKey.defaultPrevented && current.stage.style.transform === beforeCardKey, "a card arrow key was captured by the frame");
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:1, clientX:300, clientY:200}));
 card.dispatchEvent(event("pointermove", {pointerId:1, buttons:1, clientX:303, clientY:200}));
 card.dispatchEvent(event("pointerup", {pointerId:1, clientX:303, clientY:200}));
@@ -246,12 +286,44 @@ card.dispatchEvent(event("pointerdown", {button:0, pointerId:5, clientX:300, cli
 (windowListeners.pointerup || []).forEach(listener => listener(event("pointerup", {pointerId:5, clientX:500, clientY:300})));
 card.dispatchEvent(event("pointermove", {pointerId:5, buttons:1, clientX:320, clientY:200}));
 assert(current.stage.style.transform === beforeOutsideRelease && current.frame.captured === undefined, "a release outside the frame left the next hover panning");
+const pinchStart = transform(), pinchWorldX = (450 - pinchStart.dx) / pinchStart.k, pinchWorldY = (300 - pinchStart.dy) / pinchStart.k;
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:11, pointerType:"touch", clientX:400, clientY:300}));
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:12, pointerType:"touch", clientX:500, clientY:300}));
+const pinchMove = event("pointermove", {pointerId:12, pointerType:"touch", buttons:1, clientX:540, clientY:300}); card.dispatchEvent(pinchMove);
+const pinched = transform();
+assert(pinchMove.defaultPrevented && Math.abs(pinched.k - Math.min(2, pinchStart.k * 1.4)) < 0.001, "two-touch pinch did not zoom");
+assert(Math.abs(pinchWorldX * pinched.k + pinched.dx - 470) < 0.001 && Math.abs(pinchWorldY * pinched.k + pinched.dy - 300) < 0.001, "pinch moved its midpoint anchor: " + JSON.stringify({pinched, pinchWorldX, pinchWorldY}));
+card.dispatchEvent(event("pointerup", {pointerId:11, pointerType:"touch", clientX:400, clientY:300}));
+card.dispatchEvent(event("pointerup", {pointerId:12, pointerType:"touch", clientX:540, clientY:300}));
+current.frame.captured = undefined;
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, clientY:200}));
 card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
 card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
-{ const v = transform(), stageHeight = Number(current.stage.style.height.slice(0, -2)); assert(v.dx === 24 && Math.abs(v.dy - (600 - 24 - stageHeight * v.k)) < 0.001, "T4 a drag moved the chart out of its frame bounds: " + JSON.stringify(v)); }
+{ const v = transform(); assert(v.dx === 24 && v.dy === 24, "a positive drag did not stop at the upper frame bounds: " + JSON.stringify(v)); }
+{ const pinchStart = transform();
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:15, pointerType:"touch", clientX:400, clientY:300}));
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:16, pointerType:"touch", clientX:500, clientY:300}));
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:540, clientY:300}));
+card.dispatchEvent(event("lostpointercapture", {pointerId:15, pointerType:"touch"}));
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:600, clientY:300}));
+assert(Math.abs(transform().k - clamp2(pinchStart.k * 2)) < 0.001, "pinch did not stay relative to its start, or a card's implicit capture loss ended it");
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:5000, clientY:300})); assert(transform().k === 2, "pinch maximum is not 2");
+card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:400.5, clientY:300})); assert(transform().k === 0.5, "pinch minimum is not 0.5");
+card.dispatchEvent(event("pointerup", {pointerId:15, pointerType:"touch"}));
+card.dispatchEvent(event("pointerup", {pointerId:16, pointerType:"touch"}));
+assert(click(card).defaultPrevented, "a click after a pinch opened a card");
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:13, pointerType:"touch", clientX:400, clientY:300}));
+card.dispatchEvent(event("pointerdown", {button:0, pointerId:14, pointerType:"touch", clientX:500, clientY:300}));
+card.dispatchEvent(event("pointerup", {pointerId:13, pointerType:"touch"})); card.dispatchEvent(event("pointerup", {pointerId:14, pointerType:"touch"}));
+card.dispatchEvent(event("keydown", {key:"Enter"})); assert(!click(card, {detail:0}).defaultPrevented, "a pinch swallowed the next keyboard activation");
+{ const g0 = transform(), gx = (400 - g0.dx) / g0.k, gs = event("gesturestart", {scale:1, clientX:400, clientY:300}); current.frame.dispatchEvent(gs);
+  const gc = event("gesturechange", {scale:1.2, clientX:400, clientY:300}); current.frame.dispatchEvent(gc); const g1 = transform();
+  assert(gs.defaultPrevented && gc.defaultPrevented && Math.abs(g1.k - clamp2(g0.k * 1.2)) < 0.001 && Math.abs(gx * g1.k + g1.dx - 400) < 0.001, "Safari gesture did not zoom at its point");
+  current.frame.dispatchEvent(event("gesturechange", {scale:100, clientX:400, clientY:300})); assert(transform().k === 2, "Safari gesture maximum is not 2");
+  current.frame.dispatchEvent(event("gestureend", {scale:100})); } }
 click(current.container.querySelector('[data-team-org-mode="list"]'));
 assert(!current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "list" && !current.stage.style.transform, "List did not restore the nested list or persist only mode");
+{ const listKey = event("keydown", {key:"ArrowLeft"}); current.frame.dispatchEvent(listKey); assert(!listKey.defaultPrevented, "List mode captured a frame key"); }
 click(current.container.querySelector('[data-team-org-mode="canvas"]'));
 assert(current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "canvas", "Canvas did not resume");
 click(current.container.querySelector("[data-team-org-fit]"));
@@ -278,6 +350,15 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
   const teams = current.tree.querySelectorAll("[data-team-org-session]");
   assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
+// #2698 review coverage: a short chart retains its dynamic upper pan bound.
+model = makeModel(); model.team_org.teams = model.team_org.teams.slice(0, 1); model.team_org.teams[0].coders = model.team_org.teams[0].coders.slice(0, 3);
+encoded.textContent = JSON.stringify(model); current = makeView(); render(); click(current.container.querySelector("[data-team-org-fit]"));
+wheel({deltaY:10000, ctrlKey:true}); flushFrames();
+const shortCard = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-node]");
+shortCard.dispatchEvent(event("pointerdown", {button:0, pointerId:21, clientX:300, clientY:200}));
+shortCard.dispatchEvent(event("pointermove", {pointerId:21, buttons:1, clientX:9000, clientY:9000}));
+shortCard.dispatchEvent(event("pointerup", {pointerId:21, clientX:9000, clientY:9000}));
+{ const v = transform(), h = Number(current.stage.style.height.slice(0, -2)); assert(Math.abs(v.dy - (600 - 24 - h * v.k)) < 0.001, "a short chart missed its upper pan bound: " + JSON.stringify(v) + " height=" + h); }
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
 	cmd := exec.Command(node, "-")

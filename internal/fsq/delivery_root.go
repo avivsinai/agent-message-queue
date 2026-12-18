@@ -1087,6 +1087,34 @@ func (r *DeliveryRoot) ReadDir(name string) ([]os.DirEntry, error) {
 	return file.ReadDir(-1)
 }
 
+// ScanDirNames visits the entry names of a root-relative directory through
+// the pinned capability, in batches. It reads names only: no entry is
+// stat'ed or opened, so a large directory costs one listing.
+func (r *DeliveryRoot) ScanDirNames(name string, visit func(string) error) error {
+	if err := r.VerifyBase(); err != nil {
+		return err
+	}
+	file, err := r.root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	for {
+		names, err := file.Readdirnames(1024)
+		for _, entry := range names {
+			if err := visit(entry); err != nil {
+				return err
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 // AppendLedgerLine appends one already-serialized line to a durable ledger
 // file under dir, creating the file (0600) on first append. The append and
 // its fsync are one unit: the record is durable when this returns nil. The

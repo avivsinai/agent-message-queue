@@ -85,11 +85,7 @@ started with `--baseline-existing` never rings for that cohort. Every message
 counts when a live wake has no `baseline_at` yet (its baseline is not done) or
 when the lock changes while the hook reads it. A live wake that is demoted
 or parked signals through its own pane attention and `doctor --ops`
-(`doorbell_parked`); the Stop hook does not duplicate that. A parked seat with
-a live, verified Pi bridge is offered the doorbell again when the parked
-15-minute recheck cadence is due; each successful publication writes `amq wake:
-reminders for this unread mail stopped; offered the doorbell to the Pi bridge
-again` to `.wake.log`. Retries of a busy offer use their shorter retry timing.
+(`doorbell_parked`); the Stop hook does not duplicate that.
 
 At startup, a wake prepares a missing mailbox, resumes interrupted preparation,
 and publishes its complete inbox last unless a sender creates the inbox first.
@@ -129,6 +125,22 @@ marks it urgent (`Urgent mail from`, `N urgent messages`, or `N messages, K
 urgent` when only some are urgent), whether or not the harness is
 interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
 only the harness input, not the person's notice.
+
+## Doorbell retry after parking
+
+Fifteen minutes after a cohort parks, its first parked offer becomes one full
+built-in, non-Pi raw/paste reminder through every ordinary delivery gate,
+including `input_stale_for`. The promotion counts inside the eight-attempt
+lifetime cap. An unchanged cohort gets this promotion only once; later offers
+stay non-stacking until new mail or a drain forms a new cohort. A gate that
+holds the promoted attempt does not spend it. Deferred and attention outcomes
+leave the promotion unspent and retime the parked offer instead of making it
+immediately due. Attended, external-injector, Claude-native, and Pi delivery
+keep their existing behavior. A parked seat with a live, verified Pi bridge
+is offered the doorbell again when the same recheck cadence is due, without
+stacking reminders; each successful publication writes `amq wake: reminders
+for this unread mail stopped; offered the doorbell to the Pi bridge again` to
+`.wake.log`. Retries of a busy offer use their shorter retry timing.
 
 ## Passive mail
 
@@ -486,9 +498,11 @@ An Enter with no text is sent only when nothing was read since the wake's
 own write, and it always follows the wake's own text in the same delivery:
 the wake sends one Enter after the doorbell text, no second one, and no bare
 Enter as a reminder. For mail that stays unread after its doorbell, the wake
-rings one more time with the full doorbell after the stale interval, and then
-waits for new mail; an agent in a long turn takes that second line as one
-more message. If input is read before that Enter, the wake drops the key; the
+rings one more time with the full doorbell after the stale interval. A later
+parked cohort may receive one final full reminder at its first 15-minute
+bound, also after the stale interval and inside the lifetime cap, before it
+waits for new mail. An agent in a long turn takes each line as one more
+message. If input is read before that Enter, the wake drops the key; the
 stale interval never releases it. An unread cohort retries with the full
 doorbell once input is stale. After later input, the wake types nothing, emits its usual
 out-of-band notice and retries on the existing schedule. When input remains

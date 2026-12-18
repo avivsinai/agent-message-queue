@@ -1041,13 +1041,21 @@ func parseHookActivity(activity *presence.HookActivity, now time.Time) (time.Tim
 	return observed, true
 }
 
+func currentHookActivity(activity *presence.HookActivity, now time.Time, freshFor time.Duration) *presence.HookActivity {
+	observed, ok := parseHookActivity(activity, now)
+	if !ok || now.Sub(observed) >= freshFor {
+		return nil
+	}
+	return activity
+}
+
 func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFor time.Duration) (current, older string) {
 	observed, ok := parseHookActivity(activity, now)
 	if !ok {
 		return "", ""
 	}
 	line := activity.State
-	if now.Sub(observed) >= freshFor {
+	if currentHookActivity(activity, now, freshFor) == nil {
 		return "", "hook " + line + " last observed " + age(now.Sub(observed)) + " ago"
 	}
 	line += ", " + age(now.Sub(observed)) + " ago"
@@ -1058,8 +1066,8 @@ func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFo
 }
 
 func (st Station) hasActiveHookTurn(now time.Time, freshFor time.Duration) bool {
-	observed, ok := parseHookActivity(st.HookActivity, now)
-	return ok && now.Sub(observed) < freshFor && (st.HookActivity.State == "running" || st.HookActivity.BackgroundActive)
+	activity := currentHookActivity(st.HookActivity, now, freshFor)
+	return activity != nil && (activity.State == "running" || activity.BackgroundActive)
 }
 
 func (st Station) hasProvenDoorbellWork() bool {
