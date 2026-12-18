@@ -173,7 +173,7 @@ func piAgentEnvironment(overlay map[string]string, sessionID string) map[string]
 	return env
 }
 
-func piEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func piEnvRules() map[string]valueRule { return seatStatusEnvRules() }
 
 var piModelValue = regexp.MustCompile(`^[A-Za-z0-9_.@+:/-]{1,128}$`).MatchString
 

@@ -341,15 +341,21 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 }
 
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
+	// An empty target lets ResolvePlacement fill the backend's legacy default
+	// (Ghostty new_window, tmux session, cmux current). A declared
+	// current_window names no pane: the backend names the one that runs the
+	// launch.
+	target := cfg.Layout.Target
 	if cfg.HasConsultants() {
-		return &launch.Placement{Layout: launch.PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
+		return &launch.Placement{Target: target, Layout: launch.PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
 	}
-	if cfg.Layout.Type != launch.LayoutMain {
+	if cfg.Layout.Type == launch.LayoutMain {
+		return &launch.Placement{Target: target, Layout: launch.PlacementLayoutMain}
+	}
+	if target == "" {
 		return nil
 	}
-	// Leave the target empty so ResolvePlacement fills the backend's legacy
-	// default per backend (Ghostty new_window, tmux session, cmux current).
-	return &launch.Placement{Layout: launch.PlacementLayoutMain}
+	return &launch.Placement{Target: target, Layout: launch.PlacementLayoutColumns}
 }
 
 func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
@@ -436,6 +442,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 		}
 		if agent.PiBridgeNotice != "" && agent.PiBridgeNotice != agent.Reason {
 			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
+				return err
+			}
+		}
+		if agent.Warning != "" {
+			if err := writeStdout("  %s: %s\n", agent.Handle, sanitizeForTTY(agent.Warning)); err != nil {
 				return err
 			}
 		}

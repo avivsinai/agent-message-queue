@@ -516,6 +516,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		return r
 	}
 	r.TrustDigest = freshDigest
+	r.Warning = plannedTarget.plan.SeatStatusWarning
 	r.Target.ConversationDisposition = string(DispositionFresh)
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)

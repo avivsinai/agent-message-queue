@@ -508,9 +508,9 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux and Ghostty without an explicit placement, and Rex, support this;
-other layouts refuse with `placement_unsupported`. Ghostty accepts exactly one newly
-declared seat per launch.
+tmux and Ghostty without a placement (explicit or declared), and Rex, support
+this; other layouts refuse with `placement_unsupported`. Ghostty accepts exactly
+one newly declared seat per launch.
 
 In Ghostty, the join records its split before dispatch. If an interrupted
 launch leaves a split whose agent did not start, close the terminal named in

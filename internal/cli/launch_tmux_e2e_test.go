@@ -39,6 +39,8 @@ func TestTmuxRealBinaryFreshServerRestartResumeLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
+	// Keep the fake installed image outside the test's temporary-build root.
+	t.Setenv("TMPDIR", t.TempDir())
 	amqBinary := filepath.Join(binDir, "amq")
 	buildTestAMQ(t, repo, amqBinary)
 
@@ -70,7 +72,7 @@ while :; do /bin/sleep 60; done
 	projectConfig := launch.ProjectConfig{
 		Schema: launch.ProjectConfigSchema, DefaultSession: "collab", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
 		Agents: []launch.ProjectAgentConfig{{
-			Handle: "claude", Adapter: launch.ClaudeProvider, Command: []string{launch.ClaudeProvider}, ResumePolicy: launch.ResumeEnabled,
+			Handle: "claude", Adapter: launch.ClaudeProvider, Command: []string{launch.ClaudeProvider}, Env: map[string]string{"AMQ_SEAT_STATUS": "1"}, ResumePolicy: launch.ResumeEnabled,
 		}},
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)
@@ -119,8 +121,9 @@ while :; do /bin/sleep 60; done
 	}
 	adapter := launch.NewClaudeAdapter(launch.ClaudeProvider)
 	freshPlan, err := adapter.PlanFresh(launch.PlanRequest{
-		Handle: "claude", Session: "collab", ProjectRoot: canonicalProject, Cwd: canonicalProject,
+		Handle: "claude", Session: "collab", ProjectRoot: canonicalProject, Cwd: canonicalProject, AMQExecutable: amqBinary,
 		LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a1", Named: true, ResumePolicy: launch.ResumeEnabled,
+		EnvOverlay: map[string]string{"AMQ_SEAT_STATUS": "1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -178,8 +181,9 @@ while :; do /bin/sleep 60; done
 	stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", true)
 	resumePlan, err := adapter.PlanResume(launch.ResumeRequest{
 		PlanRequest: launch.PlanRequest{
-			Handle: "claude", ProjectRoot: canonicalProject, Cwd: canonicalProject,
+			Handle: "claude", ProjectRoot: canonicalProject, Cwd: canonicalProject, AMQExecutable: amqBinary,
 			LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a2", ResumePolicy: launch.ResumeEnabled,
+			EnvOverlay: map[string]string{"AMQ_SEAT_STATUS": "1"},
 		},
 		Conversation: record.Identity,
 	})
@@ -201,7 +205,7 @@ while :; do /bin/sleep 60; done
 		t.Fatalf("resume execution ticket = %#v, %v", secondTicket, err)
 	}
 	logData, err := os.ReadFile(providerLog)
-	if err != nil || !strings.Contains(string(logData), "--session-id "+record.Identity.ID) || !strings.Contains(string(logData), "--resume "+record.Identity.ID) {
+	if err != nil || !strings.Contains(string(logData), "--session-id "+record.Identity.ID) || !strings.Contains(string(logData), "--resume "+record.Identity.ID) || !strings.Contains(string(logData), "--settings ") {
 		t.Fatalf("provider log = %q, err=%v", logData, err)
 	}
 }

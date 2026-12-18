@@ -36,7 +36,7 @@ implementation that the build can call:
 
 | Build platform | Advertised launch features |
 | --- | --- |
-| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, and `agy_adapter_v1`. |
+| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, `agy_adapter_v1`, and `seat_status_warning_v1`. |
 | Native Windows | `launch_intent_v1` and `plan_only_commands_v1` only. Negotiation rejects `prepare_apply_v1` and `managed_tmux_v1`. |
 
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
@@ -183,6 +183,22 @@ reordered.
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
+- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every provider
+  without a turn-status reporter — Codex, agy, Grok, Cursor and ACP — refuses
+  either value with `seat_status_unsupported`. Claude managed launches
+  add inline `--settings` hooks only when it is `1`. A missing key keeps the
+  released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
+  `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
+  edit Claude's settings files, permissions, model, or permission mode.
+  Prepare and Apply use the compiler's admitted provider release without
+  executing the provider; Apply's normal capability probe runs only after
+  its containment and identity checks. Apply warns when the live Claude is
+  too old for the optional events in the authorized plan. Direct Reconcile
+  adds optional events when the admitted Claude version supports them.
+- `features` may request `seat_status_warning_v1`. With that feature,
+  `observations[].warning` reports a turn-status activation failure. Without
+  it, the field is absent so released strict readers keep the same result
+  shape.
 
 ### Provider identity
 
@@ -255,6 +271,10 @@ AMQ executes this argv, without a shell:
 ```text
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
+
+A wrapper must `exec` the provider when seat status is enabled. Hook ownership
+is bound to the process AMQ executes; a provider forked into a different PID
+cannot write hook activity.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final
@@ -796,6 +816,36 @@ and `rex`.
   the same two confirmation routes. An unreadable trust store instead keeps
   `trust_state_unreadable`; it never falls through to the confirmation prompt.
 
+In the project declaration (`.amq/launch.json`), the optional `layout.target`
+is a placement target: `current_window`, `new_window`, or `session`. A plain
+`amq launch` reads it. `--plan` does not read the declaration: its placement
+is the `--placement` it is given, or the backend's default. Without the field,
+each backend keeps its default target. `amq setup` keeps the field, from a
+fleet file or from the declaration it rewrites.
+
+```json
+{"layout": {"type": "columns", "target": "current_window"}}
+```
+
+- With `current_window`, tmux and Rex open the seats beside the pane that runs
+  `amq launch`: tmux reads `TMUX_PANE`, and Rex reads the pane of `REX_BLOCK`.
+  Outside a tmux pane the launch refuses with `placement_unsupported` and
+  names the missing value. Rex is not an available launcher outside a Rex
+  pane.
+- A backend that cannot place the target refuses with `placement_unsupported`
+  and exit `6` before it writes or creates anything, and `--dry-run` reports
+  the same refusal. It does not use another target in its place. With
+  `layout.type` `main`, only cmux places `current_window`, in its ordinary
+  columns layout.
+- A retry after an interrupted launch stays in the recorded window whichever
+  pane runs it. A journal that moved from another host names no pane of this
+  host, so that launch finds its own pane.
+- A Rex join with `--on-live keep` stays in the bound tab. A tmux or Ghostty
+  join refuses any declared target with `placement_unsupported`.
+- `amq launch resume` does not choose a pane. For a `current_window` team on
+  tmux or Rex it refuses with `placement_unsupported`; run `amq launch` in
+  the pane to open the team beside.
+
 In the project declaration (`.amq/launch.json`), new setup declarations and
 board-created teams write the optional top-level boolean `recover_exited_seats`
 as true. An existing declaration without the key keeps recovery off; add the
@@ -857,7 +907,7 @@ Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
 ## Claude launch plan trust and preview placeholder
 
-When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
+When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Adding `AMQ_SEAT_STATUS=1` and its inline `--settings` document is such a template change; an existing declaration without the key keeps its released digest. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
 ## Pi launch plan trust and preview placeholder
 

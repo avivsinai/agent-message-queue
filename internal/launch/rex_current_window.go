@@ -68,6 +68,20 @@ func (s *SeatOpIntent) rexReplaceHadNoEffect(inv rexInventory, id string, bound,
 	return !s.Dispatched && len(siblings) > 0 && window.holdsExactly(siblings) && inv.live([]string{old}) == 0
 }
 
+// launcherPane names the Rex pane that runs this process.
+func (b *RexBackend) launcherPane() (string, error) {
+	ctx, cancel := b.commandCallContext()
+	defer cancel()
+	p, err := b.probe(ctx)
+	if err != nil {
+		return "", err
+	}
+	if p.BlockID == nil {
+		return "", errors.New("REX_BLOCK names no pane on this Rex server; run amq launch inside the Rex pane to open the team beside")
+	}
+	return "block:" + *p.BlockID, nil
+}
+
 // createBesideLauncher opens the whole layout beside the launcher pane with
 // one atomic session.new_split call, so it never opens a part of it. Every
 // pane, the launcher's included, gets an equal share, and the focus stays.

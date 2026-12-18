@@ -112,6 +112,9 @@ type ReconcileRequest struct {
 	// ExecutionOptions carries normalized wrapper policy into the plan, journal,
 	// and ticket. The exact-root/options boundary owns later consumption.
 	ExecutionOptions map[string]PrepareExecutionOptions
+	// seatStatusProviderVersions pins the hook template chosen during Prepare.
+	// An empty version selects the base events without executing the provider.
+	seatStatusProviderVersions map[string]string
 	// AuthorizedIdentities carries the physical provider, wrapper, and cwd
 	// identities captured by Apply's authorization Prepare. Reconcile checks
 	// these before any adapter capability probe or ticket creation.
@@ -158,6 +161,7 @@ type AgentReconcileResult struct {
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
 	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
+	Warning                 string                  `json:"warning,omitempty"`
 	// Terminal is set only on a returned result, never on a journaled row.
 	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
@@ -394,6 +398,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 			}
 		} else {
+			// Only a journal of this host names a pane of this host.
+			request.Placement = withRecordedLauncherPane(request.Placement, journal.Placement)
 			if err := journal.ValidateRequest(request); err != nil {
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
 				return result, nil
@@ -525,6 +531,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if result.AggregateCode != 0 {
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
+			return result, nil
+		}
+		if bound, present, bindingErr := loadOptionalBinding(request.Root); bindingErr == nil && present {
+			if _, placementErr := admitCreatePlacement(request, bound.Backend, request.Backends[bound.Backend]); placementErr != nil {
+				markPlannedAgents(&result, planned, 6, PlacementUnsupportedReason)
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, PlacementUnsupportedReason
+				result.Backend, result.Detail = bound.Backend, placementErr.Error()
+			}
 		}
 		return result, nil
 	}
@@ -858,6 +872,20 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, nil
 			}
 		}
+	}
+	if joinBinding != nil {
+		if !hasJournal {
+			request.Placement = withRecordedLauncherPane(request.Placement, joinBinding.Placement)
+		}
+	} else if !hasJournal {
+		placement, placementErr := admitCreatePlacement(request, backendName, backend)
+		if placementErr != nil {
+			markPlannedAgents(&result, planned, 6, PlacementUnsupportedReason)
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, PlacementUnsupportedReason
+			result.Backend, result.Detail = backendName, placementErr.Error()
+			return result, nil
+		}
+		request.Placement = placement
 	}
 	result.Backend = backendName
 	joinJournal := false
@@ -1838,9 +1866,14 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			continue
 		}
 		named := request.Config.EffectiveAgentNamed(cfg) && supportsManagedPlanNaming(adapter.Name())
+		providerVersion := capabilities.ProviderVersion
+		_, seatStatusPinned := request.seatStatusProviderVersions[cfg.Handle]
+		if version, pinned := request.seatStatusProviderVersions[cfg.Handle]; pinned {
+			providerVersion = version
+		}
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
-			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
+			AMQExecutable: request.AMQPath, ProviderVersion: providerVersion, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
 			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi, logDecisions: !request.DryRun,
 			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
@@ -2015,12 +2048,16 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
+		if claude, ok := adapter.(*ClaudeAdapter); ok && seatStatusPinned {
+			agentPlan.SeatStatusWarning = claude.warnLiveSeatStatusVersion(base, agentPlan.SeatStatusWarning, capabilities.ProviderVersion)
+		}
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)
 		agentPlan.Worktree = cloneWorktreePlan(plannedWorktree)
 		item.ConversationDisposition, item.Reason = disposition, planReason
 		item.TerminalOnlyReason, item.ApprovalReviewer = agentPlan.TerminalOnlyReason, agentPlan.ApprovalReviewer
+		item.Warning = agentPlan.SeatStatusWarning
 		result.Agents = append(result.Agents, item)
 		launch := launchFactsForDeclaration(cfg)
 		record := ConversationRecord{
