@@ -2,14 +2,18 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // declaredCurrentWindow is the placement of a declaration with
@@ -30,6 +34,142 @@ func TestRexDeclaredCurrentWindowOpensBesideTheLaunchingPane(t *testing.T) {
 	binding, err := LoadBinding(req.Root)
 	if err != nil || binding.Placement.Effective.LauncherPane != launcher || len(tab.Panes) != before+1 {
 		t.Fatalf("placement = %+v, panes = %+v, %v", binding.Placement, tab.Panes, err)
+	}
+}
+
+// otherRexPaneRuns makes another pane of the launcher's tab the one that runs
+// the next command.
+func otherRexPaneRuns(fake *fakeRex) {
+	panes := fake.sessions[0].Windows[0].Panes
+	for i := range panes {
+		if panes[i].Label == "notes" {
+			panes[0], panes[i] = panes[i], panes[0]
+			return
+		}
+	}
+}
+
+func TestRexDeclaredCurrentWindowRetryStaysBesideTheRecordedPane(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	launcher := fake.sessions[0].Windows[0].Panes[0].ID
+	req := rexReconcileRequest(t, b)
+	req.Placement = declaredCurrentWindow()
+	req.CrashHook = func(stage string) error {
+		if stage == "backend_created" {
+			return errors.New("stop here")
+		}
+		return nil
+	}
+	if _, err := Reconcile(req); err == nil {
+		t.Fatal("the launch was not interrupted")
+	}
+	req.CrashHook = nil
+	otherRexPaneRuns(fake)
+	if result, err := Reconcile(req); err != nil || result.AggregateCode != 0 {
+		t.Fatalf("retry = %+v, %v", result, err)
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil || binding.Placement.Effective.LauncherPane != launcher || len(fake.sessions[0].Windows[0].Panes) != 3 {
+		t.Fatalf("placement = %+v, panes = %+v, %v", binding.Placement, fake.sessions[0].Windows[0].Panes, err)
+	}
+}
+
+func TestRexDeclaredCurrentWindowJoinStaysInTheBoundTab(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	req := rexReconcileRequest(t, b)
+	req.Placement = declaredCurrentWindow()
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("launch = %+v, %v", result, err)
+	}
+	before, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(req.Root.Base(), "tester"); err != nil {
+		t.Fatal(err)
+	}
+	tester := req.Config.Agents[0]
+	tester.Handle = "tester"
+	req.Config.Agents = append(slices.Clone(req.Config.Agents), tester)
+	req.OnLive = map[string]string{"claude": OnLiveKeep, "tester": OnLiveKeep}
+	otherRexPaneRuns(fake)
+	if result, err := Reconcile(req); err != nil || result.AggregateCode != 0 {
+		t.Fatalf("join = %+v, %v", result, err)
+	}
+	requireTesterJoined(t, fake.sessions[0].Windows[0], req, before)
+}
+
+func TestResumeDoesNotChooseTheLauncherPane(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	before := len(fake.sessions[0].Windows[0].Panes)
+	req := rexReconcileRequest(t, b)
+	req.Placement, req.ResumeOnly = declaredCurrentWindow(), true
+	writeReconcileConversation(t, req, ConversationRecord{
+		Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+		Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+		ExecutionEvidence: &ConversationExecutionEvidence{Backend: LauncherRex, Profile: b.Detect().Profile.Identity(), Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: testConversationID},
+	})
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || !strings.Contains(result.Detail, "resume") {
+		t.Fatalf("resume = %+v, %v", result, err)
+	}
+	if _, bound, _ := loadOptionalBinding(req.Root); bound || len(fake.sessions[0].Windows[0].Panes) != before {
+		t.Fatalf("bound = %v, panes = %+v", bound, fake.sessions[0].Windows[0].Panes)
+	}
+}
+
+// Review of PR #2741: a declared target that the launcher cannot place was
+// refused by Create with exit 1, after the journal and tickets were written,
+// and a dry run reported success.
+func TestDeclaredTargetTheLauncherCannotPlaceRefusesBeforeAnyWrite(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	req := rexReconcileRequest(t, b)
+	req.Placement = &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
+	// The launch runs first: it records the trust that a dry run requires.
+	for _, dryRun := range []bool{false, true} {
+		req.DryRun = dryRun
+		result, err := Reconcile(req)
+		if err != nil || result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != PlacementUnsupportedReason {
+			t.Fatalf("dry run %v = %+v, %v", dryRun, result, err)
+		}
+		_, journaled, _ := loadOptionalJournal(req.Root)
+		if _, ticketErr := LoadExecutionTicket(req.Root, "claude"); journaled || ticketErr == nil || rexLaunchedTabs(fake) != 0 {
+			t.Fatalf("dry run %v wrote state: journal = %v, ticket = %v", dryRun, journaled, ticketErr)
+		}
+	}
+}
+
+// Review of PR #2741: a journal that moved here from another host gave the
+// launch that host's pane id, so the team could open beside an unrelated
+// local pane.
+func TestDeclaredCurrentWindowIgnoresThePaneOfAForeignJournal(t *testing.T) {
+	req, backend := foreignJournalFixture(t)
+	journal, err := LoadJournal(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.Placement.Requested = &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns, LauncherPane: "%9"}
+	journal.Placement.Effective = *journal.Placement.Requested
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteJournal(req.Root, lease, journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	activateDestination(t, req.Root)
+	admission, err := zapgate.Admit(req.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	req.Placement = declaredCurrentWindow()
+	result, err := Reconcile(req)
+	if err != nil || result.Reason != PlacementUnsupportedReason || backend.creates != 0 {
+		t.Fatalf("launch = %+v, %v, creates = %d", result, err, backend.creates)
 	}
 }
 

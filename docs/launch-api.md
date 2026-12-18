@@ -798,8 +798,10 @@ and `rex`.
 
 In the project declaration (`.amq/launch.json`), the optional `layout.target`
 is a placement target: `current_window`, `new_window`, or `session`. A plain
-`amq launch` reads it; `--plan` with `--placement` overrides it. Without the
-field, each backend keeps its default target.
+`amq launch` reads it. `--plan` does not read the declaration: its placement
+is the `--placement` it is given, or the backend's default. Without the field,
+each backend keeps its default target. `amq setup` keeps the field, from a
+fleet file or from the declaration it rewrites.
 
 ```json
 {"layout": {"type": "columns", "target": "current_window"}}
@@ -811,10 +813,15 @@ field, each backend keeps its default target.
   names the missing value. Rex is not an available launcher outside a Rex
   pane.
 - A backend that cannot place the target refuses with `placement_unsupported`
-  before it creates anything. It does not use another target in its place.
+  and exit `6` before it writes or creates anything, and `--dry-run` reports
+  the same refusal. It does not use another target in its place. With
+  `layout.type` `main`, only cmux places `current_window`, in its ordinary
+  columns layout.
 - A retry after an interrupted launch stays in the recorded window whichever
-  pane runs it. So does a Rex join with `--on-live keep`; a tmux join refuses
-  a declared target with `placement_unsupported`.
+  pane runs it. A journal that moved from another host names no pane of this
+  host, so that launch finds its own pane.
+- A Rex join with `--on-live keep` stays in the bound tab. A tmux or Ghostty
+  join refuses any declared target with `placement_unsupported`.
 - `amq launch resume` does not choose a pane. For a `current_window` team on
   tmux or Rex it refuses with `placement_unsupported`; run `amq launch` in
   the pane to open the team beside.

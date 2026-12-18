@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -219,6 +220,36 @@ func withLauncherPane(p *Placement, pane string) *Placement {
 	placed := clonePlacement(p)
 	placed.LauncherPane = pane
 	return placed
+}
+
+// admitCreatePlacement completes a declared current_window placement with the
+// launcher pane and refuses a placement the backend cannot realize. A create
+// calls it before it writes anything, so a refusal leaves no journal, ticket
+// or terminal. A resume runs wherever its caller is, so it never chooses the
+// pane.
+func admitCreatePlacement(request ReconcileRequest, backendName string, backend Backend) (*Placement, error) {
+	placement := request.Placement
+	if finder, ok := backend.(launcherPaneFinder); ok && wantsLauncherPane(placement) {
+		if request.ResumeOnly {
+			return nil, errors.New("a resume does not choose the launcher pane; run amq launch in the pane to open the team beside")
+		}
+		pane, err := finder.launcherPane()
+		if err != nil {
+			return nil, err
+		}
+		placement = withLauncherPane(placement, pane)
+	}
+	if placement == nil || backendName == LauncherCommands && request.Config.HasConsultants() {
+		return placement, nil
+	}
+	preview, err := ResolvePlacement(backendName, placement)
+	if err != nil {
+		return nil, err
+	}
+	if !preview.Supported {
+		return nil, fmt.Errorf("%s cannot place target %s with layout %s", backendName, preview.Effective.Target, preview.Effective.Layout)
+	}
+	return placement, nil
 }
 
 // withRecordedLauncherPane completes a placement that names no pane from the

@@ -554,7 +554,8 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 // setupFleetFixture sets up a project with seats claude and reviewer and a
 // project role reviewer, then saves the fleet fleets/pair.json in a separate
 // caller directory and enters that directory. It returns the project root
-// and the fleet file.
+// and the fleet file. The fleet's layout names a target: review of PR #2741
+// found that setup wrote the declaration without it.
 func setupFleetFixture(t *testing.T) (project, fleetPath string) {
 	t.Helper()
 	project = setupProjectFixture(t, "claude", "codex")
@@ -567,12 +568,49 @@ func setupFleetFixture(t *testing.T) (project, fleetPath string) {
 	caller := t.TempDir()
 	fleetPath = filepath.Join(caller, "fleets", "pair.json")
 	writeSetupFile(t, fleetPath, `{"schema":1,"default_session":"saved","named":false,"recover_exited_seats":true,"external":["mayor"],
-		"layout":{"type":"main"},"agents":[
+		"layout":{"type":"main","target":"new_window"},"agents":[
 		{"handle":"reviewer","role":"reviewer","cwd":"review"},
 		{"handle":"builder","command":["claude","--model","opus"],"resume_policy":"fresh"}]}`)
 	t.Chdir(caller)
 	resetAmqrcCache()
 	return project, fleetPath
+}
+
+// Review of PR #2741: a setup re-run wrote the declaration without the
+// layout target that it had.
+func TestSetupKeepsTheDeclaredLayoutTarget(t *testing.T) {
+	project := setupProjectFixture(t, "claude")
+	args := []string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands"}
+	if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+		t.Fatalf("first setup: %v", err)
+	}
+	declaration := filepath.Join(project, setupConfigPath)
+	read := func() launch.ProjectConfig {
+		t.Helper()
+		data, err := os.ReadFile(declaration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := launch.ParseProjectConfig(declaration, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := read()
+	cfg.Layout.Target = launch.PlacementTargetCurrentWindow
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSetupFile(t, declaration, string(data))
+	resetAmqrcCache()
+	if _, err := captureEnvStdout(t, func() error { return runSetup(append(args, "--external", "mayor")) }); err != nil {
+		t.Fatalf("second setup: %v", err)
+	}
+	if got := read(); got.Layout.Target != launch.PlacementTargetCurrentWindow || !slices.Equal(got.External, []string{"mayor"}) {
+		t.Fatalf("declaration after the re-run = %+v", got)
+	}
 }
 
 // assertSetupWroteFleet checks that the project's declaration is the fleet
