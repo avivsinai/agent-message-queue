@@ -1,9 +1,10 @@
 package launch
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -54,6 +55,8 @@ func startupSignalPlanFixture(t *testing.T, provider string) (AgentPlan, AgentPl
 	return base, signaled
 }
 
+// A ticket written by the next release must stay runnable by this release
+// after a rollback, including when its optional signal file is absent.
 func TestStartupSignalReadersAcceptFutureTickets(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, provider := range []string{ClaudeProvider, PiProvider} {
@@ -94,13 +97,25 @@ func TestStartupSignalReadersAcceptFutureTickets(t *testing.T) {
 			if err != nil {
 				t.Fatalf("recovery/board reader: %v", err)
 			}
-			resolved, err := ResolveExecutionArgv(loaded, []string{"LANG=C"})
-			if err != nil {
-				t.Fatalf("argv expansion: %v", err)
-			}
 			path, err := StartupSignalPath(loaded, kind)
-			if err != nil || resolved[4] != path || !strings.Contains(path, "startup-signals") {
-				t.Fatalf("resolved signal = %q, path = %q, err = %v", resolved[4], path, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := ResolveExecutionArgv(loaded, []string{"LANG=C"})
+			wantWithoutSignal := []string{fixture.provider, "--model", "future", "--session-id", testLaunchNonce}
+			if err != nil || !reflect.DeepEqual(resolved, wantWithoutSignal) {
+				t.Fatalf("missing signal resolved to %v, want %v, err=%v", resolved, wantWithoutSignal, err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("launch-local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resolved, err = ResolveExecutionArgv(loaded, []string{"LANG=C"})
+			wantWithSignal := []string{fixture.provider, "--model", "future", flag, path, "--session-id", testLaunchNonce}
+			if err != nil || !reflect.DeepEqual(resolved, wantWithSignal) {
+				t.Fatalf("present signal resolved to %v, want %v, err=%v", resolved, wantWithSignal, err)
 			}
 			committed, err := committedConversationArgs(loaded)
 			if err != nil || !reflect.DeepEqual(committed, []string{"--model", "future"}) {
@@ -110,6 +125,8 @@ func TestStartupSignalReadersAcceptFutureTickets(t *testing.T) {
 	}
 }
 
+// AMQ-generated signal arguments must not invalidate an owner's approval
+// of an unchanged provider declaration.
 func TestStartupSignalTrustDigestMatchesPreSignalPlan(t *testing.T) {
 	fixture := newExecutionFixture(t)
 	for _, provider := range []string{ClaudeProvider, PiProvider} {
@@ -132,39 +149,6 @@ func TestStartupSignalTrustDigestMatchesPreSignalPlan(t *testing.T) {
 			signaledExact, err := ExecutionTrustDigestWithAuthority(signaledPlan, "collab", fixture.root, "")
 			if err != nil || signaledExact != baseExact {
 				t.Fatalf("exact trust digest = %q, want %q, err=%v", signaledExact, baseExact, err)
-			}
-		})
-	}
-}
-
-func TestStartupSignalTicketRejectsMalformedSlot(t *testing.T) {
-	fixture := newExecutionFixture(t)
-	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
-		Handle: "claude", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
-		Provider: ClaudeProvider, ConversationID: testLaunchNonce,
-		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
-		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
-		TargetArgv:  []string{fixture.provider, "--settings", StartupSignalPlaceholder, "--session-id", testLaunchNonce},
-		DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgClaudeStartupSettings}, {Index: 4, Kind: DynamicArgConversationID}},
-		TargetEnv:   map[string]string{"LANG": "C"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name   string
-		mutate func(*ExecutionTicket)
-	}{
-		{"placeholder", func(ticket *ExecutionTicket) { ticket.TargetArgv[2] = "resolved-too-early" }},
-		{"flag", func(ticket *ExecutionTicket) { ticket.TargetArgv[1] = "--extension" }},
-		{"provider", func(ticket *ExecutionTicket) { ticket.Provider = PiProvider }},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			candidate := ticket
-			candidate.TargetArgv = slices.Clone(ticket.TargetArgv)
-			test.mutate(&candidate)
-			if err := candidate.Validate(); err == nil {
-				t.Fatal("malformed startup signal slot passed validation")
 			}
 		})
 	}

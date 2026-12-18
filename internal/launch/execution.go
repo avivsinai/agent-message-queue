@@ -1516,6 +1516,7 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 		return nil, fmt.Errorf("pre-spawn execution identity is not acknowledged")
 	}
 	argv := append([]string(nil), ticket.TargetArgv...)
+	dropStartupSignal := -1
 	for _, dynamic := range ticket.DynamicArgv {
 		switch dynamic.Kind {
 		case DynamicArgLaunchNonce:
@@ -1542,10 +1543,23 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 			if err != nil {
 				return nil, err
 			}
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				// A rollback reader has no launch-local writer. Start the seat
+				// without optional signal arguments when the file is absent.
+				dropStartupSignal = dynamic.Index
+				continue
+			} else if err != nil {
+				return nil, err
+			}
 			argv[dynamic.Index] = path
 		default:
 			return nil, fmt.Errorf("unsupported dynamic argv kind %q", dynamic.Kind)
 		}
+	}
+	if dropStartupSignal >= 0 {
+		// Resolve every original dynamic index before removing the pair. The
+		// positional initial input moves with argv and needs no separate index.
+		argv = append(argv[:dropStartupSignal-1], argv[dropStartupSignal+1:]...)
 	}
 	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
 		argv = CodexDaemonTerminalArgv(ticket, argv)
