@@ -179,6 +179,29 @@ func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
 		t.Fatalf("reader-only Codex input wrote evidence: %v", err)
 	}
 
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	cleanupDone := make(chan error, 1)
+	go func() {
+		cleanupDone <- withOwnerEvidenceCleanupLock(root, func() error {
+			close(cleanupStarted)
+			<-releaseCleanup
+			return nil
+		})
+	}()
+	<-cleanupStarted
+	captured, err = CaptureTerminal(root, input)
+	close(releaseCleanup)
+	if cleanupErr := <-cleanupDone; cleanupErr != nil {
+		t.Fatal(cleanupErr)
+	}
+	if err != nil || captured.Captured || captured.Reason != "capture_harness_unsupported" {
+		t.Fatalf("reader-only Codex capture during cleanup = %+v, %v", captured, err)
+	}
+	if evidence, err := OwnerEvidenceReference(root, input.EventID); err != nil || evidence {
+		t.Fatalf("reader-only Codex input staged evidence during cleanup = %v, %v", evidence, err)
+	}
+
 	input.SourceBodySHA256 = Digest(input.Words)
 	proof, stagedData, reason, err := prepareCaptureMessage(root, cfg, input)
 	if err != nil || reason != "" {

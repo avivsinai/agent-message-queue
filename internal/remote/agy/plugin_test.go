@@ -75,18 +75,27 @@ func TestPromptPluginRefusesForeignDirectory(t *testing.T) {
 }
 
 func TestPromptPluginMissingBinaryFailsOpen(t *testing.T) {
-	home := t.TempDir()
-	if _, err := InstallPromptPlugin(home, filepath.Join(home, "absent-amq-remote")); err != nil {
-		t.Fatal(err)
-	}
-	plugin, err := InspectPromptPlugin(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(plugin.Command)
-	cmd.Stdin = strings.NewReader(`{"session_id":"01a165af-5f6d-7270-bb60-671490b46ea1","prompt":"private words","hook_event_name":"UserPromptSubmit"}`)
-	output, err := cmd.CombinedOutput()
-	if err != nil || len(output) != 0 || strings.Contains(string(output), "private words") {
-		t.Fatalf("missing-binary hook output = %q, %v", output, err)
+	for _, oldBinary := range []bool{false, true} {
+		home := t.TempDir()
+		executable := filepath.Join(home, "absent-amq-remote")
+		if oldBinary {
+			executable = filepath.Join(home, "old-amq-remote")
+			if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 2\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := InstallPromptPlugin(home, executable); err != nil {
+			t.Fatal(err)
+		}
+		plugin, err := InspectPromptPlugin(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(plugin.Command)
+		cmd.Stdin = strings.NewReader(`{"session_id":"01a165af-5f6d-7270-bb60-671490b46ea1","prompt":"private words","hook_event_name":"UserPromptSubmit"}`)
+		output, err := cmd.CombinedOutput()
+		if err != nil || len(output) != 0 || strings.Contains(string(output), "private words") {
+			t.Fatalf("unsupported receiver hook output = %q, %v (old binary %v)", output, err, oldBinary)
+		}
 	}
 }

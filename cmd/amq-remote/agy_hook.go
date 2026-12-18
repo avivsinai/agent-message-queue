@@ -35,6 +35,8 @@ type agyIdentityResolver struct {
 	relayMode      func() bool
 }
 
+var agyCaptureGOOS = runtime.GOOS
+
 var liveAgyIdentity = agyIdentityResolver{
 	lookupProcess:  execidentity.LookupProcess,
 	currentBinding: agyidentity.CurrentBinding,
@@ -189,12 +191,12 @@ func agySubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	switch args[0] {
 	case "prompt-hook":
-		if runtime.GOOS != "darwin" {
+		if agyCaptureGOOS != "darwin" {
 			return 0
 		}
 		return agyPromptHook(stdin, stdout, format.NewMessageID)
 	case "install-prompt-hook":
-		if runtime.GOOS != "darwin" {
+		if agyCaptureGOOS != "darwin" {
 			say(os.Stderr, "install-prompt-hook: agy owner-input capture requires macOS\n")
 			return 1
 		}

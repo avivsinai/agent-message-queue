@@ -62,7 +62,7 @@ func promptPluginFiles(executable string) map[string]pluginFile {
 			"UserPromptSubmit": []any{map[string]any{"command": "./" + pluginCommand}},
 		},
 	}, "", "  ")
-	wrapper := "#!/bin/sh\nif [ ! -x " + shellQuote(executable) + " ]; then\n  exit 0\nfi\nexec " + shellQuote(executable) + " agy prompt-hook \"$@\"\n"
+	wrapper := "#!/bin/sh\nif [ ! -x " + shellQuote(executable) + " ]; then\n  exit 0\nfi\nif ! " + shellQuote(executable) + " agy prompt-hook </dev/null >/dev/null 2>&1; then\n  exit 0\nfi\nexec " + shellQuote(executable) + " agy prompt-hook \"$@\"\n"
 	return map[string]pluginFile{
 		"plugin.json": {data: append(manifest, '\n'), mode: 0o600},
 		"hooks.json":  {data: append(hooks, '\n'), mode: 0o600},

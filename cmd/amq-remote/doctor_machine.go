@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -305,7 +304,7 @@ func agyCaptureOptedIn() bool {
 }
 
 func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
-	if runtime.GOOS != "darwin" {
+	if agyCaptureGOOS != "darwin" {
 		return nil
 	}
 	plugin, err := remoteagy.InspectPromptPlugin(home)

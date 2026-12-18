@@ -23,10 +23,9 @@ A reserved `user` sender, an agent quotation, a receipt, or a status reply is
 not native owner-channel proof. Native provenance is channel evidence against
 accidental mislabeling: AMQ-injected text, agent quotations, harness-generated
 submits, the wrong seat or conversation, and stale bindings. It is not proof
-against the agent itself. The Claude Code, Pi, and agy writers all run inside
-the agent's process tree, so a tool or another process with the same OS-user
-access can invoke the same receiver or modify queue files. That actor is
-outside the provenance boundary, and capture never grants execution permission.
+against the agent itself. For Claude Code, Pi, and agy, a tool or another
+process with the same OS-user access is outside the provenance boundary, and
+capture never grants execution permission.
 A legacy owner `todo` or `decision` may be a meaningful record while its
 provenance remains `missing_provenance`.
 
@@ -142,9 +141,10 @@ certain agy binding. It checks both again before capture. A child `agy-stream`,
 a stale conversation, an unmanaged process, or another seat records nothing.
 OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported: the receiver refuses it
 with a reason. Use a direct launch without that setting for owner capture.
-The receiver has a four-second local capture budget and emits no output on a
-local refusal. Portable hooks treat empty stdout as no opinion; `{}` is not a
-valid no-op response. Remove only AMQ's plugin with
+The receiver has a four-second local capture budget. Local resolution failures
+write a reason on stderr. Every local path keeps stdout empty and exits 0.
+Portable hooks treat empty stdout as no opinion; `{}` is not a valid no-op
+response. Remove only AMQ's plugin with
 `amq-remote agy uninstall-prompt-hook`. Run that uninstall step **before**
 downgrading to an older `amq-remote` without the `agy` subcommand.
 
