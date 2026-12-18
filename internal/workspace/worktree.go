@@ -88,6 +88,7 @@ func (worktree *WorktreePlan) Validate(cwd string) error {
 // WorktreeError carries a stable reason. Its detail is diagnostic only.
 type WorktreeError struct {
 	Code, Detail string
+	Cause        error
 }
 
 func (e *WorktreeError) Error() string {
@@ -96,6 +97,10 @@ func (e *WorktreeError) Error() string {
 	}
 	return e.Code + ": " + e.Detail
 }
+
+// Unwrap exposes the cause so errors.Is reaches it: a typed refusal keeps
+// the caller's own cancellation or deadline visible.
+func (e *WorktreeError) Unwrap() error { return e.Cause }
 
 func worktreeError(code, format string, args ...any) error {
 	return &WorktreeError{Code: code, Detail: fmt.Sprintf(format, args...)}
@@ -304,10 +309,13 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
 	if err != nil && ctx.Err() != nil {
-		// The kill came from the context, not from Git failing: a budget
-		// expired or a caller canceled. Report that fact instead of a
-		// repository-state refusal.
-		return nil, worktreeError("worktree_git_timeout", "git %s did not finish within its budget: %v", gitCommandName(argv), ctx.Err())
+		// The kill came from the context, not from Git failing. A caller
+		// cancellation stays itself so errors.Is reports it; an expired
+		// budget is the typed timeout. Neither is a repository-state fact.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &WorktreeError{Code: "worktree_git_timeout", Detail: fmt.Sprintf("git %s did not finish within its budget", gitCommandName(argv)), Cause: ctx.Err()}
+		}
+		return nil, fmt.Errorf("git %s: %w", gitCommandName(argv), ctx.Err())
 	}
 	if stdout.overflow || stderr.overflow {
 		return nil, worktreeError("worktree_identity_unreadable", "git output exceeds 1 MiB")
