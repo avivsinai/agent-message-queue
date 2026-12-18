@@ -57,6 +57,7 @@ options not repeated here.
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
 - [amq instruction start-numbering](#amq-instruction-start-numbering)
+- [amq instruction backfill](#amq-instruction-backfill)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
@@ -501,6 +502,7 @@ Subcommands:
   show             Show one immutable owner record and its lifecycle as JSON
   configure        Configure capture on an exact owner terminal
   start-numbering  Start display aliases on an empty base root
+  backfill         Number existing native owner records on a base root
   answer           Verify an original owner answer delivered to this seat
   promote          Classify captured owner evidence and record its assignee
   resolve          Record an assignee or owner done/deviated/withdrawn resolution
@@ -1860,6 +1862,33 @@ Start OR and S numbering on an empty base root. Existing owner records require i
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION source pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction backfill
+
+```text
+$ amq instruction backfill --help
+Usage:
+  amq instruction backfill (--dry-run | --confirm <plan-sha256>) --me user --json [options]
+
+Number existing native owner records on the base root.
+Existing and imported aliases never change. Missing native aliases append in creation-time and canonical-ID order.
+After confirmation, new native records number normally and start-numbering is a no-op.
+Changing history is retried outside the alias lock and then refused; run backfill --dry-run again after a refusal.
+
+Options:
+  -confirm string
+        SHA-256 of the exact dry-run plan
+  -dry-run
+        Preview stable aliases without writing
   -json
         Emit JSON output
   -me string

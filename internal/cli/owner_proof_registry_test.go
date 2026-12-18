@@ -32,6 +32,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 		{ownerProof: true, paths: []string{
 			"cleanup",
 			"instruction accept",
+			"instruction backfill",
 			"instruction configure",
 			"instruction import",
 			"instruction promote",
