@@ -385,7 +385,7 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
 		fleet, data, err = legacyTeamFleet(request, plan.Repository)
 		if err == nil && bytes.Equal(data, plan.FleetData) {
-			log.Printf("team create: resumed released omitted-false declaration")
+			log.Printf("team create: resumed omitted-false declaration")
 		}
 	}
 	if err != nil || !bytes.Equal(data, plan.FleetData) {
