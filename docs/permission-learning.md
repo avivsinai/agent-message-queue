@@ -46,7 +46,10 @@ question, leaves it open, and shows a retry reason. Fix settings and confirm
 again with the board passkey to finish the recorded write. If an editor-style
 replace changes the settings identity and blocks that retry, `Keep blocked`
 replaces the unapplied write and closes the question. An applied write cannot
-be replaced. Retry finishes only apply and close. An ordinary board reply
+be replaced. If write intent exists or the rule may already be present, Block
+refuses and asks for passkey retry. A mid-apply crash followed by an
+editor-style replace still needs a manual settings fix. Retry finishes only
+apply and close. An ordinary board reply
 remains refused because it would suppress the phone question without recording
 a choice. The terminal never writes an allow rule. Remember-only choices stay
 on the phone or in the terminal question flow. Restart `amq-board` after

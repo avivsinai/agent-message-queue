@@ -295,8 +295,8 @@ func TestPermlearnBoardWriteRetriesApplyAfterRecord(t *testing.T) {
 	}
 }
 
-func TestPermlearnBoardWriteRetriesCrashMidApply(t *testing.T) {
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+func recordPermlearnBoardWriteMidApply(t *testing.T, f *answerFixture) permlearn.AutoAllowState {
+	t.Helper()
 	learningStore, err := openBoardLearningStore(f.rootDir)
 	if err != nil {
 		t.Fatal(err)
@@ -331,6 +331,12 @@ func TestPermlearnBoardWriteRetriesCrashMidApply(t *testing.T) {
 	}
 	_ = registry.Close()
 	_ = learningStore.Close()
+	return application
+}
+
+func TestPermlearnBoardWriteRetriesCrashMidApply(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	recordPermlearnBoardWriteMidApply(t, f)
 	if result := submitPermlearnWriteForTest(t, f); !result.OK {
 		t.Fatalf("mid-apply retry = %+v", result)
 	}
@@ -342,6 +348,38 @@ func TestPermlearnBoardWriteRetriesCrashMidApply(t *testing.T) {
 	after, err := check.ShowDeliveredQuestion(f.opener)
 	if err != nil || after.Decision == nil || !after.Decision.Applied || after.Decision.RuleWritePending {
 		t.Fatalf("mid-apply decision = %+v, %v", after.Decision, err)
+	}
+}
+
+func TestPermlearnBoardBlockRefusesMidApplyWrite(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	application := recordPermlearnBoardWriteMidApply(t, f)
+	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "rule may already be in settings") ||
+		!strings.Contains(response.Body.String(), "passkey") {
+		t.Fatalf("block after mid-apply write = %d %s", response.Code, response.Body.String())
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
+		t.Fatalf("mid-apply block closed the question: %d", closed)
+	}
+	check, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := check.ShowDeliveredQuestion(f.opener)
+	if err != nil || before.Decision == nil || before.Decision.Kind != permlearn.KindWrite || !before.Decision.RuleWritePending {
+		t.Fatalf("mid-apply block changed the decision: %+v, %v", before.Decision, err)
+	}
+	_ = check.Close()
+	data, err := os.ReadFile(application.SettingsPath)
+	if err != nil || !strings.Contains(string(data), application.Rule) {
+		t.Fatalf("mid-apply settings = %s, %v", data, err)
+	}
+	if result := submitPermlearnWriteForTest(t, f); !result.OK {
+		t.Fatalf("mid-apply passkey retry = %+v", result)
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
+		t.Fatalf("mid-apply retry close markers = %d", closed)
 	}
 }
 

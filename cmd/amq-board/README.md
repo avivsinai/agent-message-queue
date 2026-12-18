@@ -519,7 +519,10 @@ question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
 If a settings replacement blocks that retry, `Keep blocked` replaces the
 unapplied write and closes the question. An applied write cannot be replaced.
-Retry finishes only apply and close. The terminal keeps Block only. Restart
+If write intent exists or the rule may already be present, Block refuses and
+asks for passkey retry. A mid-apply crash followed by an editor-style replace
+still needs a manual settings fix. Retry finishes only apply and close. The
+terminal keeps Block only. Restart
 `amq-board` after upgrading so the passkey write control is available.
 
 `Answered (last 12h)` follows the work list: each row repeats the

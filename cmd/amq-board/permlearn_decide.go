@@ -90,6 +90,10 @@ func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, record p
 }
 
 func permlearnAlreadyDecidedReason(decision *permlearn.Decision) string {
+	if decision != nil && decision.Kind == permlearn.KindWrite && !decision.Applied &&
+		(decision.RuleWritePending || decision.RuleAddIntent || decision.RuleAdded) {
+		return "the rule may already be in settings; retry with the board passkey"
+	}
 	kind := "unknown"
 	if decision != nil && decision.Kind != "" {
 		kind = string(decision.Kind)

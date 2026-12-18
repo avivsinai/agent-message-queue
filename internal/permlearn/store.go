@@ -173,7 +173,8 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 		}
 		// Board Block is the only replacement: it retires an unapplied write
 		// whose settings identity may no longer allow a consented retry.
-		replaceUnappliedWrite = existing.Kind == KindWrite && !existing.Applied && decision.Kind == KindBlock && decision.Proof.Channel == "board"
+		replaceUnappliedWrite = existing.Kind == KindWrite && !existing.Applied &&
+			!existing.RuleWritePending && !existing.RuleAddIntent && !existing.RuleAdded && decision.Kind == KindBlock && decision.Proof.Channel == "board"
 		if !replaceUnappliedWrite {
 			return false, ErrDecisionExists
 		}
