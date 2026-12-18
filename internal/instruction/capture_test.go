@@ -96,10 +96,10 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	}
 }
 
-// Rollback compatibility review: released readers reject an agy config after
-// rolling back from the agy writer release; see the PR description.
+// PR #2716 review: a rollback reader accepts agy settings, but CaptureTerminal
+// must refuse them before writing an unverifiable owner record.
 func TestReadCaptureConfigAcceptsAgyBeforeWriter(t *testing.T) {
-	root, _, cfg, _ := captureFixture(t)
+	root, _, cfg, input := captureFixture(t)
 	cfg.Harness = "agy"
 	cfg.NativeSession = "agy-session"
 	cfg.TargetID = "agy:lead"
@@ -113,6 +113,17 @@ func TestReadCaptureConfigAcceptsAgyBeforeWriter(t *testing.T) {
 	got, err := ReadCaptureConfig(root, "lead")
 	if err != nil || !got.Enabled || got.Harness != "agy" || got.NativeSession != "agy-session" {
 		t.Fatalf("agy reader config = %+v, %v", got, err)
+	}
+	input.Harness = "agy"
+	input.NativeSession = cfg.NativeSession
+	input.TargetID = cfg.TargetID
+	input.Words = "reader support must not open the writer"
+	captured, err := CaptureTerminal(root, input)
+	if err != nil || captured.Captured || captured.Reason != "capture_harness_unsupported" {
+		t.Fatalf("reader-only agy capture = %+v, %v", captured, err)
+	}
+	if _, err := Lookup(root, root.Base(), input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reader-only agy input wrote evidence: %v", err)
 	}
 }
 
