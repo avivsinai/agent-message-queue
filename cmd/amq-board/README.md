@@ -517,6 +517,8 @@ a separate action-specific digest and the same fixed 15-second server Undo
 hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
 question, exact rule, settings path, link route, and file identity. An apply
 failure leaves the question open; fix settings and confirm again to retry.
+If a settings replacement blocks that retry, `Keep blocked` replaces the
+unapplied write and closes the question. An applied write cannot be replaced.
 Retry finishes only apply and close. The terminal keeps Block only. Restart
 `amq-board` after upgrading so the passkey write control is available.
 

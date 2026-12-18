@@ -43,8 +43,10 @@ question, exact rule, settings path, link route, and file identity. The fixed
 re-checks the delivered bytes and settings identity, records board proof,
 applies the exact rule, and closes the question. An apply failure logs the
 question, leaves it open, and shows a retry reason. Fix settings and confirm
-again with the board passkey to finish the recorded write. Retry finishes only
-apply and close; it cannot overwrite another decision. An ordinary board reply
+again with the board passkey to finish the recorded write. If an editor-style
+replace changes the settings identity and blocks that retry, `Keep blocked`
+replaces the unapplied write and closes the question. An applied write cannot
+be replaced. Retry finishes only apply and close. An ordinary board reply
 remains refused because it would suppress the phone question without recording
 a choice. The terminal never writes an allow rule. Remember-only choices stay
 on the phone or in the terminal question flow. Restart `amq-board` after

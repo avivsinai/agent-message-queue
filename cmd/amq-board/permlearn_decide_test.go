@@ -217,6 +217,10 @@ func TestPermlearnBoardWriteEnabledWritesExactRule(t *testing.T) {
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
 		t.Fatalf("close markers after retry = %d, want 1", closed)
 	}
+	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "recorded kind write") {
+		t.Fatalf("block replaced an applied write: %d %s", response.Code, response.Body.String())
+	}
 }
 
 func TestPermlearnBoardWriteRejectsChangedSettingsAfterSignoff(t *testing.T) {
@@ -447,6 +451,56 @@ func TestPermlearnBoardWriteApplyFailureStaysOpenAndRetries(t *testing.T) {
 	data, err := os.ReadFile(settings)
 	if err != nil || !strings.Contains(string(data), "exactly `go test`") {
 		t.Fatalf("apply retry settings = %s, %v", data, err)
+	}
+}
+
+func TestPermlearnBoardWriteFailureAllowsBlockAfterSettingsReplacement(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withMalformedPermlearnWriteSettings)
+	if result := submitPermlearnWriteForTest(t, f); result.OK {
+		t.Fatalf("initial malformed-settings write = %+v", result)
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := learningStore.ShowDeliveredQuestion(f.opener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := learningStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	settings := record.Question.SettingsPath
+	replacement := settings + ".new"
+	if err := os.WriteFile(replacement, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, settings); err != nil {
+		t.Fatal(err)
+	}
+	retry := submitPermlearnWriteForTest(t, f)
+	if retry.OK || !strings.Contains(retry.Reason, "identity changed") {
+		t.Fatalf("retry after settings replacement = %+v", retry)
+	}
+	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
+	if response.Code != http.StatusOK {
+		t.Fatalf("block after failed write = %d %s", response.Code, response.Body.String())
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
+		t.Fatalf("block close markers = %d", closed)
+	}
+	learningStore, err = openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = learningStore.Close() }()
+	record, err = learningStore.ShowDeliveredQuestion(f.opener)
+	if err != nil || record.Decision == nil || record.Decision.Kind != permlearn.KindBlock {
+		t.Fatalf("replacement block decision = %+v, %v", record.Decision, err)
+	}
+	data, err := os.ReadFile(settings)
+	if err != nil || strings.Contains(string(data), "owner approved") {
+		t.Fatalf("replacement block wrote a rule: %s, %v", data, err)
 	}
 }
 

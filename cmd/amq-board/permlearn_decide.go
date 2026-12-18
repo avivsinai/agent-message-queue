@@ -152,25 +152,27 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		result.MarkOwnerIdentityRefusal()
 		return result
 	}
+	sameDecision := false
 	if record.Decision != nil {
 		existing := *record.Decision
-		if existing.Kind != decision.Kind || existing.AutoAllowRule != decision.AutoAllowRule || !reflect.DeepEqual(existing.Proof, decision.Proof) {
-			return refuse(permlearnAlreadyDecidedReason(&existing))
+		sameDecision = existing.Kind == decision.Kind && existing.AutoAllowRule == decision.AutoAllowRule && reflect.DeepEqual(existing.Proof, decision.Proof)
+	}
+	if !sameDecision {
+		if err := learningStore.Record(decision); err != nil {
+			if !errors.Is(err, permlearn.ErrDecisionExists) {
+				return refuse(err.Error())
+			}
+			record, showErr := learningStore.Show(record.Key)
+			if showErr != nil {
+				return refuse(showErr.Error())
+			}
+			return refuse(permlearnAlreadyDecidedReason(record.Decision))
 		}
-	} else if err := learningStore.Record(decision); err != nil {
-		if !errors.Is(err, permlearn.ErrDecisionExists) {
-			return refuse(err.Error())
-		}
-		record, showErr := learningStore.Show(record.Key)
-		if showErr != nil {
-			return refuse(showErr.Error())
-		}
-		return refuse(permlearnAlreadyDecidedReason(record.Decision))
 	}
 	if decision.Kind == permlearn.KindWrite {
 		if err := claude.ApplyLearningAutoAllow(learningStore.DeliveryRoot(), record.Question.ID); err != nil {
 			log.Printf("amq-board: permission write %s: apply auto-mode rule: %v", record.Question.ID, err)
-			return refuse("Choice remembered. Auto-mode rule was not verified. Fix settings and retry with the board passkey.")
+			return refuse("Choice remembered. Auto-mode rule was not verified. Fix settings and retry with the board passkey, or choose Keep blocked.")
 		}
 	}
 	closeErr := learningStore.CloseQuestion(*record.Question, "The owner answered on the board.")

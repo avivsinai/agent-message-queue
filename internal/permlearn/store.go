@@ -163,6 +163,7 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 	if !ok {
 		return false, fs.ErrNotExist
 	}
+	replaceUnappliedWrite := false
 	if record.Decision != nil {
 		existing := *record.Decision
 		existing.At = existing.At.UTC().Round(0)
@@ -170,7 +171,12 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 			reflect.DeepEqual(existing.Proof, decision.Proof) {
 			return false, nil
 		}
-		return false, ErrDecisionExists
+		// Board Block is the only replacement: it retires an unapplied write
+		// whose settings identity may no longer allow a consented retry.
+		replaceUnappliedWrite = existing.Kind == KindWrite && !existing.Applied && decision.Kind == KindBlock && decision.Proof.Channel == "board"
+		if !replaceUnappliedWrite {
+			return false, ErrDecisionExists
+		}
 	}
 	if !kindOffered(record.Event, decision.Kind) {
 		return false, ErrInvalidDecision
@@ -178,7 +184,7 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 	copy := decision
 	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board"
 	if questionProof {
-		if record.Status != Pending || record.Question == nil || !record.Published ||
+		if (record.Status != Pending && !replaceUnappliedWrite) || record.Question == nil || !record.Published ||
 			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
 			return false, ErrInvalidDecision
 		}
