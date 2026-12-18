@@ -786,9 +786,11 @@ event as missing only when that release supports it.
   directory before the session starts. Enter submits the selected answer.
   Codex can also show its update prompt first, whose default choice runs
   the upgrade. A launch publishes a Startup hold only when that launch shape
-  has automatic provider-generated release evidence. Daemon Codex, agy,
+  has automatic provider-generated release evidence. Claude, daemon or ephemeral Codex, agy,
   print and other non-interactive launches, disabled hooks or extensions,
-  missing provider identity, and old reused wakes keep plain delivery. A
+  missing provider identity, and old reused wakes keep plain delivery.
+  Unguarded Codex resume and fork also keep plain delivery; guarded ones use
+  their existing prompt-hook evidence. A
   bypass flag is allowed and can produce a hold of kind `bypass`. With the guard
   on, before it execs either harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
@@ -803,20 +805,19 @@ event as missing only when that release supports it.
   which opens on a restricted dialog. For Codex it also writes one when the
   update prompt or, on a release that reviews hooks, the hook review is not
   ruled out (see below). Otherwise it removes a
-  `Startup` marker an earlier launch left. A Claude Code trust file AMQ
-  cannot read writes no marker on a manual launch and starts a managed
-  no-hook launch with a hold. Until coop exec has done this, its wake
+  `Startup` marker an earlier launch left. Claude trust and bypass publish
+  no Startup marker in this release because their live evidence ordering has
+  not completed the owner-run proof. Until coop exec has done this, its wake
   types nothing: coop exec passes the wake a startup-hold pipe and closes it
   only after the marker is durable and any launch-local signal file is
   synced. The managed wrapper then execs the provider in the same process.
   Claude Code native wake and Codex naming retain the provider PID; there
   is no Startup provider relay.
 
-  Claude Code releases on exact launch-local `SessionStart` or
-  `UserPromptSubmit`. Pi 1.8.0 and newer releases on `session_start` with reason `startup`,
+  Pi 1.8.0 and newer releases on `session_start` with reason `startup`,
   `new` or `resume`, or on `turn_start`; `reload` and `fork` do not close
-  the original launch. Codex releases on launch-owned `session_meta` at or
-  after `OpenedAt`, or a later exact root `task_started`. Cursor retains its
+  the original launch. Fresh Codex releases on launch-owned `session_meta`
+  at or after `OpenedAt`, or a later exact root `task_started`. Cursor retains its
   existing session-start and prompt-hook release. No marker closes on a
   shared trust record or marker age alone.
 
@@ -864,8 +865,9 @@ event as missing only when that release supports it.
   marker only for an embedded launch with rollout evidence. The provider
   must hold the exact rollout descriptor, its first metadata must name the
   launch's user thread, and another holder makes the evidence ambiguous. A
-  fresh launch binds the ID from that metadata; a resume must match its
-  saved ID. This rollout release requires Codex 0.178.0 or newer; older
+  fresh launch binds the ID from that metadata. Resume appends to the old
+  rollout without writing new metadata, so unguarded resume and fork get no
+  hold. This rollout release requires fresh Codex 0.178.0 or newer; older
   guarded launches retain their existing prompt-hook path. The trust record is shared across terminals, so another
   terminal's client or prompt cannot release it. A turn-level open never
   replaces the startup marker under the marker lock. A `Stop`, `Interrupt`

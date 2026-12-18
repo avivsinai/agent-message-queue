@@ -27,126 +27,83 @@ func TestStartupSignalFilesStayLaunchLocal(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("AppData", t.TempDir())
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-config"))
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Kind: "bypass", OpenedAt: "2026-12-17T14:00:00Z", PromptID: "launch-token", SessionID: startupSignalTestSession, Launch: &holder}
-	for _, provider := range []string{launch.ClaudeProvider, launch.PiProvider} {
-		t.Run(provider, func(t *testing.T) {
-			kind := launch.DynamicArgClaudeStartupSettings
-			if provider == launch.PiProvider {
-				kind = launch.DynamicArgPiStartupExtension
-				marker.Harness = launch.PiProvider
-			}
-			ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272", Provider: provider,
-				AMQExecutable: "/opt/amq", DynamicArgv: []launch.DynamicArg{{Kind: kind}}}
-			paths, err := writeStartupSignalFiles(ticket, "/queue/root", "codex", marker)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer removeStartupSignalFiles(paths)
-			if len(paths) != 1 || !strings.HasPrefix(paths[0], home) {
-				t.Fatalf("signal paths = %v, want scratch HOME", paths)
-			}
-			info, err := os.Stat(paths[0])
-			if err != nil || info.Mode().Perm() != 0o600 {
-				t.Fatalf("signal file mode = %v, %v", info.Mode(), err)
-			}
-			raw, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := string(raw)
-			if !strings.Contains(text, marker.PromptID) || !strings.Contains(text, marker.SessionID) {
-				t.Fatalf("signal is not launch/session bound: %s", text)
-			}
-			if provider == launch.ClaudeProvider {
-				if !strings.Contains(text, "UserPromptSubmit") || !strings.Contains(text, "SessionStart") {
-					t.Fatalf("Claude signal events = %s", text)
-				}
-			} else if !strings.Contains(text, "session_start") || !strings.Contains(text, "turn_start") || strings.Contains(text, "project_trust") {
-				t.Fatalf("Pi signal events = %s", text)
-			}
-		})
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Kind: "trust", OpenedAt: "2026-12-17T14:00:00Z", PromptID: "launch-token", SessionID: startupSignalTestSession, Launch: &holder}
+	ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272", Provider: launch.PiProvider,
+		AMQExecutable: "/opt/amq", DynamicArgv: []launch.DynamicArg{{Kind: launch.DynamicArgPiStartupExtension}}}
+	paths, err := writeStartupSignalFiles(ticket, "/queue/root", "codex", marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeStartupSignalFiles(paths)
+	if len(paths) != 1 || !strings.HasPrefix(paths[0], home) {
+		t.Fatalf("signal paths = %v, want scratch HOME", paths)
+	}
+	info, err := os.Stat(paths[0])
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("signal file mode = %v, %v", info.Mode(), err)
+	}
+	raw, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, marker.PromptID) || !strings.Contains(text, marker.SessionID) {
+		t.Fatalf("signal is not launch/session bound: %s", text)
+	}
+	if !strings.Contains(text, "session_start") || !strings.Contains(text, "turn_start") || strings.Contains(text, "project_trust") {
+		t.Fatalf("Pi signal events = %s", text)
 	}
 }
 
-// Execute the generated hooks, not only their command substrings.
+// Execute the generated extension, not only its command substrings.
 func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is required to execute the written Pi extension")
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, provider := range []string{launch.ClaudeProvider, launch.PiProvider} {
-		t.Run(provider, func(t *testing.T) {
-			h, _, real, markerPath := newCodexTrustDialogHarness(t)
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("XDG_STATE_HOME", t.TempDir())
-			t.Setenv("AppData", t.TempDir())
-			holder, err := launch.HolderOf(os.Getpid())
-			if err != nil {
-				t.Fatal(err)
-			}
-			marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: provider, Cwd: real, Kind: "bypass",
-				OpenedAt: "2026-12-17T14:00:00Z", PromptID: "launch-token", SessionID: startupSignalTestSession, Launch: &holder}
-			raw, _ := json.Marshal(marker)
-			if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			kind := launch.DynamicArgClaudeStartupSettings
-			if provider == launch.PiProvider {
-				if _, err := exec.LookPath("node"); err != nil {
-					t.Skip("node is required to execute the written Pi extension")
-				}
-				kind = launch.DynamicArgPiStartupExtension
-			}
-			ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272", Provider: provider,
-				AMQExecutable: binary, DynamicArgv: []launch.DynamicArg{{Kind: kind}}}
-			paths, err := writeStartupSignalFiles(ticket, h.root, "codex", marker)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer removeStartupSignalFiles(paths)
-			var command *exec.Cmd
-			if provider == launch.ClaudeProvider {
-				var settings struct {
-					Hooks struct {
-						SessionStart []struct {
-							Hooks []struct {
-								Command string `json:"command"`
-							} `json:"hooks"`
-						} `json:"SessionStart"`
-					} `json:"hooks"`
-				}
-				raw, err := os.ReadFile(paths[0])
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal(raw, &settings); err != nil {
-					t.Fatal(err)
-				}
-				command = exec.Command("/bin/sh", "-c", settings.Hooks.SessionStart[0].Hooks[0].Command)
-			} else {
-				script := `import { pathToFileURL } from "node:url"; import fs from "node:fs"; const mod = await import(pathToFileURL(process.argv[1]).href); let session, turn; mod.default({ on: (event, callback) => { if (event === "session_start") session = callback; if (event === "turn_start") turn = callback; } }); if (!session || !turn) throw new Error("startup listeners missing"); session({reason: "reload"}); await new Promise((resolve) => setTimeout(resolve, 50)); if (!fs.existsSync(process.argv[2])) throw new Error("reload released Startup"); session({reason: "startup"}); const deadline = Date.now() + 2000; while (fs.existsSync(process.argv[2])) { if (Date.now() > deadline) throw new Error("Startup marker remains"); await new Promise((resolve) => setTimeout(resolve, 20)); }`
-				command = exec.Command("node", "--experimental-strip-types", "--input-type=module", "--eval", script, paths[0], markerPath)
-			}
-			command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1", "AM_ROOT="+h.root, "AM_ME=codex")
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("run written signal: %v\n%s", err, output)
-			}
-			deadline := time.Now().Add(2 * time.Second)
-			for {
-				if _, err := os.Stat(markerPath); os.IsNotExist(err) {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("written signal left the Startup marker")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-		})
+	h, _, real, markerPath := newCodexTrustDialogHarness(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("AppData", t.TempDir())
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: real, Kind: "trust",
+		OpenedAt: "2026-12-17T14:00:00Z", PromptID: "launch-token", SessionID: startupSignalTestSession, Launch: &holder}
+	raw, _ := json.Marshal(marker)
+	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272", Provider: launch.PiProvider,
+		AMQExecutable: binary, DynamicArgv: []launch.DynamicArg{{Kind: launch.DynamicArgPiStartupExtension}}}
+	paths, err := writeStartupSignalFiles(ticket, h.root, "codex", marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeStartupSignalFiles(paths)
+	script := `import { pathToFileURL } from "node:url"; import fs from "node:fs"; const mod = await import(pathToFileURL(process.argv[1]).href); let session, turn; mod.default({ on: (event, callback) => { if (event === "session_start") session = callback; if (event === "turn_start") turn = callback; } }); if (!session || !turn) throw new Error("startup listeners missing"); session({reason: "reload"}); await new Promise((resolve) => setTimeout(resolve, 50)); if (!fs.existsSync(process.argv[2])) throw new Error("reload released Startup"); session({reason: "startup"}); const deadline = Date.now() + 2000; while (fs.existsSync(process.argv[2])) { if (Date.now() > deadline) throw new Error("Startup marker remains"); await new Promise((resolve) => setTimeout(resolve, 20)); }`
+	command := exec.Command("node", "--experimental-strip-types", "--input-type=module", "--eval", script, paths[0], markerPath)
+	command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1", "AM_ROOT="+h.root, "AM_ME=codex")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("run written signal: %v\n%s", err, output)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("written signal left the Startup marker")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -165,7 +122,7 @@ func TestDropStartupSignalSlotsKeepsInitialInputLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	provider := filepath.Join(binDir, "claude")
+	provider := filepath.Join(binDir, "pi")
 	amq := filepath.Join(binDir, "amq")
 	for _, path := range []string{provider, amq} {
 		if err := os.WriteFile(path, []byte("executable"), 0o700); err != nil {
@@ -174,14 +131,14 @@ func TestDropStartupSignalSlotsKeepsInitialInputLast(t *testing.T) {
 	}
 	const digest = "sha256:333c04dd151a2a6831c039cb9a651df29198be8a04e16ce861d4b6a34a11c954"
 	nonce := "72727272-7272-4272-8272-727272727272"
-	plan, err := launch.NewClaudeAdapter(provider).PlanFresh(launch.PlanRequest{Handle: "claude", LaunchNonce: nonce,
+	plan, err := launch.NewPiAdapter(provider).PlanFresh(launch.PlanRequest{Handle: "pi", LaunchNonce: nonce,
 		ProjectRoot: project, SessionRoot: session, Cwd: cwd, AMQExecutable: amq, ResumePolicy: launch.ResumeEnabled,
 		InitialInput: &launch.InitialInputRequest{Kind: launch.InitialInputArgument, Value: "bootstrap", SHA256: digest}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{Handle: "claude", LaunchNonce: nonce,
-		Mode: plan.AdapterMode, Provider: launch.ClaudeProvider, ConversationID: plan.ConversationID,
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{Handle: "pi", LaunchNonce: nonce,
+		Mode: plan.AdapterMode, Provider: launch.PiProvider, ConversationID: plan.ConversationID,
 		ProjectRoot: project, SessionRoot: session, Cwd: cwd, ProviderExecutable: provider, AMQExecutable: amq,
 		TargetArgv: plan.Argv, DynamicArgv: plan.DynamicArgv, InitialInput: plan.InitialInput, TargetEnv: map[string]string{"LANG": "C"}})
 	if err != nil {
@@ -200,7 +157,7 @@ func TestDropStartupSignalSlotsKeepsInitialInputLast(t *testing.T) {
 
 // #2713 merge review: the reader resolved argv before the writer created
 // the signal file, so every held launch lost its automatic release.
-func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
+func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -210,27 +167,27 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	if err := fsq.EnsureRootDirs(session); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsq.EnsureAgentDirs(session, "claude"); err != nil {
+	if err := fsq.EnsureAgentDirs(session, "pi"); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := filepath.Join(t.TempDir(), "claude")
+	provider := filepath.Join(t.TempDir(), "pi")
 	record := filepath.Join(project, "argv")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$STARTUP_RECORD\"\nif test -f \"$EXPECTED_SIGNAL\"; then printf 'exists\\n' >> \"$STARTUP_RECORD\"; fi\n"
+	script := "#!/bin/sh\nif test \"$1\" = --version; then printf '1.8.0\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$STARTUP_RECORD\"\nif test -f \"$EXPECTED_SIGNAL\"; then printf 'exists\\n' >> \"$STARTUP_RECORD\"; fi\n"
 	if err := os.WriteFile(provider, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	nonce := "72727272-7272-4272-8272-727272727272"
-	plan, err := launch.NewClaudeAdapter(provider).PlanFresh(launch.PlanRequest{Handle: "claude", LaunchNonce: nonce,
+	plan, err := launch.NewPiAdapter(provider).PlanFresh(launch.PlanRequest{Handle: "pi", LaunchNonce: nonce,
 		ProjectRoot: project, SessionRoot: session, Cwd: project, AMQExecutable: binary, ResumePolicy: launch.ResumeEnabled})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{Handle: "claude", LaunchNonce: nonce,
-		Mode: plan.AdapterMode, Provider: launch.ClaudeProvider, ConversationID: plan.ConversationID,
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{Handle: "pi", LaunchNonce: nonce,
+		Mode: plan.AdapterMode, Provider: launch.PiProvider, ConversationID: plan.ConversationID,
 		ProjectRoot: project, SessionRoot: session, Cwd: project, ProviderExecutable: provider, AMQExecutable: binary,
 		TargetArgv: plan.Argv, DynamicArgv: plan.DynamicArgv, TargetEnv: map[string]string{"LANG": "C"}})
 	if err != nil {
@@ -248,37 +205,37 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.LockHandles("claude"); err != nil {
+	if err := lease.LockHandles("pi"); err != nil {
 		t.Fatal(err)
 	}
 	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
 	if err := launch.WriteConversation(root, lease, launch.ConversationRecord{Version: launch.ConversationVersion,
-		Handle: "claude", State: launch.CapturePending, LaunchNonce: nonce}); err != nil {
+		Handle: "pi", State: launch.CapturePending, LaunchNonce: nonce}); err != nil {
 		t.Fatal(err)
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
 	_ = root.Close()
-	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: project, Kind: "bypass",
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: project, Kind: "trust",
 		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano), PromptID: "launch-token"}
 	raw, _ := json.Marshal(marker)
-	markerPath := filepath.Join(session, "agents", "claude", ".wake.dialog")
+	markerPath := filepath.Join(session, "agents", "pi", ".wake.dialog")
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, err := launch.StartupSignalPath(ticket, launch.DynamicArgClaudeStartupSettings)
+	path, err := launch.StartupSignalPath(ticket, launch.DynamicArgPiStartupExtension)
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"__launch-exec", "--root", session, "--handle", "claude", "--nonce", nonce, "--target", provider, "--"}
+	args := []string{"__launch-exec", "--root", session, "--handle", "pi", "--nonce", nonce, "--target", provider, "--"}
 	args = append(args, plan.Argv...)
 	command := exec.Command(binary, args...)
 	command.Dir = project
 	command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1",
-		"AM_ROOT="+session, "AM_ME=claude", "STARTUP_RECORD="+record, "EXPECTED_SIGNAL="+path, "LANG=C")
+		"AM_ROOT="+session, "AM_ME=pi", "STARTUP_RECORD="+record, "EXPECTED_SIGNAL="+path, "LANG=C")
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -319,12 +276,12 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(argv)), "\n")
 	found := false
 	for i, line := range lines {
-		if line == "--settings" && i+1 < len(lines) && lines[i+1] == path {
+		if line == "--extension" && i+1 < len(lines) && lines[i+1] == path {
 			found = true
 		}
 	}
 	if !found || lines[len(lines)-1] != "exists" {
-		t.Fatalf("provider argv/file = %q, want --settings %s and an existing file", argv, path)
+		t.Fatalf("provider argv/file = %q, want --extension %s and an existing file", argv, path)
 	}
 }
 
@@ -354,7 +311,7 @@ func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: real, Kind: "bypass",
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: real, Kind: "trust",
 		OpenedAt: "2026-12-17T14:00:00Z", PromptID: "right-token", SessionID: startupSignalTestSession, Launch: &holder}
 	raw, _ := json.Marshal(held)
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
@@ -387,8 +344,8 @@ func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 // The managed wrapper keeps the launch PID through the provider exec.
 func TestBindStartupConversationUsesManagedWrapperProcess(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
-	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: real,
-		Kind: "bypass", OpenedAt: "2026-12-17T14:00:00Z", Launch: &launch.HolderIdentity{PID: 1, ProcessStart: "outer"}}
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: real,
+		Kind: "trust", OpenedAt: "2026-12-17T14:00:00Z", Launch: &launch.HolderIdentity{PID: 1, ProcessStart: "outer"}}
 	raw, _ := json.Marshal(marker)
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
@@ -408,13 +365,13 @@ func TestBindStartupConversationUsesManagedWrapperProcess(t *testing.T) {
 // Plan placeholders are not provider session IDs.
 func TestStartupProviderSessionIgnoresPlanPlaceholders(t *testing.T) {
 	for _, id := range []string{"${conversation_id}", "__AMQ_CONVERSATION__"} {
-		if got := startupProviderSessionID([]string{"claude", "--session-id", id}); got != "" {
+		if got := startupProviderSessionID([]string{"pi", "--session-id", id}); got != "" {
 			t.Fatalf("placeholder %q became session %q", id, got)
 		}
 	}
 }
 
-// Codex 0.167.0 writes session_meta during session construction, before a turn.
+// Codex 0.178.0 writes session_meta during session construction, before a turn.
 func TestCodexSessionMetaReleasesWithoutTurn(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")

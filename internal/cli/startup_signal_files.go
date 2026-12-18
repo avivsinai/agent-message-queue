@@ -30,10 +30,7 @@ func bindStartupSignalMarker(marker wakeDialogMarker, hold bool, binaryPath stri
 		marker.Launch = &holder
 	}
 	provider := launch.ProviderForExecutable(binaryPath)
-	if provider == launch.CodexProvider {
-		marker.RolloutEvidence = codexSessionMetaEvidenceAvailable(binaryPath)
-	}
-	if provider != launch.ClaudeProvider && provider != launch.PiProvider {
+	if provider != launch.PiProvider {
 		return marker, nil
 	}
 	if marker.PromptID == "" {
@@ -112,59 +109,30 @@ func startupSignalCloseArgs(root, handle string, marker wakeDialogMarker) []stri
 	return append(args, "close-startup")
 }
 
-func startupSignalShellCommand(executable, root, handle string, marker wakeDialogMarker) string {
-	var command strings.Builder
-	command.WriteString(shellQuote(executable))
-	command.WriteString(" wake dialog")
-	for _, arg := range startupSignalCloseArgs(root, handle, marker) {
-		command.WriteByte(' ')
-		command.WriteString(shellQuote(arg))
-	}
-	command.WriteString(" || true")
-	return command.String()
-}
-
 func writeStartupSignalFiles(ticket launch.ExecutionTicket, root, handle string, marker wakeDialogMarker) ([]string, error) {
 	var paths []string
 	for _, dynamic := range ticket.DynamicArgv {
-		if dynamic.Kind != launch.DynamicArgClaudeStartupSettings && dynamic.Kind != launch.DynamicArgPiStartupExtension {
+		if dynamic.Kind != launch.DynamicArgPiStartupExtension {
 			continue
 		}
-		var data []byte
-		var err error
-		path, pathErr := launch.StartupSignalPath(ticket, dynamic.Kind)
-		if pathErr != nil {
-			return nil, pathErr
-		}
-		switch dynamic.Kind {
-		case launch.DynamicArgClaudeStartupSettings:
-			hook := []any{map[string]any{"hooks": []any{map[string]any{
-				"type": "command", "command": startupSignalShellCommand(ticket.AMQExecutable, root, handle, marker), "timeout": 5,
-			}}}}
-			data, err = json.Marshal(map[string]any{"hooks": map[string]any{
-				"SessionStart": hook, "UserPromptSubmit": hook,
-			}})
-		case launch.DynamicArgPiStartupExtension:
-			closeArgs := append([]string{"wake", "dialog"}, startupSignalCloseArgs(root, handle, marker)...)
-			args, _ := json.Marshal(closeArgs)
-			executable, _ := json.Marshal(ticket.AMQExecutable)
-			data = []byte("import { spawn } from \"node:child_process\";\n" +
-				"export default function(pi) {\n" +
-				"  const closeStartup = () => {\n" +
-				"    const child = spawn(" + string(executable) + ", " + string(args) + ", { stdio: \"ignore\" });\n" +
-				"    child.on(\"error\", () => {});\n" +
-				"  };\n" +
-				"  pi.on(\"session_start\", (event) => {\n" +
-				"    if ([\"startup\", \"new\", \"resume\"].includes(event?.reason)) closeStartup();\n" +
-				"  });\n" +
-				"  pi.on(\"turn_start\", closeStartup);\n" +
-				"}\n")
-		default:
-			continue
-		}
+		path, err := launch.StartupSignalPath(ticket, dynamic.Kind)
 		if err != nil {
 			return nil, err
 		}
+		closeArgs := append([]string{"wake", "dialog"}, startupSignalCloseArgs(root, handle, marker)...)
+		args, _ := json.Marshal(closeArgs)
+		executable, _ := json.Marshal(ticket.AMQExecutable)
+		data := []byte("import { spawn } from \"node:child_process\";\n" +
+			"export default function(pi) {\n" +
+			"  const closeStartup = () => {\n" +
+			"    const child = spawn(" + string(executable) + ", " + string(args) + ", { stdio: \"ignore\" });\n" +
+			"    child.on(\"error\", () => {});\n" +
+			"  };\n" +
+			"  pi.on(\"session_start\", (event) => {\n" +
+			"    if ([\"startup\", \"new\", \"resume\"].includes(event?.reason)) closeStartup();\n" +
+			"  });\n" +
+			"  pi.on(\"turn_start\", closeStartup);\n" +
+			"}\n")
 		if err := writeLaunchPrivateFile(path, data); err != nil {
 			return nil, err
 		}
@@ -262,16 +230,11 @@ func startupSignalNonce(marker wakeDialogMarker) string {
 
 func writeManualStartupSignal(root, handle, binaryPath string, marker wakeDialogMarker) (args, paths []string, err error) {
 	provider := launch.ProviderForExecutable(binaryPath)
-	var kind launch.DynamicArgKind
-	flag := ""
-	switch provider {
-	case launch.ClaudeProvider:
-		kind, flag = launch.DynamicArgClaudeStartupSettings, "--settings"
-	case launch.PiProvider:
-		kind, flag = launch.DynamicArgPiStartupExtension, "--extension"
-	default:
+	if provider != launch.PiProvider {
 		return nil, nil, nil
 	}
+	const kind = launch.DynamicArgPiStartupExtension
+	const flag = "--extension"
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, nil, err

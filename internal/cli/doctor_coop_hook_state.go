@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
@@ -75,7 +76,9 @@ func doctorCoopSeat(root, ambientRoot string) agentidentity.Record {
 func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 	seat := doctorCoopSeat(root, ambientRoot)
 	home, homeErr := os.UserHomeDir()
-	bin, binErr := os.Executable()
+	// Doctor compares installed command identity. PATH durability is a launch
+	// and install warning, not a change to the installed command's identity.
+	bin, _, binErr := launch.HookAMQExecutable("", "")
 	var checks []doctorCheck
 	for _, name := range []string{harness.Claude, harness.Codex} {
 		label, remedy := "Claude co-op hooks", "amq coop install-hooks"
@@ -95,7 +98,7 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				pathErr = errors.Join(pathErr, err)
 			} else if installed {
 				version, known := dialogguard.InstalledClaudeVersion()
-				want = append(want, coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, known)...)
+				want = append(want, coopSeatStatusHooks(bin, version, known)...)
 			}
 		}
 		check := doctorCheck{Name: label, Status: "warn"}

@@ -106,8 +106,9 @@ func runLaunchExec(args []string) error {
 	if len(providerArgs) > 0 {
 		providerArgs = providerArgs[1:]
 	}
-	missingIdentity := (prepared.Provider == launch.ClaudeProvider || prepared.Provider == launch.PiProvider) && prepared.ConversationID == ""
-	if startupHeld && (prepared.PreSpawnAcquire || missingIdentity || !startupEvidenceAvailable(prepared.ProviderExecutable, providerArgs, true)) {
+	missingIdentity := prepared.Provider == launch.PiProvider && prepared.ConversationID == ""
+	evidenceUnavailable := prepared.Provider != launch.CodexProvider && !startupEvidenceAvailable(prepared.ProviderExecutable, providerArgs, true)
+	if startupHeld && (prepared.PreSpawnAcquire || missingIdentity || evidenceUnavailable) {
 		if err := syncStartupDialogMarkerState(*rootFlag, *handleFlag, wakeDialogMarker{}, false); err != nil {
 			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
 			return errors.Join(ActionRequiredError("refusing unavailable managed Startup evidence: %v", err), revertErr)

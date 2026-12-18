@@ -5,7 +5,6 @@ package cli
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,15 +27,14 @@ func TestWakeStartupMarkerCapability(t *testing.T) {
 
 // Clear launches do not restart; refused holds write no marker.
 func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
-	h, _, real, markerPath := newCodexTrustDialogHarness(t)
-	configDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	h, _, _, markerPath := newCodexTrustDialogHarness(t)
+	binary := fakeVersionBinaryForTest(t, "pi", "1.8.0")
 	calls := 0
 	gate := func() error {
 		calls++
 		return errors.New("cannot restart exact owner")
 	}
-	if err := syncStartupDialogMarkerModeGated(h.root, "codex", "/usr/local/bin/claude", nil, false, true, gate); err == nil {
+	if err := syncStartupDialogMarkerModeGated(h.root, "codex", binary, nil, false, true, gate); err == nil {
 		t.Fatal("unclear startup passed a refused wake gate")
 	}
 	if calls != 1 {
@@ -45,11 +43,7 @@ func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
 	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
 		t.Fatalf("refused gate wrote Startup marker: %v", err)
 	}
-	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
-	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := syncStartupDialogMarkerModeGated(h.root, "codex", "/usr/local/bin/claude", nil, false, true, gate); err != nil {
+	if err := syncStartupDialogMarkerModeGated(h.root, "codex", binary, []string{"--approve"}, false, true, gate); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
@@ -72,10 +66,7 @@ func TestReusedWakeWithoutMarkerCapabilityDoesNotRestart(t *testing.T) {
 func TestManagedStartupWithOldReusedWakeUsesPlainDelivery(t *testing.T) {
 	h, _, _, markerPath := newCodexTrustDialogHarness(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	fake := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fake := fakeVersionBinaryForTest(t, "pi", "1.8.0")
 	oldExec := coopExecProcess
 	coopExecProcess = func(string, []string, []string) error { return nil }
 	t.Cleanup(func() { coopExecProcess = oldExec })

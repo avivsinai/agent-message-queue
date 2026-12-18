@@ -51,7 +51,7 @@ type Lock struct {
 }
 
 const (
-	// StartupHoldMarkerV1 advertises permanent no-hook Startup marker holds.
+	// StartupHoldMarkerV1 advertises Startup holds pending exact evidence or bounded fallback.
 	StartupHoldMarkerV1 = "marker-v1"
 
 	FileName      = ".wake.lock"

@@ -298,6 +298,10 @@ func TestCodex164MarkerIsNotReleasedByTheTrustRecord(t *testing.T) {
 	}
 }
 
+func emptyCodexHooksForTest() map[string]string {
+	return map[string]string{"": `{"id":2,"result":{"data":[]}}`}
+}
+
 // fakeCodexForTest writes a codex that reports version and answers
 // hooks/list, configRequirements/read and config/read on a stdio
 // app-server with the given reply lines (hooks by the requested cwd, ""

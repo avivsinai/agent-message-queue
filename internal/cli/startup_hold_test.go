@@ -57,14 +57,10 @@ func fakeVersionBinaryForTest(t *testing.T, name, output string) string {
 	return path
 }
 
-func writeStartupSignalForTest(t *testing.T, h *wakeHoldHarness, provider, nonce string, marker wakeDialogMarker) string {
+func writeStartupSignalForTest(t *testing.T, h *wakeHoldHarness, nonce string, marker wakeDialogMarker) string {
 	t.Helper()
-	kind := launch.DynamicArgClaudeStartupSettings
-	if provider == launch.PiProvider {
-		kind = launch.DynamicArgPiStartupExtension
-	}
-	ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: nonce, Provider: provider,
-		DynamicArgv: []launch.DynamicArg{{Kind: kind}}}
+	ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: nonce, Provider: launch.PiProvider,
+		DynamicArgv: []launch.DynamicArg{{Kind: launch.DynamicArgPiStartupExtension}}}
 	paths, err := writeStartupSignalFiles(ticket, h.root, "codex", marker)
 	if err != nil {
 		t.Fatal(err)
@@ -77,25 +73,25 @@ func writeStartupSignalForTest(t *testing.T, h *wakeHoldHarness, provider, nonce
 func TestStartupProviderExitReleasesHoldAndSignal(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	stale := launch.LocalHolder(99999999, "1", "")
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.ClaudeProvider, Cwd: real,
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: real,
 		OpenedAt: h.now.Format(time.RFC3339Nano), PromptID: "token", SignalNonce: "72727272-7272-4272-8272-727272727272", Launch: &stale}
 	raw, _ := json.Marshal(held)
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	claudeSignal := writeStartupSignalForTest(t, h, launch.ClaudeProvider, held.SignalNonce, held)
-	piSignal := writeStartupSignalForTest(t, h, launch.PiProvider, held.SignalNonce, held)
-	defer removeStartupSignalFiles([]string{claudeSignal, piSignal})
+	piSignal := writeStartupSignalForTest(t, h, held.SignalNonce, held)
+	otherSignal := writeStartupSignalForTest(t, h, "73737373-7373-4373-8373-737373737373", held)
+	defer removeStartupSignalFiles([]string{piSignal, otherSignal})
 	h.send("a", format.PriorityUrgent)
 	h.scan(h.cfg)
 	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
 		t.Fatalf("exited provider left Startup marker: %v", err)
 	}
-	if _, err := os.Stat(claudeSignal); !os.IsNotExist(err) {
+	if _, err := os.Stat(piSignal); !os.IsNotExist(err) {
 		t.Fatalf("exited provider left its signal: %v", err)
 	}
-	if _, err := os.Stat(piSignal); err != nil {
-		t.Fatalf("cleanup removed another provider's signal: %v", err)
+	if _, err := os.Stat(otherSignal); err != nil {
+		t.Fatalf("cleanup removed another launch's signal: %v", err)
 	}
 }
 
@@ -106,7 +102,7 @@ func TestStartupEvidenceFallbackReleasesLiveProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	opened := h.now.Add(-startupEvidenceFallback - time.Second)
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.ClaudeProvider, Cwd: real,
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: real,
 		OpenedAt: opened.Format(time.RFC3339Nano), PromptID: "token", SignalNonce: "72727272-7272-4272-8272-727272727272", Launch: &holder}
 	raw, _ := json.Marshal(held)
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
@@ -115,7 +111,7 @@ func TestStartupEvidenceFallbackReleasesLiveProvider(t *testing.T) {
 	if err := os.Chtimes(markerPath, opened, opened); err != nil {
 		t.Fatal(err)
 	}
-	signal := writeStartupSignalForTest(t, h, launch.ClaudeProvider, held.SignalNonce, held)
+	signal := writeStartupSignalForTest(t, h, held.SignalNonce, held)
 	defer removeStartupSignalFiles([]string{signal})
 	warning := inspectWakeHolds(h.root, "codex", h.now, recipientHoldView).startup
 	if warning == nil || !strings.Contains(warning.senderWarning, "120 seconds") {
@@ -158,7 +154,8 @@ func TestStartupEvidenceAvailable(t *testing.T) {
 	id := "01999999-9999-7999-8999-999999999999"
 	piBinary := fakeVersionBinaryForTest(t, "pi", "1.8.0")
 	oldPiBinary := fakeVersionBinaryForTest(t, "pi", "1.7.0")
-	codexBinary := fakeVersionBinaryForTest(t, "codex", "codex-cli 0.178.0")
+	codexBinary := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
+	ephemeralCodexBinary := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, `{"id":4,"result":{"config":{"check_for_update_on_startup":false,"ephemeral":true},"origins":{"check_for_update_on_startup":{"name":{"type":"sessionFlags"},"version":"sha256:ab"}}}}`)
 	oldCodexBinary := fakeVersionBinaryForTest(t, "codex", "codex-cli 0.167.0")
 	for _, test := range []struct {
 		name, binary string
@@ -166,8 +163,8 @@ func TestStartupEvidenceAvailable(t *testing.T) {
 		managed      bool
 		want         bool
 	}{
-		{name: "managed Claude", binary: "/usr/local/bin/claude", managed: true, want: true},
-		{name: "hand Claude identity", binary: "/usr/local/bin/claude", args: []string{"--session-id", id}, want: true},
+		{name: "managed Claude", binary: "/usr/local/bin/claude", managed: true},
+		{name: "hand Claude identity", binary: "/usr/local/bin/claude", args: []string{"--session-id", id}},
 		{name: "hand Claude missing identity", binary: "/usr/local/bin/claude"},
 		{name: "print", binary: "/usr/local/bin/claude", args: []string{"--print", "--session-id", id}},
 		{name: "hand settings override", binary: "/usr/local/bin/claude", args: []string{"--session-id", id, "--settings", "other.json"}},
@@ -177,7 +174,9 @@ func TestStartupEvidenceAvailable(t *testing.T) {
 		{name: "Pi extensions disabled", binary: piBinary, args: []string{"--no-extensions"}, managed: true},
 		{name: "Pi before source proof", binary: oldPiBinary, args: []string{"--session-id", id}},
 		{name: "embedded Codex", binary: codexBinary, want: true},
+		{name: "Codex resume", binary: codexBinary, args: []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}},
 		{name: "Codex before source proof", binary: oldCodexBinary},
+		{name: "Codex ephemeral", binary: ephemeralCodexBinary},
 		{name: "Codex unknown version", binary: "/usr/local/bin/codex"},
 		{name: "Codex noninteractive", binary: codexBinary, args: []string{"exec", "help"}},
 		{name: "agy", binary: "/usr/local/bin/agy", args: []string{"--dangerously-skip-permissions"}, managed: true},
@@ -189,13 +188,12 @@ func TestStartupEvidenceAvailable(t *testing.T) {
 			}
 		})
 	}
-	configDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
-	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(`{"disableAllHooks":true}`), 0o600); err != nil {
-		t.Fatal(err)
+	newCodexProperModeHarness(t)
+	if startupEvidenceAvailable(ephemeralCodexBinary, nil, false) {
+		t.Fatal("the dialog guard admitted an ephemeral Codex hold")
 	}
-	if startupEvidenceAvailable("/usr/local/bin/claude", nil, true) {
-		t.Fatal("disableAllHooks admitted a Startup hold")
+	if !startupEvidenceAvailable(codexBinary, []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}, false) {
+		t.Fatal("a guarded Codex resume lost its prompt-hook hold")
 	}
 }
 
@@ -238,13 +236,13 @@ func TestLaunchCloseCleansStartupSignals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.ClaudeProvider, Cwd: real,
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: real,
 		OpenedAt: h.now.Format(time.RFC3339Nano), PromptID: "token", SignalNonce: "72727272-7272-4272-8272-727272727272", Launch: &holder}
 	raw, _ := json.Marshal(held)
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	signal := writeStartupSignalForTest(t, h, launch.ClaudeProvider, held.SignalNonce, held)
+	signal := writeStartupSignalForTest(t, h, held.SignalNonce, held)
 	defer removeStartupSignalFiles([]string{signal})
 	if err := cleanupClosedStartupSignals(h.root, []launch.LayoutCloseTarget{{Handle: "codex"}}); err != nil {
 		t.Fatal(err)
@@ -257,21 +255,17 @@ func TestLaunchCloseCleansStartupSignals(t *testing.T) {
 	}
 }
 
-func TestManagedClaudeUnknownTrustStartsWithHold(t *testing.T) {
+func TestManagedClaudeUnknownTrustUsesPlainDelivery(t *testing.T) {
 	h, _, _, marker := newCodexTrustDialogHarness(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	_, stderr, err := captureEnvOutput(t, func() error {
+	_, _, err := captureEnvOutput(t, func() error {
 		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", nil, false)
 	})
 	if err != nil {
 		t.Fatalf("managed Claude unknown-trust start: %v", err)
 	}
-	held := readStartupMarkerForTest(t, marker)
-	if held.Harness != "claude" {
-		t.Fatalf("Startup marker = %#v", held)
-	}
-	if !strings.Contains(stderr, "close-startup") || !strings.Contains(stderr, held.OpenedAt) || !strings.Contains(stderr, "--root") {
-		t.Fatalf("managed startup remedy = %q, marker = %#v", stderr, held)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("Claude published a Startup hold before live evidence proof: %v", err)
 	}
 }
 
@@ -302,7 +296,7 @@ func TestManagedPiUnknownTrustStartsWithHold(t *testing.T) {
 
 func TestManagedCodexUnknownTrustStartsWithHold(t *testing.T) {
 	h, config, _, marker := newCodexTrustDialogHarness(t)
-	bin := fakeCodexForTest(t, filepath.Dir(config), "0.178.0", nil, `{"id":3,"result":{"requirements":null}}`, "")
+	bin := fakeCodexForTest(t, filepath.Dir(config), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
 	cache := fmt.Sprintf(`{"latest_version":"0.178.0","last_checked_at":%q,"dismissed_version":null}`, time.Now().UTC().Format(time.RFC3339))
 	if err := os.WriteFile(filepath.Join(filepath.Dir(config), codexVersionFile), []byte(cache), 0o600); err != nil {
 		t.Fatal(err)
@@ -322,65 +316,7 @@ func TestManagedCodexUnknownTrustStartsWithHold(t *testing.T) {
 	}
 }
 
-func TestManagedClaudeBypassStartsWithHold(t *testing.T) {
-	h, _, real, marker := newCodexTrustDialogHarness(t)
-	configDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
-	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
-	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, err := captureEnvOutput(t, func() error {
-		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", []string{"--dangerously-skip-permissions"}, false)
-	})
-	if err != nil {
-		t.Fatalf("managed Claude bypass start: %v", err)
-	}
-	held := readStartupMarkerForTest(t, marker)
-	if held.Kind != "bypass" {
-		t.Fatalf("bypass Startup marker = %#v, want kind bypass", held)
-	}
-	if !strings.Contains(stderr, "close-startup") || strings.Contains(stderr, "managed_startup_bypass") {
-		t.Fatalf("managed bypass remedy = %q", stderr)
-	}
-}
-
-func TestManagedClaudeLinkedWorktreeStartsWithHold(t *testing.T) {
-	h, _, real, marker := newCodexTrustDialogHarness(t)
-	configDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
-	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
-	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	worktree := filepath.Join(real, ".worktrees", "coder")
-	if err := os.MkdirAll(worktree, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+filepath.Join(real, ".git", "worktrees", "coder")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	oldWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(worktree); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(oldWD) })
-	_, _, err = captureEnvOutput(t, func() error {
-		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/claude", nil, false)
-	})
-	if err != nil {
-		t.Fatalf("managed linked-worktree start: %v", err)
-	}
-	held := readStartupMarkerForTest(t, marker)
-	if held.Cwd != worktree {
-		t.Fatalf("linked-worktree Startup marker = %#v", held)
-	}
-}
-
-func TestManagedCodexEmbeddedResumeStartsWithHold(t *testing.T) {
+func TestManagedCodexEmbeddedResumeWithoutGuardUsesPlainDelivery(t *testing.T) {
 	h, _, _, marker := newCodexTrustDialogHarness(t)
 	_, _, err := captureEnvOutput(t, func() error {
 		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/codex", []string{"resume", "01999999-9999-7999-8999-999999999999"}, false)
@@ -388,9 +324,8 @@ func TestManagedCodexEmbeddedResumeStartsWithHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("managed embedded Codex resume: %v", err)
 	}
-	held := readStartupMarkerForTest(t, marker)
-	if held.Kind != wakeStartupKindResumeDir {
-		t.Fatalf("resume Startup marker = %#v", held)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("unguarded Codex resume left Startup marker: %v", err)
 	}
 }
 
@@ -437,10 +372,7 @@ func TestManagedUnclearStartupExecsWithHold(t *testing.T) {
 	if err := os.Remove(filepath.Join(real, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	fake := filepath.Join(t.TempDir(), "codex")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf 'codex-cli 0.178.0\\n'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fake := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
 	execCalls := 0
 	oldExec := coopExecProcess
 	coopExecProcess = func(string, []string, []string) error {

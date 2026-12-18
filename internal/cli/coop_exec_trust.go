@@ -17,7 +17,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	claudeprovider "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"golang.org/x/sys/unix"
 )
 
@@ -126,29 +125,13 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 }
 
 // startupEvidenceAvailable admits only launch shapes with automatic Startup
-// release evidence. A managed Claude or Pi ticket supplies its identity in the
+// release evidence. A managed Pi ticket supplies its identity in the
 // launch wrapper; a hand-started launch must already name it in provider argv.
 func startupEvidenceAvailable(binaryPath string, args []string, managed bool) bool {
 	provider := launch.ProviderForExecutable(binaryPath)
 	switch provider {
 	case launch.ClaudeProvider:
-		if printMode(args) || (!managed && startupProviderSessionID(args) == "") {
-			return false
-		}
-		for _, arg := range args {
-			if arg == "--no-hooks" || arg == "--disable-all-hooks" ||
-				(!managed && (arg == "--settings" || strings.HasPrefix(arg, "--settings="))) {
-				return false
-			}
-		}
-		home, err := os.UserHomeDir()
-		if err == nil {
-			disabled, checkErr := claudeprovider.HooksDisabledAt(claudeprovider.SettingsPath(home))
-			if checkErr == nil && disabled {
-				return false
-			}
-		}
-		return true
+		return false
 	case launch.PiProvider:
 		if printMode(args) || (!managed && startupProviderSessionID(args) == "") {
 			return false
@@ -180,7 +163,8 @@ func startupEvidenceAvailable(binaryPath string, args []string, managed bool) bo
 				return false
 			}
 		}
-		return codexSessionMetaEvidenceAvailable(binaryPath) || dialogGuardEnabled(harness.Codex)
+		_, available := codexStartupEvidence(binaryPath, args, wd, false)
+		return available
 	default:
 		return false
 	}
@@ -201,9 +185,28 @@ func providerReleaseAtLeast(binaryPath, floor string) bool {
 	return ok && !codexVersionNewer(minimum, got)
 }
 
-func codexSessionMetaEvidenceAvailable(binaryPath string) bool {
+func codexStartupEvidence(binaryPath string, args []string, wd string, recorded bool) (sessionMeta, available bool) {
+	available = dialogGuardEnabled(harness.Codex)
 	installed, known := codexInstalledVersion(binaryPath)
-	return known && !codexVersionNewer([3]uint64{0, 178, 0}, installed)
+	if !known || codexVersionNewer([3]uint64{0, 178, 0}, installed) {
+		return false, available
+	}
+	at, known := codexResumeOrFork(args)
+	if !known || at >= 0 {
+		return false, available
+	}
+	physical, ok := codexPhysicalLaunchDir(args, wd)
+	if !ok {
+		return false, available
+	}
+	probe := probeCodexStartup(binaryPath, args, wd, physical, recorded)
+	if probe.configRead && probe.ephemeral {
+		return false, false
+	}
+	if !probe.configRead {
+		return false, available
+	}
+	return true, true
 }
 
 // Claude and Cursor both use -p or --print for noninteractive output.
@@ -347,7 +350,17 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 		marker.Kind = "bypass"
 		hold = true
 	}
-	if hold && !startupEvidenceAvailable(binaryPath, args, managed) {
+	if hold && launch.ProviderForExecutable(binaryPath) == launch.CodexProvider {
+		wd, wdErr := os.Getwd()
+		if wdErr != nil {
+			return wdErr
+		}
+		var available bool
+		marker.RolloutEvidence, available = codexStartupEvidence(binaryPath, args, wd, recorded)
+		if !available {
+			marker, hold = wakeDialogMarker{}, false
+		}
+	} else if hold && !startupEvidenceAvailable(binaryPath, args, managed) {
 		marker, hold = wakeDialogMarker{}, false
 	}
 	if hold && gate != nil {
@@ -468,8 +481,12 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true); err != nil {
 		return codexLaunchDecision{}, err
 	}
-	if decision.hold && !startupEvidenceAvailable(binaryPath, embeddedArgs, false) {
-		decision.marker, decision.hold = wakeDialogMarker{}, false
+	if decision.hold {
+		var available bool
+		decision.marker.RolloutEvidence, available = codexStartupEvidence(binaryPath, embeddedArgs, wd, false)
+		if !available {
+			decision.marker, decision.hold = wakeDialogMarker{}, false
+		}
 	}
 	decision.decided, decision.embeddedOnly = true, daemonCandidate
 	return decision, nil

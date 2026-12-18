@@ -3,18 +3,21 @@ package launch
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 type ClaudeAdapter struct {
 	executable string
 	probe      commandProbe
+	logf       func(string, ...any)
 }
 
 func NewClaudeAdapter(executable string) *ClaudeAdapter {
-	return &ClaudeAdapter{executable: executable, probe: systemCommandProbe{}}
+	return &ClaudeAdapter{executable: executable, probe: systemCommandProbe{}, logf: log.Printf}
 }
 
 func (adapter *ClaudeAdapter) Name() string      { return ClaudeProvider }
@@ -61,6 +64,8 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
+	var statusWarning string
+	argv, statusWarning = adapter.appendClaudeSeatStatus(request, argv)
 	if request.Named && !ArgsHaveNameFlag(request.CommittedArgs) {
 		name := request.Handle
 		if request.Session != "" {
@@ -72,17 +77,12 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		argv = append(argv, "--name", name)
 	}
 	id := mintSessionID(ClaudeProvider, request.LaunchNonce, request.Handle)
-	argv = append(argv, "--settings", StartupSignalPlaceholder)
-	settingsIndex := len(argv) - 1
 	argv = append(argv, "--session-id", id)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
-		DynamicArgv: []DynamicArg{
-			{Index: settingsIndex, Kind: DynamicArgClaudeStartupSettings},
-			{Index: len(argv) - 1, Kind: DynamicArgConversationID},
-		},
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
 		return AgentPlan{}, err
@@ -109,23 +109,20 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
+	var statusWarning string
+	argv, statusWarning = adapter.appendClaudeSeatStatus(request.PlanRequest, argv)
 	selector := "--resume"
 	if !adapter.claudeSaved(request.Conversation.ID) {
 		// --resume rejects an ID with no first-turn transcript. Start
 		// that same ID, without the generated label of a fresh launch.
 		selector = "--session-id"
 	}
-	argv = append(argv, "--settings", StartupSignalPlaceholder)
-	settingsIndex := len(argv) - 1
 	argv = append(argv, selector, request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
-		DynamicArgv: []DynamicArg{
-			{Index: settingsIndex, Kind: DynamicArgClaudeStartupSettings},
-			{Index: len(argv) - 1, Kind: DynamicArgConversationID},
-		},
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	input := request.ResumeInput
 	if selector == "--session-id" {
@@ -152,7 +149,47 @@ func (adapter *ClaudeAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
 }
 
-func claudeEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func (adapter *ClaudeAdapter) appendClaudeSeatStatus(request PlanRequest, argv []string) ([]string, string) {
+	if request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" {
+		return argv, ""
+	}
+	warn := func(warning string) ([]string, string) {
+		if request.logDecisions && adapter.logf != nil {
+			adapter.logf("%s (seat %q)", warning, request.Handle)
+		}
+		return argv, warning
+	}
+	hookBinary, warning, err := HookAMQExecutable(request.AMQExecutable, request.ProjectRoot)
+	if err != nil {
+		return warn(fmt.Sprintf("seat status disabled: %v", err))
+	}
+	if warning != "" {
+		return warn("seat status disabled: " + warning)
+	}
+	settings, err := seatstatus.ClaudeSettingsJSONForRelease(hookBinary, request.ProviderVersion)
+	if err != nil {
+		return warn(fmt.Sprintf("seat status disabled: %v", err))
+	}
+	return append(argv, "--settings", settings), ""
+}
+
+func (adapter *ClaudeAdapter) warnLiveSeatStatusVersion(request PlanRequest, currentWarning, liveVersion string) string {
+	if currentWarning != "" || request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" || seatstatus.ClaudeOptionalEventsSupported(liveVersion) {
+		return currentWarning
+	}
+	floor := seatstatus.ClaudeOptionalEventFloor
+	warning := fmt.Sprintf("seat status degraded: Claude %s does not support Notification and StopFailure (requires %d.%d.%d)", liveVersion, floor[0], floor[1], floor[2])
+	if request.logDecisions && adapter.logf != nil {
+		adapter.logf("%s (seat %q)", warning, request.Handle)
+	}
+	return warning
+}
+
+func validateClaudeSettingsArg(raw string) error {
+	return seatstatus.ValidateClaudeSettingsJSON(raw)
+}
+
+func claudeEnvRules() map[string]valueRule { return seatStatusEnvRules() }
 
 func claudeArgRules() map[string]argumentRule {
 	return map[string]argumentRule{

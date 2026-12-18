@@ -673,7 +673,7 @@ test("the startup trust prompt holds the wake doorbell until the session starts"
 	await h.done();
 });
 
-// Pre-merge probe: project_trust replaced a Startup hold and let the wake type.
+// project_trust must not replace a Startup hold and let the wake type.
 test("project_trust leaves a Startup hold byte-identical", async () => {
 	const h = harness();
 	const store = remoteStore(h.root);

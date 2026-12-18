@@ -231,7 +231,8 @@
         "placement": {"$ref": "#/$defs/PlacementV1"},
         "caller_context": {"$ref": "#/$defs/CallerContextV1"},
         "intent": {"$ref": "#/$defs/LaunchIntentV1"},
-        "amq_executable": {"type": "string", "minLength": 1}
+        "amq_executable": {"type": "string", "minLength": 1},
+        "features": {"type": "array", "uniqueItems": true, "items": {"const": "seat_status_warning_v1"}}
       }
     },
     "RequiredActionV1": {
@@ -336,7 +337,8 @@
         "resource": {"type": "string"},
         "reason_code": {"type": "string"},
         "disposition": {"enum": ["kept", "created", "refused"]},
-        "start_mode": {"enum": ["resumed", "fresh"]}
+        "start_mode": {"enum": ["resumed", "fresh"]},
+        "warning": {"type": "string"}
       }
     },
     "PlannedWriteV1": {

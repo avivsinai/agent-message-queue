@@ -883,26 +883,27 @@ Older releases refuse that seat (code 6) and can start the other seats.
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
-Claude Code and Codex retain their read-only startup checks and doorbell hold.
+Codex and Pi retain their read-only startup checks and evidence-bounded doorbell hold. Claude keeps its existing startup delivery until its live evidence ordering is proven.
 
 ## Managed startup hold
 
 A launch with unclear startup state starts the provider and publishes a
 Startup hold only when that launch shape has automatic provider-generated
-release evidence. This covers Claude Code trust and bypass, Codex trust,
+release evidence. This covers Codex trust,
 hook-review, update and resume-directory screens, and unclear or denied Pi
 trust. Cursor retains its existing hold when its dialog hook is installed.
 
 | Provider | Automatic Startup release |
 | --- | --- |
-| Claude Code | Exact launch-local `SessionStart` or `UserPromptSubmit`, with matching token, session and provider ancestry |
-| Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
+| Fresh Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
 | Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
 | Cursor | The installed session-start or prompt hook, as before |
 
-Daemon Codex, agy, print and other non-interactive launches, disabled
+Claude, daemon or ephemeral Codex, agy, print and other non-interactive launches, disabled
 hooks or extensions, missing provider identity, and reused wakes without
-Startup semantics do not get a Startup hold. Pi `reload` and `fork` events
+Startup semantics do not get a Startup hold. Unguarded Codex resume and fork
+also get no hold because resume appends no new `session_meta`; guarded Codex
+keeps its existing prompt-hook evidence. Pi `reload` and `fork` events
 do not release the original launch. agy's separate OSC 7501 permission
 relay is unchanged and is not a Startup hold.
 
@@ -916,8 +917,7 @@ provider.
 The initial wake pipe closes only after the Startup marker is durable and
 any launch-local signal file is synced. The marker itself then holds input.
 Marker replacement uses a private temp file, rename, and directory sync.
-Claude Code receives a private `--settings` file with `SessionStart` and
-`UserPromptSubmit` hooks. Pi receives a private `--extension` with
+Pi receives a private `--extension` with
 `session_start` and `turn_start` listeners. These files do not grant trust
 or change persistent settings. Signal setup failure drops the optional
 provider arguments and leaves the bounded marker hold.

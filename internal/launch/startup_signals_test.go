@@ -13,9 +13,9 @@ import (
 func TestRemoveStartupSignalFiles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	ticket := ExecutionTicket{Handle: "claude", LaunchNonce: testLaunchNonce, Provider: ClaudeProvider,
-		DynamicArgv: []DynamicArg{{Kind: DynamicArgClaudeStartupSettings}}}
-	path, err := StartupSignalPath(ticket, DynamicArgClaudeStartupSettings)
+	ticket := ExecutionTicket{Handle: "pi", LaunchNonce: testLaunchNonce, Provider: PiProvider,
+		DynamicArgv: []DynamicArg{{Kind: DynamicArgPiStartupExtension}}}
+	path, err := StartupSignalPath(ticket, DynamicArgPiStartupExtension)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,47 +48,78 @@ func startupSignalPlanFixture(t *testing.T, provider string) (AgentPlan, AgentPl
 	project, executable := testExecutable(t, provider)
 	request := planRequest(project, provider)
 	request.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "bootstrap", SHA256: initialInputDigest("bootstrap")}
-	var signaled AgentPlan
+	var base AgentPlan
 	var err error
 	if provider == ClaudeProvider {
-		signaled, err = NewClaudeAdapter(executable).PlanFresh(request)
+		base, err = NewClaudeAdapter(executable).PlanFresh(request)
 	} else {
-		signaled, err = NewPiAdapter(executable).PlanFresh(request)
+		base, err = NewPiAdapter(executable).PlanFresh(request)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The writer already emits the slot. Strip it once to obtain the
-	// pre-signal plan instead of adding a duplicate slot.
-	base := signaled
-	base.Argv = slices.Clone(signaled.Argv)
-	base.DynamicArgv = nil
-	if signaled.InitialInput != nil {
-		initial := *signaled.InitialInput
-		base.InitialInput = &initial
+	if provider == PiProvider {
+		signaled := base
+		base.Argv = slices.Clone(signaled.Argv)
+		base.DynamicArgv = nil
+		if signaled.InitialInput != nil {
+			initial := *signaled.InitialInput
+			base.InitialInput = &initial
+		}
+		signalIndex := -1
+		for _, dynamic := range signaled.DynamicArgv {
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				signalIndex = dynamic.Index
+				break
+			}
+		}
+		if signalIndex < 0 {
+			t.Fatal("Pi writer has no startup signal slot")
+		}
+		base.Argv = append(append([]string(nil), base.Argv[:signalIndex-1]...), base.Argv[signalIndex+1:]...)
+		if base.InitialInput != nil && base.InitialInput.ArgvIndex > signalIndex {
+			base.InitialInput.ArgvIndex -= 2
+		}
+		for _, dynamic := range signaled.DynamicArgv {
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				continue
+			}
+			if dynamic.Index > signalIndex {
+				dynamic.Index -= 2
+			}
+			base.DynamicArgv = append(base.DynamicArgv, dynamic)
+		}
+		return base, signaled
 	}
-	signalIndex := -1
-	for _, dynamic := range signaled.DynamicArgv {
-		if dynamic.Kind == DynamicArgClaudeStartupSettings || dynamic.Kind == DynamicArgPiStartupExtension {
-			signalIndex = dynamic.Index
-			break
+	conversation := -1
+	for _, dynamic := range base.DynamicArgv {
+		if dynamic.Kind == DynamicArgConversationID {
+			conversation = dynamic.Index
 		}
 	}
-	if signalIndex < 0 {
-		t.Fatalf("%s writer has no startup signal slot", provider)
+	if conversation < 2 {
+		t.Fatalf("base %s plan has no conversation selector: %#v", provider, base)
 	}
-	base.Argv = append(append([]string(nil), base.Argv[:signalIndex-1]...), base.Argv[signalIndex+1:]...)
-	if base.InitialInput != nil && base.InitialInput.ArgvIndex > signalIndex {
-		base.InitialInput.ArgvIndex -= 2
+	insert := conversation - 1
+	signaled := base
+	signaled.Argv = append([]string(nil), base.Argv[:insert]...)
+	kind, flag := DynamicArgClaudeStartupSettings, "--settings"
+	if provider == PiProvider {
+		kind, flag = DynamicArgPiStartupExtension, "--extension"
 	}
-	for _, dynamic := range signaled.DynamicArgv {
-		if dynamic.Kind == DynamicArgClaudeStartupSettings || dynamic.Kind == DynamicArgPiStartupExtension {
-			continue
+	signaled.Argv = append(signaled.Argv, flag, StartupSignalPlaceholder)
+	signaled.Argv = append(signaled.Argv, base.Argv[insert:]...)
+	signaled.DynamicArgv = slices.Clone(base.DynamicArgv)
+	for i := range signaled.DynamicArgv {
+		if signaled.DynamicArgv[i].Index >= insert {
+			signaled.DynamicArgv[i].Index += 2
 		}
-		if dynamic.Index > signalIndex {
-			dynamic.Index -= 2
-		}
-		base.DynamicArgv = append(base.DynamicArgv, dynamic)
+	}
+	signaled.DynamicArgv = append(signaled.DynamicArgv, DynamicArg{Index: insert + 1, Kind: kind})
+	if base.InitialInput != nil {
+		initial := *base.InitialInput
+		initial.ArgvIndex += 2
+		signaled.InitialInput = &initial
 	}
 	return base, signaled
 }

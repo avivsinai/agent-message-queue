@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -176,6 +178,150 @@ func TestCodexCaptureVersionFloor(t *testing.T) {
 	}
 }
 
+func TestClaudePlansRenderSeatStatusFromAdmittedVersion(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	project, executable := testExecutable(t, ClaudeProvider)
+	adapter := NewClaudeAdapter(executable)
+	request := planRequest(project, ClaudeProvider)
+	request.EnvOverlay["AMQ_SEAT_STATUS"] = "1"
+	amq := filepath.Join(t.TempDir(), "amq bin", "amq")
+	if err := os.MkdirAll(filepath.Dir(amq), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(amq, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	request.AMQExecutable = amq
+	t.Setenv("PATH", filepath.Dir(amq)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	request.ProviderVersion = "2.1.78"
+
+	fresh, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := claudePlanSettings(t, fresh)
+	resume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest: request, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := claudePlanSettings(t, resume); got != settings {
+		t.Fatalf("fresh/resume settings differ:\n%s\n%s", settings, got)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settings), &top); err != nil || len(top) != 1 || top["hooks"] == nil {
+		t.Fatalf("inline settings = %s, err=%v", settings, err)
+	}
+	var hooks map[string][]json.RawMessage
+	if err := json.Unmarshal(top["hooks"], &hooks); err != nil || len(hooks) != 5 {
+		t.Fatalf("supported settings events = %v, err=%v", hooks, err)
+	}
+
+	off := request
+	off.EnvOverlay["AMQ_SEAT_STATUS"] = "0"
+	plan, err := adapter.PlanFresh(off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, arg := range plan.Argv {
+		if arg == "--settings" || i > 0 && plan.Argv[i-1] == "--settings" {
+			t.Fatalf("opt-out retained inline settings: %q", plan.Argv)
+		}
+	}
+}
+
+func TestClaudePlanWarnsAndOmitsDevelopmentHookPath(t *testing.T) {
+	developmentDir := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	if pathWithin(developmentDir, os.TempDir()) {
+		t.Fatalf("development image %q is inside TMPDIR %q", developmentDir, os.TempDir())
+	}
+	current, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	developmentAMQ := filepath.Join(developmentDir, "amq")
+	if err := os.WriteFile(developmentAMQ, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	project, executable := testExecutable(t, ClaudeProvider)
+	request := planRequest(project, ClaudeProvider)
+	request.AMQExecutable = developmentAMQ
+	request.ProviderVersion = "2.1.78"
+	request.EnvOverlay["AMQ_SEAT_STATUS"] = "1"
+	request.logDecisions = true
+	adapter := NewClaudeAdapter(executable)
+	var logs []string
+	adapter.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	plan, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.SeatStatusWarning, "no amq is on PATH") {
+		t.Fatalf("seat status warning = %q", plan.SeatStatusWarning)
+	}
+	if slices.Contains(plan.Argv, "--settings") || slices.Contains(plan.Argv, developmentAMQ) {
+		t.Fatalf("plan kept development hooks: %q", plan.Argv)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "no amq is on PATH") {
+		t.Fatalf("activation logs = %q", logs)
+	}
+}
+
+func TestSeatStatusSwitchProviderCoverage(t *testing.T) {
+	for _, test := range []struct {
+		provider string
+		accept   bool
+	}{
+		{provider: ClaudeProvider, accept: true},
+		{provider: PiProvider, accept: true},
+		{provider: CodexProvider},
+		{provider: AgyProvider},
+		{provider: GrokProvider},
+		{provider: CursorProvider},
+		{provider: ACPProvider},
+	} {
+		for _, value := range []string{"0", "1"} {
+			env := map[string]string{"AMQ_SEAT_STATUS": value}
+			err := validateSeatStatusProvider(env, test.provider)
+			if test.accept {
+				if err != nil {
+					t.Errorf("%s rejected AMQ_SEAT_STATUS=%s: %v", test.provider, value, err)
+				}
+				rules := claudeEnvRules()
+				if test.provider == PiProvider {
+					rules = piEnvRules()
+				}
+				if err := validateCommittedEnv(env, rules); err != nil {
+					t.Errorf("%s rejected its reporting switch: %v", test.provider, err)
+				}
+				continue
+			}
+			var refused *SeatStatusUnsupportedError
+			if !errors.As(err, &refused) || refused.Provider != test.provider {
+				t.Errorf("%s AMQ_SEAT_STATUS=%s error = %#v", test.provider, value, err)
+			}
+		}
+	}
+}
+
+func claudePlanSettings(t *testing.T, plan AgentPlan) string {
+	t.Helper()
+	for i, arg := range plan.Argv {
+		if arg == "--settings" && i+1 < len(plan.Argv) {
+			return plan.Argv[i+1]
+		}
+	}
+	t.Fatalf("plan has no inline settings: %q", plan.Argv)
+	return ""
+}
+
 func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	project, executable := testExecutable(t, ClaudeProvider)
 	adapter := NewClaudeAdapter(executable)
@@ -192,7 +338,7 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 		t.Fatalf("fresh argv = %q", fresh.Argv)
 	}
 	if fresh.AdapterMode != AdapterModeMint || !validUUID(fresh.ConversationID) ||
-		len(fresh.DynamicArgv) != 2 || fresh.DynamicArgv[0].Kind != DynamicArgClaudeStartupSettings || fresh.DynamicArgv[1].Kind != DynamicArgConversationID {
+		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 
@@ -207,11 +353,11 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if !reflect.DeepEqual(resume.Argv[len(resume.Argv)-2:], wantResumeTail) {
 		t.Fatalf("resume argv = %q", resume.Argv)
 	}
-	if resume.DynamicArgv[1].Kind != DynamicArgConversationID {
+	if resume.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("resume dynamic argv = %#v", resume.DynamicArgv)
 	}
 
-	resume.Argv[resume.DynamicArgv[1].Index] = testLaunchNonce
+	resume.Argv[resume.DynamicArgv[0].Index] = testLaunchNonce
 	if err := ValidateAdapterPlan(adapter, resume); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("slot laundering error = %v", err)
 	}
@@ -296,7 +442,7 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLiteral := []string{executable, "--model", "opus", "--permission-mode", "plan", "--name", unrelatedID, "--dangerously-skip-permissions", "--settings", StartupSignalPlaceholder, "--session-id", testConversationID, unrelatedID}
+	wantLiteral := []string{executable, "--model", "opus", "--permission-mode", "plan", "--name", unrelatedID, "--dangerously-skip-permissions", "--session-id", testConversationID, unrelatedID}
 	if !reflect.DeepEqual(literal.Argv, wantLiteral) {
 		t.Fatalf("literal resume argv = %q want %q", literal.Argv, wantLiteral)
 	}
@@ -313,7 +459,7 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantUnnamed := []string{executable, "--model", "opus", "--settings", StartupSignalPlaceholder, "--session-id", unnamed.ConversationID}
+	wantUnnamed := []string{executable, "--model", "opus", "--session-id", unnamed.ConversationID}
 	if !slices.Equal(unnamed.Argv, wantUnnamed) {
 		t.Fatalf("unnamed fresh argv = %#v, want %#v", unnamed.Argv, wantUnnamed)
 	}
@@ -332,7 +478,7 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(named.Argv[len(named.Argv)-6:], []string{"--name", "session1/claude", "--settings", StartupSignalPlaceholder, "--session-id", unnamed.ConversationID}) {
+	if !reflect.DeepEqual(named.Argv[len(named.Argv)-4:], []string{"--name", "session1/claude", "--session-id", unnamed.ConversationID}) {
 		t.Fatalf("named fresh argv = %#v", named.Argv)
 	}
 	if countClaudeNameFlags(named.Argv) != 1 {

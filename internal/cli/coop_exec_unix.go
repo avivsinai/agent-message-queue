@@ -1196,7 +1196,7 @@ func (c *coopExecRun) execAgent() error {
 	}
 	env = setEnvVar(unsetEnvVar(env, envWakeOwner), envWakeOwner, encodedOwner)
 	noWake := c.noWakeFlag != nil && *c.noWakeFlag
-	env, ownerErr = withDirectSeatHostOwner(env, c.root, c.agentHandle, finalOwner, noWake && c.managedLaunchNonce == "")
+	env, ownerErr = withDirectSeatHostOwner(env, c.root, c.agentHandle, finalOwner, noWake)
 	if ownerErr != nil {
 		return cleanupAfterError(fmt.Errorf("encode direct seat host owner: %w", ownerErr))
 	}
