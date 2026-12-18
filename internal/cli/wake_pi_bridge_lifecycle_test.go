@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1481,17 +1482,19 @@ func TestWakePiBridgeBudgetLineTypesInPasteMode(t *testing.T) {
 	}
 	h.cfg.wakeOwner = nil
 	h.typedChunks()
-	typed := 0
-	for i := 0; i < 10; i++ {
+	var delivered []string
+	for i := 0; i < 10 && len(delivered) == 0; i++ {
 		h.advance(5 * time.Minute)
 		heartbeat()
 		h.deliver()
-		if got := h.typedChunks(); len(got) > 0 {
-			typed++
-		}
+		delivered = append(delivered, h.typedChunks()...)
 	}
-	if typed != 1 {
-		t.Fatalf("doorbell delivery typed %d times at the failure budget, want exactly 1", typed)
+	want := []string{
+		"\x1b[200~" + harness.Doorbell + "\x1b[201~",
+		"\r",
+	}
+	if !reflect.DeepEqual(delivered, want) {
+		t.Fatalf("doorbell delivery typed %q, want exactly the bracketed paste line then its submit", delivered)
 	}
 	if !h.cfg.piBridgeFailed {
 		t.Fatal("the signal was not spent by its confirmed write")

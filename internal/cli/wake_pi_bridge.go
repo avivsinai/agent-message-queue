@@ -891,7 +891,7 @@ const (
 	// wakeTerminalWriteDoorbell is one write of a doorbell delivery: the
 	// line text, its submit prelude, its Enter key, or a partial-write
 	// retry of any of those.
-	wakeTerminalWriteDoorbell wakeTerminalWriteKind = iota
+	wakeTerminalWriteDoorbell wakeTerminalWriteKind = iota + 1
 	// wakeTerminalWriteInterrupt is an interrupt key sent ahead of urgent
 	// mail; it aborts the reader's current turn.
 	wakeTerminalWriteInterrupt
