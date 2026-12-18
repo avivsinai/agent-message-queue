@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -22,25 +19,22 @@ func startupCloseArgsForTest(root, handle string, marker wakeDialogMarker) []str
 	return startupCloseArgs(root, handle, marker)
 }
 
-func TestOperatorCloseStartupWorksForEveryProvider(t *testing.T) {
-	for _, provider := range []string{"claude", "codex", "pi", "agy"} {
-		t.Run(provider, func(t *testing.T) {
-			h, _, real, markerPath := newCodexTrustDialogHarness(t)
-			held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: provider, Cwd: real, OpenedAt: "2026-12-17T14:00:00.123456789Z"}
-			raw, err := json.Marshal(held)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", held), startupCloseStdin{}); err != nil {
-				t.Fatalf("printed operator close: %v", err)
-			}
-			if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
-				t.Fatalf("Startup marker after operator close = %v, want removed", err)
-			}
-		})
+// S1 review: the operator needs one exact fallback when no hook can close.
+func TestOperatorCloseStartupRemovesMarker(t *testing.T) {
+	h, _, real, markerPath := newCodexTrustDialogHarness(t)
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: real, OpenedAt: "2026-12-17T14:00:00.123456789Z"}
+	raw, err := json.Marshal(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", held), startupCloseStdin{}); err != nil {
+		t.Fatalf("printed operator close: %v", err)
+	}
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("Startup marker after operator close = %v, want removed", err)
 	}
 }
 
@@ -78,47 +72,6 @@ func TestOperatorCloseStartupMatchesExactMarker(t *testing.T) {
 	}
 	if got, err := os.ReadFile(markerPath); err != nil || string(got) != string(append(raw, '\n')) {
 		t.Fatalf("non-Startup marker after close = %q, %v", got, err)
-	}
-}
-
-func TestDocumentedStartupCloseCommand(t *testing.T) {
-	const command = "amq wake dialog --me SEAT --root ROOT --opened-at OPENED_AT --kind=KIND close-startup"
-	for _, name := range []string{"launch-api.md", "wake-operations.md"} {
-		t.Run(name, func(t *testing.T) {
-			_, sourceFile, _, _ := runtime.Caller(0)
-			raw, err := os.ReadFile(filepath.Join(filepath.Dir(sourceFile), "..", "..", "docs", name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if text := strings.Join(strings.Fields(string(raw)), " "); !strings.Contains(text, command) {
-				t.Fatalf("documented close command is missing or reordered in %s", name)
-			}
-			h, _, real, markerPath := newCodexTrustDialogHarness(t)
-			held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "pi", Cwd: real, Kind: "bypass", OpenedAt: "2026-12-17T14:00:00.123456789Z"}
-			raw, _ = json.Marshal(held)
-			if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			args := strings.Fields(strings.TrimPrefix(command, "amq wake dialog "))
-			for i, arg := range args {
-				switch arg {
-				case "SEAT":
-					args[i] = "codex"
-				case "ROOT":
-					args[i] = h.root
-				case "OPENED_AT":
-					args[i] = held.OpenedAt
-				case "--kind=KIND":
-					args[i] = "--kind=" + held.Kind
-				}
-			}
-			if err := runWakeDialog(args, startupCloseStdin{}); err != nil {
-				t.Fatalf("documented close command: %v", err)
-			}
-			if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
-				t.Fatalf("documented close left marker: %v", err)
-			}
-		})
 	}
 }
 

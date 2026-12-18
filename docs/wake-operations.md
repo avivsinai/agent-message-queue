@@ -828,7 +828,9 @@ event as missing only when that release supports it.
   the relaunch reports a stale owner-bound wake, inspect
   `amq wake check --me SEAT --json` and follow its `next_action`.
   To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
-  Pi and agy use their own prompt events and do not create this Startup hold.
+  Pi creates this hold for unclear or denied trust and releases it on its
+  launch-local `turn_start` or operator close. agy creates it for its bypass
+  flag and releases it on the relay's exact `working` state or operator close.
 
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker does not release on a config change or marker age.
@@ -891,7 +893,8 @@ event as missing only when that release supports it.
 
   `amq-remote` holds a turn for a Codex seat on the managed daemon whose
   thread identity coop exec recorded: while that seat has a `Startup`
-  marker that only the dialog hook releases, the attachment refuses the
+  marker that needs launch-specific dialog or rollout evidence, or operator
+  close, the attachment refuses the
   submit as `busy`, so a remote prompt does not end the hold while the TUI
   shows a startup screen. The seat's `CODEX_HOME` comes from the daemon:
   the thread's rollout path, `<home>/sessions/YYYY/MM/DD/...`, must name

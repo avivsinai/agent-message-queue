@@ -24,8 +24,9 @@ import (
 // it execs a harness that may show a startup prompt. A doorbell at the trust
 // dialog ends the session: Claude Code's Enter picks "No, exit", and Codex
 // quits. A doorbell at Codex's update prompt runs the upgrade. Startup holds
-// release only on launch-specific hook/host evidence or a later clear
-// launch, never on a shared trust record, launcher exit, or marker age.
+// release on launch-specific hook, rollout, or relay evidence, exact operator
+// close, or a later clear launch, never on a shared trust record, launcher
+// exit, or marker age.
 // Without a hook, a managed unclear launch starts with a hold; manual coop
 // exec keeps its plain-doorbell behavior. With a hook, Claude releases at
 // SessionStart and Codex at its first turn, since Codex runs SessionStart
@@ -35,22 +36,24 @@ const wakeDialogStartupEvent = "Startup"
 
 // wakeStartupKindUpdate marks a Codex Startup marker written only because
 // the update prompt could not be ruled out (startupDialogMarkerFor). No
-// Codex record shows that prompt closed, so only the dialog hook releases
-// it.
+// Codex record shows that prompt closed. Release needs launch-specific
+// dialog or rollout evidence, or the exact operator close.
 const wakeStartupKindUpdate = "update_prompt"
 
 // wakeStartupKindReview marks a Codex Startup marker for a release that
 // reviews hooks after its trust screen (codexHookReviewSince): the
 // directory trust is not recorded, or Codex's own hooks/list did not show
 // that no hook needs review. A trust record does not show that the hook
-// review closed, so only the dialog hook releases it.
+// review closed. Release needs launch-specific dialog or rollout evidence,
+// or the exact operator close.
 const wakeStartupKindReview = "hook_review"
 
 // wakeStartupKindResumeDir marks a Codex Startup marker for a resume or
 // fork that does not resume in the launch directory: with tui.resume_cwd
 // "session" Codex resumes in the thread's own directory, whose trust and
 // hooks AMQ does not check, and a mode AMQ cannot read may ask which
-// directory to use. Only the dialog hook releases it.
+// directory to use. Release needs launch-specific dialog or rollout
+// evidence, or the exact operator close.
 const wakeStartupKindResumeDir = "resume_dir"
 
 // startupTrust is what the harness's own trust record says about a
@@ -299,6 +302,8 @@ func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 			if arg == "--dangerously-bypass-approvals-and-sandbox" {
 				return true
 			}
+		case launch.PiProvider:
+			// Pi 1.8.0 has no bypass flag; startupTrustDialog covers trust.
 		case launch.CursorProvider:
 			if arg == "--force" || arg == "--yolo" {
 				return true

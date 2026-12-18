@@ -49,8 +49,7 @@ const (
 	// the slot is filled with <session root>/agents and the trust digest binds the kind.
 	DynamicArgCodexMailboxesPath DynamicArgKind = "codex_mailboxes_path"
 	// Startup-signal slots resolve to launch-private Claude settings or Pi
-	// extension files. Released readers reject them instead of executing an
-	// unprotected startup plan.
+	// extension files. Readers accept them before any adapter writes them.
 	DynamicArgClaudeStartupSettings DynamicArgKind = "claude_startup_settings"
 	DynamicArgPiStartupExtension    DynamicArgKind = "pi_startup_extension"
 )
@@ -185,6 +184,7 @@ func (a AgentPlan) validate() error {
 	// its own variable for the digest to bind which variables are set.
 	identityKeys := make(map[string]bool)
 	conversationSlots := 0
+	startupSignalSlots := 0
 	for i, dynamic := range a.DynamicArgv {
 		if dynamic.Index < 0 || dynamic.Index >= len(a.Argv) {
 			return fmt.Errorf("dynamic_argv[%d]: index %d is outside argv", i, dynamic.Index)
@@ -216,6 +216,17 @@ func (a AgentPlan) validate() error {
 			}
 			continue
 		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			startupSignalSlots++
+			if startupSignalSlots > 1 {
+				return fmt.Errorf("dynamic_argv[%d]: duplicate startup signal slot", i)
+			}
+			flag := "--settings"
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				flag = "--extension"
+			}
+			if dynamic.Index < 2 || a.Argv[dynamic.Index-1] != flag {
+				return fmt.Errorf("dynamic_argv[%d]: startup signal slot lacks %s", i, flag)
+			}
 			expected = StartupSignalPlaceholder
 		default:
 			return fmt.Errorf("dynamic_argv[%d]: invalid kind %q", i, dynamic.Kind)
@@ -413,15 +424,13 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 	return agents
 }
 
-// dropStartupSignalPair removes AMQ-owned launch mechanics from every trust
-// projection. The AMQ executable identity already binds the signal behavior.
+// dropStartupSignalPair removes AMQ-owned launch mechanics from semantic,
+// prepare, and trust digests. The AMQ executable identity binds that behavior.
+// Adjust a trailing initial-input index to preserve the pre-signal subject.
 func (a *staticAgentPlan) dropStartupSignalPair() {
 	for i, arg := range a.Argv {
 		if arg.Dynamic != DynamicArgClaudeStartupSettings && arg.Dynamic != DynamicArgPiStartupExtension {
 			continue
-		}
-		if i == 0 {
-			return
 		}
 		a.Argv = append(append([]canonicalArgument(nil), a.Argv[:i-1]...), a.Argv[i+1:]...)
 		if a.InitialInput != nil && a.InitialInput.ArgvIndex > i {

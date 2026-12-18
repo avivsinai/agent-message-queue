@@ -11,6 +11,7 @@ import (
 	"github.com/creack/pty"
 )
 
+// Round-1 source review: Linux TCFLSH takes its selector by value.
 func TestFlushTerminalInputDiscardsPendingLinuxInput(t *testing.T) {
 	master, slave, err := pty.Open()
 	if err != nil {

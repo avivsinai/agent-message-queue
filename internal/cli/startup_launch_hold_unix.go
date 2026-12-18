@@ -204,7 +204,7 @@ func runStartupProviderRelay(root, handle string, marker wakeDialogMarker, hold 
 		env = agyRelayEnv(env)
 	}
 	if err := flushStartupTerminalInput(); err != nil {
-		return fmt.Errorf("flush pending startup input: %w", err)
+		_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", err)
 	}
 	code, err := terminalrelay.Run(binaryPath, argv, env, output)
 	sinkMu.Lock()

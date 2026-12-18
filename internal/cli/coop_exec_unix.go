@@ -1233,10 +1233,9 @@ func (c *coopExecRun) execAgent() error {
 		execErr = runStartupProviderRelay(c.root, c.agentHandle, startupMarker, c.wakeStartupHold, c.binaryPath, argv, env, manualSignalPaths)
 	default:
 		if flushErr := flushStartupTerminalInput(); flushErr != nil {
-			execErr = fmt.Errorf("flush pending startup input: %w", flushErr)
-		} else {
-			execErr = coopExecProcess(c.binaryPath, argv, env)
+			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
 		}
+		execErr = coopExecProcess(c.binaryPath, argv, env)
 	}
 	if execErr == nil {
 		execErr = fmt.Errorf("exec returned without replacing process")

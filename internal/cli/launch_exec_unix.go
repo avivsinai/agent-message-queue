@@ -85,11 +85,6 @@ func runLaunchExec(args []string) error {
 	if err != nil {
 		return ActionRequiredError("refusing managed launch execution: %v", err)
 	}
-	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
-	if err != nil {
-		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
-	}
 	if prepared.PiAlias() != "" {
 		_ = writeStderr("%s requested Pi session %s. Resuming this ID requires confirmation from the seat's wake and Pi bridge.\n", prepared.Handle, prepared.ConversationID)
 	}
@@ -120,10 +115,15 @@ func runLaunchExec(args []string) error {
 	}
 	if startupSignalErr != nil {
 		_ = writeStderr("startup signal unavailable for %s (%v); the operator close remains available\n", *handleFlag, startupSignalErr)
-		resolvedArgv = dropStartupSignalArgv(prepared, resolvedArgv)
+		prepared = dropStartupSignalSlots(prepared)
 	}
 	if !startupHeld {
-		resolvedArgv = dropStartupSignalArgv(prepared, resolvedArgv)
+		prepared = dropStartupSignalSlots(prepared)
+	}
+	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
+	if err != nil {
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
 	}
 	if !startupHeld && startupHold != nil {
 		_ = startupHold.Close()
@@ -133,10 +133,9 @@ func runLaunchExec(args []string) error {
 		execErr = runStartupProviderRelay(*rootFlag, *handleFlag, startupMarker, startupHold, *targetFlag, resolvedArgv, environment, signalPaths)
 	} else {
 		if flushErr := flushStartupTerminalInput(); flushErr != nil {
-			execErr = fmt.Errorf("flush pending startup input: %w", flushErr)
-		} else {
-			execErr = launchExecProcess(*targetFlag, resolvedArgv, environment)
+			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
 		}
+		execErr = launchExecProcess(*targetFlag, resolvedArgv, environment)
 	}
 	if execErr == nil {
 		execErr = fmt.Errorf("provider exec returned without replacing process")

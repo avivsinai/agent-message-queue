@@ -260,24 +260,39 @@ func writeManualStartupSignal(root, handle, binaryPath string, marker wakeDialog
 	return []string{flag, path}, paths, nil
 }
 
-func dropStartupSignalArgv(ticket launch.ExecutionTicket, argv []string) []string {
-	paths := map[string]bool{}
-	for _, dynamic := range ticket.DynamicArgv {
-		if dynamic.Kind == launch.DynamicArgClaudeStartupSettings || dynamic.Kind == launch.DynamicArgPiStartupExtension {
-			if path, err := launch.StartupSignalPath(ticket, dynamic.Kind); err == nil {
-				paths[path] = true
-			}
-		}
+func dropStartupSignalSlots(ticket launch.ExecutionTicket) launch.ExecutionTicket {
+	ticket.TargetArgv = append([]string(nil), ticket.TargetArgv...)
+	ticket.DynamicArgv = append([]launch.DynamicArg(nil), ticket.DynamicArgv...)
+	if ticket.InitialInput != nil {
+		initial := *ticket.InitialInput
+		ticket.InitialInput = &initial
 	}
-	result := make([]string, 0, len(argv))
-	for i := 0; i < len(argv); i++ {
-		if (argv[i] == "--settings" || argv[i] == "--extension") && i+1 < len(argv) && paths[argv[i+1]] {
-			i++
+	for _, dynamic := range ticket.DynamicArgv {
+		if dynamic.Kind != launch.DynamicArgClaudeStartupSettings && dynamic.Kind != launch.DynamicArgPiStartupExtension {
 			continue
 		}
-		result = append(result, argv[i])
+		i := dynamic.Index
+		if i < 2 || i >= len(ticket.TargetArgv) {
+			return ticket
+		}
+		ticket.TargetArgv = append(ticket.TargetArgv[:i-1], ticket.TargetArgv[i+1:]...)
+		if ticket.InitialInput != nil && ticket.InitialInput.ArgvIndex > i {
+			ticket.InitialInput.ArgvIndex -= 2
+		}
+		adjusted := ticket.DynamicArgv[:0]
+		for _, other := range ticket.DynamicArgv {
+			if other.Index == i && other.Kind == dynamic.Kind {
+				continue
+			}
+			if other.Index > i {
+				other.Index -= 2
+			}
+			adjusted = append(adjusted, other)
+		}
+		ticket.DynamicArgv = adjusted
+		return ticket
 	}
-	return result
+	return ticket
 }
 
 func removeStartupSignalFiles(paths []string) {

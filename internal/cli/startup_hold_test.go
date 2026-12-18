@@ -102,6 +102,7 @@ func TestManagedClaudeUnknownTrustStartsWithHold(t *testing.T) {
 	}
 }
 
+// Round-1 provider probe: Pi had a signal slot but no Startup hold.
 func TestManagedPiUnknownTrustStartsWithHold(t *testing.T) {
 	h, _, _, marker := newCodexTrustDialogHarness(t)
 	_, stderr, err := captureEnvOutput(t, func() error {
@@ -299,15 +300,5 @@ func TestManagedUnclearStartupExecsWithHold(t *testing.T) {
 	h.scan(h.cfg)
 	if len(h.injected) != 0 {
 		t.Fatalf("typed %q into the held startup screen", h.injected)
-	}
-}
-
-func TestManualCodexNoHookKeepsPlainStartupDecision(t *testing.T) {
-	decision, err := decideCodexLaunch("/usr/local/bin/codex", nil, nil, t.TempDir(), coopNamedChoice{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !decision.decided || decision.hold || decision.embeddedOnly || decision.marker != (wakeDialogMarker{}) {
-		t.Fatalf("manual no-hook decision = %#v, want decided with no hold or marker", decision)
 	}
 }

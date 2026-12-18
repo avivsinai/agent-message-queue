@@ -5,13 +5,18 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	codexrollout "github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
@@ -123,7 +128,17 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 		owned[pid] = true
 	}
 	// Once the exact rollout exists, a second process holding it makes the
-	// turn ambiguous. Only Codex/Node candidates need an fd inspection.
+	// turn ambiguous. macOS checks all holders with one path-scoped call.
+	if runtime.GOOS == "darwin" {
+		other, err := codexDarwinOtherRolloutHolder(ctx, path, owned)
+		if err != nil {
+			return "", codexFileIdentity{}, err
+		}
+		if other {
+			return "", codexFileIdentity{}, errCodexThreadNotReady
+		}
+		return path, identity, nil
+	}
 	for pid := range parents {
 		if owned[pid] {
 			continue
@@ -148,6 +163,39 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 		}
 	}
 	return path, identity, nil
+}
+
+func codexDarwinOtherRolloutHolder(ctx context.Context, path string, owned map[int]bool) (bool, error) {
+	cmd := exec.CommandContext(ctx, "lsof", "-a", "-Fn", "--", path)
+	output := harness.BoundedOutput{Limit: codexNamedMaxToolOutput}
+	cmd.Stdout, cmd.Stderr = &output, &output
+	runErr := cmd.Run()
+	selfPID := 0
+	if cmd.Process != nil {
+		selfPID = cmd.Process.Pid
+	}
+	currentPID := 0
+	for _, line := range strings.Split(output.String(), "\n") {
+		if len(line) < 2 {
+			continue
+		}
+		switch line[0] {
+		case 'p':
+			currentPID, _ = strconv.Atoi(line[1:])
+		case 'n':
+			if filepath.Clean(line[1:]) == filepath.Clean(path) && currentPID != selfPID && !owned[currentPID] {
+				return true, nil
+			}
+		}
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, runErr
+	}
+	return false, nil
 }
 
 func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (string, codexFileIdentity, error) {
