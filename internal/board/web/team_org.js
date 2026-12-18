@@ -155,8 +155,8 @@
       if (teamWaits) { legend.append(element("span", "team-org-legend-item team-org-legend-path", "path to who waits for you")); }
     }
   }
-  var teamPanel = {node:null, home:null, next:null, card:null, session:"", handle:"", route:"", coordinator:false, closed:false};
-  var boundTeamPanel = null;
+  var teamPanel = {node:null, home:null, next:null, card:null, session:"", handle:"", route:"", coordinator:false, active:false, closed:false};
+  var boundTeamPanel = null, boundTeamPanelIndex = null;
   function teamPanelParts(view) {
     return {workspace:view.querySelector("[data-team-workspace]"), panel:view.querySelector("[data-team-detail]"), body:view.querySelector("[data-team-detail-body]")};
   }
@@ -164,19 +164,18 @@
     if (teamPanel.node && teamPanel.home) {
       var next = teamPanel.next && teamPanel.next.parentElement === teamPanel.home ? teamPanel.next : null;
       teamPanel.home.insertBefore(teamPanel.node, next);
-      if (teamPanel.node.hasAttribute("data-team-coordinator")) {
-        teamPanel.node.hidden = true;
-        Array.prototype.forEach.call(teamPanel.home.querySelectorAll(".team-session"), function (article) { article.hidden = article.dataset.teamSession !== teamPanel.route; });
-      }
+      if (teamPanel.node.hasAttribute("data-team-coordinator")) { teamPanel.node.hidden = true; }
+      Array.prototype.forEach.call(teamPanel.home.querySelectorAll(".team-session"), function (article) { article.hidden = article.id !== teamPanel.route; });
     }
     teamPanel.node = null;
     teamPanel.home = null;
     teamPanel.next = null;
   }
-  function openTeamPanel(view, session, handle, card, reselect) {
+  function teamArticleID(session) { return "team/" + (session === "" ? "base" : session); }
+  function openTeamPanel(view, session, handle, card, coordinator) {
     var parts = teamPanelParts(view);
     if (!parts.panel || !parts.body) { return; }
-    var node = session === "" ? document.getElementById("team-coordinator") : document.getElementById("team/" + session);
+    var node = coordinator ? document.getElementById("team-coordinator") : document.getElementById(teamArticleID(session));
     if (!node) { return; }
     if (teamPanel.node !== node) {
       restoreTeamPanelNode();
@@ -188,7 +187,6 @@
     node.hidden = false;
     if (node.parentElement !== parts.body) { parts.body.appendChild(node); }
     node.setAttribute("tabindex", "-1");
-    if (card && !reselect && node.focus) { node.focus({preventScroll:true}); }
     parts.panel.hidden = false;
     if (parts.workspace) { parts.workspace.classList.add("is-panel-open"); }
     if (teamPanel.card) { teamPanel.card.setAttribute("aria-expanded", "false"); }
@@ -205,8 +203,10 @@
     });
     teamPanel.session = session;
     teamPanel.handle = handle;
-    teamPanel.coordinator = session === "";
+    teamPanel.coordinator = coordinator;
+    teamPanel.active = true;
     teamPanel.closed = false;
+    return node;
   }
   function closeTeamPanel(view, restoreFocus) {
     var card = teamPanel.card;
@@ -219,18 +219,30 @@
     teamPanel.session = "";
     teamPanel.handle = "";
     teamPanel.coordinator = false;
+    teamPanel.active = false;
     teamPanel.card = null;
     if (restoreFocus && card) { card.focus(); }
   }
-  function syncTeamPanel(view) {
+  function teamPanelRouteArticle(view) {
+    var id = "";
+    try { id = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { return null; }
+    if (id.indexOf("team/") === 0) {
+      var requested = document.getElementById(id);
+      return requested && requested.closest(".view") === view ? requested : null;
+    }
     var selected = Array.prototype.filter.call(view.querySelectorAll(".team-session"), function (article) { return !article.hidden; })[0];
-    var route = selected ? selected.dataset.teamSession : (teamPanel.coordinator ? teamPanel.route : "");
+    if (!selected && teamPanel.coordinator && teamPanel.route) { selected = document.getElementById(teamPanel.route); }
+    return selected || null;
+  }
+  function syncTeamPanel(view) {
+    var selected = teamPanelRouteArticle(view), route = selected ? selected.id : "";
     if (route !== teamPanel.route) {
       teamPanel.route = route;
       teamPanel.closed = false;
       teamPanel.session = "";
       teamPanel.handle = "";
       teamPanel.coordinator = false;
+      teamPanel.active = false;
     }
     var parts = teamPanelParts(view);
     if (!canvasActive(canvasParts(view))) {
@@ -241,16 +253,33 @@
     }
     if (teamPanel.closed) { return; }
     var cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]"));
-    if (teamPanel.session || teamPanel.coordinator) {
+    if (teamPanel.active) {
       var card = cards.filter(function (entry) { return teamPanel.coordinator ? entry.hasAttribute("data-team-org-coordinator") : entry.getAttribute("data-team-session") === teamPanel.session && entry.getAttribute("data-team-handle") === teamPanel.handle; })[0];
-      openTeamPanel(view, teamPanel.session, teamPanel.handle, card, !!teamPanel.node);
-    } else if (route) {
-      var lead = cards.filter(function (entry) { return entry.getAttribute("data-team-session") === route && entry.hasAttribute("data-team-org-lead"); })[0];
-      openTeamPanel(view, route, "", lead, !!teamPanel.node);
+      openTeamPanel(view, teamPanel.session, teamPanel.handle, card, teamPanel.coordinator);
+    } else if (selected) {
+      var session = selected.dataset.teamSession;
+      var lead = cards.filter(function (entry) { return entry.getAttribute("data-team-session") === session && entry.hasAttribute("data-team-org-lead"); })[0];
+      openTeamPanel(view, session, "", lead, false);
     }
   }
   function bindTeamPanel(view) {
-    var parts = teamPanelParts(view);
+    var parts = teamPanelParts(view), index = view.querySelector(".team-index");
+    if (index && boundTeamPanelIndex !== index) {
+      boundTeamPanelIndex = index;
+      index.addEventListener("click", function (event) {
+        var link = event.target.closest("a");
+        if (!link || !teamPanel.closed) { return; }
+        var href = "";
+        try { href = decodeURIComponent(link.getAttribute("href")); } catch (e) { return; }
+        if (href !== "#" + teamPanel.route) { return; }
+        var selected = teamPanelRouteArticle(view);
+        if (!selected) { return; }
+        var session = selected.dataset.teamSession;
+        var lead = Array.prototype.filter.call(view.querySelectorAll("[data-team-org-open]"), function (entry) { return entry.getAttribute("data-team-session") === session && entry.hasAttribute("data-team-org-lead"); })[0];
+        var node = openTeamPanel(view, session, "", lead, false);
+        if (node && node.focus) { node.focus({preventScroll:true}); }
+      });
+    }
     if (!parts.panel || boundTeamPanel === parts.panel) { return; }
     boundTeamPanel = parts.panel;
     var close = parts.panel.querySelector("[data-team-detail-close]");
@@ -547,15 +576,16 @@
         var open = event.target.closest("[data-team-org-open]");
         if (open) {
           event.preventDefault();
-          var session = open.hasAttribute("data-team-org-coordinator") ? "" : open.getAttribute("data-team-session"), handle = open.getAttribute("data-team-handle") || "";
+          var coordinator = open.hasAttribute("data-team-org-coordinator"), session = open.getAttribute("data-team-session"), handle = open.getAttribute("data-team-handle") || "";
           if (open.hasAttribute("data-team-org-lead")) {
-            var hash = "#team/" + session;
+            var hash = "#" + teamArticleID(session);
             if (window.location.hash !== hash) {
               window.location.hash = hash;
-              if (window.amqRestoreTeamChat) { window.amqRestoreTeamChat(parts.container.closest(".view")); return; }
+              if (window.amqRestoreTeamChat) { window.amqRestoreTeamChat(parts.container.closest(".view")); }
             }
           }
-          openTeamPanel(parts.container.closest(".view"), session, handle, open);
+          var panelNode = openTeamPanel(parts.container.closest(".view"), session, handle, open, coordinator);
+          if (panelNode && panelNode.focus) { panelNode.focus({preventScroll:true}); }
           return;
         }
         var mode = event.target.closest("[data-team-org-mode]");
@@ -630,7 +660,7 @@
     parts.frame.addEventListener("pointerdown", function (event) {
       if (canvasPinch) { event.preventDefault(); return; }
       suppressCanvasClick = false;
-      if (!canvasActive(parts) || event.button !== 0 || event.target.closest("button")) { return; }
+      if (!canvasActive(parts) || event.button !== 0) { return; }
       if (event.pointerType === "touch") {
         canvasTouches[event.pointerId] = {x:event.clientX, y:event.clientY};
         if (Object.keys(canvasTouches).length === 2) { startCanvasPinch(parts); return; }

@@ -111,6 +111,7 @@ button.team-org-name { padding: 0; border: 0; background: transparent; color: in
 }
 @media print {
   .team-org-controls, .team-org-canvas-hint, .team-org-edges { display: none !important; }
+  .team-org-card-open, button.team-org-name { display: block !important; }
   .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
   .team-org-workspace, .team-detail:not([hidden]) { display: block !important; }
   .team-detail-bar { display: none; }

@@ -706,6 +706,13 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 	}
 }
 
+func TestTeamPanelPrintKeepsCardText(t *testing.T) {
+	// #2682 part 3 review: the global print button rule must not erase card text.
+	if !strings.Contains(teamOrgCSS, ".team-org-card-open, button.team-org-name { display: block !important; }") {
+		t.Fatal("print CSS does not restore JavaScript-created card text")
+	}
+}
+
 func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
