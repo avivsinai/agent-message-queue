@@ -68,8 +68,9 @@ session that needs no write stays skipped without taking admission. An
 absent layout with any holder recorded on the current boot returns
 `current_boot_seat_closed`, whether that holder is live, stale, or
 unverified. A holder-less replacement ticket with a new recovery nonce gets
-the same refusal. A pending joined ticket anchored to the binding instead
-returns `joined_seat_never_started` with the relaunch remedy. True legacy absence with no holder evidence can reopen on
+the same refusal. A pending joined ticket with no terminal yet, anchored to
+the binding, instead returns `joined_seat_never_started` with the relaunch
+remedy. True legacy absence with no holder evidence can reopen on
 a later boot. An unreadable ticket returns `seat_evidence_unreadable`.
 Reopening an absent layout with an existing holder requires a positive boot
 mismatch; a `kern.boottime`-to-UUID comparison returns
