@@ -213,16 +213,8 @@ func validateDecision(decision Decision) error {
 	}
 	switch decision.Proof.Channel {
 	case "terminal":
-		if decision.Kind == KindBlock {
-			if decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
-				decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
-				return ErrInvalidDecision
-			}
-			break
-		}
-		if decision.Kind != KindWrite || decision.AutoAllowRule == "" || decision.Proof.OptionLabel != WriteDecisionLabel() ||
-			!validMessageID(decision.Proof.QuestionID) || !validDigest(decision.Proof.QuestionDigest) ||
-			decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+		if decision.Kind != KindBlock || decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
+			decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
 			return ErrInvalidDecision
 		}
 	case "board":

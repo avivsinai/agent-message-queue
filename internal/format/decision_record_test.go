@@ -96,17 +96,16 @@ func TestDecisionSummaryControlIsWriteOnly(t *testing.T) {
 	}
 }
 
-// Phone settings consent uses the same 2300-codepoint boundary at write and read.
-func TestDecisionSettingsConsentSummaryWriteBoundary(t *testing.T) {
+// Regression: released readers refuse summaries over 200 code points. New
+// writers enforce that boundary even though this build reads longer consent text.
+func TestDecisionSummaryRollingVersionWriteGate(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		points  int
 		wantErr string
 	}{
 		{name: "consent 200", points: 200},
-		{name: "consent 201", points: 201},
-		{name: "consent 2300", points: 2300},
-		{name: "consent 2301", points: 2301, wantErr: "context.decision.options[0].summary: longer than 2300 code points"},
+		{name: "consent 201", points: 201, wantErr: "context.decision.options[0].summary: longer than 200 code points"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := DecisionSettingsConsentSummaryPrefix
@@ -118,20 +117,11 @@ func TestDecisionSettingsConsentSummaryWriteBoundary(t *testing.T) {
 				},
 				"blocking": true,
 			}}
-			_, ok, err := ParseDecision(context)
-			if tc.wantErr != "" {
-				if err == nil {
-					err = ValidateDecisionForWrite(context)
-				}
-				if err == nil || err.Error() != tc.wantErr {
-					t.Fatalf("write %d-codepoint consent: %v", tc.points, err)
-				}
-				return
-			}
-			if err != nil || !ok {
+			if _, ok, err := ParseDecision(context); err != nil || !ok {
 				t.Fatalf("read %d-codepoint consent: %t, %v", tc.points, ok, err)
 			}
-			if err := ValidateDecisionForWrite(context); err != nil {
+			err := ValidateDecisionForWrite(context)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
 				t.Fatalf("write %d-codepoint consent: %v", tc.points, err)
 			}
 		})

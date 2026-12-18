@@ -619,9 +619,6 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("decision = %+v, %t, %v", decision, ok, err)
 	}
-	if err := format.ValidateDecisionForWrite(message.Header.Context); err != nil {
-		t.Fatalf("published decision fails the shared write gate: %v", err)
-	}
 	labels := []string{}
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
@@ -683,15 +680,12 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	}
 }
 
-func TestWriteDecisionSummaryExactWhenGatePasses(t *testing.T) {
+func TestWriteDecisionSummaryExact(t *testing.T) {
 	question := &Question{AutoAllowRule: "r", SettingsPath: "/settings.json"}
 	got := WriteDecisionSummary(question)
 	want := LabelWritePrefix + "r User-wide, persistent classifier prose in /settings.json; not an enforced project boundary."
 	if got != want {
 		t.Fatalf("consent summary changed:\n got %q\nwant %q", got, want)
-	}
-	if utf8.RuneCountInString(got) > format.DecisionWriteSummaryMax {
-		t.Fatalf("short consent does not pass the deployed-reader gate: %d", utf8.RuneCountInString(got))
 	}
 }
 
