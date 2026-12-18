@@ -20,6 +20,7 @@ type fakeCloseStopBackend struct {
 	closed     int
 	previewed  int
 	rejectPlan bool
+	occupied   bool
 	onPreview  func()
 }
 
@@ -38,7 +39,11 @@ func (f *fakeCloseStopBackend) Close(req launch.CloseRequest) (launch.CloseResul
 		}
 	}
 	if f.rejectPlan {
-		return launch.CloseResult{Outcome: launch.OutcomeActionRequired, Reason: "ownership mismatch", Refused: ids}, nil
+		result := launch.CloseResult{Outcome: launch.OutcomeActionRequired, Reason: "ownership mismatch", Refused: ids}
+		if f.occupied {
+			result.Occupied = ids
+		}
+		return result, nil
 	}
 	if f.previewed == 0 {
 		f.previewed++
@@ -373,6 +378,58 @@ func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 	var got launch.LayoutCloseResult
 	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "stop_preconditions_unproven" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != "still_running" || backend.closed != 0 {
 		t.Fatalf("live claude seat under --stop: err=%v out=%q closed=%d", err, out, backend.closed)
+	}
+}
+
+func TestLaunchCloseStopReportsLiveSeatWhenBackendRefusesClose(t *testing.T) {
+	// Regression: #2665 acceptance reported a live Pi pane as already_exited
+	// when the tmux vacancy preview refused close before execidentity publication.
+	for _, tc := range []struct {
+		name     string
+		occupied bool
+		want     string
+	}{
+		{name: "occupied", occupied: true, want: "still_running"},
+		{name: "vacancy check failed", want: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeCloseStopBackend{rejectPlan: true, occupied: tc.occupied}
+			root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+			self, err := launch.HolderOf(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCloseStopTicket(t, root, pinned, binding, "coder", launch.PiProvider, self)
+			// The accepted fake-Pi launch had a joined-seat ticket, without the older
+			// TmuxPane process anchor synthesized by writeCloseStopTicket.
+			lease, err := launch.AcquireLease(pinned, binding.LaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.LockHandles("coder"); err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := launch.LoadExecutionTicket(pinned, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket.TmuxPane = nil
+			ticket.SeatLayoutNonce = binding.LaunchNonce
+			if err := launch.WriteExecutionTicket(pinned, lease, ticket); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+
+			out, _, err := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
+			})
+			var got launch.LayoutCloseResult
+			if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "ownership_unverified" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != tc.want || got.Targets[0].Outcome != "refused" || backend.closed != 0 {
+				t.Fatalf("Pi seat backend refusal: err=%v out=%q closed=%d", err, out, backend.closed)
+			}
+		})
 	}
 }
 
