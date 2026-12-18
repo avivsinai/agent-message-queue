@@ -25,6 +25,9 @@ func (adapter *AgyAdapter) Name() string      { return harness.Agy }
 func (adapter *AgyAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *AgyAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, AgyProvider); err != nil {
+		return err
+	}
 	return validateCommittedConfig(request, agyEnvRules(), agyArgRules(), agyBypassArgs())
 }
 

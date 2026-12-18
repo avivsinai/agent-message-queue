@@ -116,7 +116,11 @@ func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
 			filtered = append(filtered, argv[i])
 		}
 	}
-	args, bypass, err := PartitionStaticProviderArgs(ticket.Provider, filtered[1:])
+	previous, err := withoutGeneratedClaudeSettings(ticket.Provider, filtered[1:])
+	if err != nil {
+		return nil, fmt.Errorf("classify previous declaration: %w", err)
+	}
+	args, bypass, err := PartitionStaticProviderArgs(ticket.Provider, previous)
 	if err != nil {
 		return nil, fmt.Errorf("classify previous declaration: %w", err)
 	}
@@ -143,6 +147,15 @@ func terminalExecutionPrefix(argv []string, wrapper *Wrapper) int {
 }
 
 func modelOnlyConversationDiff(previous, current []string, provider string) error {
+	var err error
+	previous, err = withoutGeneratedClaudeSettings(provider, previous)
+	if err != nil {
+		return fmt.Errorf("previous declaration has invalid generated settings: %w", err)
+	}
+	current, err = withoutGeneratedClaudeSettings(provider, current)
+	if err != nil {
+		return fmt.Errorf("current declaration has invalid generated settings: %w", err)
+	}
 	before, beforeBypass, berr := PartitionStaticProviderArgs(provider, previous)
 	after, afterBypass, aerr := PartitionStaticProviderArgs(provider, current)
 	before = append(before, beforeBypass...)
@@ -159,6 +172,29 @@ func modelOnlyConversationDiff(previous, current []string, provider string) erro
 		return fmt.Errorf("--keep-conversation requires a model or reasoning-effort change")
 	}
 	return nil
+}
+
+// Execution tickets carry launch-generated Claude hooks in argv. They are not
+// user declarations and must not make an otherwise unchanged plan look edited.
+func withoutGeneratedClaudeSettings(provider string, args []string) ([]string, error) {
+	if provider != ClaudeProvider {
+		return args, nil
+	}
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--settings" {
+			filtered = append(filtered, args[i])
+			continue
+		}
+		if i+1 >= len(args) {
+			return nil, fmt.Errorf("--settings requires a value")
+		}
+		if err := validateClaudeSettingsArg(args[i+1]); err != nil {
+			return nil, err
+		}
+		i++
+	}
+	return filtered, nil
 }
 
 func splitModelArgs(provider string, args []string) (model []string, static []string, ok bool) {

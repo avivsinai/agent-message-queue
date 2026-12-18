@@ -36,7 +36,7 @@ implementation that the build can call:
 
 | Build platform | Advertised launch features |
 | --- | --- |
-| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, and `agy_adapter_v1`. |
+| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, `agy_adapter_v1`, and `seat_status_warning_v1`. |
 | Native Windows | `launch_intent_v1` and `plan_only_commands_v1` only. Negotiation rejects `prepare_apply_v1` and `managed_tmux_v1`. |
 
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
@@ -183,6 +183,21 @@ reordered.
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
+- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Codex and agy
+  refuse either value with `seat_status_unsupported`. Claude managed launches
+  add inline `--settings` hooks only when it is `1`. A missing key keeps the
+  released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
+  `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
+  edit Claude's settings files, permissions, model, or permission mode.
+  Prepare and Apply use the compiler's admitted provider release without
+  executing the provider; Apply's normal capability probe runs only after
+  its containment and identity checks. Apply warns when the live Claude is
+  too old for the optional events in the authorized plan. Direct Reconcile
+  adds optional events when the admitted Claude version supports them.
+- `features` may request `seat_status_warning_v1`. With that feature,
+  `observations[].warning` reports a turn-status activation failure. Without
+  it, the field is absent so released strict readers keep the same result
+  shape.
 
 ### Provider identity
 
@@ -255,6 +270,10 @@ AMQ executes this argv, without a shell:
 ```text
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
+
+A wrapper must `exec` the provider when seat status is enabled. Hook ownership
+is bound to the process AMQ executes; a provider forked into a different PID
+cannot write hook activity.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final
@@ -887,7 +906,7 @@ Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
 ## Claude launch plan trust and preview placeholder
 
-When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
+When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Adding `AMQ_SEAT_STATUS=1` and its inline `--settings` document is such a template change; an existing declaration without the key keeps its released digest. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
 ## Pi launch plan trust and preview placeholder
 

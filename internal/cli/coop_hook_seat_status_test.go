@@ -275,7 +275,6 @@ func TestClaudeSeatStatusDoesNotRecreateDeletedAgent(t *testing.T) {
 }
 
 func TestCoopSeatStatusHooksNeedSupportedClaudeVersion(t *testing.T) {
-	store := filepath.Join(t.TempDir(), "sessions")
 	for _, tc := range []struct {
 		name        string
 		version     dialogguard.ClaudeVersion
@@ -286,7 +285,7 @@ func TestCoopSeatStatusHooksNeedSupportedClaudeVersion(t *testing.T) {
 		{name: "unknown", known: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hooks := coopSeatStatusHooks("/bin/amq", store, tc.version, tc.known)
+			hooks := coopSeatStatusHooks("/bin/amq", tc.version, tc.known)
 			events := map[string]bool{}
 			for _, hook := range hooks {
 				events[hook.Event] = true

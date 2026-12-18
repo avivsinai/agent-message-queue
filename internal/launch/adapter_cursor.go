@@ -23,6 +23,9 @@ func (adapter *CursorAdapter) Name() string      { return CursorProvider }
 func (adapter *CursorAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *CursorAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, CursorProvider); err != nil {
+		return err
+	}
 	if err := validateCursorBypassArgs(request.Args, true); err != nil {
 		return err
 	}

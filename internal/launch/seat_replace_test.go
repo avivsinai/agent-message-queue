@@ -542,6 +542,32 @@ func adoptSeatFixture(t *testing.T, fixture *seatReplaceFixture, handle, nativeI
 	return record
 }
 
+func TestReplaceSeatReportsSeatStatusWarning(t *testing.T) {
+	request := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder").req
+	raw, err := os.ReadFile(request.AMQPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(os.TempDir(), "amq-seat-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	request.AMQPath = filepath.Join(dir, "amq")
+	if err := os.WriteFile(request.AMQPath, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range request.Config.Agents {
+		if request.Config.Agents[i].Handle == request.Handle {
+			request.Config.Agents[i].Env = map[string]string{"AMQ_SEAT_STATUS": "1"}
+		}
+	}
+	result := ReplaceSeat(request)
+	if result.ExitCode != 0 || !strings.Contains(result.Warning, "seat status disabled") {
+		t.Fatalf("replace result = %+v", result)
+	}
+}
+
 func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	for _, adopted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ordinary", true: "adopted"}[adopted], func(t *testing.T) {

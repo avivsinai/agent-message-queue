@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
@@ -289,7 +290,9 @@ func runCoopInstallHooks(args []string) error {
 	if *seatStatus && codex {
 		return UsageError("--seat-status is supported only with --harness claude")
 	}
-	bin, err := os.Executable()
+	// Installation writes the selected command. Launch reports PATH durability
+	// through its per-seat warning contract.
+	bin, _, err := launch.HookAMQExecutable("", "")
 	if err != nil {
 		return fmt.Errorf("resolve the amq binary for the co-op hooks: %w", err)
 	}
@@ -308,7 +311,7 @@ func runCoopInstallHooks(args []string) error {
 	var statusHooks []hookfile.CommandHook
 	if *seatStatus || seatStatusInstalled {
 		version, versionKnown := dialogguard.InstalledClaudeVersion()
-		statusHooks = coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, versionKnown)
+		statusHooks = coopSeatStatusHooks(bin, version, versionKnown)
 		hooks = append(hooks, statusHooks...)
 	}
 	if *dryRun {

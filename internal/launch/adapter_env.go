@@ -22,6 +22,35 @@ func commonCommittedEnvRules() map[string]valueRule {
 	}
 }
 
+// SeatStatusUnsupportedError refuses a switch whose provider has no
+// turn-status reporter. Accepting it would silently launch without reporting.
+type SeatStatusUnsupportedError struct {
+	Provider string
+}
+
+func (err *SeatStatusUnsupportedError) Error() string {
+	return fmt.Sprintf("seat_status_unsupported: AMQ_SEAT_STATUS is not supported for %s", err.Provider)
+}
+
+func validateSeatStatusProvider(env map[string]string, provider string) error {
+	if _, present := env["AMQ_SEAT_STATUS"]; !present {
+		return nil
+	}
+	switch provider {
+	case ClaudeProvider, PiProvider:
+		return nil
+	default:
+		return &SeatStatusUnsupportedError{Provider: provider}
+	}
+}
+
+// seatStatusEnvRules admits the switch only for providers with a reporter.
+func seatStatusEnvRules() map[string]valueRule {
+	rules := commonCommittedEnvRules()
+	rules["AMQ_SEAT_STATUS"] = oneOf("0", "1")
+	return rules
+}
+
 func validateCommittedEnv(overlay map[string]string, rules map[string]valueRule) error {
 	for key, value := range overlay {
 		rule, ok := rules[key]
