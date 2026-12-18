@@ -386,6 +386,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				}
 			}
 		} else {
+			// Only a journal of this host names a pane of this host.
+			request.Placement = withRecordedLauncherPane(request.Placement, journal.Placement)
 			if err := journal.ValidateRequest(request); err != nil {
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
 				return result, nil
@@ -517,6 +519,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if result.AggregateCode != 0 {
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
+			return result, nil
+		}
+		if bound, present, bindingErr := loadOptionalBinding(request.Root); bindingErr == nil && present {
+			if _, placementErr := admitCreatePlacement(request, bound.Backend, request.Backends[bound.Backend]); placementErr != nil {
+				markPlannedAgents(&result, planned, 6, PlacementUnsupportedReason)
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, PlacementUnsupportedReason
+				result.Backend, result.Detail = bound.Backend, placementErr.Error()
+			}
 		}
 		return result, nil
 	}
@@ -777,7 +787,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
-				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend)
+				refusedSeats := 0
+				for _, seat := range seats {
+					if seat.Decision == SeatRefused {
+						refusedSeats++
+					}
+				}
+				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend, request.Placement, refusedSeats)
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
 				return result, nil
@@ -844,6 +860,20 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, nil
 			}
 		}
+	}
+	if joinBinding != nil {
+		if !hasJournal {
+			request.Placement = withRecordedLauncherPane(request.Placement, joinBinding.Placement)
+		}
+	} else if !hasJournal {
+		placement, placementErr := admitCreatePlacement(request, backendName, backend)
+		if placementErr != nil {
+			markPlannedAgents(&result, planned, 6, PlacementUnsupportedReason)
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, PlacementUnsupportedReason
+			result.Backend, result.Detail = backendName, placementErr.Error()
+			return result, nil
+		}
+		request.Placement = placement
 	}
 	result.Backend = backendName
 	joinJournal := false

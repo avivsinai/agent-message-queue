@@ -16,6 +16,13 @@ root: a root on shared storage meets each host's own user scope.
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
 
+## Launch layout
+
+`.amq/launch.json` accepts `layout.type` (`columns` or `main`) and an optional
+`layout.target` (`current_window`, `new_window`, or `session`). With
+`current_window`, tmux and Rex open the team beside the pane that runs
+`amq launch`. See [Launchers](launch-api.md#launchers).
+
 ## Consultant launch seats
 
 `.amq/launch.json` accepts a `consultants` list. Each entry declares `program`,
