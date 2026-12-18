@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -172,13 +171,14 @@ func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
 	}
 
 	// A #2739 review found that a read failure was mislabeled as corruption.
-	readFailure := errors.New("injected index read failure")
-	originalOpen := openHistoryIndex
-	openHistoryIndex = func(_, _ string) (io.ReadCloser, error) {
-		return io.NopCloser(iotest.ErrReader(readFailure)), nil
+	// A directory opens successfully on Unix but cannot supply JSON bytes.
+	if err := os.Remove(filepath.Join(store.dir, historyIndexFile)); err != nil {
+		t.Fatal(err)
 	}
-	defer func() { openHistoryIndex = originalOpen }()
-	if _, err := store.LoadIndexMeta(); !errors.Is(err, readFailure) || errors.Is(err, edge.ErrCorrupt) {
-		t.Fatalf("LoadIndexMeta read failure = %v; want unwrapped error, not ErrCorrupt", err)
+	if err := os.Mkdir(filepath.Join(store.dir, historyIndexFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadIndexMeta(); err == nil || errors.Is(err, edge.ErrCorrupt) {
+		t.Fatalf("LoadIndexMeta read failure = %v; want non-corruption error", err)
 	}
 }

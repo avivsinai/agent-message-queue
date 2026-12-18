@@ -366,7 +366,7 @@ type historyIndexMeta struct {
 // It validates only the header fields it returns. The next full LoadIndex
 // checks the skipped bytes; the collector runs that decoder on every pass.
 func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
-	f, err := openHistoryIndex(s.dir, historyIndexFile)
+	f, err := os.Open(filepath.Join(s.dir, historyIndexFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return HistoryIndex{}, nil
 	}
@@ -584,11 +584,6 @@ func jsonCopyString(r *bufio.Reader, w *bytes.Buffer) error {
 func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
 	index.Schema = historySchema
 	return s.save(historyIndexFile, maxHistoryIndex, index)
-}
-
-// Test-only read seam; production always opens the index directly.
-var openHistoryIndex = func(dir, name string) (io.ReadCloser, error) {
-	return os.Open(filepath.Join(dir, name))
 }
 
 var historyIndexLink = os.Link
