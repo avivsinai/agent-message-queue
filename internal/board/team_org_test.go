@@ -720,10 +720,25 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 	}
 }
 
+func TestTeamPanelFitsAfterOpening(t *testing.T) {
+	// #2682 review: the first fit must measure the frame after the panel narrows it.
+	start := strings.Index(teamOrgJS, "function setCanvasMode")
+	end := strings.Index(teamOrgJS, "function revealCanvasFocus")
+	if start < 0 || end < start {
+		t.Fatal("canvas mode function is missing")
+	}
+	mode := teamOrgJS[start:end]
+	sync := strings.Index(mode, "syncTeamPanel")
+	layout := strings.Index(mode, "layoutCanvas(parts)")
+	if sync < 0 || layout < 0 || sync > layout {
+		t.Fatal("canvas layout runs before panel synchronization")
+	}
+}
+
 func TestTeamPanelPrintKeepsCardText(t *testing.T) {
 	// #2682 part 3 review: the global print button rule must not erase card text.
-	if !strings.Contains(teamOrgCSS, ".team-org-card-open, button.team-org-name { display: block !important; }") {
-		t.Fatal("print CSS does not restore JavaScript-created card text")
+	if !strings.Contains(teamOrgJS, `element("span", "team-org-card-text")`) || !strings.Contains(teamOrgJS, `nameWrap.append(element("span", "team-org-name", face.name))`) {
+		t.Fatal("card text is not kept outside the JavaScript-only buttons")
 	}
 	// #2682 review: JavaScript printing keeps the selected team only.
 	if strings.Contains(teamOrgCSS, ".team-session[hidden], .team-coordinator-detail[hidden]") {

@@ -239,7 +239,7 @@ assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelecto
 const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
 // #2682 part 3 review: selection moves the original server-rendered article, never a clone.
 const leadOpen = leadCard.querySelector("[data-team-org-open]");
-assert(leadOpen && leadOpen.tag === "button", "JavaScript did not add a lead panel button");
+assert(leadOpen && leadOpen.tag === "button" && leadOpen.textContent === "" && leadCard.querySelector(".team-org-card-text").textContent.includes("lead-a"), "JavaScript did not separate the lead panel button from its text");
 click(leadOpen);
 assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article) && current.article.id === "team/session-0", "lead selection did not move the original article");
 click(current.close);
@@ -247,10 +247,10 @@ assert(current.home.children.includes(current.article) && current.panel.hidden &
 click(leadOpen);
 const listMode = current.container.querySelector('[data-team-org-mode="list"]'), canvasMode = current.container.querySelector('[data-team-org-mode="canvas"]');
 listMode.focus(); click(listMode);
-assert(leadOpen.getAttribute("aria-expanded") == null && leadOpen.getAttribute("role") === "presentation" && leadOpen.getAttribute("tabindex") === "-1" && !leadOpen.disabled && current.home.children.includes(current.article), "List left an unavailable or expanded card control: " + JSON.stringify({attrs:leadOpen.attrs, disabled:leadOpen.disabled}));
+assert(leadOpen.hidden && leadOpen.getAttribute("aria-expanded") == null && !leadOpen.disabled && current.home.children.includes(current.article), "List still exposed a card button: " + JSON.stringify({attrs:leadOpen.attrs, hidden:leadOpen.hidden}));
 click(leadOpen); assert(current.home.children.includes(current.article) && current.panel.hidden, "List card click moved the article into the panel");
 canvasMode.focus(); click(canvasMode);
-assert(document.activeElement === canvasMode && document.activeElement !== current.article && leadOpen.getAttribute("role") == null && leadOpen.getAttribute("tabindex") == null && leadOpen.getAttribute("aria-expanded") === "true", "List to Canvas did not restore native card semantics and focus");
+assert(document.activeElement === canvasMode && document.activeElement !== current.article && !leadOpen.hidden && leadOpen.getAttribute("aria-expanded") === "true", "List to Canvas did not restore native card semantics and focus");
 click(current.close);
 const coderOpen = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-open]"), beforeCoderHash = window.location.hash;
 click(coderOpen);
@@ -431,8 +431,8 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
 model.team_org.teams[1].leads = [{session:"session-0",handle:"lead-a",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
 encoded.textContent = JSON.stringify(model); render();
-const ambiguousName = current.tree.querySelectorAll(".team-org-name").find(node => node.tag === "button" && node.textContent === "session-0"), ambiguousHash = window.location.hash;
-assert(ambiguousName && ambiguousName.textContent === "session-0", "two leads did not expose the team-name panel button");
+const ambiguousName = current.tree.querySelectorAll(".team-org-name-toggle").find(node => node.getAttribute("data-team-session") === "session-0"), ambiguousHash = window.location.hash;
+assert(ambiguousName && ambiguousName.getAttribute("aria-label") === "Open session-0 team details" && ambiguousName.parentElement.textContent === "session-0", "two leads did not expose the team-name panel button beside its text");
 click(ambiguousName);
 assert(window.location.hash === ambiguousHash && current.panelBody.children.includes(current.article) && !current.agent.classList.contains("is-selected") && !current.coderAgent.classList.contains("is-selected"), "two-lead name did not open a neutral team panel without changing the URL");
 click(current.close);

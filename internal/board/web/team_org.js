@@ -23,9 +23,11 @@
     button.setAttribute("data-team-session", face.session);
     button.setAttribute("data-team-handle", face.handle);
     button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-label", coordinator ? "Open coordinator details" : "Open " + face.handle + " team details");
     if (teamName) { button.setAttribute("data-team-org-lead", ""); }
     if (coordinator) { button.setAttribute("data-team-org-coordinator", ""); }
-    button.append(
+    var text = element("span", "team-org-card-text");
+    text.append(
       element("span", "team-org-handle", face.handle),
       document.createTextNode(" · "),
       element("span", "team-org-model", face.model || "model not recorded"),
@@ -36,7 +38,7 @@
       document.createTextNode(" — "),
       element("span", "team-org-prompt", face.prompt_note || "prompt state not reported")
     );
-    node.append(button);
+    node.append(text, button);
     if (face.target) {
       var target = element("a", "team-org-target", waiting(face) ? "Inbox" : "Floor");
       target.setAttribute("href", "#" + face.target);
@@ -75,15 +77,19 @@
     var members = (face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []);
     if (anyWaiting(members)) { item.setAttribute("data-team-org-waits", "true"); }
     if ((face.leads || []).length !== 1 || face.lead_note) {
-      var name = element("button", "team-org-name", face.name);
+      var nameWrap = element("span", "team-org-name-wrap");
+      nameWrap.append(element("span", "team-org-name", face.name));
+      var name = element("button", "team-org-name-toggle");
       name.type = "button";
+      name.setAttribute("aria-label", "Open " + face.name + " team details");
       name.id = "team-org-" + face.session + "-team-open";
       name.setAttribute("data-team-org-open", "");
       name.setAttribute("data-team-session", face.session);
       name.setAttribute("data-team-handle", "");
       name.setAttribute("data-team-org-lead", "");
       name.setAttribute("aria-expanded", "false");
-      item.append(name);
+      nameWrap.append(name);
+      item.append(nameWrap);
     }
     if (face.record_read_error) {
       var error = element("p", "read-error", "record unreadable; hierarchy unavailable.");
@@ -255,19 +261,13 @@
     }
     var parts = teamPanelParts(view), cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]"));
     if (!canvasActive(canvasParts(view))) {
-      cards.forEach(function (card) {
-        card.disabled = false;
-        card.setAttribute("role", "presentation");
-        card.setAttribute("tabindex", "-1");
-        card.removeAttribute("aria-expanded");
-        card.removeAttribute("aria-controls");
-      });
+      cards.forEach(function (card) { card.hidden = true; card.disabled = false; card.removeAttribute("aria-expanded"); card.removeAttribute("aria-controls"); });
       restoreTeamPanelNode();
       if (parts.panel) { parts.panel.hidden = true; }
       if (parts.workspace) { parts.workspace.classList.remove("is-panel-open"); }
       return;
     }
-    cards.forEach(function (card) { card.disabled = false; card.removeAttribute("role"); card.removeAttribute("tabindex"); card.setAttribute("aria-expanded", "false"); });
+    cards.forEach(function (card) { card.hidden = false; card.disabled = false; card.setAttribute("aria-expanded", "false"); });
     if (teamPanel.closed) { return; }
     if (teamPanel.active) {
       var card = cards.filter(function (entry) { return teamPanel.coordinator ? entry.hasAttribute("data-team-org-coordinator") : entry.getAttribute("data-team-session") === teamPanel.session && entry.getAttribute("data-team-handle") === teamPanel.handle; })[0];
@@ -536,9 +536,8 @@
     Array.prototype.forEach.call(parts.container.querySelectorAll("[data-team-org-mode]"), function (button) {
       button.setAttribute("aria-pressed", String(button.getAttribute("data-team-org-mode") === mode));
     });
-    if (mode === "canvas") { layoutCanvas(parts); }
-    else { clearCanvas(parts); }
-    syncTeamPanel(parts.container.closest(".view"));
+    if (mode === "canvas") { syncTeamPanel(parts.container.closest(".view")); layoutCanvas(parts); }
+    else { clearCanvas(parts); syncTeamPanel(parts.container.closest(".view")); }
   }
   function revealCanvasFocus(parts, node) {
     if (!canvasLayout || !canvasActive(parts)) { return; }
