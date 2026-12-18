@@ -216,6 +216,9 @@ type CreateRequest struct {
 	// JoinRetry marks a join that an earlier attempt began: a terminal may exist
 	// that JoinDeltas does not record.
 	JoinRetry bool
+	// JoinRearm validates and resets a reopened seat's ticket before the backend
+	// creates its replacement resource. Nil requires no re-arm.
+	JoinRearm func(string) error
 	// JoinNeighbors are the panes beside the layout before the first attempt.
 	JoinNeighbors []string
 	// JoinDeltas records windows already added to JoinBinding so a retry can

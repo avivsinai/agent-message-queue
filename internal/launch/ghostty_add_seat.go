@@ -105,6 +105,11 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 			} else if prior.State != ExecutionPending {
 				return fail(fmt.Errorf("seat %s lost Ghostty terminal %s with no holder proof for ticket state %s; %s", agent.Handle, journaled, prior.State, ghosttyRecreateWindowRemedy(req.ProjectRoot, req.Session)))
 			}
+			if req.JoinRearm != nil {
+				if err := req.JoinRearm(agent.Handle); err != nil {
+					return fail(fmt.Errorf("%w; %s", err, ghosttyRecreateWindowRemedy(req.ProjectRoot, req.Session)))
+				}
+			}
 		}
 		opened = true
 		parent := bound[len(bound)-1]

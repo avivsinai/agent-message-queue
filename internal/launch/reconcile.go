@@ -940,21 +940,20 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				createPlan.Agents = append(createPlan.Agents, agent.plan)
 			}
 		}
+		var joinRearm func(string) error
+		if journalActive && joinJournal && backendName == LauncherGhostty {
+			joinRearm = func(handle string) error {
+				for _, agent := range createAgents {
+					if agent.plan.Handle == handle {
+						return rearmExecutionTickets(ticketRequest, lease, []plannedAgent{agent}, amqExecutable, backendName, detect.Profile.Identity())
+					}
+				}
+				return fmt.Errorf("ghostty join re-arm has no planned agent for %s", handle)
+			}
+		}
 		var joinProgress func(JoinDelta) error
 		if journalActive && joinJournal {
 			joinProgress = func(delta JoinDelta) error {
-				// A retry that reopens a seat replaces its record. Re-arm its ticket
-				// first so the new terminal cannot be adopted without dispatch.
-				reopened := slices.ContainsFunc(journal.JoinDeltas, func(prior JoinDelta) bool { return prior.Handle == delta.Handle })
-				if reopened && backendName == LauncherGhostty {
-					for _, agent := range createAgents {
-						if agent.plan.Handle == delta.Handle {
-							if err := rearmExecutionTickets(ticketRequest, lease, []plannedAgent{agent}, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
-								return err
-							}
-						}
-					}
-				}
 				journal.JoinDeltas = append(slices.DeleteFunc(slices.Clone(journal.JoinDeltas),
 					func(prior JoinDelta) bool { return prior.Handle == delta.Handle }), delta)
 				if err := WriteJournal(request.Root, lease, journal); err != nil {
@@ -991,6 +990,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
 			JoinRetry:        joinBinding != nil && hasJournal,
+			JoinRearm:        joinRearm,
 			JoinNeighbors:    journal.JoinNeighbors,
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
 			PersistCandidate: candidateHook,
@@ -1547,8 +1547,7 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ticketRequest.DeclaredInputs = declaredConversationInputs(declared.InitialInput, declared.ResumeInput)
 	}
 	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
-		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) ||
-		(request.joinLayout != "" && backend == LauncherGhostty) {
+		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
 		ticketRequest.Backend, ticketRequest.Profile = backend, profile
 	}
 	ticket, err := NewExecutionTicket(ticketRequest)

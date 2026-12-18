@@ -494,8 +494,8 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux without an explicit placement, Rex, and Ghostty support this; other
-layouts refuse with `placement_unsupported`. Ghostty accepts exactly one newly
+tmux and Ghostty without an explicit placement, and Rex, support this;
+other layouts refuse with `placement_unsupported`. Ghostty accepts exactly one newly
 declared seat per launch.
 
 In Ghostty, the join records its split before dispatch. If an interrupted
@@ -504,8 +504,9 @@ the refusal and run `amq launch --on-live keep` again. If the recorded layout
 is gone, inspect `amq cleanup --launch-journal --root ROOT --dry-run`, then
 launch again. A binding without a generation token, or a generation probe that
 fails, is unknown rather than absent; close the old Ghostty window before
-launching a new generation. Joined tickets retain the binding's layout
-generation for close, seat operations, and recovery. A recorded terminal is
+launching a new generation. Joined tickets with backend identity retain the
+binding's layout generation for close, seat operations, and recovery.
+Terminal-only and resume-only tickets have no join anchor, as on tmux and Rex. A recorded terminal is
 reopened only while its ticket is pending or after its holder process is proven
 stale. Any post-pending ticket without holder proof refuses and names the
 close-window and relaunch remedy.

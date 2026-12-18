@@ -83,6 +83,54 @@ func TestGhosttyJoinThenClose(t *testing.T) {
 	}
 }
 
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7829056340
+// requires exited-seat recovery to accept the joined ticket's layout anchor.
+func TestGhosttyJoinThenRecover(t *testing.T) {
+	fixture := joinGhosttyCoder(t)
+	fixture.closeSeatTerminal(t, "coder")
+	fixture.markSeatProcessExited(t, "coder")
+	result, err := Reconcile(fixture.request)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeRecovered {
+		t.Fatalf("recovery after Ghostty join = %+v, %v", result, err)
+	}
+}
+
+func joinGhosttyCoder(t *testing.T) *ghosttyRecoveryFixture {
+	t.Helper()
+	fixture := newGhosttyRecoveryFixture(t, "lead")
+	if err := fsq.EnsureAgentDirs(fixture.request.Root.Base(), "coder"); err != nil {
+		t.Fatal(err)
+	}
+	fixture.request.Config.Agents = append(fixture.request.Config.Agents, ProjectAgentConfig{
+		Handle: "coder", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled,
+	})
+	fixture.request.OnLive = map[string]string{"lead": OnLiveKeep, "coder": OnLiveKeep}
+	saved := fixture.backend.run
+	fixture.backend.run = fixture.fake.run
+	result, err := Reconcile(fixture.request)
+	fixture.backend.run = saved
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("join = %+v, %v", result, err)
+	}
+	fixture.request.OnLive = nil
+	fixture.acknowledge(t, "coder")
+	conversation, err := LoadConversation(fixture.request.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := fixture.request.CheckSeatRuntime
+	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if ticket.Handle == "coder" && state != SeatExited {
+			if ticket.ConversationID != conversation.Identity.ID {
+				t.Log("coder runtime check used another conversation")
+			}
+			return "confirmed-runtime-report", nil
+		}
+		return prior(ticket, state)
+	}
+	return fixture
+}
+
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
 // requires one new Ghostty seat per launch and refusal rows for every extra seat.
 func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
@@ -162,6 +210,11 @@ func TestGhosttyJoinRetryRefusesClosedAcknowledgedTerminalWithoutHolder(t *testi
 				request.Config.Agents[2].Adapter = "cursor"
 				request.Config.Agents[2].Command = []string{"cursor"}
 				request.Adapters["cursor"] = reconcileAdapter{name: CursorProvider, mode: AdapterModeCapture, available: true, preSpawnAcquire: true}
+			} else {
+				request.Config.Agents[2].Adapter = "acp"
+				request.Config.Agents[2].Command = []string{"acp"}
+				request.Config.Agents[2].ResumePolicy = ResumeFresh
+				request.Adapters["acp"] = reconcileAdapter{name: ACPProvider, mode: AdapterModeUnsupported, available: true}
 			}
 			request.CrashHook = func(stage string) error {
 				if stage == "backend_created" {
@@ -271,6 +324,55 @@ func TestGhosttyJoinRetryRequiresStaleHolderBeforeReopening(t *testing.T) {
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7829056340
 // requires a stale-holder reopen to reset an acknowledged Codex ticket to pending.
 func TestGhosttyJoinRetryRearmsAcknowledgedCodexPreSpawn(t *testing.T) {
+	_, request, ticket := seedGhosttyCodexReopen(t)
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("stale Codex reopen = %+v, %v", result, err)
+	}
+	after, err := LoadExecutionTicket(request.Root, ticket.Handle)
+	if err != nil || after.State != ExecutionPending || after.SeatExecHolder() != nil {
+		t.Fatalf("Codex ticket was adopted without a new dispatch: %+v, %v", after, err)
+	}
+}
+
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7829056340
+// requires template re-arm validation to refuse before creating another split.
+func TestGhosttyJoinRetryChangedCodexTemplateRefusesBeforeSplit(t *testing.T) {
+	fake, request, ticket := seedGhosttyCodexReopen(t)
+	before := 0
+	for _, call := range fake.ops() {
+		if call[0] == "split" {
+			before++
+		}
+	}
+	tmpAMQ := request.AMQPath + ".new"
+	if err := os.WriteFile(tmpAMQ, []byte("#!/bin/sh\nexec /bin/sleep 61\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpAMQ, request.AMQPath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "template changed") || !strings.Contains(result.Reason, "close this window") {
+		t.Fatalf("changed-template retry = %+v, %v", result, err)
+	}
+	after := 0
+	for _, call := range fake.ops() {
+		if call[0] == "split" {
+			after++
+		}
+	}
+	if after != before {
+		t.Fatalf("changed-template retry opened %d new splits", after-before)
+	}
+	stored, loadErr := LoadExecutionTicket(request.Root, ticket.Handle)
+	if loadErr != nil || stored.State != ExecutionAcknowledged {
+		t.Fatalf("changed-template ticket = %+v, %v", stored, loadErr)
+	}
+}
+
+func seedGhosttyCodexReopen(t *testing.T) (*fakeGhostty, ReconcileRequest, ExecutionTicket) {
+	t.Helper()
 	fake, request, _ := seedGhosttyJoinRequest(t)
 	_, provider := testExecutable(t, "codex")
 	request.Config.Agents[2].Adapter = provider
@@ -332,14 +434,7 @@ func TestGhosttyJoinRetryRearmsAcknowledgedCodexPreSpawn(t *testing.T) {
 	fake.mu.Lock()
 	fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
 	fake.mu.Unlock()
-	result, err := Reconcile(request)
-	if err != nil || result.AggregateCode != 0 {
-		t.Fatalf("stale Codex reopen = %+v, %v", result, err)
-	}
-	after, err := LoadExecutionTicket(request.Root, ticket.Handle)
-	if err != nil || after.State != ExecutionPending || after.SeatExecHolder() != nil {
-		t.Fatalf("Codex ticket was adopted without a new dispatch: %+v, %v", after, err)
-	}
+	return fake, request, ticket
 }
 
 type ghosttyCodexJoinAdapter struct {
@@ -403,7 +498,7 @@ func recordGhosttyJoinHolder(t *testing.T, root *fsq.DeliveryRoot, handle string
 	if state == ExecutionSpawnAttempted {
 		ticket.Reason = "spawn_attempted"
 	}
-	ticket.GhosttySeat = &ghosttyExecution{Layout: ticket.LaunchNonce, Holder: &holder}
+	ticket.GhosttySeat.Holder = &holder
 	lease, err := AcquireLease(root, ticket.LaunchNonce)
 	if err != nil {
 		t.Fatal(err)
