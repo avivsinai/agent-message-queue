@@ -201,17 +201,8 @@ func TestBuildSeatAddDeclarationPiApprovalStaysOutOfFile(t *testing.T) {
 }
 
 func TestBuildSeatAddDeclarationRejectsACPModel(t *testing.T) {
-	project, declaration := prepareSeatAddCLI(t)
-	_ = project
-	original, err := os.ReadFile(declaration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	current, err := launch.ParseProjectConfig(declaration, original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := buildSeatAddDeclaration(declaration, original, current, launchSeatAddOptions{handle: "worker", adapter: "acp", model: "hosted-model"}); err == nil {
+	path, original, current := seatAddDeclarationFixture(t)
+	if _, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "acp", model: "hosted-model"}); err == nil {
 		t.Fatal("ACP accepted --model")
 	}
 }
