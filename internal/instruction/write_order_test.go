@@ -205,6 +205,15 @@ func TestConflictingWaitingCopyIsNotDelivered(t *testing.T) {
 			root, input, _, promoted := promotedFixture(t, "lead", "lead")
 			action := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
 			action.Due, action.Reason = "2026-12-16T18:00:00Z", "first promise text"
+			if tt.stale {
+				_, current, _, err := Apply(root, action)
+				if err != nil {
+					t.Fatal(err)
+				}
+				action = promiseTestAction(ActionPromiseRedate, "lead", input.EventID, current.CurrentID, 1)
+				action.Due, action.Reason = "2026-12-17T18:00:00Z", "the dependency moved"
+				action.Created = action.Created.Add(time.Minute)
+			}
 			if !tt.stale {
 				action = newTestAction(ActionResolve, "lead", input.EventID)
 				action.ExpectedID, action.State = promoted.CurrentID, StateDone
@@ -216,8 +225,9 @@ func TestConflictingWaitingCopyIsNotDelivered(t *testing.T) {
 			restore()
 			waiting := derivedID(t, action)
 			if tt.stale {
-				second := action
-				second.Reason = "second promise text"
+				second := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, action.ExpectedID, 2)
+				second.Due, second.Reason = "2026-12-16T18:00:00Z", "second promise text"
+				second.Created = second.Created.Add(2 * time.Minute)
 				if _, _, _, err := Apply(root, second); err != nil {
 					t.Fatalf("different action at the same expected ID: %v", err)
 				}
