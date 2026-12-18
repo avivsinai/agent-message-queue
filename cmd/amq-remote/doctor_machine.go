@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	remoteagy "github.com/avivsinai/agent-message-queue/internal/remote/agy"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -38,6 +39,8 @@ type reportFunc = func(boundary, subject, detail, remedy string)
 func doctorMachine(stateDir string, all []binding.Binding, report map[string]any, fail, note reportFunc) {
 	machine := machineOf(time.Now())
 	report["hooks"] = doctorHooks(claudeSettingsFiles(stateDir, all), all, nativeConfigured(stateDir, all), machine, fail, note)
+	home, _ := os.UserHomeDir()
+	report["agy_prompt_hook"] = doctorAgyPromptHook(home, fail, note)
 	report["machine_agent"] = doctorMachineAgent(machine, fail, note)
 	if channels := doctorChannels(all, fail, note); len(channels) > 0 {
 		report["channels"] = channels
@@ -265,6 +268,47 @@ func doctorHooks(files []string, all []binding.Binding, native bool, machine age
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
+	plugin, err := remoteagy.InspectPromptPlugin(home)
+	if err != nil {
+		note("agy_prompt_hook", home, "cannot inspect the AMQ agy plugin: "+err.Error(), "run `amq-remote agy install-prompt-hook` after resolving the plugin path")
+		return map[string]any{"state": "unreadable"}
+	}
+	row := map[string]any{"state": plugin.State, "plugin": plugin.Dir}
+	if plugin.State == remoteagy.PluginMissing {
+		note("agy_prompt_hook", plugin.Dir, "agy owner-input capture has no installed plugin", "run `amq-remote agy install-prompt-hook` to enable the native receiver")
+		return row
+	}
+	if plugin.State != remoteagy.PluginCurrent {
+		fail("agy_prompt_hook", plugin.Dir, "the AMQ agy plugin is stale or incomplete", "run `amq-remote agy install-prompt-hook`")
+		return row
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), promptHookBudget)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, plugin.Command)
+	cmd.Env = append(os.Environ(), hookProbeEnv+"=1")
+	cmd.Stdin = strings.NewReader("")
+	output, err := cmd.Output()
+	if err != nil {
+		row["probe"] = probeFailed
+		fail("agy_prompt_hook", plugin.Command, "the installed agy receiver did not run: "+err.Error(), "run `amq-remote agy install-prompt-hook`")
+		return row
+	}
+	got := strings.TrimSpace(string(output))
+	want := "amq-remote " + version
+	row["probe"] = probeOK
+	row["probe_version"] = strings.TrimPrefix(got, "amq-remote ")
+	if got != want {
+		if strings.HasPrefix(got, "amq-remote ") {
+			note("agy_prompt_hook", plugin.Command, fmt.Sprintf("the agy receiver runs %s; this doctor is %s", got, want), "run `amq-remote agy install-prompt-hook` after upgrading")
+			return row
+		}
+		row["probe"] = probeClosed
+		fail("agy_prompt_hook", plugin.Command, fmt.Sprintf("the installed agy receiver printed %q, not the amq-remote version", got), "run `amq-remote agy install-prompt-hook`")
+	}
+	return row
 }
 
 // probeGate is an existing file that opens the approval command's gate for

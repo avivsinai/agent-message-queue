@@ -1358,6 +1358,25 @@ owner's opt-in for that settings file; no other hook's opt-in installs it.
 and never after `uninstall-prompt-hook`; the machine agent posts about it
 only for such a file.
 
+### agy owner-input plugin
+
+```text
+amq-remote agy install-prompt-hook     # installs ~/.agents/plugins/amq-owner
+amq-remote agy uninstall-prompt-hook   # removes only that AMQ plugin
+amq-remote agy prompt-hook             # the receiver the plugin runs
+```
+
+The plugin handles `UserPromptSubmit` with a five-second timeout. Its local
+wrapper runs the stable installed `amq-remote`, prints `{}` if that binary is
+absent, and never adds context or blocks a prompt. The receiver has a
+four-second budget. It records owner evidence only when the direct parent is
+the seat's live wake owner and the payload's conversation is that seat's
+current, certain agy binding. Capture remains subject to the explicit
+`amq instruction configure` consent and exact binding described in
+`docs/owner-instructions.md`. Installation never changes repository plugins,
+launch declarations, or setup digests. Doctor probes the installed receiver
+and names the install command as the remedy for a missing or stale path.
+
 ### Approvals from the Buzz channel
 
 Every dialog a connected session raises in its terminal also shows in the

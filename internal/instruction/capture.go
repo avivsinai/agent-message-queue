@@ -33,7 +33,7 @@ var ErrCaptureLimit = errors.New("owner evidence retention limit requires prunin
 const captureHarnessUnsupported = "capture_harness_unsupported"
 
 // supportedCaptureHarnesses is the writer list used by instruction configure.
-var supportedCaptureHarnesses = []string{"claude", "pi"}
+var supportedCaptureHarnesses = []string{"claude", "pi", "agy"}
 
 // readerCaptureHarnesses also accepts formats whose writer ships in a later
 // release. Reading a newer config must not make the older writer offer it.

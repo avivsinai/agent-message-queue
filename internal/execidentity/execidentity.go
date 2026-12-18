@@ -130,6 +130,37 @@ func List() ([]Entry, error) {
 	return entries, nil
 }
 
+// LookupProcess reads one process record directly and reports whether it is
+// still the current process for its recorded seat. It creates nothing.
+func LookupProcess(holder launch.HolderIdentity) (Entry, bool, error) {
+	if holder.PID <= 0 || holder.ProcessStart == "" {
+		return Entry{}, false, nil
+	}
+	dir, err := storeDir(false)
+	if err != nil || dir == "" {
+		return Entry{}, false, err
+	}
+	key := processKey(Record{Holder: holder})
+	var r Record
+	if _, err := readStrict(filepath.Join(dir, "records", key+".json"), &r); errors.Is(err, os.ErrNotExist) {
+		return Entry{}, false, nil
+	} else if err != nil {
+		return Entry{}, false, err
+	}
+	if err := r.check(); err != nil || processKey(r) != key {
+		return Entry{}, false, errors.New("invalid exec identity record")
+	}
+	entry := Entry{Record: r}
+	var cur currentRecord
+	if err := readCurrent(dir, r, &cur); errors.Is(err, os.ErrNotExist) {
+		return entry, false, nil
+	} else if err != nil {
+		return Entry{}, false, err
+	}
+	entry.Current = cur.Process == key
+	return entry, entry.Current, nil
+}
+
 type currentRecord struct {
 	Schema  int    `json:"schema"`
 	Process string `json:"process"`

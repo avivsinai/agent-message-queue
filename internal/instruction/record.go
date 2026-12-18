@@ -287,13 +287,8 @@ func (r Record) Verify() Verification {
 	if s.Channel != ChannelTerminal {
 		return bad("source is not an owner terminal")
 	}
-	var wantMethod string
-	switch s.Harness {
-	case "claude", "agy", "codex":
-		wantMethod = "UserPromptSubmit"
-	case "pi":
-		wantMethod = "input.interactive"
-	default:
+	wantMethod, ok := captureSourceMethod(s.Harness)
+	if !ok {
 		return bad("unsupported source harness")
 	}
 	if s.Method != wantMethod {
@@ -322,6 +317,17 @@ func (r Record) Verify() Verification {
 	v.OwnerVerified = true
 	v.State = "verified_terminal"
 	return v
+}
+
+func captureSourceMethod(harness string) (string, bool) {
+	switch harness {
+	case "claude", "agy", "codex":
+		return "UserPromptSubmit", true
+	case "pi":
+		return "input.interactive", true
+	default:
+		return "", false
+	}
 }
 
 func containsControl(s string) bool {

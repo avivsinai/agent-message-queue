@@ -280,6 +280,28 @@ func Bindings() ([]Binding, error) {
 	return out, nil
 }
 
+// CurrentBinding reads one conversation directly and returns it only when it
+// is the current, certain binding of the named seat and root. It creates
+// nothing and never treats a stale or unfinished publication as current.
+func CurrentBinding(root, rootID, me, conversationID string) (BindingRecord, bool, error) {
+	dir, err := bindingStoreDir(false)
+	if err != nil || dir == "" {
+		return BindingRecord{}, false, err
+	}
+	rec, _, err := readConversationRecord(dir, conversationID)
+	if errors.Is(err, ErrNone) {
+		return BindingRecord{}, false, nil
+	}
+	if err != nil {
+		return BindingRecord{}, false, err
+	}
+	if rec.Root != root || rec.RootID != rootID || rec.Me != me ||
+		!confirmedBinding(dir, conversationID, root, rootID, me) {
+		return BindingRecord{}, false, nil
+	}
+	return rec, true, nil
+}
+
 type storedBindingRecord struct {
 	BindingRecord
 	Supersedes string `json:"supersedes,omitempty"`
