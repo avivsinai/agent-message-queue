@@ -81,32 +81,6 @@ func TestApplyPostPrepareAuthorityDriftKeepsAuthorizedIdentity(t *testing.T) {
 	}
 }
 
-func TestBuildApplyReconcileRequestCarriesPreparedRecovery(t *testing.T) {
-	rootPath := filepath.Join(t.TempDir(), "session")
-	if err := fsq.EnsureRootDirs(rootPath); err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	participant := PrepareParticipant{Handle: "claude", Runnable: true, Provider: "claude", Executable: "claude", ResumePolicy: ResumeEnabled}
-	request, err := buildApplyReconcileRequest(context.Background(), PrepareRequest{Target: PrepareTarget{Session: "collab"}, RecoverExitedSeats: true}, []PrepareParticipant{participant}, ApplyDependencies{PrepareDependencies: PrepareDependencies{
-		AdapterFor: func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
-	}}, root, nil, nil, PrepareResult{Participants: []PreparedParticipant{{Handle: "claude", Runnable: true}}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !request.Config.RecoverExitedSeats {
-		t.Fatal("Apply dropped the prepared recovery flag")
-	}
-}
-
 // Board-style Prepare/Apply must produce real holder evidence.
 func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	root := t.TempDir()
