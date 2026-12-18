@@ -89,7 +89,8 @@ func encodeImportBundle(t *testing.T, bundle ImportBundle) string {
 func TestImportORReadsInertLosslessHistory(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
-	parsed, err := ReadImport(strings.NewReader(encodeImportBundle(t, bundle)))
+	encoded := encodeImportBundle(t, bundle)
+	parsed, err := ReadImportDigest(strings.NewReader(encoded), Digest(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,13 +190,31 @@ func TestImportORMissingOutboxIsTyped(t *testing.T) {
 	}
 }
 
+func TestImportORPlanIgnoresNonMessageSuffix(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	bundle.Records = bundle.Records[:1]
+	message, err := newImportMessage(bundle.Source, bundle.Records[0], time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	if err := fixture.root.WriteFileWholeExclusive(dir, message.Header.ID, []byte("not a message"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanImport(fixture.root, bundle)
+	if err != nil || plan.Created != 1 || plan.Skipped != 0 {
+		t.Fatalf("non-message suffix changed plan: %#v, %v", plan, err)
+	}
+}
+
 func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
 	writeImportBundleForTest(t, fixture, bundle)
 	future := bundle.Records[0]
 	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
-	message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+	message, err := newImportMessage(bundle.Source, future, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,25 +234,39 @@ func TestImportORMalformedRowDoesNotHideValidRows(t *testing.T) {
 	writeImportBundleForTest(t, fixture, bundle)
 	future := bundle.Records[0]
 	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
-	message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+	message, err := newImportMessage(bundle.Source, future, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
 	evidence := message.Header.Context[ImportContext].(map[string]any)
 	evidence["unexpected"] = true
 	writeImportTestMessage(t, fixture, message)
-	open, err := ProjectOpen(fixture.root)
-	if err != nil || len(open) != 2 {
-		t.Fatalf("malformed import hid valid rows: rows=%#v err=%v", open, err)
+	foreignRecord := bundle.Records[0]
+	foreignRecord.LegacyID, foreignRecord.Number = testImportLegacyID(9200), 9200
+	foreign, err := newImportMessage(bundle.Source, foreignRecord, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
 	}
-	var invalid bool
+	foreign.Header.From = "other"
+	writeImportTestMessage(t, fixture, foreign)
+	open, err := ProjectOpen(fixture.root)
+	if err != nil || len(open) != 3 {
+		t.Fatalf("bad import hid valid rows: rows=%#v err=%v", open, err)
+	}
+	validID := CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, bundle.Records[0].CreatedAt)
+	var valid, invalid, foreignReported bool
 	for _, row := range open {
-		if row.Record.MessageID == message.Header.ID {
+		switch row.Record.MessageID {
+		case validID:
+			valid = row.Err == nil
+		case message.Header.ID:
 			invalid = row.ErrorCode == "invalid_proof" && row.Lifecycle.Type == "owner_import"
+		case foreign.Header.ID:
+			foreignReported = row.ErrorCode == "invalid_proof" && row.Lifecycle.Type == "owner_import"
 		}
 	}
-	if !invalid {
-		t.Fatalf("malformed import was not reported: %#v", open)
+	if !valid || !invalid || !foreignReported {
+		t.Fatalf("bad imports were not isolated and reported: %#v", open)
 	}
 }
 
@@ -257,7 +290,7 @@ func writeImportBundleForTest(t *testing.T, fixture importFixture, bundle Import
 		byNumber[number] = record
 	}
 	for _, record := range bundle.Records {
-		message, _, err := newImportMessage(bundle.Source, record, time.Now().UTC())
+		message, err := newImportMessage(bundle.Source, record, time.Now().UTC())
 		if err != nil {
 			t.Fatal(err)
 		}

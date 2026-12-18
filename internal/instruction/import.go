@@ -115,8 +115,8 @@ type ImportedLifecycle struct {
 	ImportedAt string `json:"imported_at"`
 }
 
-// ImportPlan contains immutable messages to write. Created and Skipped are
-// computed by reading existing suffix identities before any mutation.
+// ImportPlan summarizes source records and whether identical evidence is
+// already stored. Planning never mutates the root.
 type ImportPlan struct {
 	Created int
 	Skipped int
@@ -131,13 +131,6 @@ type ImportPlanRecord struct {
 	State       string `json:"state"`
 	Words       string `json:"words,omitempty"`
 	Write       bool   `json:"write"`
-}
-
-// ReadImport decodes one bounded bundle and rejects duplicate and unknown
-// fields. Semantic checks run in PlanImport against the pinned root and time.
-func ReadImport(r io.Reader) (ImportBundle, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxImportBundleBytes+1))
-	return readImportBytes(data, err)
 }
 
 // ReadImportDigest authenticates the exact bundle selected by the owner
@@ -223,7 +216,7 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 	}
 	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
 	for _, record := range bundle.Records {
-		message, _, err := newImportMessage(bundle.Source, record, time.Now().UTC())
+		message, err := newImportMessage(bundle.Source, record, time.Now().UTC())
 		if err != nil {
 			return ImportPlan{}, err
 		}
@@ -236,9 +229,6 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 			successorID := CanonicalImportID(bundle.Source.System, successor, importRoleRecord, successor.CreatedAt)
 			message.Header.Refs = []string{successorID}
 			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = successorID
-			if _, err := message.MarshalPreserveBody(); err != nil {
-				return ImportPlan{}, err
-			}
 		}
 		stored, found := storedBySuffix[importSuffix(bundle.Source.System, record, importRoleRecord)]
 		write := !found
@@ -417,20 +407,20 @@ func importTime(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-func newImportMessage(source ImportSource, record ImportRecord, importedAt time.Time) (format.Message, []byte, error) {
+func newImportMessage(source ImportSource, record ImportRecord, importedAt time.Time) (format.Message, error) {
 	evidence := ImportEvidence{Schema: importEvidenceSchema, Source: source.System, Snapshot: source.Snapshot,
 		ExportedAt: source.ExportedAt, Role: importRoleRecord, Record: record, ImportedAt: importedAt.UTC().Format(time.RFC3339Nano)}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
-		return format.Message{}, nil, err
+		return format.Message{}, err
 	}
 	var context map[string]any
 	if err := json.Unmarshal(raw, &context); err != nil {
-		return format.Message{}, nil, err
+		return format.Message{}, err
 	}
 	id := CanonicalImportID(source.System, record, importRoleRecord, record.CreatedAt)
 	if id == "" {
-		return format.Message{}, nil, fmt.Errorf("%s: invalid imported identity", record.LegacyID)
+		return format.Message{}, fmt.Errorf("%s: invalid imported identity", record.LegacyID)
 	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{thread.HumanHandle},
@@ -440,12 +430,12 @@ func newImportMessage(source ImportSource, record ImportRecord, importedAt time.
 	}, Body: record.Words}
 	data, err := message.MarshalPreserveBody()
 	if err != nil {
-		return format.Message{}, nil, err
+		return format.Message{}, err
 	}
 	if len(data) > format.MaxMessageSize {
-		return format.Message{}, nil, fmt.Errorf("%s: imported message exceeds %d bytes", record.LegacyID, format.MaxMessageSize)
+		return format.Message{}, fmt.Errorf("%s: imported message exceeds %d bytes", record.LegacyID, format.MaxMessageSize)
 	}
-	return message, data, nil
+	return message, nil
 }
 
 func readImportIndex(root *fsq.DeliveryRoot, wanted map[string]struct{}) (map[string]format.Message, error) {
@@ -462,7 +452,10 @@ func readImportIndex(root *fsq.DeliveryRoot, wanted map[string]struct{}) (map[st
 		if entry.IsDir() {
 			continue
 		}
-		name := strings.TrimSuffix(entry.Name(), ".md")
+		name, isMessage := strings.CutSuffix(entry.Name(), ".md")
+		if !isMessage {
+			continue
+		}
 		marker := strings.LastIndex(name, "_import_")
 		if marker < 0 {
 			continue
