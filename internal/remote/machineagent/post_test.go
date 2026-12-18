@@ -122,24 +122,33 @@ func timedOutPrompt(t *testing.T) (*standaloneFixture, binding.Binding, string, 
 }
 
 // uncertainTurn runs one owner turn whose reply the relay does not
-// confirm. fault, when set, runs before the reply. It returns the fixture,
-// the binding, the event id, the prompt, the reply id and what the turn
-// logged.
+// confirm, without the background sweep: these callers assert the turn's
+// immediate report. fault, when set, runs before the reply. It returns the
+// fixture, the binding, the event id, the prompt, the reply id and what the
+// turn logged.
 func uncertainTurn(t *testing.T, answer string, fault func(s *Agent, b binding.Binding, eventID string) error) (*standaloneFixture, binding.Binding, string, format.Message, string, string) {
 	t.Helper()
 	f, b := mailboxRoute(t)
 	result := f.scriptPosts()
-	var eventID, replyID string
+	in := f.ownerSays(t, machineChanA, "say hi")
+	eventID := in.Event.ID.Hex()
 	var prompt format.Message
+	var replyID string
 	logged := captureStderr(t, func() {
-		eventID, prompt, replyID = runOwnerTurn(t, f, b, answer, func(eventID string) {
-			if fault != nil {
-				if err := fault(f.s, b, eventID); err != nil {
-					t.Fatal(err)
-				}
+		quit := make(chan struct{})
+		f.s.owners.start(quit)
+		defer func() { close(quit); f.s.owners.stop() }()
+		done := f.s.Owner(in)
+		id, promptMessage := promptOf(t, b)
+		prompt = promptMessage
+		if fault != nil {
+			if err := fault(f.s, b, eventID); err != nil {
+				t.Fatal(err)
 			}
-			result.Store(unconfirmed)
-		})
+		}
+		result.Store(unconfirmed)
+		replyID = replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, answer)
+		waitClosed(t, done)
 	})
 	return f, b, eventID, prompt, replyID, logged
 }
