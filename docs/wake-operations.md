@@ -1062,7 +1062,8 @@ and gets the plain doorbell.
 ## pi bridge doorbell
 
 A seat with a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
-revision 9) is never typed into, whatever `--harness` the wake runs with. The
+revision 9) is never typed into, whatever `--harness` the wake runs with,
+except for the one doorbell_turns_failed operator signal below. The
 bridge is its doorbell. The [pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule)
 owns the process-liveness predicate, owner proof, generation-bound claim,
 one-queued-doorbell limit, `followUp` delivery, and terminal-path bypass rules.
