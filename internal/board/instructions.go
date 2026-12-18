@@ -60,7 +60,8 @@ func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
 
 func hasInstructionLifecycle(message Message) bool {
 	_, found := message.Context[instruction.LifecycleContext]
-	return found
+	_, imported := message.Context[instruction.ImportContext]
+	return found || imported
 }
 
 func HasInstructionLifecycleMessages(messages []Message) bool {
@@ -196,24 +197,25 @@ func ownerUnrecordedText(summary OwnerUnrecordedSummary) string {
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
-	Root        string                `json:"-"`
-	ID          string                `json:"id"`
-	Type        string                `json:"type"`
-	State       string                `json:"state"`
-	Created     string                `json:"created"`
-	SourceSeat  string                `json:"source_seat,omitempty"`
-	PromotedBy  string                `json:"promoted_by,omitempty"`
-	PromotionID string                `json:"promotion_id,omitempty"`
-	CurrentID   string                `json:"current_id,omitempty"`
-	AcceptedID  string                `json:"accepted_id,omitempty"`
-	PromotedAt  string                `json:"promoted_at,omitempty"`
-	ProgressAt  string                `json:"progress_at,omitempty"`
-	Assignee    string                `json:"assignee,omitempty"`
-	Words       string                `json:"words,omitempty"`
-	Reason      string                `json:"reason,omitempty"`
-	ErrorCode   string                `json:"error_code,omitempty"`
-	Overdue     bool                  `json:"overdue"`
-	Promises    []instruction.Promise `json:"promises,omitempty"`
+	Root        string                         `json:"-"`
+	ID          string                         `json:"id"`
+	Type        string                         `json:"type"`
+	State       string                         `json:"state"`
+	Created     string                         `json:"created"`
+	SourceSeat  string                         `json:"source_seat,omitempty"`
+	PromotedBy  string                         `json:"promoted_by,omitempty"`
+	PromotionID string                         `json:"promotion_id,omitempty"`
+	CurrentID   string                         `json:"current_id,omitempty"`
+	AcceptedID  string                         `json:"accepted_id,omitempty"`
+	PromotedAt  string                         `json:"promoted_at,omitempty"`
+	ProgressAt  string                         `json:"progress_at,omitempty"`
+	Assignee    string                         `json:"assignee,omitempty"`
+	Words       string                         `json:"words,omitempty"`
+	Reason      string                         `json:"reason,omitempty"`
+	ErrorCode   string                         `json:"error_code,omitempty"`
+	Overdue     bool                           `json:"overdue"`
+	Promises    []instruction.Promise          `json:"promises,omitempty"`
+	Imported    *instruction.ImportedLifecycle `json:"imported,omitempty"`
 }
 
 func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Duration, bool) {
@@ -342,8 +344,8 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
 			PromiseRows: instructionPromiseRows(instruction, m.GeneratedAt),
-			CanAct:      instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
-		row.CanAccept = instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
+			CanAct:      instruction.Imported == nil && instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
+		row.CanAccept = instruction.Imported == nil && instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
 		if row.CanAccept {
 			row.AcceptCopy = ownerInstructionAcceptCommand(instruction)
 		}
@@ -415,7 +417,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 		if instruction.AcceptedID != "" {
 			fmt.Fprintf(b, "  deviation accepted: %s\n", clean(instruction.AcceptedID))
 		}
-		if instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
+		if instruction.Imported == nil && instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
 			fmt.Fprintf(b, "  %s\n", ownerInstructionAcceptCommand(instruction))
 		}
 		for _, promise := range instructionPromiseRows(instruction, m.GeneratedAt) {
