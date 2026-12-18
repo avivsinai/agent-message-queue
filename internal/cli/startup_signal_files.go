@@ -30,6 +30,9 @@ func bindStartupSignalMarker(marker wakeDialogMarker, hold bool, binaryPath stri
 		marker.Launch = &holder
 	}
 	provider := launch.ProviderForExecutable(binaryPath)
+	if provider == launch.CodexProvider {
+		marker.RolloutEvidence = codexSessionMetaEvidenceAvailable(binaryPath)
+	}
 	if provider != launch.ClaudeProvider && provider != launch.PiProvider {
 		return marker, nil
 	}
@@ -59,7 +62,7 @@ func startupProviderSessionID(args []string) string {
 	return ""
 }
 
-func bindStartupConversation(root, handle string, marker wakeDialogMarker, sessionID string) (wakeDialogMarker, error) {
+func bindStartupConversation(root, handle string, marker wakeDialogMarker, sessionID, signalNonce string) (wakeDialogMarker, error) {
 	if sessionID == "" {
 		return marker, nil
 	}
@@ -67,8 +70,9 @@ func bindStartupConversation(root, handle string, marker wakeDialogMarker, sessi
 		return marker, fmt.Errorf("startup session changed")
 	}
 	marker.SessionID = sessionID
-	// The outer launcher exits after terminal creation. Automatic signal
-	// ancestry must bind the relay that remains the provider's parent.
+	marker.SignalNonce = signalNonce
+	// The managed wrapper execs the provider, so this PID remains the
+	// provider PID for hook ancestry and native process identity.
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		return marker, err
@@ -84,7 +88,7 @@ func bindStartupConversation(root, handle string, marker wakeDialogMarker, sessi
 		return marker, err
 	}
 	err = agentDir.withFD(func(dirfd int) error {
-		return replaceWakeDialogMarkerUnlessAt(dirfd, agentDir, append(raw, '\n'), func(current []byte) bool {
+		return replaceStartupDialogMarkerUnlessAt(dirfd, agentDir, append(raw, '\n'), func(current []byte) bool {
 			var existing wakeDialogMarker
 			return json.Unmarshal(current, &existing) != nil || existing.Event != wakeDialogStartupEvent || existing.OpenedAt != marker.OpenedAt
 		})
@@ -134,10 +138,11 @@ func writeStartupSignalFiles(ticket launch.ExecutionTicket, root, handle string,
 		}
 		switch dynamic.Kind {
 		case launch.DynamicArgClaudeStartupSettings:
+			hook := []any{map[string]any{"hooks": []any{map[string]any{
+				"type": "command", "command": startupSignalShellCommand(ticket.AMQExecutable, root, handle, marker), "timeout": 5,
+			}}}}
 			data, err = json.Marshal(map[string]any{"hooks": map[string]any{
-				"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{
-					"type": "command", "command": startupSignalShellCommand(ticket.AMQExecutable, root, handle, marker), "timeout": 5,
-				}}}},
+				"SessionStart": hook, "UserPromptSubmit": hook,
 			}})
 		case launch.DynamicArgPiStartupExtension:
 			closeArgs := append([]string{"wake", "dialog"}, startupSignalCloseArgs(root, handle, marker)...)
@@ -145,10 +150,14 @@ func writeStartupSignalFiles(ticket launch.ExecutionTicket, root, handle string,
 			executable, _ := json.Marshal(ticket.AMQExecutable)
 			data = []byte("import { spawn } from \"node:child_process\";\n" +
 				"export default function(pi) {\n" +
-				"  pi.on(\"turn_start\", () => {\n" +
+				"  const closeStartup = () => {\n" +
 				"    const child = spawn(" + string(executable) + ", " + string(args) + ", { stdio: \"ignore\" });\n" +
 				"    child.on(\"error\", () => {});\n" +
+				"  };\n" +
+				"  pi.on(\"session_start\", (event) => {\n" +
+				"    if ([\"startup\", \"new\", \"resume\"].includes(event?.reason)) closeStartup();\n" +
 				"  });\n" +
+				"  pi.on(\"turn_start\", closeStartup);\n" +
 				"}\n")
 		default:
 			continue
@@ -221,11 +230,34 @@ func writeLaunchPrivateFile(path string, data []byte) error {
 		_ = file.Close()
 		return err
 	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
 	if err := file.Close(); err != nil {
 		return err
 	}
+	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	syncErr := unix.Fsync(dirFD)
+	closeErr := unix.Close(dirFD)
+	if syncErr != nil {
+		return syncErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
 	complete = true
 	return nil
+}
+
+func startupSignalNonce(marker wakeDialogMarker) string {
+	if marker.SignalNonce != "" {
+		return marker.SignalNonce
+	}
+	return marker.PromptID
 }
 
 func writeManualStartupSignal(root, handle, binaryPath string, marker wakeDialogMarker) (args, paths []string, err error) {
@@ -245,7 +277,7 @@ func writeManualStartupSignal(root, handle, binaryPath string, marker wakeDialog
 		return nil, nil, err
 	}
 	ticket := launch.ExecutionTicket{
-		Handle: handle, LaunchNonce: marker.PromptID, Provider: provider,
+		Handle: handle, LaunchNonce: startupSignalNonce(marker), Provider: provider,
 		AMQExecutable: executable, DynamicArgv: []launch.DynamicArg{{Kind: kind}},
 	}
 	paths, err = writeStartupSignalFiles(ticket, root, handle, marker)
@@ -299,4 +331,22 @@ func removeStartupSignalFiles(paths []string) {
 	for _, path := range paths {
 		_ = os.Remove(path)
 	}
+}
+
+func removeStartupSignalFilesForMarker(handle string, marker wakeDialogMarker) error {
+	if handle == "" || startupSignalNonce(marker) == "" {
+		return nil
+	}
+	var kind launch.DynamicArgKind
+	switch marker.Harness {
+	case launch.ClaudeProvider:
+		kind = launch.DynamicArgClaudeStartupSettings
+	case launch.PiProvider:
+		kind = launch.DynamicArgPiStartupExtension
+	default:
+		return nil
+	}
+	ticket := launch.ExecutionTicket{Handle: handle, LaunchNonce: startupSignalNonce(marker), Provider: marker.Harness,
+		DynamicArgv: []launch.DynamicArg{{Kind: kind}}}
+	return launch.RemoveStartupSignalFiles(ticket)
 }

@@ -1106,6 +1106,9 @@ func (c *coopExecRun) execAgent() error {
 			return publishStartupDialogMarker(c.root, c.agentHandle, marker, hold, guard)
 		}
 		publish := func() error {
+			if c.wakeReused && !wakeHasStartupMarkerSemantics(inspectWakeLock(c.root, c.agentHandle).Lock) {
+				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
+			}
 			switch {
 			case c.nativeLaunch != nil:
 				marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.ClaudeProvider,
@@ -1122,8 +1125,6 @@ func (c *coopExecRun) execAgent() error {
 				// -C pins its directory, and its own -c turns the update
 				// prompt off. Clear any marker an earlier launch left.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
-			case agyRelay && startupBypassMayShowScreen(c.binaryPath, c.agentArgs):
-				return syncStartupDialogMarkerModeGated(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded, true, gate)
 			case agyRelay:
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
 			case c.managedLaunchNonce != "":
@@ -1136,9 +1137,7 @@ func (c *coopExecRun) execAgent() error {
 		}
 		startupMarker, startupHeld, err = currentStartupDialogMarker(c.root, c.agentHandle)
 		if err != nil {
-			_ = writeStderr("warning: cannot read Startup evidence (%v); the launch starts with no automatic release\n", err)
-			startupMarker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Kind: "unreadable", OpenedAt: "unreadable"}
-			startupHeld = true
+			return cleanupAfterError(fmt.Errorf("read Startup evidence: %w", err))
 		}
 	} else {
 		// A launch that owns no wake still prints the delivery line: with
@@ -1159,25 +1158,22 @@ func (c *coopExecRun) execAgent() error {
 			startNamer(c.root, c.agentHandle, createdChatID)
 		}
 	}
-	if c.wakeStartupHold != nil && (!startupHeld || c.wakeMarkerOnly) {
-		if err := c.wakeStartupHold.Close(); err != nil {
-			return cleanupAfterError(fmt.Errorf("release the coop wake startup hold: %w", err))
-		}
-	}
-
 	publishAgentIdentity(c.root, c.rootID, c.agentHandle, c.invocation)
 
 	// Hand-started signal arguments precede every provider argument, so an
 	// initial prompt remains positional. Managed plans carry their slots.
 	argv := []string{c.cmdName}
-	var manualSignalPaths []string
 	if startupHeld && c.managedLaunchNonce == "" {
-		signalArgs, signalPaths, signalErr := writeManualStartupSignal(c.root, c.agentHandle, c.binaryPath, startupMarker)
+		signalArgs, _, signalErr := writeManualStartupSignal(c.root, c.agentHandle, c.binaryPath, startupMarker)
 		if signalErr != nil {
 			_ = writeStderr("startup signal unavailable for %s (%v); the operator close remains available\n", c.agentHandle, signalErr)
 		} else {
 			argv = append(argv, signalArgs...)
-			manualSignalPaths = signalPaths
+		}
+	}
+	if c.wakeStartupHold != nil && (c.managedLaunchNonce == "" || !startupHeld || c.wakeMarkerOnly) {
+		if err := c.wakeStartupHold.Close(); err != nil {
+			return cleanupAfterError(fmt.Errorf("release the coop wake startup hold: %w", err))
 		}
 	}
 	argv = append(argv, c.agentArgs...)
@@ -1219,9 +1215,6 @@ func (c *coopExecRun) execAgent() error {
 	var execErr error
 	switch {
 	case c.managedLaunchNonce != "":
-		if startupHeld && c.wakeMarkerOnly {
-			env = setEnvVar(env, envLaunchStartupMarkerOnly, "1")
-		}
 		if startupHeld && !c.wakeMarkerOnly {
 			env, err = carryLaunchStartupHold(env, c.wakeStartupHold)
 			if err != nil {
@@ -1229,8 +1222,19 @@ func (c *coopExecRun) execAgent() error {
 			}
 		}
 		execErr = reexecManagedLaunchWrapper(c.root, c.agentHandle, c.managedLaunchNonce, c.binaryPath, argv, env, c.executionOptions)
-	case startupHeld || agyRelay:
-		execErr = runStartupProviderRelay(c.root, c.agentHandle, startupMarker, c.wakeStartupHold, c.binaryPath, argv, env, manualSignalPaths)
+	case agyRelay:
+		if flushErr := flushStartupTerminalInput(); flushErr != nil {
+			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+		}
+		log, _ := openCoopWakeOutput(c.root, c.agentHandle)
+		sink, sinkErr := newAgyDialogSink(c.root, c.agentHandle, log)
+		if sinkErr != nil {
+			_ = writeStderr("warning: cannot watch agy's prompts (%v); a doorbell can answer agy's permission prompt\n", sinkErr)
+			execErr = coopExecProcess(c.binaryPath, argv, env)
+			break
+		}
+		execErr = runAgyRelay(c.binaryPath, argv, agyRelayEnv(env), sink)
+		_ = sink.Close()
 	default:
 		if flushErr := flushStartupTerminalInput(); flushErr != nil {
 			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)

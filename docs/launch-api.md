@@ -857,66 +857,62 @@ Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
 ## Managed startup hold
 
-A managed launch without the harness's dialog guard starts the provider
-when its startup state is unclear and publishes a Startup hold instead of
-returning a provider refusal. This covers an unreadable or missing Claude
-trust config, an untrusted Claude folder or linked worktree, a Codex trust,
-hook-review, update, or resume-directory state AMQ cannot rule out, unclear
-or denied Pi trust, and Cursor's unreadable startup state. A bypass flag is
-allowed. When its one-time acceptance screen has no reliable readiness
-signal, the seat also starts with a Startup hold of kind `bypass`. Manual
-`amq coop exec` keeps its existing attended behavior.
+A launch with unclear startup state starts the provider and publishes a
+Startup hold only when that launch shape has automatic provider-generated
+release evidence. This covers Claude Code trust and bypass, Codex trust,
+hook-review, update and resume-directory screens, and unclear or denied Pi
+trust. Cursor retains its existing hold when its dialog hook is installed.
 
-| Provider | Startup screens covered by the hold | Automatic release |
-| --- | --- | --- |
-| Claude Code | Trust, bypass, and unclear startup | Exact launch-local `UserPromptSubmit`, the installed dialog hook close, or operator close |
-| Codex | Trust, hook review, update, resume directory, and bypass | Exact embedded root `task_started` on a managed resume, the installed dialog hook close, or operator close |
-| Pi | Unclear or explicitly denied trust | Exact launch-local `turn_start` or operator close |
-| agy | `--dangerously-skip-permissions` and relay-reported startup states | Exact relay `working` state or operator close |
+| Provider | Automatic Startup release |
+| --- | --- |
+| Claude Code | Exact launch-local `SessionStart` or `UserPromptSubmit`, with matching token, session and provider ancestry |
+| Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
+| Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
+| Cursor | The installed session-start or prompt hook, as before |
 
-Fresh and hand-started Codex have a temporary limit: manual close only,
-because no captured thread binding exists yet. The follow-up is to bind the
-fresh thread at capture. agy Startup currently covers only its bypass flag
-and states visible through OSC 7501. Covering any new startup screen without
-an OSC state is a follow-up. An unreadable hold or unavailable agy watcher
-starts the provider without automatic release; it does not refuse the
-launch.
+Daemon Codex, agy, print and other non-interactive launches, disabled
+hooks or extensions, missing provider identity, and reused wakes without
+Startup semantics do not get a Startup hold. Pi `reload` and `fork` events
+do not release the original launch. agy's separate OSC 7501 permission
+relay is unchanged and is not a Startup hold.
 
-The launch prints the provider start and the exact operator-close command.
-An existing Startup marker holds at any age, with or without a hook. A
-shared trust record or launcher exit does not release it. The provider runs
-below an AMQ relay while the marker holds the wake's doorbell input. Before
-provider exec, AMQ flushes pending terminal input so a queued doorbell
-cannot answer the first screen. This also discards typed-ahead user input
-on plain launches. A flush failure prints a warning and still starts the
+The provider execs in the launch process. Claude Code's native process
+registry and wake therefore keep the provider PID, and Codex keeps the PID
+it uses for conversation naming. There is no Startup provider relay. AMQ
+flushes pending terminal input before exec so queued input cannot answer a
+startup screen. A flush failure prints a warning and still starts the
 provider.
 
-Claude Code receives a private launch-local `--settings` file containing
-only a `UserPromptSubmit` close hook. Pi receives a private launch-local
-`--extension` containing only a `turn_start` listener. Neither file grants
-trust or changes persistent settings. A signal must match the launch token,
-provider session, exact Startup marker, and live relay ancestry. Codex uses
-only launch-bound rollout `task_started` evidence from its embedded client.
-The installed Claude or Codex dialog hook close also releases its matching
-hold. agy closes
-the hold only on its `working` state, never on idle, authentication,
-permission, done, or unknown states. If signal setup fails, AMQ removes its
-own signal arguments and retains the hold. An agy watcher failure retains
-the hold and runs without the parser.
+The initial wake pipe closes only after the Startup marker is durable and
+any launch-local signal file is synced. The marker itself then holds input.
+Marker replacement uses a private temp file, rename, and directory sync.
+Claude Code receives a private `--settings` file with `SessionStart` and
+`UserPromptSubmit` hooks. Pi receives a private `--extension` with
+`session_start` and `turn_start` listeners. These files do not grant trust
+or change persistent settings. Signal setup failure drops the optional
+provider arguments and leaves the bounded marker hold.
 
-After the first turn, the operator can instead close the exact hold with
-`amq wake dialog --me SEAT --root ROOT --opened-at OPENED_AT --kind=KIND
-close-startup`. Use the values printed by the launch or hold remedy. The
-command reads no stdin and cannot close a different launch's marker. A
-later clear launch also removes it.
+Provider-exit cleanup takes precedence over other evidence. The owner wake
+matches the provider PID and process-start identity, removes the exact
+marker and signal files, and cannot confuse PID reuse with the original
+provider. If the exact provider remains alive but produces no evidence,
+the wake releases after 120 seconds, logs a warning, and performs the same
+cleanup. If a startup screen is still open then, the next doorbell can reach
+that screen as it does on main. Doctor and sender views report stored hold state without process,
+descriptor, or descendant scans. `amq launch close` performs equivalent
+cleanup after proving the seats vacant. `amq cleanup --launch-execution`
+removes signal files declared by its cleaned ticket.
 
-A reused wake must advertise `startup_hold_capability: marker-v1` in its
-new lock generation. AMQ requests a restart when that capability is missing;
-it does not infer the capability from a version number. The normal result
-is a held launch. A temporary limit returns a typed wake-capability refusal
-before provider execution when the exact owner cannot restart the wake. The
-follow-up is an exact-owner retire capability. The owner-bound retire guard
-is unchanged.
+A late provider hook is a quiet no-op. The operator can close an exact
+remaining hold with `amq wake dialog --me SEAT --root ROOT --opened-at
+OPENED_AT --kind=KIND close-startup`. The command reads no stdin. A missing
+or different marker returns not found; matching evidence that cannot close
+returns action required. A later clear launch also removes the marker.
+
+A reused wake that advertises `startup_hold_capability: marker-v1` reads
+the marker normally. An older or unknown capability gets no new hold.
+`coop exec` never requests a wake restart for Startup. The owner-bound
+retire guard is unchanged.
 
 ## Claude launch plan trust and preview placeholder
 

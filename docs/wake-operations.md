@@ -321,17 +321,13 @@ aged marker at the next recheck. A hook installed after launch holds at
 once, because it writes the markers; startup protection waits for the next
 launch.
 
-`Startup` is the exception: it holds at any age with or without a hook.
-Launch-local first-turn evidence, a matching installed Claude or Codex
-dialog hook close, or the exact operator close removes it. Fresh and
-hand-started Codex have no captured thread binding yet, so their temporary
-limit is manual close only; the follow-up is to bind the thread at capture.
-New wake lock generations advertise this behavior as
-`startup_hold_capability: marker-v1`. A launch reusing an older wake asks
-for a restart and checks the new generation's advertised capability. It
-never infers the capability from a version. A typed refusal is a temporary
-limit only when the exact owner cannot restart the wake; the follow-up is
-an exact-owner retire capability.
+`Startup` is the exception: marker age alone does not release it. Exact
+provider evidence, provider exit, the 120-second live-provider fallback, or
+the exact operator close removes it. New wake lock generations advertise
+this behavior as `startup_hold_capability: marker-v1`. A capable reused wake
+reads the marker normally. An older or unknown capability gets no new hold;
+`coop exec` never requests a restart for Startup and never infers capability
+from a version.
 
 For a live typed doorbell, `amq wake check --me SEAT` names the oldest
 delivery hold (a `.wake.dialog` marker or an uncertain pi bridge with waiting
@@ -345,8 +341,9 @@ while the hook channel remains enabled. Startup also retains its `startup_hold` 
 launch pipe synchronizes one launch until it publishes its decision or
 exits and is outside the dialog inspection.
 
-Local send and reply report a hold after ten minutes, and follow-up and
-news notices include the cause observed for a recipient in the same queue.
+Local send and reply report missing Startup evidence at 120 seconds, and
+follow-up and news notices include the cause observed for a recipient in
+the same queue.
 The owner Inbox prompt's read action adds `--locate-seat` to the wake check
 for that AMQ session and handle. Running it reads the managed Rex inventory
 and reports the Rex session, window and terminal block for that seat. An
@@ -788,13 +785,11 @@ event as missing only when that release supports it.
 - **Marker creation.** Claude Code and Codex ask whether to trust a new
   directory before the session starts. Enter submits the selected answer.
   Codex can also show its update prompt first, whose default choice runs
-  the upgrade. A manual launch without the guard gets no `Startup` marker,
-  runs no Codex probe, and keeps a Codex seat on the daemon. A managed
-  no-hook launch uses the same read-only startup decision, starts the
-  provider, and publishes a Startup hold when the state is unclear. It
-  prints an exact operator-close command. A bypass flag is allowed; when
-  its one-time acceptance screen has no reliable readiness signal, the
-  managed seat starts with a hold of kind `bypass`. With the guard
+  the upgrade. A launch publishes a Startup hold only when that launch shape
+  has automatic provider-generated release evidence. Daemon Codex, agy,
+  print and other non-interactive launches, disabled hooks or extensions,
+  missing provider identity, and old reused wakes keep plain delivery. A
+  bypass flag is allowed and can produce a hold of kind `bypass`. With the guard
   on, before it execs either harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
   `CLAUDE_CONFIG_DIR` or the home directory) for the directory or an
@@ -812,42 +807,41 @@ event as missing only when that release supports it.
   cannot read writes no marker on a manual launch and starts a managed
   no-hook launch with a hold. Until coop exec has done this, its wake
   types nothing: coop exec passes the wake a startup-hold pipe and closes it
-  afterwards, and exec or exit closes it too.
+  only after the marker is durable and any launch-local signal file is
+  synced. The managed wrapper then execs the provider in the same process.
+  Claude Code native wake and Codex naming retain the provider PID; there
+  is no Startup provider relay.
 
-  Claude Code's `SessionStart` hook close removes the marker when the hook
-  is installed. No `Startup` marker closes on a trust record: the record is
-  shared by every terminal, and another terminal's answer does not close
-  this terminal's screen. Only launch-specific hook/host evidence, an
-  explicit close after the screen is gone, or a later clear launch releases
-  the hold. Marker age and the current hook installation do not change that
-  rule. A launcher exit proves nothing because its child can still own the
-  screen. `amq wake check` reports a `Startup` marker that holds input as
-  `startup_hold`, and `amq doctor --ops` as `codex_trust_hold` for Codex:
-  the harness, the directory, how long it has been open, and what releases
-  it.
+  Claude Code releases on exact launch-local `SessionStart` or
+  `UserPromptSubmit`. Pi 1.8.0 and newer releases on `session_start` with reason `startup`,
+  `new` or `resume`, or on `turn_start`; `reload` and `fork` do not close
+  the original launch. Codex releases on launch-owned `session_meta` at or
+  after `OpenedAt`, or a later exact root `task_started`. Cursor retains its
+  existing session-start and prompt-hook release. No marker closes on a
+  shared trust record or marker age alone.
 
-  **If a seat still has a Startup hold after ten minutes**, check its
-  terminal and answer any prompt there. For Codex, Cursor, and native Claude Code, only
-  evidence from that launch releases its Startup hold. A launch process that ended does not release
-  it, because a harness launcher can end while its child still shows the prompt. If the seat will not
-  start again, its marker remains and `amq doctor --ops` and the Floor say it may still wait on a
-  prompt, not confirmed. Starting the seat again in the same session with `amq coop exec` replaces or
-  removes the marker. No Startup hold releases because of age or a missing
-  hook, since Enter on a trust screen can accept trust for the user.
+  Provider-exit cleanup takes precedence. The owner wake matches the
+  provider PID and process-start identity and removes the exact marker and
+  signal files. If that provider is alive without evidence for 120 seconds,
+  the wake logs a warning and performs the same cleanup. If a startup
+  screen is still open then, the next doorbell can reach that screen as it
+  does on main. Doctor and sender views report stored hold state without
+  process or descriptor scans.
+  `amq wake check` reports the hold as `startup_hold`, and `amq doctor
+  --ops` reports Codex as `codex_trust_hold`. `amq launch close` cleans
+  Startup state after proving the seats vacant, and `amq cleanup
+  --launch-execution` removes the cleaned ticket's signal files.
 
-  After the screen is gone, close the exact stale hold with the command
-  printed by the launch or hold remedy: `amq wake dialog --me SEAT --root
-  ROOT --opened-at OPENED_AT --kind=KIND close-startup`. It reads no stdin
-  and matches the event, opening timestamp, and kind, so it cannot close a
-  newer launch's hold or a permission/turn marker. Or end the old seat and start it in
-  the same session with its original `amq coop exec` command and
-  conversation resume arguments; a clear relaunch removes the marker. If
+  A late provider hook exits quietly. After the screen is gone, close an
+  exact remaining hold with `amq wake dialog --me SEAT --root ROOT
+  --opened-at OPENED_AT --kind=KIND close-startup`. It reads no stdin. A
+  missing or different marker returns not found; evidence that cannot close
+  returns action required. A clear relaunch also removes the marker. If
   the relaunch reports a stale owner-bound wake, inspect
   `amq wake check --me SEAT --json` and follow its `next_action`.
   To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
-  Pi creates this hold for unclear or denied trust and releases it on its
-  launch-local `turn_start` or operator close. agy creates it for its bypass
-  flag and releases it on the relay's exact `working` state or operator close.
+  agy has no Startup hold; its separate OSC 7501 permission relay is
+  unchanged.
 
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker does not release on a config change or marker age.
@@ -855,13 +849,8 @@ event as missing only when that release supports it.
   identity overrides with `-c check_for_update_on_startup=false`. Codex shows
   the prompt only when a legacy managed configuration layer or managed/cloud
   requirement overrides it, so the flag alone is not evidence. AMQ does not
-  edit `config.toml`. An `amq launch` daemon seat names the daemon with an
-  explicit `--remote`, carries the `-c` too, and gets no marker: launch admits
-  it on its daemon before Codex starts. A coop exec daemon seat needs the
-  effective setting from its configuration files instead; setting
-  `check_for_update_on_startup = false` in `$CODEX_HOME/config.toml`
-  (default `~/.codex/config.toml`) releases a daemon seat too, when no
-  managed layer or requirement turns it on.
+  edit `config.toml`. A daemon seat has no launch-owned terminal rollout,
+  so it gets no Startup hold and keeps its existing daemon behavior.
 
   The version-specific checks of the update cache, directory trust, native hook
   review and resume directory are in
@@ -872,15 +861,15 @@ event as missing only when that release supports it.
   only when all three—the update prompt, trust and hook review—are ruled out.
   Unknown or newer releases, unreadable or unproven state, `session` mode,
   arguments AMQ cannot classify, or a `--profile` launch fail closed to a
-  marker. Only the named launch can release it: an embedded seat's
-  `UserPromptSubmit` hook proves its own `AM_ROOT` and `AM_ME`, not a thread
-  identity record, and proves that its process descends from this launch;
-  an unproven daemon launch runs embedded until no screen can show. The trust
-  record is shared across terminals, so another terminal's client or prompt
-  cannot release it. A turn-level open never replaces the startup marker under
-  the marker lock. A `Stop`, `Interrupt` or session event never releases a
-  Codex Startup marker, because a daemon turn admitted before this terminal
-  started sends them.
+  marker only for an embedded launch with rollout evidence. The provider
+  must hold the exact rollout descriptor, its first metadata must name the
+  launch's user thread, and another holder makes the evidence ambiguous. A
+  fresh launch binds the ID from that metadata; a resume must match its
+  saved ID. This rollout release requires Codex 0.178.0 or newer; older
+  guarded launches retain their existing prompt-hook path. The trust record is shared across terminals, so another
+  terminal's client or prompt cannot release it. A turn-level open never
+  replaces the startup marker under the marker lock. A `Stop`, `Interrupt`
+  or session event never releases a Codex Startup marker.
 
   For a resume or fork whose launch directory differs from the recorded thread
   directory, the compatibility checks above determine whether the seat needs
@@ -888,17 +877,13 @@ event as missing only when that release supports it.
   mode becomes current only when AMQ proves it, using the seat's own app-server
   current-mode override or the daemon seat's launch directory. A mode AMQ
   cannot read, an unclassifiable set of arguments, or a thread-directory mode
-  whose trust or hooks AMQ did not check, holds for the same launch's proof.
+  whose trust or hooks AMQ did not check, holds only when the embedded
+  launch has rollout evidence.
   `-i`/`--image` takes one or more values before the next option.
 
-  A seat on the Codex daemon runs its hooks in the daemon, not under its
-  launch, so no prompt hook could release its `Startup` marker. coop exec
-  therefore decides the marker before it names or records a thread: a seat
-  whose startup screen may show runs its own app-server for that launch,
-  with the identity overrides and no daemon thread or thread record, and a
-  seat stays on the daemon only when no screen can show. A seat that starts
-  with a screen pending runs embedded for that launch, so `amq-remote`
-  native attach is not available to it. With `TERM=dumb` (as Codex detects it)
+  A seat on the Codex daemon runs its hooks in the daemon and has no
+  launch-owned rollout. It therefore gets no Startup hold rather than
+  switching to an embedded provider. With `TERM=dumb` (as Codex detects it)
   Codex asks `Continue anyway? [y/N]` before its TUI starts, where the
   doorbell's Enter answers No; coop exec refuses every Codex launch there
   with a usage error that names the remedy (set `TERM` to the terminal's
@@ -923,8 +908,8 @@ event as missing only when that release supports it.
   it once the marker closes. A retry while the target is offline is `busy`
   too, and a cancel ends the request at once as `cancelled`. A request
   from Buzz or a link keeps its terminal `busy` refusal; sending it again
-  takes a new request. A client other than AMQ that submits a turn on the
-  same daemon thread runs the first-turn hook and can end the hold early.
+  takes a new request. A turn from another client does not prove that this
+  terminal's startup screens closed and does not release the hold.
 
   A raw doorbell's submit keys wait until the terminal reports that its
   text was read. Queued text or an unavailable queue inspection keeps those

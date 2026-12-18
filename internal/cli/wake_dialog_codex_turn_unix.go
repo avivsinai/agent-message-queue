@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	codexrollout "github.com/avivsinai/agent-message-queue/internal/remote/codex"
@@ -71,13 +72,12 @@ func codexTurnScanForMarker(marker wakeDialogMarker) *codexTurnScan {
 	return state
 }
 
-// codexEmbeddedTurnStarted reports provider-owned first-turn evidence for an
-// embedded Codex launch. A daemon thread is deliberately excluded: its shared
-// control socket lets another client start a turn on the same thread.
-func codexEmbeddedTurnStarted(marker wakeDialogMarker) bool {
-	if marker.Harness != launch.CodexProvider || marker.SessionID == "" || marker.Launch == nil || marker.OpenedAt == "" {
-		// Temporary limit: fresh and hand-started Codex seats have no captured
-		// thread binding here. Manual close only; follow-up: bind at capture.
+// codexEmbeddedStartupReady reports launch-owned session metadata or a later
+// root turn for an embedded Codex process. A daemon thread has no such
+// launch-owned descriptor and never creates this marker.
+func codexEmbeddedStartupReady(marker wakeDialogMarker) bool {
+	if marker.Harness != launch.CodexProvider || !marker.RolloutEvidence || marker.Launch == nil || marker.OpenedAt == "" ||
+		(marker.SessionID == "" && marker.Kind == wakeStartupKindResumeDir) {
 		return false
 	}
 	openedAt, err := time.Parse(time.RFC3339Nano, marker.OpenedAt)
@@ -114,19 +114,12 @@ func codexEmbeddedTurnStarted(marker wakeDialogMarker) bool {
 func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	parents, err := codexProcessParents(ctx)
-	if err != nil {
-		return "", codexFileIdentity{}, err
-	}
-	descendants := codexDescendantPIDs(marker.Launch.PID, parents)
-	path, identity, err := codexExactOpenRollout(ctx, descendants, marker.SessionID)
+	providerPIDs := []int{marker.Launch.PID}
+	path, identity, err := codexExactOpenRollout(ctx, providerPIDs, marker.SessionID)
 	if err != nil || path == "" {
 		return "", codexFileIdentity{}, err
 	}
-	owned := make(map[int]bool, len(descendants))
-	for _, pid := range descendants {
-		owned[pid] = true
-	}
+	owned := map[int]bool{marker.Launch.PID: true}
 	// Once the exact rollout exists, a second process holding it makes the
 	// turn ambiguous. macOS checks all holders with one path-scoped call.
 	if runtime.GOOS == "darwin" {
@@ -138,6 +131,10 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 			return "", codexFileIdentity{}, errCodexThreadNotReady
 		}
 		return path, identity, nil
+	}
+	parents, err := codexProcessParents(ctx)
+	if err != nil {
+		return "", codexFileIdentity{}, err
 	}
 	for pid := range parents {
 		if owned[pid] {
@@ -207,7 +204,8 @@ func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (s
 			return "", identity, err
 		}
 		for _, rollout := range rollouts {
-			if !strings.HasSuffix(filepath.Base(rollout.Path), "-"+sessionID+".jsonl") {
+			if filepath.Ext(rollout.Path) != ".jsonl" ||
+				(sessionID != "" && !strings.HasSuffix(filepath.Base(rollout.Path), "-"+sessionID+".jsonl")) {
 				continue
 			}
 			if path != "" && (path != rollout.Path || identity != rollout.Identity) {
@@ -287,11 +285,17 @@ func scanCodexTurn(state *codexTurnScan, path string, identity codexFileIdentity
 		}
 		if state.first {
 			state.first = false
-			if parsed.Type != "session_meta" || parsed.SessionID != sessionID || parsed.ThreadSource != "user" {
+			if parsed.Type != "session_meta" || parsed.ThreadSource != "user" ||
+				!codexidentity.ValidThread(parsed.SessionID) || (sessionID != "" && parsed.SessionID != sessionID) {
 				state.invalid = true
 				return false
 			}
-			continue
+		}
+		if parsed.Type == "session_meta" && parsed.ThreadSource == "user" &&
+			codexidentity.ValidThread(parsed.SessionID) && (sessionID == "" || parsed.SessionID == sessionID) &&
+			parsed.TS >= openedAt.UnixMilli() {
+			state.final = true
+			return true
 		}
 		if parsed.Type == "event_msg" && parsed.Event == "task_started" && parsed.TurnID != "" &&
 			parsed.RootTurnID == parsed.TurnID && parsed.TS >= openedAt.UnixMilli() {

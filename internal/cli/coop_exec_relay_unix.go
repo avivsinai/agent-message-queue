@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -63,13 +64,11 @@ func lookupEnv(env []string, key string) (string, bool) {
 // marker it wrote: a marker another writer put in its place stays. coop
 // exec creates a sink only when this launch's wake owns the agent's wake.
 type agyDialogSink struct {
-	agentDir        *wakeAgentDir
-	log             io.Writer
-	open            string
-	written         []byte
-	startupOpenedAt string
-	startupKind     string
-	logged          map[string]bool
+	agentDir *wakeAgentDir
+	log      io.Writer
+	open     string
+	written  []byte
+	logged   map[string]bool
 }
 
 func newAgyDialogSink(root, handle string, log io.Writer) (*agyDialogSink, error) {
@@ -87,15 +86,6 @@ func newAgyDialogSink(root, handle string, log io.Writer) (*agyDialogSink, error
 			return json.Unmarshal(current, &marker) == nil && marker.Event == agyDialogEvent && marker.Harness == "agy"
 		})
 	})
-	marker, held, err := currentStartupDialogMarker(root, handle)
-	if err != nil {
-		_ = sink.agentDir.Close()
-		return nil, err
-	}
-	if held {
-		sink.startupOpenedAt = marker.OpenedAt
-		sink.startupKind = marker.Kind
-	}
 	return sink, nil
 }
 
@@ -112,21 +102,13 @@ func agyTurnMarker(marker wakeDialogMarker) bool {
 }
 
 func (s *agyDialogSink) onState(state, kind string) {
-	if s.startupOpenedAt != "" {
-		if state != "working" {
-			if state == "blocked" && kind != "permission" && kind != "auth" {
-				s.logUnknownBlocked(kind)
-			}
-			return
-		}
-		if !s.releaseStartup() {
-			return
-		}
-	}
 	switch state {
 	case "blocked":
 		if kind != "permission" && kind != "auth" {
-			s.logUnknownBlocked(kind)
+			if !s.logged[kind] && s.log != nil {
+				s.logged[kind] = true
+				_, _ = fmt.Fprintf(s.log, "amq coop exec: agy reports blocked kind %q; the doorbell hold does not change for it\n", kind)
+			}
 			return
 		}
 		if s.open == kind {
@@ -140,34 +122,6 @@ func (s *agyDialogSink) onState(state, kind string) {
 	case "idle", "done":
 		s.clear()
 	}
-}
-
-func (s *agyDialogSink) logUnknownBlocked(kind string) {
-	if !s.logged[kind] && s.log != nil {
-		s.logged[kind] = true
-		_, _ = fmt.Fprintf(s.log, "amq coop exec: agy reports blocked kind %q; the doorbell hold does not change for it\n", kind)
-	}
-}
-
-func (s *agyDialogSink) releaseStartup() bool {
-	openedAt := s.startupOpenedAt
-	removed := false
-	err := s.agentDir.withFD(func(dirfd int) error {
-		return removeWakeDialogMarkerIf(dirfd, s.agentDir, func(current []byte) bool {
-			var marker wakeDialogMarker
-			if json.Unmarshal(current, &marker) != nil || marker.Schema != 1 || marker.Event != wakeDialogStartupEvent || marker.OpenedAt != openedAt || marker.Kind != s.startupKind {
-				return false
-			}
-			removed = true
-			return true
-		})
-	})
-	if err == nil && removed {
-		s.startupOpenedAt = ""
-		s.startupKind = ""
-		return true
-	}
-	return false
 }
 
 // write replaces the marker with one of kind.
@@ -204,6 +158,29 @@ func (s *agyDialogSink) clear() {
 func (s *agyDialogSink) Close() error {
 	s.clear()
 	return s.agentDir.Close()
+}
+
+// runAgyRelay runs agy on a pty and relays the terminal both ways until agy
+// exits, then exits with agy's status (128+signal for a signal). coop exec
+// keeps its pid, so the wake's owner binding and controlling terminal are
+// unchanged: the wake types into the outer terminal, and the relay forwards
+// every input byte to agy. It returns only when agy cannot start.
+func runAgyRelay(binaryPath string, argv, env []string, sink *agyDialogSink) error {
+	var mu sync.Mutex
+	parser := &osc7501Parser{onState: func(state, kind string) {
+		mu.Lock()
+		defer mu.Unlock()
+		sink.onState(state, kind)
+	}}
+	code, err := terminalrelay.Run(binaryPath, argv, env, agyRelayWriter{parser: parser})
+	mu.Lock()
+	_ = sink.Close()
+	mu.Unlock()
+	if err != nil {
+		return err
+	}
+	os.Exit(code)
+	return nil
 }
 
 type agyRelayWriter struct{ parser *osc7501Parser }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 
 const startupSignalTestSession = "01999999-9999-7999-8999-999999999998"
 
-// Owner boundary: signals stay in scratch launch state, never user settings.
+// Signals stay in launch-local state, never user settings.
 func TestStartupSignalFilesStayLaunchLocal(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -62,17 +63,17 @@ func TestStartupSignalFilesStayLaunchLocal(t *testing.T) {
 				t.Fatalf("signal is not launch/session bound: %s", text)
 			}
 			if provider == launch.ClaudeProvider {
-				if !strings.Contains(text, "UserPromptSubmit") || strings.Contains(text, "SessionStart") {
+				if !strings.Contains(text, "UserPromptSubmit") || !strings.Contains(text, "SessionStart") {
 					t.Fatalf("Claude signal events = %s", text)
 				}
-			} else if !strings.Contains(text, "turn_start") || strings.Contains(text, "project_trust") {
+			} else if !strings.Contains(text, "session_start") || !strings.Contains(text, "turn_start") || strings.Contains(text, "project_trust") {
 				t.Fatalf("Pi signal events = %s", text)
 			}
 		})
 	}
 }
 
-// Pre-merge mutant probe: substring checks missed broken hook commands.
+// Execute the generated hooks, not only their command substrings.
 func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 	binary, err := os.Executable()
 	if err != nil {
@@ -96,6 +97,9 @@ func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 			}
 			kind := launch.DynamicArgClaudeStartupSettings
 			if provider == launch.PiProvider {
+				if _, err := exec.LookPath("node"); err != nil {
+					t.Skip("node is required to execute the written Pi extension")
+				}
 				kind = launch.DynamicArgPiStartupExtension
 			}
 			ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272", Provider: provider,
@@ -109,11 +113,11 @@ func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 			if provider == launch.ClaudeProvider {
 				var settings struct {
 					Hooks struct {
-						UserPromptSubmit []struct {
+						SessionStart []struct {
 							Hooks []struct {
 								Command string `json:"command"`
 							} `json:"hooks"`
-						} `json:"UserPromptSubmit"`
+						} `json:"SessionStart"`
 					} `json:"hooks"`
 				}
 				raw, err := os.ReadFile(paths[0])
@@ -123,9 +127,9 @@ func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 				if err := json.Unmarshal(raw, &settings); err != nil {
 					t.Fatal(err)
 				}
-				command = exec.Command("/bin/sh", "-c", settings.Hooks.UserPromptSubmit[0].Hooks[0].Command)
+				command = exec.Command("/bin/sh", "-c", settings.Hooks.SessionStart[0].Hooks[0].Command)
 			} else {
-				script := `import { pathToFileURL } from "node:url"; import fs from "node:fs"; const mod = await import(pathToFileURL(process.argv[1]).href); let turn; mod.default({ on: (event, callback) => { if (event === "turn_start") turn = callback; } }); if (!turn) throw new Error("turn_start listener missing"); turn(); const deadline = Date.now() + 2000; while (fs.existsSync(process.argv[2])) { if (Date.now() > deadline) throw new Error("Startup marker remains"); await new Promise((resolve) => setTimeout(resolve, 20)); }`
+				script := `import { pathToFileURL } from "node:url"; import fs from "node:fs"; const mod = await import(pathToFileURL(process.argv[1]).href); let session, turn; mod.default({ on: (event, callback) => { if (event === "session_start") session = callback; if (event === "turn_start") turn = callback; } }); if (!session || !turn) throw new Error("startup listeners missing"); session({reason: "reload"}); await new Promise((resolve) => setTimeout(resolve, 50)); if (!fs.existsSync(process.argv[2])) throw new Error("reload released Startup"); session({reason: "startup"}); const deadline = Date.now() + 2000; while (fs.existsSync(process.argv[2])) { if (Date.now() > deadline) throw new Error("Startup marker remains"); await new Promise((resolve) => setTimeout(resolve, 20)); }`
 				command = exec.Command("node", "--experimental-strip-types", "--input-type=module", "--eval", script, paths[0], markerPath)
 			}
 			command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1", "AM_ROOT="+h.root, "AM_ME=codex")
@@ -273,7 +277,7 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	args = append(args, plan.Argv...)
 	command := exec.Command(binary, args...)
 	command.Dir = project
-	command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1", "AMQ_LAUNCH_STARTUP_MARKER_ONLY=1",
+	command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1",
 		"AM_ROOT="+session, "AM_ME=claude", "STARTUP_RECORD="+record, "EXPECTED_SIGNAL="+path, "LANG=C")
 	terminal, err := pty.Start(command)
 	if err != nil {
@@ -285,9 +289,26 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 		_, _ = io.Copy(&output, terminal)
 		close(copyDone)
 	}()
-	waitErr := command.Wait()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- command.Wait() }()
+	var waitErr error
+	timedOut := false
+	select {
+	case waitErr = <-waitDone:
+	case <-time.After(30 * time.Second):
+		timedOut = true
+		_ = command.Process.Kill()
+		<-waitDone
+	}
 	_ = terminal.Close()
-	<-copyDone
+	select {
+	case <-copyDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider output copy did not stop")
+	}
+	if timedOut {
+		t.Fatalf("held __launch-exec exceeded 30s\n%s", output.Bytes())
+	}
 	if waitErr != nil {
 		t.Fatalf("held __launch-exec: %v\n%s", waitErr, output.Bytes())
 	}
@@ -307,7 +328,7 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	}
 }
 
-// Pre-merge probe: a 0755 fixture hid the symlink guard; use a real 0700 dir.
+// The launch-private directory guard requires a real 0700 directory.
 func TestStartupSignalFileRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -326,7 +347,7 @@ func TestStartupSignalFileRefusesSymlink(t *testing.T) {
 	}
 }
 
-// Launch-isolation rule: wrong tokens and sessions must retain the hold.
+// Wrong tokens and sessions must retain the hold.
 func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	holder, err := launch.HolderOf(os.Getpid())
@@ -363,8 +384,8 @@ func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 	}
 }
 
-// Launch process check: the outer launcher exits; the relay remains the parent.
-func TestBindStartupConversationUsesRelayProcess(t *testing.T) {
+// The managed wrapper keeps the launch PID through the provider exec.
+func TestBindStartupConversationUsesManagedWrapperProcess(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: real,
 		Kind: "bypass", OpenedAt: "2026-12-17T14:00:00Z", Launch: &launch.HolderIdentity{PID: 1, ProcessStart: "outer"}}
@@ -372,11 +393,11 @@ func TestBindStartupConversationUsesRelayProcess(t *testing.T) {
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := bindStartupConversation(h.root, "codex", marker, startupSignalTestSession)
+	bound, err := bindStartupConversation(h.root, "codex", marker, startupSignalTestSession, "72727272-7272-4272-8272-727272727272")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound.Launch == nil || bound.Launch.PID != os.Getpid() || bound.SessionID != startupSignalTestSession {
+	if bound.Launch == nil || bound.Launch.PID != os.Getpid() || bound.SessionID != startupSignalTestSession || bound.SignalNonce != "72727272-7272-4272-8272-727272727272" {
 		t.Fatalf("bound marker = %#v", bound)
 	}
 	if got := readStartupMarkerForTest(t, markerPath); got.Launch == nil || got.Launch.PID != os.Getpid() {
@@ -384,7 +405,7 @@ func TestBindStartupConversationUsesRelayProcess(t *testing.T) {
 	}
 }
 
-// Fresh-launch check: placeholders are not provider session IDs.
+// Plan placeholders are not provider session IDs.
 func TestStartupProviderSessionIgnoresPlanPlaceholders(t *testing.T) {
 	for _, id := range []string{"${conversation_id}", "__AMQ_CONVERSATION__"} {
 		if got := startupProviderSessionID([]string{"claude", "--session-id", id}); got != "" {
@@ -393,89 +414,36 @@ func TestStartupProviderSessionIgnoresPlanPlaceholders(t *testing.T) {
 	}
 }
 
-// Owner doorbell rule: another Startup or unreadable evidence keeps the pipe held.
-func TestStartupHoldPipeClosesOnlyAfterMarkerRelease(t *testing.T) {
-	h, _, real, markerPath := newCodexTrustDialogHarness(t)
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "pi", Cwd: real, OpenedAt: "2026-12-17T14:00:00Z"}
-	raw, _ := json.Marshal(held)
-	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+// Codex 0.167.0 writes session_meta during session construction, before a turn.
+func TestCodexSessionMetaReleasesWithoutTurn(t *testing.T) {
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
+	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user","source":"cli"}}`
+	if err := os.WriteFile(path, []byte(meta+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	readEnd, hold, err := os.Pipe()
+	identity, err := fileIdentity(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = readEnd.Close() }()
-	watcher, err := watchStartupHold(h.root, "codex", held, hold)
-	if err != nil {
+	state := &codexTurnScan{first: true}
+	if !scanCodexTurn(state, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("session_meta without a turn did not release Startup")
+	}
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	defer watcher.Close()
-	readResult := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, readEnd)
-		readResult <- err
-	}()
-	select {
-	case err := <-readResult:
-		t.Fatalf("pipe released with Startup present: %v", err)
-	case <-time.After(150 * time.Millisecond):
-	}
-	if err := runWakeDialog(startupCloseArgs(h.root, "codex", held), startupCloseStdin{}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-readResult:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("pipe did not close after exact Startup removal")
+	if !scanCodexTurn(state, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("final session_meta evidence performed another file read")
 	}
 }
 
-// agy startup-state check: idle, auth, permission, done, and unknown cannot release.
-func TestAgyOnlyWorkingReleasesStartup(t *testing.T) {
-	h, _, real, markerPath := newCodexTrustDialogHarness(t)
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "agy", Cwd: real, Kind: "bypass", OpenedAt: "2026-12-17T14:00:00Z"}
-	raw, _ := json.Marshal(held)
-	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sink, err := newAgyDialogSink(h.root, "codex", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sink.Close() }()
-	for _, state := range []struct{ state, kind string }{{"idle", ""}, {"blocked", "auth"}, {"blocked", "permission"}, {"blocked", "future"}, {"done", ""}} {
-		sink.onState(state.state, state.kind)
-		if got := readStartupMarkerForTest(t, markerPath); got.OpenedAt != held.OpenedAt {
-			t.Fatalf("%s/%s released Startup: %#v", state.state, state.kind, got)
-		}
-	}
-	sink.startupKind = "other-kind"
-	sink.onState("working", "")
-	if got := readStartupMarkerForTest(t, markerPath); got.Kind != held.Kind {
-		t.Fatalf("working released a different Startup kind: %#v", got)
-	}
-	sink.startupKind = held.Kind
-	sink.onState("working", "")
-	raw, err = os.ReadFile(markerPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var marker wakeDialogMarker
-	if json.Unmarshal(raw, &marker) != nil || !agyTurnMarker(marker) {
-		t.Fatalf("working marker = %s", raw)
-	}
-}
-
-// Codex source check: real Codex writes task_started with turn_attribution.
+// A root task_started remains valid when an older rollout has no new metadata.
 func TestCodexRolloutTurnEvidence(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
-	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user","source":"cli"}}`
+	meta := `{"timestamp":"` + openedAt.Add(-time.Second).Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user","source":"cli"}}`
 	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1","turn_trigger":"user"}}}`
 	if err := os.WriteFile(path, []byte(meta+"\n"+turn+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -525,7 +493,7 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
-	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
+	meta := `{"timestamp":"` + openedAt.Add(-time.Second).Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
 	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1"}}}`
 	large := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"other","text":"` + strings.Repeat("x", codexTurnPendingLimit+1) + `"}}`
 	if err := os.WriteFile(path, []byte(meta+"\n"+large+"\n"+turn[:len(turn)/2]), 0o600); err != nil {
@@ -554,8 +522,13 @@ func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 	}
 }
 
-// Descriptor identity check: use real descriptors and process identity, not fake seams.
+// Use real descriptors and process identity for rollout evidence.
 func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		if _, err := exec.LookPath("lsof"); err != nil {
+			t.Skip("lsof is required to inspect the real Codex descriptor")
+		}
+	}
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -573,21 +546,26 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	}
 	defer func() { _ = file.Close() }()
 	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "codex", SessionID: startupSignalTestSession,
-		OpenedAt: openedAt.Format(time.RFC3339Nano), Launch: &holder}
+		OpenedAt: openedAt.Format(time.RFC3339Nano), RolloutEvidence: true, Launch: &holder}
 	wrongHolder := holder
 	wrongHolder.ProcessStart = "not-the-live-process"
 	wrongMarker := marker
 	wrongMarker.Launch = &wrongHolder
-	if codexEmbeddedTurnStarted(wrongMarker) {
+	if codexEmbeddedStartupReady(wrongMarker) {
 		t.Fatal("a stale launch holder released Startup")
 	}
-	if !codexEmbeddedTurnStarted(marker) {
+	if !codexEmbeddedStartupReady(marker) {
 		locatedPath, identity, locateErr := codexEmbeddedRollout(marker)
 		state := codexTurnScanForMarker(marker)
 		t.Fatalf("the real launch-owned descriptor did not release Startup: locate=%s %#v %v state=%+v", locatedPath, identity, locateErr, state)
 	}
+	fresh := marker
+	fresh.SessionID = ""
+	if !codexEmbeddedStartupReady(fresh) {
+		t.Fatalf("fresh launch did not bind its rollout session_meta: %+v", codexTurnScanForMarker(fresh))
+	}
 	marker.Launch = nil
-	if codexEmbeddedTurnStarted(marker) {
+	if codexEmbeddedStartupReady(marker) {
 		t.Fatal("shared-client evidence released without a launch")
 	}
 }

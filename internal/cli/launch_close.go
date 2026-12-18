@@ -83,6 +83,11 @@ func runLaunchClose(args []string) error {
 				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees, ProjectRoot: projectRoot,
 				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
 			})
+			if result.ExitCode == ExitSuccess && !*dry {
+				if cleanupErr := cleanupClosedStartupSignals(pinned.Base(), result.Targets); cleanupErr != nil {
+					_ = writeStderr("warning: launch closed; startup signal cleanup needs attention: %v\n", cleanupErr)
+				}
+			}
 		}
 	}
 	if err != nil {

@@ -49,10 +49,6 @@ func RunHelper(args []string) int {
 		_ = encoder.Encode(event{Error: fmt.Sprintf("start relay target: %v", err)})
 		return 1
 	}
-	if err := encoder.Encode(event{State: "started"}); err != nil {
-		_ = target.Process.Kill()
-		return 1
-	}
 	defer func() { _ = target.Process.Release() }()
 	pid := target.Process.Pid
 	sendSignal := func(sig syscall.Signal) { _ = syscall.Kill(-pid, sig) }

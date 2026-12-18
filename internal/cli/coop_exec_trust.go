@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	claudeprovider "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,14 +25,10 @@ import (
 // it execs a harness that may show a startup prompt. A doorbell at the trust
 // dialog ends the session: Claude Code's Enter picks "No, exit", and Codex
 // quits. A doorbell at Codex's update prompt runs the upgrade. Startup holds
-// release on launch-specific hook, rollout, or relay evidence, exact operator
-// close, or a later clear launch, never on a shared trust record, launcher
-// exit, or marker age.
-// Without a hook, a managed unclear launch starts with a hold; manual coop
-// exec keeps its plain-doorbell behavior. With a hook, Claude releases at
-// SessionStart and Codex at its first turn, since Codex runs SessionStart
-// hooks only when a turn starts (core/src/session/turn.rs
-// run_pending_session_start_hooks).
+// release on launch-specific provider evidence, exact provider exit, the
+// bounded live-provider fallback, exact operator close, or a later clear
+// launch. A shared trust record and marker age alone never release it.
+// Launches without an automatic evidence path keep plain-doorbell behavior.
 const wakeDialogStartupEvent = "Startup"
 
 // wakeStartupKindUpdate marks a Codex Startup marker written only because
@@ -126,6 +123,87 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		return "", "", startupTrustUnknown
 	}
 	return harness, dir, readStartupTrust(harness, dir)
+}
+
+// startupEvidenceAvailable admits only launch shapes with automatic Startup
+// release evidence. A managed Claude or Pi ticket supplies its identity in the
+// launch wrapper; a hand-started launch must already name it in provider argv.
+func startupEvidenceAvailable(binaryPath string, args []string, managed bool) bool {
+	provider := launch.ProviderForExecutable(binaryPath)
+	switch provider {
+	case launch.ClaudeProvider:
+		if printMode(args) || (!managed && startupProviderSessionID(args) == "") {
+			return false
+		}
+		for _, arg := range args {
+			if arg == "--no-hooks" || arg == "--disable-all-hooks" ||
+				(!managed && (arg == "--settings" || strings.HasPrefix(arg, "--settings="))) {
+				return false
+			}
+		}
+		home, err := os.UserHomeDir()
+		if err == nil {
+			disabled, checkErr := claudeprovider.HooksDisabledAt(claudeprovider.SettingsPath(home))
+			if checkErr == nil && disabled {
+				return false
+			}
+		}
+		return true
+	case launch.PiProvider:
+		if printMode(args) || (!managed && startupProviderSessionID(args) == "") {
+			return false
+		}
+		for _, arg := range args {
+			if arg == "-ne" || arg == "--no-extensions" {
+				return false
+			}
+		}
+		return providerReleaseAtLeast(binaryPath, "1.8.0")
+	case launch.CursorProvider:
+		return !printMode(args) && dialogGuardEnabled(harness.Cursor)
+	case launch.CodexProvider:
+		wd, err := os.Getwd()
+		if err != nil {
+			return false
+		}
+		name, _, _ := startupTrustDialog(binaryPath, args, wd)
+		if name != launch.CodexProvider {
+			return false
+		}
+		at, known := codexResumeOrFork(args)
+		if !known {
+			return false
+		}
+		if at >= 0 {
+			_, selected, unresolved := codexResumeSelection(args)
+			if !selected || unresolved {
+				return false
+			}
+		}
+		return codexSessionMetaEvidenceAvailable(binaryPath) || dialogGuardEnabled(harness.Codex)
+	default:
+		return false
+	}
+}
+
+func providerReleaseAtLeast(binaryPath, floor string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), codexVersionProbeTimeout)
+	defer cancel()
+	output, ok := harness.ProbeVersion(ctx, binaryPath)
+	if !ok {
+		return false
+	}
+	got, ok := parseCodexVersion(output)
+	if !ok {
+		return false
+	}
+	minimum, ok := parseCodexVersion(floor)
+	return ok && !codexVersionNewer(minimum, got)
+}
+
+func codexSessionMetaEvidenceAvailable(binaryPath string) bool {
+	installed, known := codexInstalledVersion(binaryPath)
+	return known && !codexVersionNewer([3]uint64{0, 178, 0}, installed)
 }
 
 // Claude and Cursor both use -p or --print for noninteractive output.
@@ -269,6 +347,9 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 		marker.Kind = "bypass"
 		hold = true
 	}
+	if hold && !startupEvidenceAvailable(binaryPath, args, managed) {
+		marker, hold = wakeDialogMarker{}, false
+	}
 	if hold && gate != nil {
 		if err := gate(); err != nil {
 			return err
@@ -378,14 +459,17 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true); err != nil {
 			return codexLaunchDecision{}, err
 		}
-		if !decision.hold {
-			decision.decided = true
-			return decision, nil
-		}
+		// A daemon thread has no launch-owned terminal rollout. Keep main's
+		// daemon behavior instead of creating a hold with no release signal.
+		decision.marker, decision.hold, decision.decided = wakeDialogMarker{}, false, true
+		return decision, nil
 	}
 	embeddedArgs := pinCodexShellIdentity(binaryPath, pinCodexResumeLaunchDir(binaryPath, args, wd, false, resumeChoice), env, false)
 	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true); err != nil {
 		return codexLaunchDecision{}, err
+	}
+	if decision.hold && !startupEvidenceAvailable(binaryPath, embeddedArgs, false) {
+		decision.marker, decision.hold = wakeDialogMarker{}, false
 	}
 	decision.decided, decision.embeddedOnly = true, daemonCandidate
 	return decision, nil
@@ -440,7 +524,7 @@ func publishStartupDialogMarker(root, handle string, marker wakeDialogMarker, ho
 		return err
 	}
 	if hold {
-		_ = writeStderr("startup: %s starts with its doorbell held; answer any startup screen and start its first turn, then close the hold with: %s\n", handle, startupCloseCommand(root, handle, marker))
+		_ = writeStderr("startup: %s starts with its doorbell held; provider evidence, provider exit, or the 120-second live-provider fallback releases it; exact close: %s\n", handle, startupCloseCommand(root, handle, marker))
 	}
 	if guard == "" {
 		_ = writeStderr("dialog guard: plain\n")
@@ -490,7 +574,7 @@ func syncStartupDialogMarkerState(root, handle string, marker wakeDialogMarker, 
 		if err != nil {
 			return err
 		}
-		return replaceWakeDialogMarkerAt(dirfd, agentDir, append(raw, '\n'))
+		return replaceStartupDialogMarkerAt(dirfd, agentDir, append(raw, '\n'))
 	})
 }
 
@@ -845,7 +929,7 @@ func codexStartupHoldHint(root, handle string) (opsHint, bool) {
 // codexStartupHookRelease says how the Codex dialog hook releases a
 // Startup hold. coop exec writes the marker only while that hook is
 // installed and trusted.
-const codexStartupHookRelease = "the Codex dialog hook releases it at the first prompt typed in that Codex session"
+const codexStartupHookRelease = "the launch-owned rollout releases it at session_meta or a later root turn"
 
 // codexStartupHoldRelease says why a Codex Startup marker holds the
 // doorbell, what releases it, and the remedy.
@@ -955,7 +1039,7 @@ func withWakeStartupHold(source func(time.Time) (wakeDialogState, error), releas
 
 // describeWakeStartupHold preserves the legacy startup_hold wire object.
 func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTime, now time.Time) *wakeStartupHoldStatus {
-	const held = "input stays held, and the wake shows the held-doorbell notice at once"
+	const held = "input stays held until provider evidence, provider exit, or the 120-second live-provider fallback"
 	var release string
 	switch {
 	case marker.Harness == launch.CodexProvider:
@@ -977,10 +1061,10 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 		Harness: marker.Harness, Dir: marker.Cwd, OpenedAt: modTime.UTC().Format(time.RFC3339Nano),
 		AgeSeconds: int64(now.Sub(modTime).Seconds()), Release: release,
 	}
-	if now.Sub(modTime) >= wakeDialogQuietHold {
-		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
-		action := "After the screen is gone, close this hold with: " + startupCloseCommand(root, handle, marker) + "."
-		hold.Remedy = hold.summary(handle) + ". Look at its terminal and answer the prompt if one is open. If the terminal is ready, its startup hooks may not be reaching AMQ. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
+	if now.Sub(modTime) >= startupEvidenceFallback {
+		hold.senderWarning = hold.summary(handle) + "; startup evidence is missing, so its owner wake releases at 120 seconds with a warning"
+		action := "If it is still present after provider exit or the fallback, close it with: " + startupCloseCommand(root, handle, marker) + "."
+		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake releases at 120 seconds while the exact provider is alive and removes the launch-local signal files. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
 	}
 	return hold
 }

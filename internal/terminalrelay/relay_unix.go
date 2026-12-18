@@ -21,20 +21,7 @@ import (
 // Run relays the calling process's terminal to target and returns its shell
 // exit status. The calling process keeps its PID, session and controlling
 // terminal; output is consumed only by the supplied writer.
-func Run(binaryPath string, argv, env []string, output io.Writer) (int, error) {
-	code, _, err := RunWithTargetStart(binaryPath, argv, env, output)
-	return code, err
-}
-
-// RunWithTargetStart also reports whether the provider started. Callers use
-// that boundary to distinguish a pre-start launch failure from a provider exit.
-func RunWithTargetStart(binaryPath string, argv, env []string, output io.Writer) (int, bool, error) {
-	started := false
-	code, err := run(binaryPath, argv, env, output, &started)
-	return code, started, err
-}
-
-func run(binaryPath string, argv, env []string, output io.Writer, targetStarted *bool) (code int, err error) {
+func Run(binaryPath string, argv, env []string, output io.Writer) (code int, err error) {
 	if len(argv) == 0 {
 		return 1, fmt.Errorf("empty relay target argv")
 	}
@@ -159,8 +146,6 @@ func run(binaryPath string, argv, env []string, output io.Writer, targetStarted 
 				return 1, fmt.Errorf("%s", update.Error)
 			}
 			switch update.State {
-			case "started":
-				*targetStarted = true
 			case "stopped":
 				if err := term.Restore(stdin, saved); err != nil {
 					return 1, err

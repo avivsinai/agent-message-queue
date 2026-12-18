@@ -63,7 +63,7 @@ func TestCodexTrustDialogDoesNotReleaseOnTrustRecord(t *testing.T) {
 
 	trusted := "[projects.\"" + real + "\"]\ntrust_level = \"trusted\"\n"
 	writeCodexConfigForTest(t, config, trusted)
-	// W1 review (Pro finding 1): the trust record is shared by every
+	// The trust record is shared by every
 	// terminal, so another terminal's answer released this terminal's
 	// open trust screen. Only a prompt hook of this launch releases it.
 	h.advance(wakeDialogRecheck)
@@ -593,12 +593,12 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	}
 	hold := result.StartupHold
 	if hold == nil || hold.Harness != "codex" || hold.Dir != "/work" || hold.AgeSeconds < 600 ||
-		!strings.Contains(hold.Release, "the Codex dialog hook releases it at the first prompt") {
+		!strings.Contains(hold.Release, "session_meta") || !strings.Contains(hold.Remedy, "120 seconds") {
 		t.Fatalf("startup hold = %#v", hold)
 	}
 
-	// W1 review (Pro finding 1): a recorded trust does not release a Codex
-	// Startup marker, so wake check still reports it.
+	// A recorded trust does not release an existing Codex Startup marker,
+	// so wake check still reports it.
 	project := secureTempDirForTest(t)
 	if err := os.Mkdir(filepath.Join(project, ".git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -616,7 +616,7 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	if hold := inspectWakeHolds(root, "codex", time.Now(), recipientHoldView).startup; hold == nil {
 		t.Fatal("no startup hold reported after the shared trust record changed")
 	}
-	// Review of the wake dialog entries (D8): a Claude Code dialog that
+	// A Claude Code dialog that
 	// opened over the Startup marker made it the legacy entry of the
 	// directory, and wake check no longer reported the hold.
 	if err := os.Remove(marker); err != nil {
@@ -759,7 +759,7 @@ func TestMarkerReplacedDuringARemovalSurvives(t *testing.T) {
 	}
 }
 
-// post-release review v0.113.2 finding S2: the startup probe of a recorded
+// The startup probe of a recorded
 // resume discovered the backend through `codex features list` with its own
 // 60 s budget and no process-group kill, so a native child of the npm
 // launcher that kept stdout open held coop exec, and the wake's startup
@@ -822,8 +822,7 @@ func TestCodexStartupProbeKillsAFeaturesChildThatHoldsStdout(t *testing.T) {
 	}
 }
 
-// Pre-merge review of fix/wake-holds-0113 (Pro finding 4): Codex asks which
-// directory to resume a thread in when its recorded cwd differs from the
+// Codex asks which directory to resume a thread in when its recorded cwd differs from the
 // launch directory, and Enter picks one. With no choice set, coop exec sets
 // the current mode; a recorded seat gets -C, which keeps it on the daemon.
 func TestCodexResumeLaunchKeepsTheLaunchDirectory(t *testing.T) {
@@ -842,12 +841,9 @@ func TestCodexResumeLaunchKeepsTheLaunchDirectory(t *testing.T) {
 	}
 }
 
-// Pre-merge review of fix/wake-holds-0113 (lead's ruling on the daemon
-// hold): a recorded resume runs its hooks in the Codex daemon, so no prompt
-// hook of this launch could release its Startup marker, and the hold never
-// ended. A resume whose screen may show now runs its own app-server for this
-// launch, and the marker names this launch's process.
-func TestCodexResumeWithAStartupScreenLaunchesEmbedded(t *testing.T) {
+// A daemon resume has no launch-owned rollout descriptor. It keeps daemon
+// behavior and publishes no hold instead of forcing an embedded provider.
+func TestCodexDaemonResumeWithoutLaunchEvidenceDoesNotHold(t *testing.T) {
 	_, config, real, _ := newCodexProperModeHarness(t)
 	untrusted := "[projects.\"" + real + "\"]\ntrust_level = \"untrusted\"\n"
 	writeCodexConfigForTest(t, config, untrusted)
@@ -857,17 +853,16 @@ func TestCodexResumeWithAStartupScreenLaunchesEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !decision.hold || !decision.embeddedOnly || decision.marker.Launch == nil || decision.marker.Launch.PID != os.Getpid() {
-		t.Fatalf("decision = %+v, want an embedded launch whose marker names this process", decision)
+	if decision.hold || decision.embeddedOnly || decision.marker.Event != "" {
+		t.Fatalf("decision = %+v, want unchanged daemon behavior without a hold", decision)
 	}
 	final := pinCodexShellIdentity("/usr/local/bin/codex", args, env, !decision.embeddedOnly)
-	if !strings.Contains(strings.Join(final, " "), "shell_environment_policy") {
-		t.Fatalf("embedded resume args = %q, want the identity overrides", final)
+	if !slices.Equal(final, args) {
+		t.Fatalf("daemon resume args = %q, want no embedded identity overrides", final)
 	}
 }
 
-// W1 review (Pro finding 4, Codex reproducer): with tui.resume_cwd
-// "session" Codex resumes in the thread's own directory, but the startup
+// With tui.resume_cwd "session" Codex resumes in the thread's own directory, but the startup
 // check read trust and hooks for the launch directory and declared it
 // clear.
 func TestCodexSessionResumeHoldsWithoutItsDirectoryEvidence(t *testing.T) {
@@ -884,7 +879,7 @@ func TestCodexSessionResumeHoldsWithoutItsDirectoryEvidence(t *testing.T) {
 	}
 }
 
-// W1 review (Pro finding 6): the resume default was inserted over a
+// The resume default must not be inserted over a
 // project or system tui.resume_cwd that only Codex's effective config/read
 // shows. A setting there, or a config/read that fails, keeps the args.
 func TestCodexResumeDefaultFollowsTheEffectiveConfig(t *testing.T) {
@@ -913,7 +908,7 @@ func TestCodexResumeDefaultFollowsTheEffectiveConfig(t *testing.T) {
 	}
 }
 
-// W1 review (Pro finding 1, Codex reproducer): Codex applies -c overrides in
+// Codex applies -c overrides in
 // order and the last wins, but AMQ read the first tui.resume_cwd and missed
 // a later "session". The mode comes from the probe's config/read.
 func TestCodexLastResumeOverrideKeepsTheStartupHold(t *testing.T) {
@@ -929,7 +924,7 @@ func TestCodexLastResumeOverrideKeepsTheStartupHold(t *testing.T) {
 	}
 }
 
-// W1 review (Pro finding 2): an image-prefixed fork read as "not a resume",
+// An image-prefixed fork must not read as "not a resume",
 // so the resume-directory guard was skipped. -i takes values up to the next
 // option, and arguments AMQ cannot classify keep the hold.
 func TestCodexImagePrefixedForkKeepsTheResumeGuard(t *testing.T) {
@@ -980,7 +975,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 	}
 	now := time.Now()
 	start := now.Add(-12 * time.Minute).UTC().Truncate(time.Second)
-	wantWarning := "bob has not reported that it started (12 min); no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me bob"
+	wantWarning := "bob has not reported that it started (12 min); startup evidence is missing, so its owner wake releases at 120 seconds with a warning"
 	path := filepath.Join(fsq.AgentBase(root, "bob"), wakeDialogFileName)
 	if err := os.WriteFile(path, []byte(`{"schema":1,"event":"Startup","harness":"cursor","cwd":"/work","opened_at":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
 		t.Fatal(err)

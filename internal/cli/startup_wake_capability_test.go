@@ -6,12 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
-// Owner capability rule: capability comes from the lock record, never a version.
+// Capability comes from the lock record, never a version.
 func TestWakeStartupMarkerCapability(t *testing.T) {
 	for _, test := range []struct {
 		capability string
@@ -25,7 +26,7 @@ func TestWakeStartupMarkerCapability(t *testing.T) {
 	}
 }
 
-// Owner capability rule: clear launches do not restart; refused holds write no marker.
+// Clear launches do not restart; refused holds write no marker.
 func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	configDir := t.TempDir()
@@ -56,28 +57,49 @@ func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
 	}
 }
 
-// Pre-merge mutant probe: a restart with the old generation passed the gate.
-func TestReusedWakeRestartRequiresNewCapableGeneration(t *testing.T) {
-	before := wakeLock{Generation: "g1"}
-	for _, test := range []struct {
-		name  string
-		after wakeLock
-		want  bool
-	}{
-		{"same generation", wakeLock{Generation: "g1", StartupHoldCapability: wakelock.StartupHoldMarkerV1}, false},
-		{"missing generation", wakeLock{StartupHoldCapability: wakelock.StartupHoldMarkerV1}, false},
-		{"unknown capability", wakeLock{Generation: "g2"}, false},
-		{"new capable generation", wakeLock{Generation: "g2", StartupHoldCapability: wakelock.StartupHoldMarkerV1}, true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := validateReusedWakeRestart(before, test.after); (err == nil) != test.want {
-				t.Fatalf("restart validation = %v, want success %v", err, test.want)
-			}
-		})
+// #2733: an old reused wake gets no hold and no restart request.
+func TestReusedWakeWithoutMarkerCapabilityDoesNotRestart(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	c := &coopExecRun{root: h.root, agentHandle: "codex", wakeReused: true}
+	if err := c.ensureReusedWakeStartupCapability(); err != nil {
+		t.Fatalf("old reused wake attempted a capability restart: %v", err)
+	}
+	if !c.wakeReused || c.wakeMarkerOnly {
+		t.Fatalf("old reused wake state = reused %v, marker-only %v", c.wakeReused, c.wakeMarkerOnly)
 	}
 }
 
-// Pre-merge mutant probe: hand-written locks hid the real writer's missing key.
+func TestManagedStartupWithOldReusedWakeUsesPlainDelivery(t *testing.T) {
+	h, _, _, markerPath := newCodexTrustDialogHarness(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	fake := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return nil }
+	t.Cleanup(func() { coopExecProcess = oldExec })
+	session, root := "", h.root
+	c := &coopExecRun{
+		managedLaunchNonce: "72727272-7272-4272-8272-727272727272",
+		rootFlag:           &root, sessionFlag: &session,
+		root: h.root, agentHandle: "codex", binaryPath: fake, cmdName: fake,
+		baseEnv: os.Environ(), wakeOwned: true, wakeReused: true,
+		cleanupWakeHelper: func(bool) error { return nil },
+	}
+	_, stderr, err := captureEnvOutput(t, c.execAgent)
+	if err == nil {
+		t.Fatal("fake exec boundary returned success")
+	}
+	if _, statErr := os.Stat(markerPath); !os.IsNotExist(statErr) {
+		t.Fatalf("old reused wake received Startup marker: %v", statErr)
+	}
+	if !strings.Contains(stderr, "dialog guard: plain") {
+		t.Fatalf("old reused wake delivery = %q", stderr)
+	}
+}
+
+// The production wake writer must advertise the marker capability.
 func TestNewWakeLockAdvertisesStartupMarkerCapability(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	lock, err := newWakeLock(h.root, "codex", wakeLockAcquireOptions{})

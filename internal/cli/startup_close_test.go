@@ -47,16 +47,16 @@ func TestOperatorCloseStartupMatchesExactMarker(t *testing.T) {
 	}
 	wrong := held
 	wrong.OpenedAt = "2026-12-17T14:00:01Z"
-	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", wrong), startupCloseStdin{}); err != nil {
-		t.Fatal(err)
+	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", wrong), startupCloseStdin{}); GetExitCode(err) != ExitNotFound {
+		t.Fatalf("wrong timestamp close = %v (exit %d), want not found", err, GetExitCode(err))
 	}
 	if got := readStartupMarkerForTest(t, markerPath); got.OpenedAt != held.OpenedAt {
 		t.Fatalf("marker after mismatched close = %#v", got)
 	}
 	wrong = held
 	wrong.Kind = "trust"
-	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", wrong), startupCloseStdin{}); err != nil {
-		t.Fatal(err)
+	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", wrong), startupCloseStdin{}); GetExitCode(err) != ExitNotFound {
+		t.Fatalf("wrong kind close = %v (exit %d), want not found", err, GetExitCode(err))
 	}
 	if got := readStartupMarkerForTest(t, markerPath); got.Kind != held.Kind {
 		t.Fatalf("marker after wrong-kind close = %#v", got)
@@ -67,8 +67,8 @@ func TestOperatorCloseStartupMatchesExactMarker(t *testing.T) {
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", held), startupCloseStdin{}); err != nil {
-		t.Fatal(err)
+	if err := runWakeDialog(startupCloseArgsForTest(h.root, "codex", held), startupCloseStdin{}); GetExitCode(err) != ExitNotFound {
+		t.Fatalf("non-Startup close = %v (exit %d), want not found", err, GetExitCode(err))
 	}
 	if got, err := os.ReadFile(markerPath); err != nil || string(got) != string(append(raw, '\n')) {
 		t.Fatalf("non-Startup marker after close = %q, %v", got, err)

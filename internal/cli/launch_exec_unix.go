@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"syscall"
 	"time"
 
@@ -36,10 +35,12 @@ func runLaunchExec(args []string) error {
 	if holdErr != nil {
 		return ActionRequiredError("adopt managed startup hold: %v", holdErr)
 	}
-	markerOnly := os.Getenv(envLaunchStartupMarkerOnly) == "1"
-	_ = os.Unsetenv(envLaunchStartupMarkerOnly)
 	if startupHold != nil {
-		defer func() { _ = startupHold.Close() }()
+		defer func() {
+			if startupHold != nil {
+				_ = startupHold.Close()
+			}
+		}()
 	}
 	var executionOptions *launch.PrepareExecutionOptions
 	if *executionOptionsFlag != "" {
@@ -98,17 +99,26 @@ func runLaunchExec(args []string) error {
 	startManagedCodexNaming(prepared, *rootFlag, time.Now())
 	startupMarker, startupHeld, markerErr := currentStartupDialogMarker(*rootFlag, *handleFlag)
 	if markerErr != nil {
-		_ = writeStderr("warning: cannot read Startup evidence (%v); the launch starts with no automatic release\n", markerErr)
-		startupMarker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Kind: "unreadable", OpenedAt: "unreadable"}
-		startupHeld = true
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("refusing unreadable managed Startup evidence: %v", markerErr), revertErr)
 	}
-	if startupHeld && startupHold == nil && !markerOnly {
-		_ = writeStderr("Startup has no launch pipe; use the exact operator close: %s\n", strings.Join(startupCloseArgs(*rootFlag, *handleFlag, startupMarker), " "))
+	providerArgs := prepared.TargetArgv
+	if len(providerArgs) > 0 {
+		providerArgs = providerArgs[1:]
+	}
+	missingIdentity := (prepared.Provider == launch.ClaudeProvider || prepared.Provider == launch.PiProvider) && prepared.ConversationID == ""
+	if startupHeld && (prepared.PreSpawnAcquire || missingIdentity || !startupEvidenceAvailable(prepared.ProviderExecutable, providerArgs, true)) {
+		if err := syncStartupDialogMarkerState(*rootFlag, *handleFlag, wakeDialogMarker{}, false); err != nil {
+			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+			return errors.Join(ActionRequiredError("refusing unavailable managed Startup evidence: %v", err), revertErr)
+		}
+		startupHeld = false
 	}
 	var signalPaths []string
+	defer func() { removeStartupSignalFiles(signalPaths) }()
 	startupSignalErr := markerErr
 	if startupHeld && startupSignalErr == nil && prepared.ConversationID != "" {
-		startupMarker, startupSignalErr = bindStartupConversation(*rootFlag, *handleFlag, startupMarker, prepared.ConversationID)
+		startupMarker, startupSignalErr = bindStartupConversation(*rootFlag, *handleFlag, startupMarker, prepared.ConversationID, prepared.LaunchNonce)
 	}
 	if startupHeld && startupSignalErr == nil {
 		signalPaths, startupSignalErr = writeStartupSignalFiles(prepared, *rootFlag, *handleFlag, startupMarker)
@@ -125,18 +135,17 @@ func runLaunchExec(args []string) error {
 		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
 		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
 	}
-	if !startupHeld && startupHold != nil {
-		_ = startupHold.Close()
-	}
-	var execErr error
-	if startupHeld {
-		execErr = runStartupProviderRelay(*rootFlag, *handleFlag, startupMarker, startupHold, *targetFlag, resolvedArgv, environment, signalPaths)
-	} else {
-		if flushErr := flushStartupTerminalInput(); flushErr != nil {
-			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+	if startupHold != nil {
+		if err := startupHold.Close(); err != nil {
+			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+			return errors.Join(ActionRequiredError("release managed startup hold: %v", err), revertErr)
 		}
-		execErr = launchExecProcess(*targetFlag, resolvedArgv, environment)
+		startupHold = nil
 	}
+	if flushErr := flushStartupTerminalInput(); flushErr != nil {
+		_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+	}
+	execErr := launchExecProcess(*targetFlag, resolvedArgv, environment)
 	if execErr == nil {
 		execErr = fmt.Errorf("provider exec returned without replacing process")
 	}
