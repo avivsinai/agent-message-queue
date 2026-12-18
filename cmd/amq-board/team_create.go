@@ -914,7 +914,7 @@ func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (
 		participants = append(participants, participant)
 	}
 	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
-		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, BaseRoot: store.BaseRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
+		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
 		Launcher: plan.Launcher, AMQExecutable: amqExecutable,
 		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
 		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil

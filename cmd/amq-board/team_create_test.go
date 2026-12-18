@@ -350,7 +350,7 @@ func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall
 				t.Fatalf("invalid fake prepare request: %v, request = %+v", err, request)
 				return launchapi.PrepareResultV1{}, err
 			}
-			if request.Target.SessionRoot != filepath.Join(base, request.Target.Session) || request.Target.BaseRoot != base || request.Launcher != "tmux" {
+			if request.Target.SessionRoot != filepath.Join(base, request.Target.Session) || request.Target.BaseRoot != "" || request.Launcher != "tmux" {
 				return launchapi.PrepareResultV1{}, errors.New("wrong authenticated team target")
 			}
 			actions := []launchapi.RequiredActionV1{action}
