@@ -102,15 +102,25 @@ func TestAutoAllowRuleIsBoundedProse(t *testing.T) {
 	}
 }
 
-func TestValidAutoAllowRuleRejectsFormatCharacters(t *testing.T) {
+func TestValidAutoAllowWriteRuleRejectsFormatCharacters(t *testing.T) {
 	base := "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action."
 	for _, r := range []rune{'\u202e', '\u200b', '\u00ad', '\n'} {
-		if ValidAutoAllowRule(base + string(r)) {
+		if ValidAutoAllowWriteRule(base + string(r)) {
 			t.Fatalf("rule with %U was accepted", r)
 		}
 	}
-	if ValidAutoAllowRule(base + string([]byte{0xff})) {
+	if ValidAutoAllowWriteRule(base + string([]byte{0xff})) {
 		t.Fatal("invalid UTF-8 rule was accepted")
+	}
+}
+
+func TestValidAutoAllowRuleReadsLegacyFormatCharacter(t *testing.T) {
+	base := "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action."
+	if !ValidAutoAllowRule(base + "\u200b") {
+		t.Fatal("a stored question with a legacy zero-width space became unreadable")
+	}
+	if ValidAutoAllowWriteRule(base + "\u200b") {
+		t.Fatal("a legacy zero-width space became write-eligible")
 	}
 }
 

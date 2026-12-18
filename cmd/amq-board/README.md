@@ -515,8 +515,9 @@ blocked` takes two clicks on the same live card, records board proof, and
 closes the question. `Remember and write user rule` uses passkey signoff with
 a separate action-specific digest and the same fixed 15-second server Undo
 hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
-question, exact rule, settings path, link route, and file identity. Same-proof
-retry finishes only apply and close. The terminal keeps Block only. Restart
+question, exact rule, settings path, link route, and file identity. An apply
+failure leaves the question open; fix settings and confirm again to retry.
+Retry finishes only apply and close. The terminal keeps Block only. Restart
 `amq-board` after upgrading so the passkey write control is available.
 
 `Answered (last 12h)` follows the work list: each row repeats the

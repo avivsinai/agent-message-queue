@@ -36,7 +36,7 @@ var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 func AutoAllowRule(event Event) (string, error) {
 	projectRoot := event.ProjectRoot
 	raw := event.Part + event.Shape + event.Tool + projectRoot
-	if !utf8.ValidString(raw) || strings.IndexFunc(raw, unsafeAutoAllowRune) >= 0 {
+	if !utf8.ValidString(raw) || strings.IndexFunc(raw, unsafeAutoAllowWriteRune) >= 0 {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	shape := autoAllowText(event.Part)
@@ -45,15 +45,14 @@ func AutoAllowRule(event Event) (string, error) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	tool := autoAllowText(event.Tool)
-	if !autoAllowToolName.MatchString(tool) || !filepath.IsAbs(projectRoot) || filepath.Clean(projectRoot) != projectRoot ||
-		strings.IndexFunc(projectRoot, unsafeAutoAllowRune) >= 0 || !utf8.ValidString(shape+tool+projectRoot) {
+	if !autoAllowToolName.MatchString(tool) || !filepath.IsAbs(projectRoot) || filepath.Clean(projectRoot) != projectRoot {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	shape = strings.ReplaceAll(shape, "`", "\\`")
 	projectRoot = strings.ReplaceAll(projectRoot, "`", "\\`")
 	rule := "Running " + tool + " with exactly `" + shape + "` in project `" + projectRoot + "`" +
 		" is allowed: the owner approved this exact action."
-	if !ValidAutoAllowRule(rule) {
+	if !ValidAutoAllowWriteRule(rule) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	return rule, nil
@@ -125,8 +124,18 @@ func ValidAutoAllowRule(rule string) bool {
 		strings.TrimSpace(rule) == rule && strings.IndexFunc(rule, unsafeAutoAllowRune) < 0
 }
 
+// ValidAutoAllowWriteRule is stricter than the stored-question reader. Legacy
+// records remain readable, but no control or format character enters a new write.
+func ValidAutoAllowWriteRule(rule string) bool {
+	return ValidAutoAllowRule(rule) && strings.IndexFunc(rule, unsafeAutoAllowWriteRune) < 0
+}
+
 func unsafeAutoAllowRune(r rune) bool {
-	return format.IsControl(r) || unicode.Is(unicode.Cf, r)
+	return format.IsControl(r) || format.IsBidiControl(r)
+}
+
+func unsafeAutoAllowWriteRune(r rune) bool {
+	return unsafeAutoAllowRune(r) || unicode.Is(unicode.Cf, r)
 }
 
 func autoAllowText(text string) string {

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -84,7 +86,13 @@ func writeRealPermlearnRule(f *answerFixture, rule string) {
 		if err != nil || !ok {
 			f.t.Fatalf("question decision = %t, %v", ok, err)
 		}
-		decision.Options = append(decision.Options, format.DecisionOption{Label: permlearn.WriteDecisionLabel(), Summary: permlearn.WriteDecisionSummary(&question)})
+		options := make([]format.DecisionOption, 0, len(decision.Options)+1)
+		for _, option := range decision.Options {
+			if option.Label != permlearn.WriteDecisionLabel() {
+				options = append(options, option)
+			}
+		}
+		decision.Options = append(options, format.DecisionOption{Label: permlearn.WriteDecisionLabel(), Summary: permlearn.WriteDecisionSummary(&question)})
 		message.Header.Context["decision"] = decision
 		message.Body += "\nProposed auto-mode rule: " + rule + "\nUser settings file: " + question.SettingsPath +
 			"\nSettings file identity: " + identity.Digest() + "\n"
@@ -340,14 +348,7 @@ func TestPermlearnBoardWriteRejectsUnicodeFormatRule(t *testing.T) {
 	if result.OK {
 		t.Fatalf("format-character write = %+v", result)
 	}
-	learningStore, err := openBoardLearningStore(f.rootDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = learningStore.Close() }()
-	if _, err := learningStore.ShowQuestion(f.opener); err == nil {
-		t.Fatal("format-character question remained readable")
-	}
+	requirePermlearnNoDecision(t, f)
 	if _, err := os.Stat(filepath.Join(f.home, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatalf("format-character write created settings: %v", err)
 	}
@@ -363,6 +364,89 @@ func requirePermlearnNoDecision(t *testing.T, f *answerFixture) {
 	records, err := learningStore.List()
 	if err != nil || len(records) != 1 || records[0].Decision != nil {
 		t.Fatalf("records = %+v, %v", records, err)
+	}
+}
+
+func TestPermlearnBoardWriteRequiresPasskey(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	response := f.serve(f.request(`{"action":"permlearn.write","item":"$ITEM","option":"Remember and write user rule"}`))
+	if response.Code < 400 || response.Code >= 500 || !strings.Contains(response.Body.String(), "passkey") {
+		t.Fatalf("unsigned write response = %d %s", response.Code, response.Body.String())
+	}
+	requirePermlearnNoDecision(t, f)
+	if _, err := os.Stat(filepath.Join(f.home, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("unsigned write created settings: %v", err)
+	}
+}
+
+func TestPermlearnBoardWriteRejectsRuleChangedAfterSignoff(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	result := submitPermlearnWriteForTest(t, f, func() {
+		writeRealPermlearnRule(f, "Running Bash with exactly `go vet` in project `/work/project` is allowed: the owner approved this exact action.")
+	})
+	if result.OK || !strings.Contains(result.Reason, "consent changed") {
+		t.Fatalf("changed-rule write = %+v", result)
+	}
+	requirePermlearnNoDecision(t, f)
+	if _, err := os.Stat(filepath.Join(f.home, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("changed-rule write created settings: %v", err)
+	}
+}
+
+func withMalformedPermlearnWriteSettings(f *answerFixture) {
+	withRealPermlearnQuestion(f)
+	settings := filepath.Join(f.home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"autoMode":{"allow":"not-a-list"}}`), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	writeRealPermlearnRule(f, "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action.")
+}
+
+func TestPermlearnBoardWriteApplyFailureStaysOpenAndRetries(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withMalformedPermlearnWriteSettings)
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	result := submitPermlearnWriteForTest(t, f)
+	if result.OK || !strings.Contains(result.Reason, "not verified") || !strings.Contains(result.Reason, "retry") {
+		t.Fatalf("apply failure = %+v", result)
+	}
+	if !strings.Contains(logs.String(), f.opener) {
+		t.Fatalf("apply failure log does not name the question: %q", logs.String())
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
+		t.Fatalf("apply failure closed the question: %d", closed)
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := learningStore.ShowDeliveredQuestion(f.opener)
+	if err != nil || record.Decision == nil || record.Decision.Kind != permlearn.KindWrite || record.Decision.Applied {
+		t.Fatalf("apply failure decision = %+v, %v", record.Decision, err)
+	}
+	if err := learningStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	settings := record.Question.SettingsPath
+	if err := os.WriteFile(settings, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retry := submitPermlearnWriteForTest(t, f)
+	if !retry.OK {
+		t.Fatalf("apply retry = %+v", retry)
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
+		t.Fatalf("apply retry close markers = %d", closed)
+	}
+	data, err := os.ReadFile(settings)
+	if err != nil || !strings.Contains(string(data), "exactly `go test`") {
+		t.Fatalf("apply retry settings = %s, %v", data, err)
 	}
 }
 

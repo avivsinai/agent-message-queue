@@ -163,7 +163,7 @@ func EnsureAutoAllowAt(path, via string, identity *permlearn.AutoAllowFileIdenti
 }
 
 func ensureAutoAllow(path, via string, identity *permlearn.AutoAllowFileIdentity, rule string, beforeWrite func(added bool) error) (added bool, err error) {
-	if !permlearn.ValidAutoAllowRule(rule) {
+	if !permlearn.ValidAutoAllowWriteRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
 	}
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {

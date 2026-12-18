@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -66,8 +67,12 @@ func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, cred
 		return "", err
 	}
 	defer func() { _ = learningStore.Close() }()
+	return boardPermlearnWriteDigestForRecord(learningStore, record, q, credentialID)
+}
+
+func boardPermlearnWriteDigestForRecord(learningStore *permlearn.Store, record permlearn.PatternState, q board.AnswerRequest, credentialID string) (string, error) {
 	if q.Action != board.ActionPermlearnWrite || q.Option != permlearn.WriteDecisionLabel() ||
-		!permlearn.ValidAutoAllowRule(record.Question.AutoAllowRule) || record.Question.SettingsIdentity == nil {
+		!permlearn.ValidAutoAllowWriteRule(record.Question.AutoAllowRule) || record.Question.SettingsIdentity == nil {
 		return "", errors.New("permission write consent is unavailable")
 	}
 	if err := permlearn.VerifyDeliveredAutoAllowQuestion(learningStore.DeliveryRoot(), record); err != nil {
@@ -127,7 +132,7 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		if signedDigest == "" || credential == "" {
 			return refuse("permission write requires passkey confirmation")
 		}
-		digest, err := boardPermlearnWriteDigest(state, q, credential)
+		digest, err := boardPermlearnWriteDigestForRecord(learningStore, record, q, credential)
 		if err != nil {
 			return refuse(err.Error())
 		}
@@ -162,15 +167,14 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		}
 		return refuse(permlearnAlreadyDecidedReason(record.Decision))
 	}
-	applyErr := error(nil)
 	if decision.Kind == permlearn.KindWrite {
-		applyErr = claude.ApplyLearningAutoAllow(learningStore.DeliveryRoot(), record.Question.ID)
+		if err := claude.ApplyLearningAutoAllow(learningStore.DeliveryRoot(), record.Question.ID); err != nil {
+			log.Printf("amq-board: permission write %s: apply auto-mode rule: %v", record.Question.ID, err)
+			return refuse("Choice remembered. Auto-mode rule was not verified. Fix settings and retry with the board passkey.")
+		}
 	}
 	closeErr := learningStore.CloseQuestion(*record.Question, "The owner answered on the board.")
 	result := board.AnswerResult{ID: message.ID, Thread: record.Question.Thread, Recipient: record.Question.From, OK: true}
-	if applyErr != nil {
-		result.Reason = "Choice remembered. Auto-mode rule was not verified."
-	}
 	if closeErr != nil {
 		result.Indeterminate = true
 		result.Reason = "decision recorded; question close was not confirmed"
