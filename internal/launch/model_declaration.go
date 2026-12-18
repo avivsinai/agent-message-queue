@@ -182,6 +182,24 @@ func readModelDeclaration(path string) (data []byte, resolved string, mode fs.Fi
 	return data, resolved, info.Mode(), nil
 }
 
+// ProjectAgentWithModel returns a direct provider declaration with the model
+// embedded in its released command fields. Role declarations keep model
+// ownership in their role file.
+func ProjectAgentWithModel(agent ProjectAgentConfig, model string) (ProjectAgentConfig, error) {
+	if model == "" {
+		return agent, nil
+	}
+	if agent.Role != "" {
+		return agent, fmt.Errorf("--model applies to direct adapter declarations; edit the role file for role seats")
+	}
+	command, err := modelDeclarationCommand(agent.Command, model)
+	if err != nil {
+		return agent, err
+	}
+	agent.Command = command
+	return agent, nil
+}
+
 func modelDeclarationCommand(command []string, model string) ([]string, error) {
 	out := append([]string(nil), command...)
 	if len(out) < 1 {
