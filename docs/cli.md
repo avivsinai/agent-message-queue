@@ -1613,7 +1613,6 @@ to create it. --dry-run and --plan stop after the preview and write nothing.
 facts. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
 Resume fills the default mission; a custom mission must be given again.
-Not supported on Windows.
 ```
 
 ## amq team defaults

@@ -27,8 +27,7 @@ to create it. --dry-run and --plan stop after the preview and write nothing.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
-Resume fills the default mission; a custom mission must be given again.
-Not supported on Windows.`
+Resume fills the default mission; a custom mission must be given again.`
 
 const teamDefaultsHelp = `Usage:
   amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER

@@ -764,6 +764,9 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
 	if record.State == teamApplied || record.State == teamMissionSent || record.State == teamCompensating {
+		if operations.afterLaunchCommit != nil {
+			operations.afterLaunchCommit()
+		}
 		return runTeamMission(ctx, store, env, record, q, plan, operations)
 	}
 	return teamIndeterminate(result, store, plan.Request, record.State, "unknown team progress state; inspect the action record before retrying", nil)

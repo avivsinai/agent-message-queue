@@ -260,7 +260,13 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 	t.Chdir(fixture.project)
 	hooks := quietTeamNewHooks(t)
 	confirms, refreshes, protects, submits := 0, 0, 0, 0
-	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { confirms++; return true, nil }
+	hooks.confirm = func(input *teamNewInput, _ io.Writer) (bool, error) {
+		confirms++
+		if !input.trustConfirmation || input.trustSession != "alpha" {
+			t.Errorf("confirmation trust = %t for %q", input.trustConfirmation, input.trustSession)
+		}
+		return true, nil
+	}
 	hooks.refresh = func(ctx context.Context) int {
 		refreshes++
 		if _, ok := ctx.Deadline(); !ok {
@@ -302,8 +308,9 @@ func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
 				t.Fatal(err)
 			}
 			hooks := quietTeamNewHooks(t)
-			confirms, applyCalls := 0, 0
+			confirms, applyCalls, protects := 0, 0, 0
 			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { confirms++; return true, nil }
+			hooks.protect = func() func() { protects++; return func() {} }
 			var submitted board.AnswerRequest
 			hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
 				submitted = q
@@ -321,8 +328,8 @@ func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
 			if err := runTeamNewWithHooks(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &stdout, fixture.resolve, hooks); err != nil {
 				t.Fatal(err)
 			}
-			if confirms != 1 || applyCalls != 1 || !strings.Contains(stdout.String(), "Team alpha launched") {
-				t.Fatalf("confirms=%d applies=%d output=%q", confirms, applyCalls, stdout.String())
+			if confirms != 1 || applyCalls != 1 || protects != 1 || !strings.Contains(stdout.String(), "Launch committed.") || !strings.Contains(stdout.String(), "Team alpha launched") {
+				t.Fatalf("confirms=%d applies=%d protects=%d output=%q", confirms, applyCalls, protects, stdout.String())
 			}
 			record, found, err := fixture.store.LookupOwnerAction(submitted)
 			if err != nil || !found || record.State != teamComplete || !record.Terminal {
@@ -378,15 +385,56 @@ func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	}
 }
 
+func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	calls := 0
+	operations := teamCreateOperations{afterLaunchCommit: func() { calls++ }}
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: teamApplied}, fixture.answer, fixture.plan, operations)
+	if calls != 1 || !result.Indeterminate {
+		t.Fatalf("post-commit resume calls=%d result=%+v", calls, result)
+	}
+}
+
+func TestTeamNewConfirmationPromptGrantsTrust(t *testing.T) {
+	input := newTeamNewInput(strings.NewReader(""))
+	input.trustConfirmation, input.trustSession = true, "alpha"
+	if prompt := teamNewConfirmationPrompt(input); !strings.Contains(prompt, "Enter to grant trust for alpha") {
+		t.Fatalf("prompt = %q", prompt)
+	}
+}
+
+// Review finding: corrupt team configuration was reported as an unconfigured root.
 func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
-	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	for _, test := range []struct{ name, raw, want string }{
+		{name: "file", raw: "{", want: "using defaults"},
+		{name: "team section", raw: `{"team":7}`, want: "team configuration is invalid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, "claude", "codex")
+			t.Chdir(fixture.project)
+			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), []byte(test.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := runTeamNewWithHooks(teamNewOptions{dryRun: true, coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &bytes.Buffer{}, fixture.resolve, quietTeamNewHooks(t))
+			if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "not configured") {
+				t.Fatalf("corrupt config error = %v", err)
+			}
+		})
+	}
+}
+
+func TestTeamNewDocumentedClaudeDefaults(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "claude")
 	t.Chdir(fixture.project)
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), []byte("{"), 0o600); err != nil {
+	if err := runTeamDefaults([]string{"--lead", "claude:claude-opus-5-5", "--coders", "2:claude:claude-opus-5-5", "--launcher", "tmux"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	err := runTeamNewWithHooks(teamNewOptions{dryRun: true, coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &bytes.Buffer{}, fixture.resolve, quietTeamNewHooks(t))
-	if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "using defaults") || strings.Contains(err.Error(), "not configured") {
-		t.Fatalf("corrupt config error = %v", err)
+	var output bytes.Buffer
+	if err := runTeamNewWithHooks(teamNewOptions{dryRun: true, coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &output, fixture.resolve, quietTeamNewHooks(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "alpha-2") {
+		t.Fatalf("documented defaults output = %q", output.String())
 	}
 }
 

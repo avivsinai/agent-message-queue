@@ -52,6 +52,10 @@ type FileConfig struct {
 	// that serve keeps it with the last good configuration.
 	Usage usage.Settings
 
+	// RejectedKeys lists top-level keys whose values or required entries were
+	// rejected. Warnings remain human-readable; callers use this for authority.
+	RejectedKeys []string `json:"-"`
+
 	// Deprecations is non-fatal configuration noise a reader of this file
 	// wants logged once and does not want treated as a refused edit. The
 	// caller logs each one once with the configuration-load stream and
@@ -111,6 +115,8 @@ type rawConfig struct {
 	} `json:"forges"`
 	Providers []rawProvider `json:"providers"`
 	Team      *rawTeam      `json:"team"`
+
+	RejectedKeys []string
 }
 
 type rawOwnerAudit struct {
@@ -159,9 +165,11 @@ func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 
 	if raw, ok := readRawConfig(userPath, warn); ok {
 		applyUser(&cfg, raw, userPath, warn)
+		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
 	}
 	if raw, ok := readRawConfig(projectPath, warn); ok {
 		applyProject(&cfg, raw, projectPath, warn)
+		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
 	}
 	return cfg, warnings
 }
@@ -199,6 +207,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		candidate := reflect.New(reflect.TypeOf(dst).Elem())
 		if err := json.Unmarshal(rawValue, candidate.Interface()); err != nil {
 			warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
+			raw.RejectedKeys = append(raw.RejectedKeys, key)
 			return
 		}
 		reflect.ValueOf(dst).Elem().Set(candidate.Elem())
@@ -283,6 +292,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			root, err := ValidateSchema2TeamRepository(repository)
 			if err != nil {
 				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
+				cfg.RejectedKeys = append(cfg.RejectedKeys, "team")
 				continue
 			}
 			if rawRoot.catalogInvalid {

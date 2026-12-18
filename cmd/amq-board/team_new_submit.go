@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,6 +95,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return err
 	}
 	cfg, warnings := loadConfig(cwd)
+	if slices.Contains(cfg.RejectedKeys, "team") {
+		return exitcode.ActionRequiredError("board team configuration is invalid; fix team.roots before team new")
+	}
 	for _, warning := range warnings {
 		if strings.Contains(warning, "using defaults") {
 			return exitcode.ActionRequiredError("board configuration could not be read: %s", warning)
@@ -325,11 +329,7 @@ func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
 	if input.file == nil || !ok || !term.IsTerminal(int(input.file.Fd())) || !term.IsTerminal(int(output.Fd())) {
 		return false, exitcode.UsageError("Enter requires a real TTY on stdin and stdout; use --yes --trust with the exact trust token")
 	}
-	prompt := "Press Enter to create this team; any other input cancels: "
-	if input.trustConfirmation {
-		prompt = "Press Enter to grant trust for " + input.trustSession + " and create this team; any other input cancels: "
-	}
-	if _, err := fmt.Fprint(stdout, prompt); err != nil {
+	if _, err := fmt.Fprint(stdout, teamNewConfirmationPrompt(input)); err != nil {
 		return false, err
 	}
 	if input.reader.Buffered() != 0 {
@@ -345,6 +345,13 @@ func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
 		return false, err
 	}
 	return strings.TrimRight(line, "\r\n") == "", nil
+}
+
+func teamNewConfirmationPrompt(input *teamNewInput) string {
+	if input.trustConfirmation {
+		return "Press Enter to grant trust for " + input.trustSession + " and create this team; any other input cancels: "
+	}
+	return "Press Enter to create this team; any other input cancels: "
 }
 
 func askTeamNewDefaults(input *teamNewInput, stdout io.Writer, repository board.TeamRepository) (teamDefaults, error) {

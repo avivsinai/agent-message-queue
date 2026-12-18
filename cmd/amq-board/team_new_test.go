@@ -89,9 +89,9 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 
 // Review finding: --lead without saved defaults sliced an empty defaults list.
 func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
-	request, err := teamNewRequest(teamNewOptions{name: "demo", launcher: "tmux", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
-		board.TeamRepository{Name: "demo", Harness: "claude"})
-	if err != nil || len(request.Seats) != 1 || request.Seats[0].Harness != "claude" {
+	request, err := teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands", "tmux"}})
+	if err != nil || len(request.Seats) != 1 || request.Seats[0].Harness != "claude" || request.Launcher != "tmux" {
 		t.Fatalf("request = %+v, err=%v", request, err)
 	}
 }

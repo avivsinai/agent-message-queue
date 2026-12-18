@@ -195,6 +195,14 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if launcher == "" {
 		launcher = defaults.Launcher
 	}
+	if launcher == "" && !haveDefaults {
+		for _, candidate := range repository.LauncherPreference {
+			if candidate != "commands" {
+				launcher = candidate
+				break
+			}
+		}
+	}
 	mission := options.mission
 	if mission == "" {
 		mission = teamNewDefaultMission
@@ -358,8 +366,7 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 	if expected.TrustRequired != fresh.TrustRequired {
 		return errors.New("launch trust requirement changed")
 	}
-	if expected.TrustQuestionVersion != fresh.TrustQuestionVersion || expected.TrustSession != fresh.TrustSession ||
-		expected.TrustProjectRoot != fresh.TrustProjectRoot || !reflect.DeepEqual(expected.TrustActions, fresh.TrustActions) {
+	if expected.TrustQuestionVersion != fresh.TrustQuestionVersion || !reflect.DeepEqual(expected.TrustActions, fresh.TrustActions) {
 		return errors.New("launch trust question changed")
 	}
 	if len(expected.Seats) != len(fresh.Seats) {
