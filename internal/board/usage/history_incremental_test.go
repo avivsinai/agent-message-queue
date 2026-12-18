@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +29,8 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		steps   []step
 		// fullRuns repeats the fresh full merge; every run must match.
 		fullRuns int
+		// wantCost, when set, is the total cost every step's view must show.
+		wantCost float64
 	}{
 		{
 			// Lead ruling on #2685: a full merge added bucket costs in duplicate
@@ -48,11 +52,101 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				return append(out, mergeRecord("/work/q.jsonl", "pi", "other", "gpt-5.5", 100, at, 1234))
 			}(),
 			fullRuns: 8,
-			steps: []step{{name: "unrelated priced record changes", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
-				q := records["/work/q.jsonl"]
-				q.Rows[0].Counts[0] = 4321
-				save(*q)
+			steps: []step{
+				{name: "unrelated priced record changes", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					q := records["/work/q.jsonl"]
+					q.Rows[0].Counts[0] = 4321
+					save(*q)
+				}},
+				// Review finding (round 2, item 5): a record that holds a
+				// repeated row selects the other holders instead of refusing.
+				{name: "record holding duplicates gains a row", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					p1 := records["/work/p1.jsonl"]
+					p1.Rows = append(p1.Rows, row(500, at+500, 41, 77))
+					save(*p1)
+				}},
+				{name: "new row repeats a known duplicate", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					q := records["/work/q.jsonl"]
+					q.Rows = append(q.Rows, row(5, at+900, 1, 66))
+					save(*q)
+				}},
+			},
+		},
+		{
+			// Review finding (round 2, item 1): a finite row cost of 2^32
+			// dollars or more must sum exactly, not become infinite.
+			name: "row costs above 2^32 dollars",
+			initial: func() []edge.HistoryRecord {
+				big := mergeRecord("/work/big.jsonl", "pi", "big", "gpt-5.5", 1, at, 1)
+				big.Rows = []edge.HistoryRow{
+					{Hash: 1, At: at, Line: 1, Refs: [3]uint32{0, 1, 2}, Prompt: 2e15, Counts: [5]int64{2e15, 0, 0, 0, 0}},
+					{Hash: 2, At: at + 1, Line: 2, Refs: [3]uint32{0, 1, 2}, Prompt: 3e15, Counts: [5]int64{3e15, 0, 0, 0, 0}},
+				}
+				return []edge.HistoryRecord{big, mergeRecord("/work/o.jsonl", "claude", "other", "claude-sonnet-4-6", 9, at, 10)}
+			}(),
+			// Over the 272,000-token prompt tier, input costs $10 per million
+			// tokens: 2e10 + 3e10 dollars.
+			wantCost: 5e10,
+			steps: []step{{name: "unrelated record changes", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				o := records["/work/o.jsonl"]
+				o.Rows[0].Counts[0] = 11
+				save(*o)
 			}}},
+		},
+		{
+			// Review finding (round 2, item 4): an armed selection over the
+			// bare-alias buffer limit falls back inside MergeListPrices.
+			name: "selection over the bare-alias limit",
+			initial: func() []edge.HistoryRecord {
+				c := mergeRecord("/work/c.jsonl", "claude", "session-a", "sonnet", 1, at, 1)
+				c.Rows = nil
+				for i := int64(1); i <= historyMaxBareBuffer+8; i++ {
+					c.Rows = append(c.Rows, row(uint64(i), at+i, i, 1))
+				}
+				return []edge.HistoryRecord{c, mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-5", 1<<40, at, 20)}
+			}(),
+			steps: []step{{name: "row appended", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				c := records["/work/c.jsonl"]
+				c.Rows = append(c.Rows, row(1<<41, at+1<<20, historyMaxBareBuffer+9, 3))
+				save(*c)
+			}}},
+		},
+		{
+			// Review finding (round 2, item 7): the count of changed records
+			// does not force a full merge.
+			name: "many changed records",
+			initial: func() []edge.HistoryRecord {
+				var out []edge.HistoryRecord
+				for i := uint64(1); i <= 201; i++ {
+					out = append(out, mergeRecord(fmt.Sprintf("/work/r%03d.jsonl", i), "claude", fmt.Sprintf("s%03d", i), "claude-sonnet-4-6", i, at, 10))
+				}
+				return out
+			}(),
+			steps: []step{{name: "every record changes", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				var changed []edge.HistoryRecord
+				for _, record := range records {
+					record.Rows[0].Counts[0]++
+					changed = append(changed, *record)
+				}
+				save(changed...)
+			}}},
+		},
+		{
+			// Review finding (round 2, item 7): the count of consecutive
+			// incremental passes does not force a full merge.
+			name:    "many consecutive passes",
+			initial: []edge.HistoryRecord{mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20)},
+			steps: func() []step {
+				var steps []step
+				for pass := int64(1); pass <= 37; pass++ {
+					steps = append(steps, step{name: fmt.Sprintf("pass %d", pass), fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+						a := records["/work/a.jsonl"]
+						a.Rows = append(a.Rows, row(uint64(1000+pass), at+pass, pass, 1))
+						save(*a)
+					}})
+				}
+				return steps
+			}(),
 		},
 		{
 			// Review finding (NO-GO blocker 1): a subagent record carries its
@@ -182,25 +276,39 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			store := historyTestStore(t)
 			files := map[string]edge.HistoryFile{}
 			records := map[string]*edge.HistoryRecord{}
 			revision := uint64(0)
 			save := func(changed ...edge.HistoryRecord) {
 				t.Helper()
-				for _, record := range changed {
-					// Collector ordering saves the compact record before the index
-					// metadata; the record body omits RecordSize and RecordMtimeNS.
-					record.Schema = 1
-					if err := store.SaveRecord(record); err != nil {
-						t.Fatal(err)
-					}
-					size, mtime, err := store.StatRecord(record.Path)
-					if err != nil {
-						t.Fatal(err)
+				// Collector ordering saves the compact record before the index
+				// metadata; the record body omits RecordSize and RecordMtimeNS.
+				// Records save in parallel: each write syncs to disk.
+				type stat struct {
+					size, mtime int64
+					err         error
+				}
+				stats := make([]stat, len(changed))
+				var wg sync.WaitGroup
+				for i := range changed {
+					changed[i].Schema = 1
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						if stats[i].err = store.SaveRecord(changed[i]); stats[i].err == nil {
+							stats[i].size, stats[i].mtime, stats[i].err = store.StatRecord(changed[i].Path)
+						}
+					}()
+				}
+				wg.Wait()
+				for i, record := range changed {
+					if stats[i].err != nil {
+						t.Fatal(stats[i].err)
 					}
 					file := record.File
-					file.RecordSize, file.RecordMtimeNS = size, mtime
+					file.RecordSize, file.RecordMtimeNS = stats[i].size, stats[i].mtime
 					files[record.Path] = file
 					kept := record
 					records[record.Path] = &kept
@@ -219,10 +327,11 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 			merger.Commit(previous.Stats.Revision)
 			for _, st := range tc.steps {
 				st.change(save, records)
-				if err := merger.PrepareIncrementalListPrices(shipped, previous); err != nil {
+				fast, err := merger.PrepareIncrementalListPrices(shipped, previous)
+				if err != nil {
 					t.Fatalf("%s preparation: %v", st.name, err)
 				}
-				if fast := merger.pendingIncremental != nil; fast != st.fast {
+				if fast != st.fast {
 					t.Fatalf("%s incremental preparation = %v, want %v", st.name, fast, st.fast)
 				}
 				got, err := merger.MergeListPrices(shipped)
@@ -230,6 +339,17 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					t.Fatalf("%s merge: %v", st.name, err)
 				}
 				got.Stats.Elapsed = 0
+				if tc.wantCost != 0 {
+					total := 0.0
+					for _, bucket := range got.Buckets {
+						if bucket.Counts.Cost != nil {
+							total += *bucket.Counts.Cost
+						}
+					}
+					if total != tc.wantCost {
+						t.Fatalf("%s view cost = %v, want %v", st.name, total, tc.wantCost)
+					}
+				}
 				gotJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: got, SourceTime: time.Unix(1, 0)})
 				if err != nil {
 					t.Fatal(err)

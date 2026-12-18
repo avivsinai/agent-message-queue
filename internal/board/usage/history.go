@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -168,34 +169,30 @@ func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
 // MergeListPricesLocked runs MergeListPrices when the caller already holds
 // m.store.TryLock() for a serialized read/merge/publish cycle.
 func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, error) {
-	merged, err := m.mergeLocked(prices, true, nil)
-	if !errors.Is(err, errHistoryIncrementalLimit) {
-		return merged, err
-	}
-	// Selected records can exceed the ordinary merge limits. Retry without the
-	// incremental selection so those cases retain the full path's behavior.
-	m.pendingIncremental = nil
 	return m.mergeLocked(prices, true, nil)
 }
 
 // Commit records that the view of the merge at revision is written and
-// hash-verified, so the next list-price merge may start from it. It releases
-// the merged buckets: the verified view on disk holds them, and a caller that
-// retains the merger must not also retain them.
+// hash-verified, so the next list-price merge may start from it. It reports
+// false when this merger holds no retained state for revision; such a merger
+// cannot start an incremental merge.
 func (m *HistoryMerger) Commit(revision uint64) bool {
-	if m == nil {
-		return false
-	}
-	if m.committed {
-		return m.incremental != nil && m.incremental.revision == revision
-	}
-	if !m.cacheValid || m.revision != revision || m.incremental == nil {
+	if m == nil || m.incremental == nil || m.incremental.revision != revision {
 		return false
 	}
 	m.committed = true
+	return true
+}
+
+// ReleaseBuckets drops the merged buckets and responses, and with them the
+// merger's result cache. A caller that keeps the merger between passes calls it
+// at the end of every pass: the published view holds the buckets.
+func (m *HistoryMerger) ReleaseBuckets() {
+	if m == nil {
+		return
+	}
 	m.cacheValid = false
 	m.buckets, m.responses = nil, nil
-	return true
 }
 
 var (
@@ -382,7 +379,19 @@ func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, err
 	return store.LoadIndex()
 }
 
+// mergeLocked runs one merge. An armed incremental selection that exceeds the
+// ordinary merge limits is retried as a full merge, so callers never see
+// errHistoryIncrementalLimit.
 func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+	merged, err := m.mergeOnce(prices, listPrices, responseFilter)
+	if !errors.Is(err, errHistoryIncrementalLimit) {
+		return merged, err
+	}
+	m.pendingIncremental = nil
+	return m.mergeOnce(prices, listPrices, responseFilter)
+}
+
+func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
@@ -416,11 +425,15 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		m.pendingIncremental = nil
 		index.Files = incremental.selectedFiles
 	}
-	// A full list-price merge rebuilds the retained state; other merges keep none.
+	// A full list-price merge rebuilds the retained state; other merges keep
+	// none. A full merge drops the old state first, so it never holds both.
 	var retained *historyRetained
+	if incremental == nil {
+		m.incremental, m.committed = nil, false
+	}
 	if incremental == nil && responseFilter == nil && listPrices {
 		retained = &historyRetained{revision: revision, priceHash: priceHash,
-			files: make(map[string]historyRetainedFile, len(index.Files)), dupHashes: map[uint64]struct{}{}}
+			files: make(map[string]historyRetainedFile, len(index.Files))}
 	}
 	paths := make([]historyPathEntry, 0, len(index.Files))
 	for path, file := range index.Files {
@@ -482,22 +495,31 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	if retained != nil {
 		retained.seen = newHistoryBloom(historyRetainedBloomBits(totalRows))
 	}
-	// confirmed collects row hashes seen more than once, for the retained
-	// duplicate guard of a list-price merge.
-	var confirmed map[uint64]struct{}
+	// confirmed collects each row hash seen more than once, with the paths of
+	// the records that hold it, for the retained duplicate links of a
+	// list-price merge.
+	var confirmed map[uint64][]string
 	confirmedOverflow := false
 	if responseFilter == nil && listPrices {
-		confirmed = map[uint64]struct{}{}
+		confirmed = map[uint64][]string{}
 	}
-	confirm := func(hash uint64) {
+	// The first holder of a hash is the winner when its second sighting
+	// arrives, so the union of winner and sighting paths names every holder.
+	confirm := func(hash uint64, winner, path string) {
 		if confirmed == nil || confirmedOverflow {
 			return
 		}
-		if _, ok := confirmed[hash]; !ok && len(confirmed) >= historyMaxDupCandidates {
+		paths, ok := confirmed[hash]
+		if !ok && len(confirmed) >= historyMaxDupCandidates {
 			confirmedOverflow = true
 			return
 		}
-		confirmed[hash] = struct{}{}
+		for _, holder := range [2]string{winner, path} {
+			if !slices.Contains(paths, holder) {
+				paths = append(paths, holder)
+			}
+		}
+		confirmed[hash] = paths
 	}
 
 	latestFamily := map[historyFamilyLookup]historyFamilyCandidate{}
@@ -697,7 +719,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 				}
 				previous, ok := dupSelected[row.Hash]
 				if ok {
-					confirm(row.Hash)
+					confirm(row.Hash, previous.path, path)
 					if row.At > previous.at || row.At == previous.at && path > previous.path {
 						dupSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
 					}
@@ -781,7 +803,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 					}
 					previous, ok := partSelected[row.Hash]
 					if ok {
-						confirm(row.Hash)
+						confirm(row.Hash, previous.path, path)
 						if row.At > previous.at || row.At == previous.at && path > previous.path {
 							partSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
 						}

@@ -52,6 +52,15 @@ func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boar
 	p.lastCodes = append([]string(nil), snap.ErrorCodes...)
 }
 
+// commitMerger tells the kept merger that the view of revision is verified on
+// disk. A merger that holds no retained state for revision cannot start an
+// incremental merge, so the publisher drops it.
+func (p *historyPublisher) commitMerger(revision uint64) {
+	if p.merger != nil && !p.merger.Commit(revision) {
+		p.merger = nil
+	}
+}
+
 func (p *historyPublisher) indexMatchesLast(index edge.HistoryIndex, priceHash string) bool {
 	return p.hasLast &&
 		!p.lastStats.Pending &&
@@ -175,6 +184,13 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			release()
 		}
 	}()
+	// Every pass ends here: the published view holds the merged buckets, so a
+	// merger kept for the next pass never also holds them.
+	defer func() {
+		if p.merger != nil {
+			p.merger.ReleaseBuckets()
+		}
+	}()
 
 	at := fx.Clock().UTC()
 	var viewBytes []byte
@@ -214,9 +230,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
 		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
-			if p.merger != nil {
-				p.merger.Commit(p.lastStats.Revision)
-			}
+			p.commitMerger(p.lastStats.Revision)
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
 	}
@@ -245,6 +259,9 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 				return
 			}
 			existingRawHash = sha256.Sum256(raw)
+			// The reloaded bytes are the ones decoded; they are verified only
+			// if they still match the last published view.
+			verifiedOnDisk = verifiedOnDisk && existingRawHash == p.lastRawHash
 		}
 		decoded, err := boardusage.DecodeHistoryView(raw)
 		if err != nil {
@@ -264,13 +281,16 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
 		}
 	} else {
-		// Only a hash-verified previous view can supply unchanged buckets.
+		// Only a hash-verified previous view can supply unchanged buckets. An
+		// armed merge keeps them; the publisher drops its copy before merging,
+		// so a pass that falls back to a full merge does not hold both.
 		var prepareErr error
 		if verifiedOnDisk && p.merger != nil {
 			decodePrevious(viewBytes)
-			if previous != nil && previousErr == nil {
-				prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
+			if previous != nil && previousErr == nil && verifiedOnDisk {
+				_, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
 			}
+			previous, previousErr = nil, nil
 		}
 		if p.merger == nil {
 			p.merger = boardusage.NewHistoryMerger(store)
@@ -318,11 +338,11 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr),
 	}
 	if historyViewUnchanged(previous, next) {
-		if viewReadErr == nil && viewFound && verifiedOnDisk && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
+		if viewReadErr == nil && viewFound && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
+			// The decoded view equals this merge, and existingRawHash is the
+			// hash of the decoded bytes.
 			p.setLast(existingRawHash, priceHash, next)
-			if p.merger != nil {
-				p.merger.Commit(next.Merge.Stats.Revision)
-			}
+			p.commitMerger(next.Merge.Stats.Revision)
 		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
 		return errors.Join(previousErr, attemptErr)
@@ -360,9 +380,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, writeErr)
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 		p.setLast(writtenHash, priceHash, next)
-		if p.merger != nil {
-			p.merger.Commit(next.Merge.Stats.Revision)
-		}
+		p.commitMerger(next.Merge.Stats.Revision)
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)
 }

@@ -287,6 +287,113 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	}
 }
 
+// TestHistoryPublicationReleasesMergerBuckets protects the bound on a kept
+// merger: after any pass the published view holds the merged buckets, and the
+// merger does not. Rows come from the round-2 review of the incremental merge.
+func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	record := func(path, session string, hashes int) usagecache.HistoryRecord {
+		rec := usagecache.HistoryRecord{Path: path, Fingerprint: "fp1",
+			File: usagecache.HistoryFile{Harness: "claude", Session: session, Cwd: "/work/demo", Fingerprint: "fp1", Missing: true,
+				Cursor: usagecache.HistoryCursor{Size: 1, Offset: 1}},
+			Strings: []string{session, "/work/demo", "claude-opus-4-5"}}
+		for i := 1; i <= hashes; i++ {
+			rec.Rows = append(rec.Rows, usagecache.HistoryRow{Hash: uint64(i), At: at.UnixNano() + int64(i), Line: int64(i),
+				Refs: [3]uint32{0, 1, 2}, Prompt: 10, Counts: [5]int64{10, 1, 0, 0, 0}})
+		}
+		return rec
+	}
+	cases := []struct {
+		name    string
+		records []usagecache.HistoryRecord
+		// restart publishes once with another publisher, so the measured
+		// publisher starts with an up-to-date view it did not write.
+		restart bool
+	}{
+		// Finding 2: a restarted publisher whose merge equals the view on disk
+		// must still treat that view as verified and release the merger.
+		{name: "restart with an up-to-date view", restart: true,
+			records: []usagecache.HistoryRecord{record("/work/s1.jsonl", "s1", 3)}},
+		// Finding 3: a merge with more repeated rows than the retained limit
+		// keeps no retained state; its buckets must still be released.
+		{name: "duplicate overflow store", records: []usagecache.HistoryRecord{
+			record("/work/a.jsonl", "a", 32769), record("/work/b.jsonl", "b", 32769)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := usagecache.New(filepath.Join(home, "usage"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := root.History()
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := history.(edge.HistoryViewPersistence)
+			files := map[string]usagecache.HistoryFile{}
+			for _, rec := range tc.records {
+				if err := base.SaveRecord(rec); err != nil {
+					t.Fatal(err)
+				}
+				files[rec.Path] = rec.File
+			}
+			if err := base.SaveIndex(usagecache.HistoryIndex{Revision: 7, Files: files}); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(home, "transcripts")
+			if err := os.MkdirAll(source, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			store := &countingHistoryStore{HistoryViewPersistence: base}
+			fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder(),
+				Command: func(context.Context, edge.Command) edge.CommandReply {
+					t.Fatal("history publication started a provider command")
+					return edge.CommandReply{}
+				}}
+			cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+			if tc.restart {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+					t.Fatal(err)
+				}
+				store.viewSaves = 0
+			}
+			publisher := &historyPublisher{}
+			if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+				t.Fatal(err)
+			}
+			if tc.restart {
+				if store.viewSaves != 0 {
+					t.Fatalf("restart rewrote an up-to-date view %d times", store.viewSaves)
+				}
+				store.recordLoads = 0
+				at = at.Add(time.Minute)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+					t.Fatal(err)
+				}
+				if store.recordLoads != 0 {
+					t.Fatalf("pass after restart read %d history records; want 0", store.recordLoads)
+				}
+			}
+			// A merger that still holds its buckets answers from its cache.
+			if publisher.merger != nil {
+				merge, err := publisher.merger.MergeListPrices(cfg.Prices)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if merge.Stats.CacheHit {
+					t.Fatal("publisher's merger kept the merged buckets after the pass")
+				}
+			}
+		})
+	}
+}
+
 // Regression for PR #2318 review finding 1: when another collector/publisher
 // holds the history lock, publishHistoryView (both cold and warm fast-path)
 // must fail closed with ErrHistoryBusy and leave view.json and journal untouched.

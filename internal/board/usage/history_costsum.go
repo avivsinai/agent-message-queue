@@ -7,21 +7,33 @@ import (
 )
 
 const (
-	// historyCostFracBits places the grid at 2^-160 dollars, far below any
-	// priced token; finer parts of a row's cost are truncated toward zero.
-	historyCostFracBits = 160
-	// historyCostMaxBits bounds one row's grid magnitude to 2^32 dollars, so
-	// the 256-bit sum of up to 2^62 rows cannot reach its sign bit.
-	historyCostMaxBits = historyCostFracBits + 32
+	// historyCostFracBits places the fixed grid at 2^-128 dollars.
+	historyCostFracBits = 128
+	// historyCostMaxBits bounds one row in the fixed grid to below 2^100
+	// dollars. Every list-priced row fits: five int64 token classes of at most
+	// 2^63 tokens each, at most maxRate (10^6) dollars per 10^6 tokens, cost
+	// at most 5 * 2^63 * 1 < 2^66 dollars. Larger finite values, such as
+	// recorded provider costs, add exactly through the wide sum.
+	historyCostMaxBits = historyCostFracBits + 100
+	// historyCostFlushRows bounds the rows summed in the fixed grid between
+	// flushes: 2^27 rows below 2^228 each stay below the sign bit 2^255.
+	historyCostFlushRows = 1 << 27
+	// historyCostExactPrec holds any sum of float64 values exactly: the
+	// float64 range spans 2^-1074 to 2^1024, plus headroom for the count.
+	historyCostExactPrec = 2300
 )
 
-// historyCostSum adds costs exactly on a fixed binary grid. Its total depends
-// only on the multiset of added costs, never on their order, so a bucket that
-// collects its rows in a different order still encodes the same bytes.
+// historyCostSum adds costs exactly. Its total is the exact sum rounded once
+// to float64, so it depends only on the multiset of added costs, never on
+// their order: a bucket that collects its rows in a different order still
+// encodes the same bytes. Most costs add into a fixed 256-bit grid; a cost
+// outside that grid adds into an exact arbitrary-precision sum.
 type historyCostSum struct {
-	words [4]uint64 // two's complement of the sum times 2^historyCostFracBits
-	// special collects NaN, infinities, and rows at or above 2^32 dollars as
-	// infinities; these sums do not depend on order either.
+	words [4]uint64 // two's complement of the grid sum times 2^historyCostFracBits
+	rows  int
+	wide  *big.Float
+	// special collects NaN and infinite inputs; their sum does not depend on
+	// order either.
 	special    float64
 	hasSpecial bool
 }
@@ -37,21 +49,27 @@ func (s *historyCostSum) add(v float64) {
 	frac, exp := math.Frexp(math.Abs(v))
 	mantissa := uint64(math.Ldexp(frac, 53))
 	shift := exp - 53 + historyCostFracBits
-	if shift+53 > historyCostMaxBits {
-		s.special, s.hasSpecial = s.special+math.Copysign(math.Inf(1), v), true
-		return
-	}
 	if shift < 0 {
-		if shift <= -64 {
+		// Bits below the grid: shift right only when no set bit is lost.
+		if shift <= -64 || mantissa&(uint64(1)<<uint(-shift)-1) != 0 {
+			s.addWide(v)
 			return
 		}
 		mantissa >>= uint(-shift)
 		shift = 0
 	}
+	if shift+53 > historyCostMaxBits {
+		s.addWide(v)
+		return
+	}
+	if s.rows == historyCostFlushRows {
+		s.flush()
+	}
+	s.rows++
 	var magnitude [4]uint64
 	word, offset := shift/64, uint(shift%64)
 	magnitude[word] = mantissa << offset
-	if offset != 0 {
+	if offset != 0 && word+1 < len(magnitude) {
 		magnitude[word+1] = mantissa >> (64 - offset)
 	}
 	var carry uint64
@@ -64,8 +82,15 @@ func (s *historyCostSum) add(v float64) {
 	}
 }
 
-// total rounds the exact sum to the nearest float64.
-func (s *historyCostSum) total() float64 {
+func (s *historyCostSum) addWide(v float64) {
+	if s.wide == nil {
+		s.wide = new(big.Float).SetPrec(historyCostExactPrec)
+	}
+	s.wide.Add(s.wide, new(big.Float).SetFloat64(v))
+}
+
+// grid returns the exact value of the fixed-grid sum.
+func (s *historyCostSum) grid() *big.Float {
 	words := s.words
 	negative := words[3]>>63 == 1
 	if negative {
@@ -78,11 +103,28 @@ func (s *historyCostSum) total() float64 {
 	for i := len(words) - 1; i >= 0; i-- {
 		x.Lsh(x, 64).Or(x, new(big.Int).SetUint64(words[i]))
 	}
-	sum := new(big.Float).SetInt(x)
-	value, _ := sum.SetMantExp(sum, -historyCostFracBits).Float64()
 	if negative {
-		value = -value
+		x.Neg(x)
 	}
+	sum := new(big.Float).SetInt(x)
+	return sum.SetMantExp(sum, -historyCostFracBits)
+}
+
+func (s *historyCostSum) flush() {
+	if s.wide == nil {
+		s.wide = new(big.Float).SetPrec(historyCostExactPrec)
+	}
+	s.wide.Add(s.wide, s.grid())
+	s.words, s.rows = [4]uint64{}, 0
+}
+
+// total rounds the exact sum to the nearest float64.
+func (s *historyCostSum) total() float64 {
+	sum := s.grid()
+	if s.wide != nil {
+		sum = new(big.Float).SetPrec(historyCostExactPrec).Add(s.wide, sum)
+	}
+	value, _ := sum.Float64()
 	if s.hasSpecial {
 		return s.special + value
 	}
