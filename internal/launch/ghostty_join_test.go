@@ -157,6 +157,21 @@ func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 	}
 }
 
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7828942991
+// reports that an explicit placement needs its own remedy, not one-seat advice.
+func TestGhosttyJoinExplicitPlacementRemedy(t *testing.T) {
+	_, request, _ := seedGhosttyJoinRequest(t)
+	request.Placement = &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutColumns}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason {
+		t.Fatalf("explicit-placement join = %+v, %v", result, err)
+	}
+	want := "amq launch --session " + request.Session + " --on-live keep without --placement"
+	if !strings.Contains(result.Remedy, want) || strings.Contains(result.Remedy, "declare one new seat") {
+		t.Fatalf("explicit-placement remedy = %q", result.Remedy)
+	}
+}
+
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
 // requires a recorded split to avoid a second dispatch on retry.
 func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
