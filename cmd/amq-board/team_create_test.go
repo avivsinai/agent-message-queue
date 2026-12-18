@@ -51,7 +51,8 @@ func TestTeamFleetEnablesRecovery(t *testing.T) {
 	}
 }
 
-// v0.279.0 non-terminal actions must survive the new declaration default.
+// #2699 follow-up (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7830238764):
+// keep the in-process check that released no-key actions resume with recovery off.
 func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	raw, err := os.ReadFile(filepath.Join("testdata", "legacy_team_v0.279.0.json"))
@@ -116,6 +117,8 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 	}
 }
 
+// #2699 follow-up (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7830238764):
+// keep one child-process check of the board-to-setup boundary for released no-key actions.
 func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	fleet, data, err := legacyTeamFleet(f.request, f.plan.Repository)
@@ -157,79 +160,6 @@ func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 	childFleet, err := os.ReadFile(plan.FleetPath)
 	if err != nil || !bytes.Equal(childFleet, data) {
 		t.Fatalf("saved fleet changed during setup: %s, %v", childFleet, err)
-	}
-}
-
-func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		option launchapi.DecisionChoiceV1
-	}{
-		{name: "resume", option: launchapi.DecisionAcceptDegraded},
-		{name: "abort removes canonical declaration", option: launchapi.DecisionAbort},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newTeamCreateTestEnvWithMode(t, "")
-			firstOps := newTeamTestOperations(t, f.base, true, &f.applyCall)
-			first := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, firstOps, func(context.Context) bool { return true })
-			if first.Indeterminate || len(first.Choices) != 1 {
-				t.Fatalf("first submit = %+v", first)
-			}
-			saved, found, err := f.store.LookupOwnerAction(f.answer)
-			if err != nil || !found || saved.State != teamLaunchPrepared {
-				t.Fatalf("saved launch choice = %+v, %t, %v", saved, found, err)
-			}
-			plan, err := decodeTeamCreatePlan(saved.Payload, f.request, f.store)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fleet, data, err := legacyTeamFleet(f.request, plan.Repository)
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan.Fleet, plan.FleetData = fleet, data
-			currentDeclaration, err := internallaunch.MarshalProjectConfig(plan.Fleet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i := range plan.DeclarationFiles {
-				if plan.DeclarationFiles[i].Path == ".amq/launch.json" && !plan.DeclarationFiles[i].Existing {
-					plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(currentDeclaration))
-				}
-			}
-			payload, err := json.Marshal(plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.store.CommitOwnerAction(f.answer, saved.State, saved.State, saved.Result, payload, false); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(plan.FleetPath, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			answer := f.answer
-			answer.Item, answer.Option = first.Choices[0].ActionID, string(tc.option)
-			ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, false)
-			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
-			if result.Indeterminate {
-				t.Fatalf("legacy %s = %+v", tc.option, result)
-			}
-			if tc.option == launchapi.DecisionAcceptDegraded {
-				if result.ID != "message-one" || f.applyCall != 1 {
-					t.Fatalf("legacy resume = %+v, applies=%d", result, f.applyCall)
-				}
-			} else {
-				if !strings.Contains(result.Reason, "Launch aborted") || f.applyCall != 0 {
-					t.Fatalf("legacy abort = %+v, applies=%d", result, f.applyCall)
-				}
-				if _, err := os.Stat(filepath.Join(f.project, ".amq", "launch.json")); !os.IsNotExist(err) {
-					t.Fatalf("canonical declaration remains after Abort: %v", err)
-				}
-			}
-		})
 	}
 }
 

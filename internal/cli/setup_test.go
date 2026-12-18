@@ -63,6 +63,111 @@ func (a setupFixtureAdapter) ValidateCommittedConfig(launch.CommittedConfigReque
 	return nil
 }
 
+func TestSetupRootBaseAndExistingSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, hub                    string
+		existing, configured, direct bool
+	}{
+		{name: "base", hub: "hub"},
+		{name: "known_session", hub: ".agent-mail", existing: true, direct: true},
+		{name: "configured_session", hub: "hub", existing: true, configured: true, direct: true},
+		{name: "generic_session", hub: "hub", existing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProjectFixture(t, "claude")
+			base := filepath.Join(t.TempDir(), tc.hub)
+			root := base
+			wantSession := filepath.Join(base, "team")
+			if tc.configured {
+				data, err := json.Marshal(amqrc{Root: base})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(filepath.Dir(base), ".amqrc"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.existing {
+				if err := fsq.EnsureRootDirs(base); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				root, err = provisionNewNamedSession(base, "team", nil, []string{"worker"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantSession = filepath.Join(root, "team")
+				if tc.direct {
+					wantSession = root
+				}
+			}
+			t.Setenv(envRoot, root)
+			t.Setenv(envBaseRoot, base)
+			t.Setenv(envSession, "team")
+			args := []string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "team", "--launcher-preference", "commands", "--json"}
+			output, err := captureEnvStdout(t, func() error { return runSetup(args) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result setupResult
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatal(err)
+			}
+			// PR #2719 review: a later unpinned launch must resolve the same
+			// session without relying on setup's environment.
+			for _, key := range []string{envRoot, envBaseRoot, envSession} {
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolvedRoot, routed, err := resolveMailboxRoot(&commonFlags{Root: root}, "team")
+			if err != nil || !routed || !sameTreeIdentity(resolvedRoot, wantSession) {
+				t.Fatalf("unpinned session resolution = %q, routed=%t, err=%v; want %q", resolvedRoot, routed, err, wantSession)
+			}
+			foundProvision := false
+			for _, change := range result.Preview.Changes {
+				if change.Action == "ensure queue and roster mailboxes" {
+					foundProvision = true
+					if change.Path != wantSession {
+						t.Fatalf("provision path = %q, want %q", change.Path, wantSession)
+					}
+				}
+			}
+			if !foundProvision {
+				t.Fatalf("missing provision change: %#v", result.Preview.Changes)
+			}
+			if _, err := os.Lstat(filepath.Join(wantSession, "team")); !os.IsNotExist(err) {
+				t.Fatalf("nested session exists at %s", filepath.Join(wantSession, "team"))
+			}
+			if err := validateSetupMailbox(wantSession, "worker"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.direct {
+				secondOutput, err := captureEnvStdout(t, func() error { return runSetup(args) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				var second setupResult
+				if err := json.Unmarshal([]byte(secondOutput), &second); err != nil || second.Status != "unchanged" {
+					t.Fatalf("second setup = %#v, err=%v", second, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSetupReservedSessionNameNeedsSessionEvidence(t *testing.T) {
+	base := filepath.Join(t.TempDir(), ".agent-mail")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []string{"agents", "extensions"} {
+		if setupExistingSessionRoot(filepath.Join(base, session), session) {
+			t.Fatalf("base-owned directory %q classified as a session", session)
+		}
+	}
+}
+
 func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	project := setupProjectFixture(t, "claude", "codex", "grok", launch.CursorProvider)
 	const gitignoreBefore = "# user-owned bytes\ncustom/cache\n"

@@ -339,10 +339,14 @@ func (state *wakeDoorbellState) recordDialogHold(now time.Time, recheck time.Dur
 }
 
 func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
-	state.recordAttemptWithBase(now, wakeDoorbellRetryBase, wakeDoorbellRetryMax)
 	if state.phase == wakeDoorbellParked {
-		state.nextParkedOffer = state.nextAttempt
+		// A draft that keeps delivery busy is not an offer: keep the parked
+		// cadence and its unspent promotion instead of polling on the retry
+		// ladder and writing a ledger record pair every two minutes.
+		state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
+		return
 	}
+	state.recordAttemptWithBase(now, wakeDoorbellRetryBase, wakeDoorbellRetryMax)
 }
 
 // parkCurrentCohort is the acknowledgement seam: a future injected-ack policy
