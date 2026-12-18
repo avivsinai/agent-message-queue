@@ -216,6 +216,9 @@ type PlanRequest struct {
 	// logDecisions is true only while building argv for an actual start.
 	// Prepare and dry-run planning must not claim that approval was added.
 	logDecisions bool
+	// nativeAdoptionBase is the same opened base root guarded by the
+	// adoption lock. It is never persisted or sent to a provider.
+	nativeAdoptionBase *fsq.DeliveryRoot
 	// Command is the committed command, executable first. An adapter that
 	// is not selected by its executable (acp) plans from it.
 	Command       []string
