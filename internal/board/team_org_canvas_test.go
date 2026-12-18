@@ -249,6 +249,7 @@ const listMode = current.container.querySelector('[data-team-org-mode="list"]'),
 listMode.focus(); click(listMode);
 assert(leadOpen.hidden && leadOpen.getAttribute("aria-expanded") == null && !leadOpen.disabled && current.home.children.includes(current.article), "List still exposed a card button: " + JSON.stringify({attrs:leadOpen.attrs, hidden:leadOpen.hidden}));
 click(leadOpen); assert(current.home.children.includes(current.article) && current.panel.hidden, "List card click moved the article into the panel");
+click(current.indexLink); assert(current.home.children.includes(current.article) && current.panel.hidden, "List index click moved the article into the panel");
 canvasMode.focus(); click(canvasMode);
 assert(document.activeElement === canvasMode && document.activeElement !== current.article && !leadOpen.hidden && leadOpen.getAttribute("aria-expanded") === "true", "List to Canvas did not restore native card semantics and focus");
 click(current.close);
@@ -432,7 +433,7 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
   const teams = current.tree.querySelectorAll("[data-team-org-session]");
   assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
-model.team_org.teams[1].leads = [{session:"session-0",handle:"team",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
+model.team_org.teams[1].leads = [{session:"session-0",handle:"team-name",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
 encoded.textContent = JSON.stringify(model); render();
 const ambiguousName = current.tree.querySelectorAll(".team-org-name-toggle").find(node => node.getAttribute("data-team-session") === "session-0"), ambiguousHash = window.location.hash;
 assert(ambiguousName && ambiguousName.getAttribute("aria-label") === "Open session-0 team details" && ambiguousName.parentElement.textContent === "session-0", "two leads did not expose the team-name panel button beside its text");

@@ -204,6 +204,7 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 		t.Fatalf("shared root = %+v", org.Root)
 	}
 	m.TeamPage.Org = org
+	org.QuestionNote = "Questions could not be fully read."
 	var page strings.Builder
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
@@ -217,6 +218,9 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
 	if strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
 		t.Fatal("coordinator server visibility or Floor target is wrong")
+	}
+	if !strings.Contains(html, "at least 0 waiting questions") {
+		t.Fatal("partial coordinator question coverage lost the at-least qualifier")
 	}
 	if at := strings.Index(html, "<script"); at >= 0 {
 		html = html[:at]

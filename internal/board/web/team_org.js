@@ -82,7 +82,7 @@
       var name = element("button", "team-org-name-toggle");
       name.type = "button";
       name.setAttribute("aria-label", "Open " + face.name + " team details");
-      name.id = "team-org-" + face.session + "-team-name-open";
+      name.id = "team-org-" + face.session + "-team:name-open";
       name.setAttribute("data-team-org-open", "");
       name.setAttribute("data-team-session", face.session);
       name.setAttribute("data-team-handle", "");
@@ -285,6 +285,7 @@
     if (index && boundTeamPanelIndex !== index) {
       boundTeamPanelIndex = index;
       index.addEventListener("click", function (event) {
+        if (!canvasActive(canvasParts(view))) { return; }
         var link = event.target.closest("a");
         if (!link) { return; }
         var href = "";

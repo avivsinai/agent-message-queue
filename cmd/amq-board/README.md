@@ -203,20 +203,8 @@ fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Focus reveals an off-screen card, and page replacement
 restores its frame position. Phone, print, and no-script views retain the list.
 The chart adds no execution controls or another data read.
-On desktop Canvas, a card or the team index opens the existing team article in
-one detail panel. A coder selection highlights its Agents row without adding a
-new URL fragment. The coordinator has a server-rendered section with its
-recorded state, questions and Inbox or Floor link. JavaScript moves the
-original article, composer, forms and actions into the panel; it never clones
-them or resets the chat reading position. Close, List and phone layout restore
-the article. List and phone hide the panel buttons and keep only card text.
-The first fit measures the frame after the panel opens. A newly opened chat
-starts at its newest message. Hash navigation preserves explicit panel focus.
-Escape inside a non-empty composer does not close; elsewhere it closes,
-retains the draft, and returns focus to the live card. No-script views retain
-every article and the coordinator section. List and phone also keep the
-coordinator section available. Print retains every team article and the
-coordinator section.
+Team panel behavior, interaction, accessibility, and fallbacks follow the
+[board product contract](../../internal/board/web/PRODUCT.md).
 
 ## New team
 
