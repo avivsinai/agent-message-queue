@@ -96,6 +96,8 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	}
 }
 
+// Rollback compatibility review: released readers reject an agy config after
+// rolling back from the agy writer release; see the PR description.
 func TestReadCaptureConfigAcceptsAgyBeforeWriter(t *testing.T) {
 	root, _, cfg, _ := captureFixture(t)
 	cfg.Harness = "agy"

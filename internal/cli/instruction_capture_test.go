@@ -345,23 +345,6 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	}
 }
 
-func TestInstructionConfigureKeepsAgyWriterOff(t *testing.T) {
-	setOptionalEnv(t, envMe, "", false)
-	clearInstructionAgentMarkers(t)
-	root := t.TempDir()
-	if err := fsq.EnsureRootDirs(root); err != nil {
-		t.Fatal(err)
-	}
-	err := runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--harness", "agy",
-		"--native-session", "agy-session", "--target-id", "agy:lead", "--instance", "inst-abc", "--enable", "--json"})
-	if err == nil {
-		t.Fatal("agy capture writer opened before its reader release")
-	}
-	if _, statErr := os.Stat(filepath.Join(root, "agents", "lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(statErr) {
-		t.Fatalf("refused agy configuration was written: %v", statErr)
-	}
-}
-
 // Regression for bead agent-message-queue-9ze1: the configure --harness help
 // text named only claude even though the validator accepts pi. Assert the
 // exact help line so the test fails on pre-fix code without needing the new

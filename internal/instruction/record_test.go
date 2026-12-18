@@ -115,6 +115,8 @@ func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
 		method  string
 	}{
 		{name: "pi", harness: "pi", target: "pi:lead", method: "input.interactive"},
+		// Rollback compatibility review: released readers return invalid_provenance
+		// for agy evidence after a writer rollback; see the PR description.
 		{name: "agy", harness: "agy", target: "agy:lead", method: "UserPromptSubmit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
