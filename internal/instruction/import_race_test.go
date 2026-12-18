@@ -27,6 +27,7 @@ func reopenImportRoot(t *testing.T, path string) *fsq.DeliveryRoot {
 	return root
 }
 
+// Rerunning the same bundle after a partial import must be idempotent.
 func TestImportORResumesPartialBatch(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
@@ -50,6 +51,7 @@ func TestImportORResumesPartialBatch(t *testing.T) {
 	}
 }
 
+// Rerunning the same bundle after an interrupted import must be idempotent.
 func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 	clean := newImportFixture(t)
 	crashed := newImportFixture(t)
@@ -101,20 +103,6 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 	}
 }
 
-func TestStartNumberingRefusesImportedHistory(t *testing.T) {
-	fixture := newImportFixture(t)
-	plan, err := PlanImport(fixture.root, testImportBundle(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
-	if started, err := StartNumbering(fixture.root); started || displayid.ErrorReason(err) != "records_exist" {
-		t.Fatalf("StartNumbering = %v, %v", started, err)
-	}
-}
-
 func importCommittedFiles(t *testing.T, root *fsq.DeliveryRoot) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -141,6 +129,7 @@ func importCommittedFiles(t *testing.T, root *fsq.DeliveryRoot) map[string]strin
 	return files
 }
 
+// The import contract requires identical concurrent commits to leave one copy.
 func TestImportORConcurrentIdenticalCommitWritesOneCopy(t *testing.T) {
 	fixture := newImportFixture(t)
 	other := reopenImportRoot(t, fixture.root.Base())
@@ -181,6 +170,7 @@ func TestImportORConcurrentIdenticalCommitWritesOneCopy(t *testing.T) {
 	}
 }
 
+// The import contract requires a conflicting batch to preserve existing records.
 func TestImportORCommitConflictWritesNothing(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
@@ -207,6 +197,7 @@ func TestImportORCommitConflictWritesNothing(t *testing.T) {
 	}
 }
 
+// The import contract treats a changed timestamp as a conflict, not a new record.
 func TestImportORConcurrentTimestampChangeConflicts(t *testing.T) {
 	fixture := newImportFixture(t)
 	other := reopenImportRoot(t, fixture.root.Base())

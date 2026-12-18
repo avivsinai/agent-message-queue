@@ -501,7 +501,7 @@ Subcommands:
   accept           Accept the exact current deviation through the unpinned owner terminal
   supersede        Link an instruction successor through the unpinned owner terminal
   promise          List promises and record doer due-time changes
-  import           Validate inert owner-history bundles from the unpinned owner terminal
+  import           Validate or import inert owner history from the unpinned owner terminal
 
 Examples:
   amq instruction show <message-id> --json --verify-owner

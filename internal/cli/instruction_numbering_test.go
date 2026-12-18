@@ -68,6 +68,7 @@ func TestInstructionStartNumbering(t *testing.T) {
 		standing := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
 			"--kind", "decision", "--labels", "standing-order", "--thread", "standing-orders", "--body", "first standing order", "--json")
 		assertShow("S1", standing["id"].(string))
+		// PR review: plain owner decisions were left unnumbered.
 		decision := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
 			"--kind", "decision", "--body", "plain owner decision", "--json")
 		assertShow(fmt.Sprintf("OR-%04d", 2), decision["id"].(string))
@@ -104,6 +105,7 @@ func TestInstructionStartNumbering(t *testing.T) {
 	})
 }
 
+// PR review: owner dispatch created an instruction without an alias.
 func TestOwnerDispatchAllocatesDisplayAlias(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "coordinator", "user", "seat")
 	setOptionalEnv(t, envMe, "", false)
@@ -126,9 +128,16 @@ func TestOwnerDispatchAllocatesDisplayAlias(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, row := range rows {
-		if row.Record.MessageID == result.Opener && row.Record.DisplayNumber != fmt.Sprintf("OR-%04d", 1) {
-			t.Fatalf("owner dispatch display = %q", row.Record.DisplayNumber)
+		if row.Record.MessageID == result.Opener {
+			found = true
+			if row.Record.DisplayNumber != fmt.Sprintf("OR-%04d", 1) {
+				t.Fatalf("owner dispatch display = %q", row.Record.DisplayNumber)
+			}
 		}
+	}
+	if !found {
+		t.Fatal("owner dispatch opener is missing from instruction list")
 	}
 }

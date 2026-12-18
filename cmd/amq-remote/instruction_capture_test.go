@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
+// PR review: a staged capture reported saved without an alias.
 func TestOwnerPromptCaptureDuringCleanupAllocatesAlias(t *testing.T) {
 	path := t.TempDir()
 	if err := fsq.EnsureRootDirs(path); err != nil {

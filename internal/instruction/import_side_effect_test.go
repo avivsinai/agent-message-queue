@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+// The import contract leaves staged native captures untouched and unread.
 func TestImportORDoesNotIngestStagedNativeCapture(t *testing.T) {
 	fixture := newImportFixture(t)
 	cfg := defaultCaptureConfig(fixture.root, "synthetic-seat")

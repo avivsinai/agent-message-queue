@@ -157,7 +157,7 @@ func TestImportORReadsInertLosslessHistory(t *testing.T) {
 	}
 }
 
-// C41: a missing owner outbox returns a typed error instead of a generic scan failure.
+// PR review: a missing owner outbox returned a generic scan failure instead of a typed refusal.
 func TestImportORMissingOutboxIsTyped(t *testing.T) {
 	rootPath := t.TempDir()
 	if err := fsq.EnsureRootDirs(rootPath); err != nil {
@@ -198,7 +198,7 @@ func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
 	}
 }
 
-// C41: malformed, future, and foreign rows do not hide valid imported history.
+// PR review: malformed, future, and foreign rows hid valid imported history.
 func TestImportORMalformedRowDoesNotHideValidRows(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
