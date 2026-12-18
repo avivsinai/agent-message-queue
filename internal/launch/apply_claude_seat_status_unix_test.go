@@ -72,7 +72,7 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 			if result.Outcome != ApplyOutcomeApplied {
 				t.Fatalf("real Claude Prepare/Apply = %#v", result)
 			}
-			if len(result.Observations) != 1 || strings.Contains(result.Observations[0].Warning, "does not support Notification") != test.wantVersionWarning {
+			if len(result.Observations) != 1 || strings.Contains(result.Observations[0].Warning, "reports no status") != test.wantVersionWarning {
 				t.Fatalf("Apply observations = %#v, want version warning %t", result.Observations, test.wantVersionWarning)
 			}
 		})
