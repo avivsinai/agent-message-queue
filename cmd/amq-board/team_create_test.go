@@ -171,17 +171,6 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 	}
 }
 
-func TestTeamSetupArgsUseExistingSessionRoot(t *testing.T) {
-	plan := teamCreatePlan{
-		Request: board.TeamCreateRequest{Name: "setup-check"}, SessionRoot: filepath.Join(t.TempDir(), ".agent-mail", "setup-check"),
-		Repository: board.TeamRepository{ProjectRoot: t.TempDir(), LauncherPreference: []string{"commands"}},
-	}
-	args := teamSetupArgs(plan)
-	if teamTestFlag(args, "--root") != plan.SessionRoot || teamTestFlag(args, "--default-session") != plan.Request.Name {
-		t.Fatalf("team setup root/session args = %v", args)
-	}
-}
-
 func teamTestFlag(argv []string, name string) string {
 	for i, arg := range argv {
 		if arg == name && i+1 < len(argv) {

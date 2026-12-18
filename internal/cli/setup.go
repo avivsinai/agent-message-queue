@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"golang.org/x/term"
 )
 
@@ -155,7 +156,7 @@ func runSetup(args []string) (returnErr error) {
 		"Configure this project after previewing every change.",
 		"Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.",
 		"Launcher detection is probe-only; setup never calls a launcher backend.",
-		"When --root names an existing session root and AMQ knows its parent as the base (.agent-mail, an .amqrc ancestor, or AM_BASE_ROOT), setup provisions it without appending the default session again.")
+		"When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -1325,8 +1326,24 @@ func setupExistingSessionRoot(root, session string) bool {
 	if filepath.Base(resolved) != session {
 		return false
 	}
-	_, _, skip := classifySessionChild(filepath.Dir(resolved), session)
-	return !skip && sameCleanPath(absPath(baseRootOf(root)), filepath.Dir(resolved))
+	parent := filepath.Dir(resolved)
+	defaultParent := filepath.Join(filepath.Dir(parent), route.DefaultRootName)
+	persistentBase := sameTreeIdentity(parent, defaultParent)
+	if !persistentBase {
+		result, err := routeWalker().FindAmqrcForRoot(resolved)
+		if err == nil && result.Config.Root != "" {
+			base := result.Config.Root
+			if !filepath.IsAbs(base) {
+				base = filepath.Join(result.Dir, base)
+			}
+			persistentBase = sameCleanPath(absPath(base), parent)
+		}
+	}
+	if !persistentBase {
+		return false
+	}
+	_, _, skip := classifySessionChild(parent, session)
+	return !skip
 }
 
 func setupNeedsProvisioning(root, session string, agents []string, sessionRootDirect bool) (bool, error) {
@@ -1422,8 +1439,17 @@ func commitSetup(state setupState) ([]string, error) {
 			if err := fsq.EnsureRootDirs(state.queueRoot); err != nil {
 				return written, fmt.Errorf("failed to create root directories: %w", err)
 			}
+			identity, err := fsq.SnapshotDeliveryRoot(state.queueRoot)
+			if err != nil {
+				return written, err
+			}
+			sessionRoot, err := fsq.OpenDeliveryRoot(state.queueRoot, identity)
+			if err != nil {
+				return written, err
+			}
+			defer func() { _ = sessionRoot.Close() }()
 			for _, agent := range withReservedHumanHandle(projectRosterHandles(state.projectConfig)) {
-				if err := fsq.EnsureAgentDirs(state.queueRoot, agent); err != nil {
+				if err := sessionRoot.EnsureAgentDirs(agent); err != nil {
 					return written, fmt.Errorf("failed to create session mailbox for %s: %w", agent, err)
 				}
 			}

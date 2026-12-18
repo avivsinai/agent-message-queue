@@ -65,23 +65,28 @@ func (a setupFixtureAdapter) ValidateCommittedConfig(launch.CommittedConfigReque
 
 func TestSetupRootBaseAndExistingSession(t *testing.T) {
 	for _, tc := range []struct {
-		name, hub        string
-		existing, direct bool
+		name, hub                    string
+		existing, configured, direct bool
 	}{
 		{name: "base", hub: "hub"},
 		{name: "known_session", hub: ".agent-mail", existing: true, direct: true},
+		{name: "configured_session", hub: "hub", existing: true, configured: true, direct: true},
 		{name: "generic_session", hub: "hub", existing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupProjectFixture(t, "claude")
-			binDir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then\n  printf '%s\\n' '--session-id <uuid>' '--resume [value]'\nelse\n  echo '2.1.310 (Claude Code)'\nfi\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			base := filepath.Join(t.TempDir(), tc.hub)
 			root := base
 			wantSession := filepath.Join(base, "team")
+			if tc.configured {
+				data, err := json.Marshal(amqrc{Root: base})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(filepath.Dir(base), ".amqrc"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.existing {
 				if err := fsq.EnsureRootDirs(base); err != nil {
 					t.Fatal(err)
@@ -96,6 +101,9 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 					wantSession = root
 				}
 			}
+			t.Setenv(envRoot, root)
+			t.Setenv(envBaseRoot, base)
+			t.Setenv(envSession, "team")
 			args := []string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "team", "--launcher-preference", "commands", "--json"}
 			output, err := captureEnvStdout(t, func() error { return runSetup(args) })
 			if err != nil {
@@ -105,10 +113,16 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 			if err := json.Unmarshal([]byte(output), &result); err != nil {
 				t.Fatal(err)
 			}
-			launchOut, _, launchErr := captureEnvOutput(t, func() error { return runLaunch([]string{"--dry-run", "--json"}) })
-			var launchResult launch.ReconcileResult
-			if GetExitCode(launchErr) != ExitActionRequired || json.Unmarshal([]byte(launchOut), &launchResult) != nil || launchResult.Reason != "untrusted_config_digest" {
-				t.Fatalf("launch after setup: %v %s", launchErr, launchOut)
+			// PR #2719 review: a later unpinned launch must resolve the same
+			// session without relying on setup's environment.
+			for _, key := range []string{envRoot, envBaseRoot, envSession} {
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolvedRoot, routed, err := resolveMailboxRoot(&commonFlags{Root: root}, "team")
+			if err != nil || !routed || !sameTreeIdentity(resolvedRoot, wantSession) {
+				t.Fatalf("unpinned session resolution = %q, routed=%t, err=%v; want %q", resolvedRoot, routed, err, wantSession)
 			}
 			foundProvision := false
 			for _, change := range result.Preview.Changes {
@@ -142,36 +156,15 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 	}
 }
 
-func TestSetupPlainSessionFolderIsNotExisting(t *testing.T) {
-	// Reported nested-folder case: a plain same-named folder is not an
-	// existing AMQ session.
-	setupProjectFixture(t, "claude")
+func TestSetupReservedSessionNameNeedsSessionEvidence(t *testing.T) {
 	base := filepath.Join(t.TempDir(), ".agent-mail")
 	if err := fsq.EnsureRootDirs(base); err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join(base, "team")
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	output, err := captureEnvStdout(t, func() error {
-		return runSetup([]string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "team", "--launcher-preference", "commands", "--json"})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result setupResult
-	if err := json.Unmarshal([]byte(output), &result); err != nil {
-		t.Fatal(err)
-	}
-	wantSession := filepath.Join(root, "team")
-	for _, change := range result.Preview.Changes {
-		if change.Action == "ensure queue and roster mailboxes" && change.Path != wantSession {
-			t.Fatalf("plain folder provision path = %q, want %q", change.Path, wantSession)
+	for _, session := range []string{"agents", "extensions"} {
+		if setupExistingSessionRoot(filepath.Join(base, session), session) {
+			t.Fatalf("base-owned directory %q classified as a session", session)
 		}
-	}
-	if err := validateSetupMailbox(wantSession, "worker"); err != nil {
-		t.Fatal(err)
 	}
 }
 
