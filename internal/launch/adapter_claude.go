@@ -21,10 +21,7 @@ func (adapter *ClaudeAdapter) Name() string      { return ClaudeProvider }
 func (adapter *ClaudeAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *ClaudeAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	if err := validateCommittedConfig(request, claudeEnvRules(), claudeArgRules(), claudeBypassArgs()); err != nil {
-		return err
-	}
-	return validateSingleStaticArgument(request.Args, "--permission-mode")
+	return validateCommittedConfig(request, claudeEnvRules(), claudeArgRules(), claudeBypassArgs())
 }
 
 func (adapter *ClaudeAdapter) Capabilities(ctx context.Context) AdapterCapabilities {

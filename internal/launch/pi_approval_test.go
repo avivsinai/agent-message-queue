@@ -267,6 +267,7 @@ func TestPiUserTrustFlagsSkipSavedTrust(t *testing.T) {
 	}
 }
 
+// #2718: replay scanned raw command tokens instead of partitioned trust flags.
 func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 	for _, test := range []struct {
 		name     string
@@ -275,7 +276,6 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 	}{
 		{name: "changed opt-in refuses", mismatch: true},
 		{name: "new saved denial removes automatic approval"},
-		{name: "new saved denial preserves user approval", userFlag: "--approve"},
 		{name: "new saved denial preserves user no-approval", userFlag: "--no-approve"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -317,11 +317,7 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 				t.Fatalf("journal pinned environment missing: %#v", journal.Plan.Agents[0])
 			}
 			if test.userFlag != "" {
-				expectedApprovals := 0
-				if test.userFlag == "--approve" {
-					expectedApprovals = 1
-				}
-				if countArg(journal.Plan.Agents[0].Argv, test.userFlag) != 1 || countArg(journal.Plan.Agents[0].Argv, "--approve") != expectedApprovals {
+				if countArg(journal.Plan.Agents[0].Argv, test.userFlag) != 1 || countArg(journal.Plan.Agents[0].Argv, "--approve") != 0 {
 					t.Fatalf("journal duplicated or replaced user flag: %#v", journal.Plan.Agents[0].Argv)
 				}
 			}
@@ -351,18 +347,20 @@ func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 				}
 				return
 			}
-			expectedApprovals, expectedDenials := 0, 0
-			switch test.userFlag {
-			case "--approve":
-				expectedApprovals = 1
-			case "--no-approve":
+			expectedDenials := 0
+			if test.userFlag == "--no-approve" {
 				expectedDenials = 1
 			}
-			if result.AggregateCode != 0 || countArg(replayed.Argv, "--approve") != expectedApprovals || countArg(replayed.Argv, "--no-approve") != expectedDenials {
+			if result.AggregateCode != 0 || countArg(replayed.Argv, "--approve") != 0 || countArg(replayed.Argv, "--no-approve") != expectedDenials {
 				t.Fatalf("denial replay result=%#v plan=%#v", result, replayed)
 			}
 			if test.userFlag == "" && replayed.EnvOverlay[piAgentDirEnv] != agentDir {
 				t.Fatalf("denial replay environment missing: %#v", replayed)
+			}
+			if test.userFlag != "" {
+				if _, pinned := replayed.EnvOverlay[piAgentDirEnv]; pinned {
+					t.Fatalf("explicit denial revalidated saved trust: %#v", replayed.EnvOverlay)
+				}
 			}
 		})
 	}

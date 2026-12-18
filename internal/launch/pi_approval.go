@@ -47,8 +47,13 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 
 // piUserTrustOverride reports whether argv already carries Pi's decision.
 func piUserTrustOverride(args []string) bool {
-	return slices.Contains(args, "--approve") || slices.Contains(args, "-a") ||
-		slices.Contains(args, "--no-approve") || slices.Contains(args, "-na")
+	allowed := piBypassArgs()
+	for _, arg := range args {
+		if _, ok := allowed[arg]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // revalidateJournaledPiApproval can only remove approval on replay. It never

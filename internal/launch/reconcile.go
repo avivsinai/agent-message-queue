@@ -1176,16 +1176,22 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
-		if journal.ApprovePi && adapter.Name() == PiProvider && !piUserTrustOverride(cfg.Command[1:]) {
-			pi, ok := adapter.(*PiAdapter)
-			if !ok {
-				return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
-			}
-			revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+		if journal.ApprovePi && adapter.Name() == PiProvider {
+			_, bypassArgs, err := PartitionStaticProviderArgs(PiProvider, cfg.Command[1:])
 			if err != nil {
-				return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+				return nil, fmt.Errorf("launch journal pi arguments for %q: %w", plan.Handle, err)
 			}
-			plan = revalidated
+			if !piUserTrustOverride(bypassArgs) {
+				pi, ok := adapter.(*PiAdapter)
+				if !ok {
+					return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
+				}
+				revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+				if err != nil {
+					return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+				}
+				plan = revalidated
+			}
 		}
 		adopted := cfg.AdoptConversation != "" && plan.ConversationID == cfg.AdoptConversation &&
 			journal.Conversations[i].State == CapturePending

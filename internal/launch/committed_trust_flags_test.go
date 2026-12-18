@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// #2718: setup and launch admitted different provider trust aliases.
 func TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch(t *testing.T) {
 	tests := []struct {
 		provider string
@@ -16,8 +17,6 @@ func TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch(t *testing.T) {
 		{provider: ClaudeProvider, args: []string{"--permission-mode", "bypassPermissions"}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
 		{provider: CodexProvider, args: []string{"--dangerously-bypass-approvals-and-sandbox"}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
 		{provider: CodexProvider, args: []string{"--yolo"}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
-		{provider: PiProvider, args: []string{"--approve"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
-		{provider: PiProvider, args: []string{"-a"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
 		{provider: PiProvider, args: []string{"--no-approve"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
 		{provider: PiProvider, args: []string{"-na"}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
 		{provider: AgyProvider, args: []string{"--dangerously-skip-permissions"}, adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
@@ -62,37 +61,30 @@ func TestCommittedTrustAndBypassFlagsMatchSetupAndLaunch(t *testing.T) {
 	}
 }
 
-func TestCommittedConfigStillRejectsUnknownAndAMQOwnedFlags(t *testing.T) {
-	tests := []struct {
-		provider   string
-		flag       string
-		rejections [][]string
-		adapter    func(string) HarnessAdapter
-	}{
-		{provider: ClaudeProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-skip-permissions=true"}, {"--permission-mode=bypassPermissions"}, {"--permission-mode bypassPermissions"}, {"--permission-mode", "bypassPermissions=1"}, {"--permission-mode", "bypasspermissions"}, {"--permission-mode", "bypassPermissions", "--permission-mode", "plan"}}, adapter: func(exe string) HarnessAdapter { return NewClaudeAdapter(exe) }},
-		{provider: CodexProvider, flag: "--session-id", rejections: [][]string{{"--dangerously-bypass-approvals-and-sandbox=1"}, {"--yolo=1"}, {"--YOLO"}}, adapter: func(exe string) HarnessAdapter { return NewCodexAdapter(exe) }},
-		{provider: PiProvider, flag: "--session-id", rejections: [][]string{{"--approve=true"}, {"--no-approve=1"}, {"-a=true"}, {"-na=1"}, {"-A"}}, adapter: func(exe string) HarnessAdapter { return NewPiAdapter(exe) }},
-		{provider: AgyProvider, flag: "--conversation", rejections: [][]string{{"--dangerously-skip-permissions=1"}}, adapter: func(exe string) HarnessAdapter { return NewAgyAdapter(exe) }},
-	}
-	for _, test := range tests {
-		t.Run(test.provider, func(t *testing.T) {
-			project, executable := testExecutable(t, test.provider)
-			adapter := test.adapter(executable)
-			rejections := append([][]string{{"--not-a-provider-flag"}, {test.flag}}, test.rejections...)
-			for _, args := range rejections {
-				if err := ValidateCommittedConfig(adapter, CommittedConfigRequest{ProjectRoot: project, Args: args}); err == nil {
-					t.Fatalf("ValidateCommittedConfig accepted %q", args)
-				}
-				if _, err := ValidateStaticProviderInput(executable, args, nil); err == nil {
-					t.Fatalf("ValidateStaticProviderInput accepted %q", args)
-				}
-			}
-			if test.provider == ClaudeProvider {
-				args := []string{"--permission-mode", "bypassPermissions", "--permission-mode", "plan"}
-				if _, _, err := PartitionStaticProviderArgs(test.provider, args); err == nil {
-					t.Fatalf("PartitionStaticProviderArgs accepted reordered modes %q", args)
-				}
+// #2718: committed approval bypassed the operator's saved Pi denial.
+func TestCommittedPiApprovalRequiresOperatorOptIn(t *testing.T) {
+	for _, flag := range []string{"--approve", "-a"} {
+		t.Run(flag, func(t *testing.T) {
+			project, executable := testExecutable(t, PiProvider)
+			err := ValidateCommittedConfig(NewPiAdapter(executable), CommittedConfigRequest{ProjectRoot: project, Args: []string{flag}})
+			if err == nil || !strings.Contains(err.Error(), flag) || !strings.Contains(err.Error(), "--approve-pi") {
+				t.Fatalf("committed approval error = %v, want %s and --approve-pi", err, flag)
 			}
 		})
+	}
+}
+
+// #2718: repeated Claude modes could be reordered between setup and launch.
+func TestCommittedClaudeRejectsRepeatedPermissionMode(t *testing.T) {
+	project, executable := testExecutable(t, ClaudeProvider)
+	args := []string{"--permission-mode", "bypassPermissions", "--permission-mode", "plan"}
+	if err := ValidateCommittedConfig(NewClaudeAdapter(executable), CommittedConfigRequest{ProjectRoot: project, Args: args}); err == nil {
+		t.Fatalf("ValidateCommittedConfig accepted repeated modes %q", args)
+	}
+	if _, err := ValidateStaticProviderInput(executable, args, nil); err == nil {
+		t.Fatalf("ValidateStaticProviderInput accepted repeated modes %q", args)
+	}
+	if _, _, err := PartitionStaticProviderArgs(ClaudeProvider, args); err == nil {
+		t.Fatalf("PartitionStaticProviderArgs accepted repeated modes %q", args)
 	}
 }

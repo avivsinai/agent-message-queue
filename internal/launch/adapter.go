@@ -367,10 +367,8 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	}
 	switch provider {
 	case ClaudeProvider:
-		for _, name := range []string{"--allowedTools", "--permission-mode"} {
-			if err := validateSingleStaticArgument(args, name); err != nil {
-				return "", err
-			}
+		if err := validateSingleStaticArgument(args, "--allowedTools"); err != nil {
+			return "", err
 		}
 	case CodexProvider:
 		if err := validateCodexConfigOverrides(args); err != nil {
@@ -432,10 +430,8 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	default:
 		return nil, nil, fmt.Errorf("unknown provider %q", provider)
 	}
-	if provider == ClaudeProvider {
-		if err := validateSingleStaticArgument(args, "--permission-mode"); err != nil {
-			return nil, nil, err
-		}
+	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
+		return nil, nil, err
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -475,6 +471,11 @@ func staticBypassArgCount(args []string, index int, allowed map[string]struct{})
 }
 
 func validateStaticProviderArgs(args []string, rules map[string]argumentRule, bypassAllowed map[string]struct{}) error {
+	if _, ok := rules["--permission-mode"]; ok {
+		if err := validateSingleStaticArgument(args, "--permission-mode"); err != nil {
+			return err
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {

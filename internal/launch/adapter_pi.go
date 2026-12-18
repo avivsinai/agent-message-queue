@@ -33,6 +33,11 @@ func (adapter *PiAdapter) Name() string      { return PiProvider }
 func (adapter *PiAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *PiAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	for _, arg := range request.Args {
+		if arg == "--approve" || arg == "-a" {
+			return fmt.Errorf("committed Pi %s cannot approve project code; use operator --approve-pi", arg)
+		}
+	}
 	return validateCommittedConfig(request, piEnvRules(), piArgRules(), piBypassArgs())
 }
 

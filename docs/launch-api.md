@@ -800,16 +800,23 @@ After a Rex server restart, an explicit launch with the setting adopts the resto
 Pi can require project-folder trust before loading project extensions, MCP
 servers, packages, or skills. An operator can pass `--approve-pi` to `amq
 launch` to add Pi's process-local `--approve` flag to fresh and resumed Pi
-seats. Public API callers set `approve_pi` on `PrepareRequestV1`.
+seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
+caller input only; committed `.amq/launch.json` and role arguments cannot set
+it.
 
-A seat command can instead carry `--approve`/`-a` or `--no-approve`/`-na`.
-The user flag passes as written, with the same exact-subject trust
+A direct operator provider command can carry `--approve`/`-a` or
+`--no-approve`/`-na`. Committed `.amq/launch.json` and role arguments may
+carry only `--no-approve`/`-na`; a committed `--approve` or `-a` refuses and
+names `--approve-pi`. Project approval is operator input only.
+
+A direct user flag passes as written, with the same exact-subject trust
 confirmation as other bypass flags. `--approve-pi` then adds nothing and logs
 that decision. AMQ does not read Pi `trust.json` for that seat on start or
 replay. Without a user flag, the resulting argv is part of the trusted plan
 digest, Prepare and Apply must use the same opt-in, and a nearest saved `false`
-makes AMQ omit its automatic `--approve`. An unreadable or invalid trust store
-fails closed. AMQ never creates or changes `trust.json`.
+wins: AMQ omits its automatic `--approve` and logs the checked file and
+matching key. An unreadable or invalid trust store fails closed. AMQ only
+reads this state and never creates or changes `trust.json`.
 
 AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
 way as Pi. A relative result is refused because AMQ and the seat can have
@@ -820,11 +827,11 @@ user flag, checks the saved denial again before starting the seat. Decision
 logs name the file and matching entry only when argv is built for an actual
 start, not for Prepare or dry-run.
 
-A seat command with a Pi user trust flag, agy
-`--dangerously-skip-permissions`, Codex `--yolo`, or Claude
-`--permission-mode bypassPermissions` needs this AMQ release or later on
-every machine that launches the project. Older releases refuse that seat
-(code 6) and can start the other seats.
+A direct Pi provider command with a user trust flag, committed Pi
+`--no-approve`/`-na`, agy `--dangerously-skip-permissions`, Codex `--yolo`,
+Cursor `--force`/`--yolo`, or Claude `--permission-mode bypassPermissions`
+needs this AMQ release or later on every machine that launches the project.
+Older releases refuse that seat (code 6) and can start the other seats.
 
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
