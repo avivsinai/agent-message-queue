@@ -11,7 +11,7 @@ import (
 )
 
 func flushTeamNewTerminalInput(fd int) error {
-	return unix.IoctlSetInt(fd, unix.TIOCFLUSH, unix.TCIFLUSH)
+	return unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, unix.TCIFLUSH)
 }
 
 func protectTeamNewSignals() func() {

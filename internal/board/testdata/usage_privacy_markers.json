@@ -1280,6 +1280,7 @@
     "ProjectRoot": false,
     "Launcher": false,
     "PlanDigest": false,
+    "TrustToken": false,
     "Outcome": false,
     "Reason": false,
     "Seats": false,

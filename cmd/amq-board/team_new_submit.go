@@ -42,7 +42,7 @@ func newTeamNewInput(reader io.Reader) *teamNewInput {
 type teamNewHooks struct {
 	confirm      func(*teamNewInput, io.Writer) (bool, error)
 	questions    func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error)
-	refresh      func() int
+	refresh      func(context.Context) int
 	submit       func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
 	protect      func() func()
 	now          func() time.Time
@@ -51,7 +51,7 @@ type teamNewHooks struct {
 
 func defaultTeamNewHooks() teamNewHooks {
 	return teamNewHooks{confirm: confirmTeamNewTTY, questions: askTeamNewDefaults,
-		refresh: func() int { return runSync(nil) }, submit: submitTeamNewAction,
+		refresh: func(ctx context.Context) int { return runSyncWithContext(ctx, nil) }, submit: submitTeamNewAction,
 		protect: protectTeamNewSignals, now: time.Now, saveDefaults: writeTeamDefaults}
 }
 
@@ -64,7 +64,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return exitcode.UsageError("--trust requires --yes")
 	}
 	if options.yes && options.trust == "" {
-		return exitcode.UsageError("--yes requires --trust sha256:<PlanDigest>")
+		return exitcode.UsageError("--yes requires --trust sha256:<TrustToken>")
 	}
 	if len(options.choices) > 1 || len(options.choices) == 1 && options.actionID == "" {
 		return exitcode.UsageError("one --choice ITEM=OPTION requires --action-id")
@@ -159,6 +159,18 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return err
 		}
 	}
+	payload, err := json.Marshal(preview.Request)
+	if err != nil {
+		return err
+	}
+	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload), Item: choiceItem, Option: choiceOption}
+	if options.actionID != "" {
+		if _, _, err := store.LookupOwnerAction(q); errors.Is(err, board.ErrOwnerActionConflict) {
+			return exitcode.ActionRequiredError("the saved action needs its original mission; rerun with the same --mission text")
+		} else if err != nil {
+			return exitcode.ActionRequiredError("saved team action could not be validated: %v", err)
+		}
+	}
 	if options.plan {
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
@@ -172,8 +184,11 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return err
 	}
 	if options.yes {
-		if options.trust != preview.PlanDigest {
-			return exitcode.ActionRequiredError("plan digest changed; run team new for a fresh preview and --trust")
+		if options.trust == preview.PlanDigest {
+			return exitcode.ActionRequiredError("PlanDigest is not the trust token; copy the Trust token value printed by team new")
+		}
+		if options.trust != preview.TrustToken {
+			return exitcode.ActionRequiredError("plan or trust facts changed; copy the Trust token value from a fresh team new preview")
 		}
 	} else {
 		confirmed, err := hooks.confirm(input, stdout)
@@ -183,18 +198,6 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if !confirmed {
 			_, err = fmt.Fprintln(stdout, "Declined: no team action was reserved and no project files were changed.")
 			return err
-		}
-	}
-	payload, err := json.Marshal(preview.Request)
-	if err != nil {
-		return err
-	}
-	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload), Item: choiceItem, Option: choiceOption}
-	if options.actionID != "" {
-		if _, _, err := store.LookupOwnerAction(q); errors.Is(err, board.ErrOwnerActionConflict) {
-			return exitcode.ActionRequiredError("the saved action used a custom mission; rerun with the same --mission text")
-		} else if err != nil {
-			return exitcode.ActionRequiredError("saved team action could not be validated: %v", err)
 		}
 	}
 	deadline := hooks.now().Add(teamNewCreationTimeout)
@@ -208,12 +211,12 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return err
 		}
 	}
-	log.Printf("team-new action=%s plan_digest=%s", preview.ActionID, preview.PlanDigest)
-	if code := hooks.refresh(); code != 0 {
-		return exitcode.ActionRequiredError("board sync failed; update the board before team new")
-	}
 	submitCtx, submitCancel := context.WithDeadline(context.Background(), deadline)
 	defer submitCancel()
+	log.Printf("team-new action=%s plan_digest=%s", preview.ActionID, preview.PlanDigest)
+	if code := hooks.refresh(submitCtx); code != 0 {
+		return exitcode.ActionRequiredError("board sync failed; update the board before team new")
+	}
 	result := hooks.submit(submitCtx, store, env, preview, q)
 	return printTeamNewResult(stdout, result)
 }
@@ -259,11 +262,16 @@ func previewSavedTeamCreate(ctx context.Context, store board.Store, env board.En
 }
 
 func submitTeamNewAction(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+	return submitTeamNewActionWithApply(ctx, store, env, preview, q, launchapi.Apply)
+}
+
+func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest,
+	apply func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)) board.AnswerResult {
 	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
 	}
 	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
-		apply: launchapi.Apply, expectedTrust: &preview.Expected}
+		apply: apply, expectedTrust: &preview.Expected}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}

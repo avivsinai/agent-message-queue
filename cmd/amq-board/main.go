@@ -55,6 +55,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]
+       (team roots add currently writes legacy schema-1 roots only; agy is not accepted)
        amq-board retro --gate owner-audit --json
        amq-board retro --owner-audit-batch --json
        amq-board statusline

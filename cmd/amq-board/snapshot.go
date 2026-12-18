@@ -138,6 +138,10 @@ func boardServeLog(stderr *os.File) io.Writer {
 var errBoardWatcherRunning = errors.New("another board watcher runs on this board")
 
 func runSync(args []string) int {
+	return runSyncWithContext(nil, args)
+}
+
+func runSyncWithContext(parent context.Context, args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
 	log := boardSyncLog(os.Stderr)
@@ -184,7 +188,11 @@ func runSync(args []string) int {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx := parent
+	stop := func() {}
+	if ctx == nil {
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	}
 	defer stop()
 	env := newEnv(dir, execRunner{})
 	bc, err := readBoardRoute(ctx, env, *session)

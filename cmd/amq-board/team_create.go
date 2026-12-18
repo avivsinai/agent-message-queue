@@ -1065,7 +1065,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation could not be constructed; inspect the board log", err)
 	}
 	var prepared launchapi.PrepareResultV1
-	var detailed internallaunch.PrepareResult
+	var detailed launchapi.PrepareDetails
 	if operations.prepareDetailed != nil {
 		prepared, detailed, err = operations.prepareDetailed(ctx, request)
 	} else {
@@ -1086,7 +1086,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return result
 		}
 		if err := checkTeamNewTrust(*operations.expectedTrust, plan, prepared, detailed); err != nil {
-			result.Reason = err.Error()
+			result.Reason = fmt.Sprintf("%s; resume with amq team new --action-id %s and confirm again", err, q.ActionID)
 			return result
 		}
 	}

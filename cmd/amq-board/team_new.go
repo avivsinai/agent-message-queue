@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -38,21 +37,30 @@ type teamNewOptions struct {
 	explicit                                                 map[string]bool
 }
 
-type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launch.PrepareResult, error)
+type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error)
 
 type teamNewSeatTrust struct {
-	Handle             string
-	ExecutableIdentity string
-	Wrapper            string
-	WrapperIdentity    string
-	ApprovalReviewer   string
-	TerminalOnlyReason string
+	Handle             string `json:"handle"`
+	ExecutableIdentity string `json:"executable_identity"`
+	Wrapper            string `json:"wrapper,omitempty"`
+	WrapperIdentity    string `json:"wrapper_identity,omitempty"`
+	ApprovalReviewer   string `json:"approval_reviewer,omitempty"`
+	TerminalOnlyReason string `json:"terminal_only_reason,omitempty"`
 }
 
 type teamNewExpectedTrust struct {
-	PlanDigest string
-	Launcher   string
-	Seats      []teamNewSeatTrust
+	PlanDigest string             `json:"plan_digest"`
+	Launcher   string             `json:"launcher"`
+	Seats      []teamNewSeatTrust `json:"seats"`
+}
+
+func teamNewTrustToken(expected teamNewExpectedTrust) (string, error) {
+	raw, err := json.Marshal(expected)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 type teamNewPreview struct {
@@ -61,6 +69,7 @@ type teamNewPreview struct {
 	ProjectRoot string                    `json:"project_root"`
 	Launcher    string                    `json:"launcher"`
 	PlanDigest  string                    `json:"plan_digest"`
+	TrustToken  string                    `json:"trust_token"`
 	Outcome     string                    `json:"outcome"`
 	Reason      string                    `json:"reason,omitempty"`
 	Seats       []teamNewSeatPreview      `json:"seats"`
@@ -246,8 +255,12 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 	if err != nil {
 		return teamNewPreview{}, err
 	}
+	trustToken, err := teamNewTrustToken(expected)
+	if err != nil {
+		return teamNewPreview{}, err
+	}
 	preview := teamNewPreview{ActionID: actionID, Request: plan.Request, ProjectRoot: repository.ProjectRoot,
-		Launcher: plan.Launcher, PlanDigest: prepared.PlanDigest, Outcome: prepared.Outcome, Reason: prepared.Reason,
+		Launcher: plan.Launcher, PlanDigest: prepared.PlanDigest, TrustToken: trustToken, Outcome: prepared.Outcome, Reason: prepared.Reason,
 		Plan: plan, Prepared: prepared, Expected: expected, Seats: seats,
 		trustConfirmation: slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
 			return action.Kind == launchapi.RequiredActionTrustConfirmation
@@ -256,7 +269,7 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 }
 
 func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, prepared launchapi.PrepareResultV1,
-	detailed launch.PrepareResult) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
+	detailed launchapi.PrepareDetails) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
 	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher, Seats: []teamNewSeatTrust{}}
 	seats := []teamNewSeatPreview{}
 	if len(detailed.Participants) != len(prepared.Preview.Participants) {
@@ -307,13 +320,38 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	return expected, seats, nil
 }
 
-func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepared launchapi.PrepareResultV1, detailed launch.PrepareResult) error {
+func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepared launchapi.PrepareResultV1, detailed launchapi.PrepareDetails) error {
 	fresh, _, err := teamNewTrustFacts(plan, plan.Request, prepared, detailed)
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(expected, fresh) {
-		return errors.New("launch trust facts changed; run team new for a fresh preview and confirmation")
+	if expected.PlanDigest != fresh.PlanDigest {
+		return errors.New("launch plan changed")
+	}
+	if expected.Launcher != fresh.Launcher {
+		return errors.New("launch launcher changed")
+	}
+	if len(expected.Seats) != len(fresh.Seats) {
+		return errors.New("launch seat count changed")
+	}
+	for i, before := range expected.Seats {
+		after := fresh.Seats[i]
+		if before.Handle != after.Handle {
+			return errors.New("launch seat order changed")
+		}
+		for _, fact := range []struct {
+			name, before, after string
+		}{
+			{"executable identity", before.ExecutableIdentity, after.ExecutableIdentity},
+			{"wrapper", before.Wrapper, after.Wrapper},
+			{"wrapper identity", before.WrapperIdentity, after.WrapperIdentity},
+			{"approvals reviewer", before.ApprovalReviewer, after.ApprovalReviewer},
+			{"terminal-only reason", before.TerminalOnlyReason, after.TerminalOnlyReason},
+		} {
+			if fact.before != fact.after {
+				return fmt.Errorf("launch %s changed for %s", fact.name, before.Handle)
+			}
+		}
 	}
 	return nil
 }
@@ -321,6 +359,9 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
 		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(writer, "Trust token: %s\n", preview.TrustToken); err != nil {
 		return err
 	}
 	if preview.trustConfirmation {
@@ -387,7 +428,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.BoolVar(&options.dryRun, "dry-run", false, "print the preview without creating anything")
 	flags.BoolVar(&options.plan, "plan", false, "print the preview as JSON")
 	flags.BoolVar(&options.yes, "yes", false, "create after matching the exact preview digest")
-	flags.StringVar(&options.trust, "trust", "", "exact PlanDigest from the preview")
+	flags.StringVar(&options.trust, "trust", "", "exact trust token from the preview")
 	flags.StringVar(&options.actionID, "action-id", "", "resume a saved team action")
 	flags.Var(&options.choices, "choice", "launch choice as ITEM=OPTION")
 	if err := flags.Parse(args); err != nil {

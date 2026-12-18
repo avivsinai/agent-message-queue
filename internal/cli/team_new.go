@@ -19,12 +19,13 @@ const teamNewHelp = `Usage:
   amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
                [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER]
                [--name NAME] [--mission TEXT] [--dry-run|--plan]
-  amq team new --yes --trust sha256:PLAN_DIGEST [options]
+  amq team new --yes --trust sha256:TRUST_TOKEN [options]
   amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
 
 Preview a schema-2 team from a configured Git worktree, then press Enter once
 to create it. --dry-run and --plan stop after the preview and write nothing.
---yes requires the exact preview PlanDigest. --mission - requires --yes --trust.
+--yes requires the exact preview Trust token, covering the plan and trust
+facts. --mission - requires --yes --trust.
 Resume fills the default mission; a custom mission must be given again.
 Not supported on Windows.`
 

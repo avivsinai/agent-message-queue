@@ -79,7 +79,7 @@ func runTeam(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]\n       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust DIGEST] [--action-id ID --choice ITEM=OPTION]\n       amq-board team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER\n       amq-board team defaults --reset")
+	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]\n       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust DIGEST] [--action-id ID --choice ITEM=OPTION]\n       amq-board team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER\n       amq-board team defaults --reset\n       team roots add currently writes legacy schema-1 roots only; agy is not accepted")
 	return exitUsage
 }
 
@@ -98,7 +98,7 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	flags.Var(&launchers, "launcher", "managed launcher preference; repeatable")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
-		fmt.Fprintln(os.Stderr, "Adds one legacy team.roots entry to the user board.json. Top-level keys are sorted; existing values and roots are preserved.")
+		fmt.Fprintln(os.Stderr, "Adds one legacy schema-1 team.roots entry to the user board.json. Agy is not accepted. Top-level keys are sorted; existing values and roots are preserved.")
 		flags.PrintDefaults()
 	}
 	positionals, err := parseTeamRootsArgs(flags, args)
