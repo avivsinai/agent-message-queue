@@ -479,7 +479,6 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		}
 	}
 	seen = nil // release before Pass 2
-	indexFiles = nil
 	if retained != nil {
 		retained.seen = newHistoryBloom(historyRetainedBloomBits(totalRows))
 	}
