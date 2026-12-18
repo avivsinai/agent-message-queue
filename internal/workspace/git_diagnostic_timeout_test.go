@@ -71,22 +71,22 @@ func TestListTypesAGitTimeoutInsteadOfUnreadableState(t *testing.T) {
 	}
 }
 
-// TestCanceledContextIsNotTypedAsTimeout is the regression for the
-// review finding on f5e8da0bd: a caller's cancellation must stay itself so
-// errors.Is(err, context.Canceled) holds, and must never be typed
-// worktree_git_timeout — only an expired budget is a timeout.
-func TestCanceledContextIsNotTypedAsTimeout(t *testing.T) {
+// TestPrepareKeepsCallerCancellation is the regression for the review
+// findings on f5e8da0bd and 89a2c523c: a caller's cancellation must survive
+// the public wrapper untouched — errors.Is(err, context.Canceled) holds, and
+// no wrapper types it as unreadable state or a budget timeout.
+func TestPrepareKeepsCallerCancellation(t *testing.T) {
 	repo := gitDiagnosticShimRepo(t, "0")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := runNativeWorktreeGit(ctx, repo, gitWorkspaceConfig, false, "-C", repo, "status", "--porcelain")
+	_, err := Prepare(ctx, repo, &WorktreeDeclaration{Path: ".worktrees/coder", Base: "HEAD"})
 	if err == nil {
-		t.Fatal("a canceled context must fail the git call")
+		t.Fatal("a canceled context must fail the public call")
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation must satisfy errors.Is(err, context.Canceled): %v", err)
 	}
-	if ErrorCode(err) == "worktree_git_timeout" {
-		t.Fatalf("cancellation typed as a budget timeout: %v", err)
+	if code := ErrorCode(err); code == "worktree_identity_unreadable" || code == "worktree_git_timeout" {
+		t.Fatalf("cancellation typed as %q: %v", code, err)
 	}
 }

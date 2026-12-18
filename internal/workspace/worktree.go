@@ -211,7 +211,7 @@ func worktreeConfigExtensionEnabled(ctx context.Context, repoRoot string, overri
 		if gitExitOne(err) {
 			return false, nil
 		}
-		return false, worktreeError("worktree_identity_unreadable", "cannot inspect extensions.worktreeConfig: %v", err)
+		return false, gitStateError("worktree_identity_unreadable", err, "cannot inspect extensions.worktreeConfig: %v")
 	}
 	return strings.TrimSpace(string(raw)) == "true", nil
 }
@@ -224,14 +224,8 @@ func worktreeFilterOverrides(ctx context.Context, projectRoot string) ([]string,
 	raw, err := runNativeWorktreeGit(ctx, projectRoot, gitWorkspaceConfig, false,
 		"-C", projectRoot, "config", "--includes", "--null", "--name-only",
 		"--get-regexp", `^filter\..*\.(clean|smudge|process|required)$`)
-	if ErrorCode(err) != "" {
-		return nil, err
-	}
 	if err != nil && !gitExitOne(err) {
-		if ErrorCode(err) == "worktree_git_timeout" {
-			return nil, err
-		}
-		return nil, worktreeError("worktree_identity_unreadable", "cannot inspect Git filter configuration: %v", err)
+		return nil, gitStateError("worktree_identity_unreadable", err, "cannot inspect Git filter configuration: %v")
 	}
 	drivers := map[string]struct{}{}
 	for _, key := range strings.Split(string(raw), "\x00") {
@@ -375,6 +369,20 @@ func gitExitOne(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
+// gitStateError wraps a Git-run failure as a typed state refusal. A refusal
+// already typed, a Git timeout, and a caller cancellation pass through
+// unchanged: cancellation and deadlines are the caller's facts, never
+// evidence about repository state. The error is the final format argument.
+func gitStateError(code string, runErr error, format string, args ...any) error {
+	if runErr == nil {
+		return &WorktreeError{Code: code, Detail: format}
+	}
+	if ErrorCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
+		return runErr
+	}
+	return worktreeError(code, format, append(args, runErr)...)
+}
+
 // PathIn resolves the declared working directory without consulting Git.
 func (d *WorktreeDeclaration) PathIn(projectRoot string) (string, error) {
 	if d == nil {
@@ -423,10 +431,7 @@ func worktreeRegistry(ctx context.Context, projectRoot string) ([]gitWorktreeRec
 	// Registry metadata runs no content filters, so skip the filter-config probe.
 	raw, err := runWorktreeGitWithOverrides(ctx, projectRoot, gitWorkspaceConfig, false, nil, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		if ErrorCode(err) != "" {
-			return nil, err
-		}
-		return nil, worktreeError("worktree_identity_unreadable", "cannot list Git worktrees: %v", err)
+		return nil, gitStateError("worktree_identity_unreadable", err, "cannot list Git worktrees: %v")
 	}
 	var records []gitWorktreeRecord
 	var current *gitWorktreeRecord
@@ -520,7 +525,7 @@ func observeWorktree(ctx context.Context, projectRoot string, record gitWorktree
 	}
 	commit, err := runWorktreeGit(ctx, path, "rev-parse", "HEAD")
 	if err != nil {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot identify worktree HEAD: %v", err)
+		return WorktreeFacts{}, gitStateError("worktree_identity_unreadable", err, "cannot identify worktree HEAD: %v")
 	}
 	value := strings.TrimSpace(string(commit))
 	if !validWorktreeCommit(value) {
@@ -528,7 +533,7 @@ func observeWorktree(ctx context.Context, projectRoot string, record gitWorktree
 	}
 	status, err := runWorktreeGit(ctx, path, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain", "--untracked-files=all")
 	if err != nil {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
+		return WorktreeFacts{}, gitStateError("worktree_identity_unreadable", err, "cannot observe worktree status: %v")
 	}
 	return WorktreeFacts{Branch: record.Branch, Commit: value, Dirty: len(bytes.TrimSpace(status)) != 0}, nil
 }
@@ -546,11 +551,11 @@ func worktreeGitIdentity(ctx context.Context, path string) (worktreeGitAdmin, er
 	cfg, _ := ctx.Value(zapGitConfigKey{}).(*zapGitConfig)
 	overrides, err := cfg.overrides(ctx, path, args)
 	if err != nil {
-		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "cannot inspect Git identity at %q: %v", path, err)
+		return worktreeGitAdmin{}, gitStateError("worktree_identity_unreadable", err, "cannot inspect Git identity at %q: %v", path)
 	}
 	raw, err := runWorktreeGitWithOverrides(ctx, path, gitWorkspaceConfig, false, overrides, args...)
 	if err != nil {
-		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "cannot inspect Git identity at %q: %v", path, err)
+		return worktreeGitAdmin{}, gitStateError("worktree_identity_unreadable", err, "cannot inspect Git identity at %q: %v", path)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
 	topLevel := lines[0]
@@ -626,7 +631,7 @@ func worktreeIgnoreState(ctx context.Context, projectRoot, declared string) (boo
 	if gitExitOne(err) {
 		return false, nil
 	}
-	return false, worktreeError("worktree_identity_unreadable", "cannot check worktree ignore state: %v", err)
+	return false, gitStateError("worktree_identity_unreadable", err, "cannot check worktree ignore state: %v")
 }
 
 func defaultWorktreeBase(ctx context.Context, projectRoot string) (string, error) {
@@ -641,7 +646,7 @@ func defaultWorktreeBase(ctx context.Context, projectRoot string) (string, error
 	if gitExitOne(err) {
 		return "HEAD", nil
 	}
-	return "", worktreeError("worktree_base_unresolved", "cannot resolve local origin/HEAD: %v", err)
+	return "", gitStateError("worktree_base_unresolved", err, "cannot resolve local origin/HEAD: %v")
 }
 
 // Prepare is read-only. Missing paths become create plans; any
@@ -712,7 +717,7 @@ func Prepare(ctx context.Context, projectRoot string, declaration *WorktreeDecla
 	baseCommit := strings.TrimSpace(string(commit))
 	date, err := runWorktreeGit(ctx, root, "show", "-s", "--no-show-signature", "--format=%cI", baseCommit)
 	if err != nil {
-		return WorktreePlan{}, worktreeError("worktree_identity_unreadable", "cannot read the base commit date: %v", err)
+		return WorktreePlan{}, gitStateError("worktree_identity_unreadable", err, "cannot read the base commit date: %v")
 	}
 	baseTime, err := time.Parse(time.RFC3339, strings.TrimSpace(string(date)))
 	if err != nil {
@@ -758,7 +763,7 @@ func Verify(ctx context.Context, projectRoot string, declaration *WorktreeDeclar
 			if gitNeedsFetch(err) {
 				return prepared, worktreeError("worktree_fetch_required", "required Git objects are not local; fetch them outside launch and prepare again without replacing any partial checkout")
 			}
-			return prepared, worktreeError("worktree_create_failed", "git worktree add failed; inspect and preserve the declared path: %v", err)
+			return prepared, gitStateError("worktree_create_failed", err, "git worktree add failed; inspect and preserve the declared path: %v")
 		}
 		records, err := worktreeRegistry(ctx, root)
 		if err != nil {
