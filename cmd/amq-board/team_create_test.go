@@ -306,6 +306,14 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 			panic(err)
 		}
 		write(map[string]any{"name": "alpha", "path": child, "agents": []string{}})
+	case "provider-path":
+		for _, provider := range []string{"claude", "codex", "cursor-agent", "grok", "pi", "agy"} {
+			if _, err := exec.LookPath(provider); err == nil {
+				fmt.Fprintf(os.Stderr, "provider found on test PATH: %s\n", provider)
+				os.Exit(1)
+			}
+		}
+		write(map[string]any{"status": "ok"})
 	case "setup":
 		if teamTestFlag(argv, "--project-root") != project || teamTestFlag(argv, "--root") != child || !filepath.IsAbs(teamTestFlag(argv, "--fleet")) {
 			fail()
@@ -454,7 +462,7 @@ func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 9, 16, 45, 0, 0, time.UTC)
-	env := board.Env{Dir: project, Now: func() time.Time { return now }, Run: execRunner{amqExe: runner, amqValidate: func(context.Context) error { return nil }}}
+	env := board.Env{Dir: project, Now: func() time.Time { return now }, Run: execRunner{amqExe: runner, amqEnv: boardTestEnvironmentWithoutProviders(t), amqValidate: func(context.Context) error { return nil }}}
 	state, err := store.Read()
 	if err != nil {
 		t.Fatal(err)
@@ -476,6 +484,18 @@ func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 		t.Fatalf("fake AMQ fixture: output=%q, err=%v", output, err)
 	}
 	return teamCreateTestEnv{store: store, env: env, state: state, request: request, answer: answer, plan: plan, base: base, project: project, evidence: evidence}
+}
+
+func TestTeamCreateChildPATHHasNoProviders(t *testing.T) {
+	trap := t.TempDir()
+	if err := os.WriteFile(filepath.Join(trap, "agy"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", trap+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	if _, err := fixture.env.Run.Run(t.Context(), fixture.project, []string{"amq", "provider-path"}); err != nil {
+		t.Fatalf("team-create child found a provider on PATH: %v", err)
+	}
 }
 
 func shellTestQuote(value string) string {
@@ -857,13 +877,18 @@ func TestTeamCreateKeepsActionSnapshotWithinJournalLimit(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	repository := f.plan.Repository
 	repository.Models = map[string]string{f.request.Coders[0].Model: "model-coder"}
+	repository.HarnessModels = map[string]map[string]string{"codex": {}}
 	for i := 0; i < 2048; i++ {
 		suffix := fmt.Sprintf("%04d", i)
 		repository.Models["model-"+suffix] = "full-model-" + suffix
+		repository.HarnessModels["codex"]["model-"+suffix] = "full-model-" + suffix
 	}
 	plan, err := makeTeamCreatePlan(f.request, repository, f.store, f.env.Now())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if plan.Repository.HarnessModels != nil {
+		t.Fatalf("schema-1 snapshot retained %d new catalogs", len(plan.Repository.HarnessModels))
 	}
 	if len(plan.Repository.Models) != 1 || plan.Repository.Models["standard"] != "model-coder" {
 		t.Fatalf("snapshot retained unused model choices: %+v", plan.Repository.Models)
@@ -871,6 +896,26 @@ func TestTeamCreateKeepsActionSnapshotWithinJournalLimit(t *testing.T) {
 	raw, err := json.Marshal(plan)
 	if err != nil || len(raw) > 16<<10 {
 		t.Fatalf("snapshot exceeds the action journal limit: %d, %v", len(raw), err)
+	}
+}
+
+func TestTeamCreatePlanRefusesUnknownRepositoryKey(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	raw, err := json.Marshal(f.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["repository"].(map[string]any)["zzz"] = 1
+	raw, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeTeamCreatePlan(raw, f.request, f.store); err == nil {
+		t.Fatal("saved plan accepted an unknown repository key")
 	}
 }
 

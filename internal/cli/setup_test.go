@@ -22,6 +22,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
 
+func TestSetupHarnessAdaptersIncludesAgy(t *testing.T) {
+	for _, adapter := range defaultSetupHarnessAdapters() {
+		if adapter.Name() == launch.AgyProvider {
+			return
+		}
+	}
+	t.Fatal("setup has no agy adapter")
+}
+
 type setupFixtureAdapter struct{ name string }
 
 type setupValidatingFixtureAdapter struct {

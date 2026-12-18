@@ -1,12 +1,15 @@
 package board
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // teamRecordSessions computes Team session candidates before launch state
@@ -23,6 +26,64 @@ func teamRecordSessions(roster []RosterSession, records map[string]teamRecordFac
 	return sessions
 }
 
+func launchTicketSessions(baseRoot string, roster []RosterSession) (map[string]bool, map[string]bool) {
+	sessions := make(map[string]bool)
+	unreadable := make(map[string]bool)
+	for _, group := range roster {
+		if group.Session == "" || fsq.ValidateHandle(group.Session) != nil {
+			continue
+		}
+		handles := make(map[string]bool)
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			if !agent.Human && agent.Role != "coordinator" {
+				handles[agent.Handle] = true
+			}
+		}
+		if len(handles) == 0 {
+			continue
+		}
+		rootPath := filepath.Join(baseRoot, group.Session)
+		identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				unreadable[group.Session] = true
+			}
+			continue
+		}
+		root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				unreadable[group.Session] = true
+			}
+			continue
+		}
+		valid, failed := false, false
+		for handle := range handles {
+			_, err := launch.LoadExecutionTicket(root, handle)
+			switch {
+			case err == nil:
+				valid = true
+			case !errors.Is(err, os.ErrNotExist):
+				failed = true
+			}
+		}
+		_ = root.Close()
+		if failed {
+			unreadable[group.Session] = true
+		} else if valid {
+			sessions[group.Session] = true
+		}
+	}
+	return sessions, unreadable
+}
+
+func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessionLaunchView) bool {
+	if hasRecord {
+		return record.closed
+	}
+	return launchView.CloseOutcome == "closed" || launchView.CloseOutcome == "already_closed"
+}
+
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
@@ -30,6 +91,13 @@ func (s Snapshot) fillTeam(m *Model) {
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
 	candidates := teamRecordSessions(m.Roster, records)
+	launched, launchUnreadable := launchTicketSessions(s.BaseRoot, m.Roster)
+	for session := range launched {
+		candidates[session] = true
+	}
+	for session := range launchUnreadable {
+		candidates[session] = true
+	}
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
@@ -48,12 +116,16 @@ func (s Snapshot) fillTeam(m *Model) {
 		projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
 	}
 	// The shared projection drops unmeasured role-less seats. Recover only
-	// exact nonhuman roster seats backed by an open readable record for Team.
+	// exact nonhuman roster seats backed by an open readable record or a
+	// session with at least one validated launch ticket.
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
 			key := usage.RosterKey{Session: agent.Session, Handle: agent.Handle}
 			record, recorded := records[agent.Session]
-			if agent.Human || agent.Role != "" || projectedSeats[key] || !recorded || record.closed || record.unreadable {
+			if recorded && (record.closed || record.unreadable) {
+				continue
+			}
+			if agent.Human || agent.Role != "" || projectedSeats[key] || (!recorded && !launched[agent.Session]) {
 				continue
 			}
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
@@ -143,11 +215,12 @@ func (s Snapshot) fillTeam(m *Model) {
 		if launch, ok := launches[group.Session]; ok {
 			applyLaunchState(&launchView, launch, m.Conversations)
 		}
-		if hasRecord && record.closed && launchView.ResumeAction == nil {
+		closed := teamSessionClosed(record, hasRecord, launchView)
+		if closed && launchView.ResumeAction == nil {
 			continue
 		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
-		agents := teamAgentFaces(teamSeats)
+		agents := teamAgentFaces(teamSeats, m.GeneratedAt, FreshnessWindow(m.Config))
 		for i := range agents {
 			agents[i].Waiting = conversation.waitingFor(group.Session, agents[i].Handle)
 		}
@@ -159,13 +232,19 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			closed: record.closed, sessionLaunchView: launchView,
+			Closed: closed, rosterOnly: !hasRecord && !launched[group.Session], launchUnreadable: launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote
 		}
-		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
+		sources := m.Sources
+		if page.launchUnreadable {
+			sources = slices.Clone(m.Sources)
+			sources = append(sources, SourceView{Name: "amq-history", Status: StatusDegraded,
+				Detail: "launch ticket for " + group.Session + " could not be read"})
+		}
+		fillTeamReadErrors(&page, sources, conversation.BodyReadError, s.BaseRoot, home)
+		if !closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]
@@ -323,7 +402,7 @@ func teamRepoLabel(project, root string) string {
 func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
 	open := make([]TeamSessionPage, 0, len(sessions))
 	for _, session := range sessions {
-		if !session.closed {
+		if !session.Closed {
 			open = append(open, session)
 		}
 	}
