@@ -1019,34 +1019,6 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 	}
 }
 
-// newestWakePiBridgeAttemptForCohort names the cohort's newest attempt whose
-// request file is on disk, by the same suffix order the ask ladder uses.
-// A failed turn's evidence is read from that group's own files.
-func newestWakePiBridgeAttemptForCohort(doorbellDir, prefix string) string {
-	entries, err := os.ReadDir(doorbellDir)
-	if err != nil {
-		return ""
-	}
-	newest := ""
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".json") ||
-			strings.HasSuffix(name, ".decision.json") ||
-			strings.HasSuffix(name, ".result.json") ||
-			strings.HasSuffix(name, ".cohort.json") ||
-			strings.HasSuffix(name, ".turn.json") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".json")
-		if !strings.HasPrefix(id, prefix) || !wakePiBridgeAttemptShape(id) {
-			continue
-		}
-		if newerPiBridgeAttempt(id, newest) {
-			newest = id
-		}
-	}
-	return newest
-}
 
 // wakePiBridgeDoorbellFailureCohort keys the failure count by the unread
 // cohort's id set: a drain empties the set and new mail changes it, so both
@@ -1692,24 +1664,6 @@ func readWakePiBridgeAcceptedAt(doorbellDir, attemptID string, now time.Time) (t
 	return at.UTC(), true
 }
 
-// readWakePiBridgeResult reads one attempt's result file, validated against
-// the attempt it answers; ok is false when no valid result exists yet.
-func readWakePiBridgeResult(doorbellDir, attemptID string) (accepted, ok bool) {
-	data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".result.json"))
-	if err != nil {
-		return false, false
-	}
-	var res struct {
-		Protocol string `json:"protocol"`
-		Accepted bool   `json:"accepted"`
-		Attempt  string `json:"attempt"`
-	}
-	if json.Unmarshal(data, &res) != nil ||
-		res.Protocol != wakePiBridgeProtocol || res.Attempt != attemptID {
-		return false, false
-	}
-	return res.Accepted, true
-}
 
 // readWakePiBridgeTurnFile reads one turn attestation file.
 func readWakePiBridgeTurnFile(file string) (*wakePiBridgeTurnState, error) {
