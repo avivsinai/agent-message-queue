@@ -10,6 +10,30 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
+// Maintainer review: a counter at its top value must not move an existing alias.
+func TestBackfillRefusesCounterAtExistingMaximum(t *testing.T) {
+	root := writerRoot(t)
+	firstAlias := fmt.Sprintf("OR-%04d", 1)
+	maximumAlias := fmt.Sprintf("OR-%d", ^uint64(0))
+	document := fmt.Sprintf(`{"schema":1,"next":{"owner_record":1,"standing_order":1},"aliases":{"owner_record":{%q:{"root":"base","id":"old-one"},%q:{"root":"base","id":"maximum"}}}}`, firstAlias, maximumAlias)
+	writeWriterDocument(t, root, document)
+	records := []BackfillRecord{
+		{Kind: KindOwnerRecord, Target: Target{Root: "base", ID: "old-one"}, Created: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{Kind: KindOwnerRecord, Target: Target{Root: "base", ID: "new-one"}, Created: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)},
+	}
+	snapshot := func() ([]BackfillRecord, error) { return records, nil }
+	if _, err := Backfill(root, "", snapshot, nil); ErrorReason(err) != "invalid_counter" {
+		t.Fatalf("maximum-counter backfill = %v", err)
+	}
+	index, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alias, found := index.Lookup(KindOwnerRecord, Target{Root: "base", ID: "old-one"}); !found || alias != firstAlias {
+		t.Fatalf("existing alias moved to %q, found=%v", alias, found)
+	}
+}
+
 func TestBackfillDryRunChecksSidecarSize(t *testing.T) {
 	root := writerRoot(t)
 	prefix, suffix := `{"schema":1,"aliases":{},"future":"`, `"}`

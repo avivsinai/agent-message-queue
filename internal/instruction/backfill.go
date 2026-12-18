@@ -15,6 +15,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+// backfillLockedRecheckHook is a test-only fault-injection point. Production
+// code never sets it.
+var backfillLockedRecheckHook func()
+
 // Backfill numbers existing native records in one stable base-root batch.
 func Backfill(base *fsq.DeliveryRoot, confirmDigest string) (displayid.BackfillPlan, error) {
 	revision := ""
@@ -31,6 +35,9 @@ func Backfill(base *fsq.DeliveryRoot, confirmDigest string) (displayid.BackfillP
 		return records, nil
 	}
 	unchanged := func() (bool, error) {
+		if backfillLockedRecheckHook != nil {
+			backfillLockedRecheckHook()
+		}
 		current, err := backfillRevision(base)
 		return current == revision, err
 	}
@@ -111,9 +118,6 @@ func visitBackfillRoots(base *fsq.DeliveryRoot, visit func(*fsq.DeliveryRoot, st
 		_, statErr := session.Stat(outbox)
 		if errors.Is(statErr, os.ErrNotExist) {
 			_ = session.Close()
-			if skipped != nil {
-				skipped("session/"+entry.Name(), fmt.Errorf("owner outbox is absent"))
-			}
 			continue
 		}
 		if statErr != nil {
@@ -139,10 +143,10 @@ func backfillRootRecords(root *fsq.DeliveryRoot, targetRoot string) ([]displayid
 	}
 	records := make([]displayid.BackfillRecord, 0, len(projections))
 	for _, projection := range projections {
-		if projection.Err != nil {
+		if projection.recordErr != nil {
 			records = append(records, displayid.BackfillRecord{
 				Target:     displayid.Target{Root: targetRoot, ID: projection.Record.MessageID},
-				SkipReason: fmt.Sprintf("project owner record: %v", projection.Err),
+				SkipReason: fmt.Sprintf("project owner record: %v", projection.recordErr),
 			})
 			continue
 		}

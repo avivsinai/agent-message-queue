@@ -104,6 +104,7 @@ type Projection struct {
 	Lifecycle Lifecycle `json:"lifecycle"`
 	Err       error     `json:"-"`
 	ErrorCode string    `json:"error_code,omitempty"`
+	recordErr error
 }
 
 type ownerMessage struct {
@@ -221,12 +222,14 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 				return nil, fmt.Errorf("lookup %s: %w", id, err)
 			}
 			projection.Err = fmt.Errorf("lookup %s: %w", id, err)
+			projection.recordErr = projection.Err
 			out = append(out, projection)
 			continue
 		}
 		projection.Record = record
 		if recordErr := history.recordErrors[id]; recordErr != nil {
 			projection.Err = recordErr
+			projection.recordErr = recordErr
 		} else {
 			projection.Lifecycle, projection.Err = projectMessages(root, record, history.messages)
 		}

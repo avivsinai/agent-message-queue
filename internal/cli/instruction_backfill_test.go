@@ -165,6 +165,19 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	}
 }
 
+func TestInstructionBackfillRejectsMalformedConfirm(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := filepath.Join(t.TempDir(), "missing-root")
+	_, stderr, err := runDisplayInstruction(t, "backfill", "--root", root, "--confirm", "nope", "--json")
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "64 hexadecimal") {
+		t.Fatalf("malformed confirm = %v, stderr = %q", err, stderr)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("malformed confirm touched root: %v", err)
+	}
+}
+
 // PR review: the confirmation digest must cover the assignment list itself.
 func TestInstructionBackfillConfirmRejectsAddedRecord(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
@@ -271,6 +284,25 @@ func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	lifecycleFailure := action
+	lifecycleFailure.Header.ID = "bad-lifecycle"
+	lifecycleFailure.Header.Refs = []string{nativeID}
+	lifecycleFailure.Header.Context = map[string]any{instruction.LifecycleContext: map[string]any{
+		"schema": instruction.LifecycleSchema, "operation": "invalid", "actor": "lead",
+		"channel": instruction.ChannelAgentSession, "instruction_id": nativeID,
+	}}
+	data, err = lifecycleFailure.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), lifecycleFailure.Header.ID+".md"),
+		filepath.Join(fsq.AgentOutboxSent(root, "lead"), lifecycleFailure.Header.ID+".md"),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Mkdir(filepath.Join(root, "Bad Session"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -278,18 +310,27 @@ func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
 	if len(preview.Assignments) != 1 || preview.Assignments[0].ID != nativeID {
 		t.Fatalf("valid assignments = %#v", preview.Assignments)
 	}
-	foundMissing, foundSession := false, false
+	foundMissing := false
 	for _, skipped := range preview.Skipped {
 		if skipped.Root == "base" && skipped.ID == "missing-record" && skipped.Reason != "" {
 			foundMissing = true
 		}
-		if skipped.Root == "session/Bad Session" && skipped.Reason != "" {
-			foundSession = true
+		if skipped.ID == nativeID {
+			t.Fatalf("valid record with damaged lifecycle was skipped: %#v", skipped)
+		}
+		if skipped.Root == "session/Bad Session" {
+			t.Fatalf("session without an owner outbox was reported: %#v", skipped)
 		}
 	}
-	if !foundMissing || !foundSession {
+	if !foundMissing {
 		t.Fatalf("skipped evidence = %#v", preview.Skipped)
 	}
 	runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
-	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), nativeID)
+	index, err := displayid.Load(reopenCLIImportRoot(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: nativeID}); !found || alias != fmt.Sprintf("OR-%04d", 1) {
+		t.Fatalf("native record alias = %q, found=%v", alias, found)
+	}
 }

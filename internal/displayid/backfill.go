@@ -149,6 +149,11 @@ func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRe
 		}
 	}
 	advanceNext(&doc, maxima)
+	for _, kind := range kinds {
+		if doc.Next[string(kind)] <= maxima[kind] {
+			return BackfillPlan{}, errorf("unavailable", "invalid_counter", "%s must exceed %d", kind, maxima[kind])
+		}
+	}
 	plan := BackfillPlan{
 		Schema: backfillPlanSchema, DryRun: dryRun, Ordering: "created_then_id_append_after_existing",
 		StartsNumbering: !found,

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/hex"
 	"flag"
 	"os"
 
@@ -26,6 +27,14 @@ func runInstructionBackfill(args []string) error {
 	}
 	if *dryRun == (*confirm != "") {
 		return UsageError("instruction backfill requires exactly one of --dry-run or --confirm")
+	}
+	if *confirm != "" {
+		if len(*confirm) != 64 {
+			return UsageError("instruction backfill --confirm requires 64 hexadecimal characters")
+		}
+		if _, err := hex.DecodeString(*confirm); err != nil {
+			return UsageError("instruction backfill --confirm requires 64 hexadecimal characters")
+		}
 	}
 	if !common.JSON {
 		return UsageError("instruction backfill requires --json")

@@ -277,17 +277,21 @@ confirmation after a commit is a no-op.
 
 A native record committed during a backfill can still exceed its 750 ms alias
 lock wait and defer its alias. Run backfill again to repair any deferred
-alias. Damaged record projections and unreadable session folders are listed
-in `skipped` with their reasons; valid records still receive aliases. Run
-`amq instruction list --root /path/to/queue --json` and
-`amq doctor --root /path/to/queue --json` to inspect damaged evidence. The sidecar has a 16 MiB whole-batch limit. An
-oversized root stays canonical-ID-only: move future work to a new base root
-and start numbering there. Numbering the old root requires a separate sidecar
-format or retention change, not a partial backfill.
+alias. Damaged record projections are listed in `skipped` with their reasons;
+valid records still receive aliases even when only their lifecycle projection
+is damaged. Sessions that cannot be opened or whose owner outbox cannot be
+stat'ed are also listed in `skipped`. Sessions without an owner outbox are
+ignored. An unreadable inbox under a readable owner outbox aborts the whole
+plan. Run `amq instruction list --root /path/to/queue --json` and
+`amq doctor --root /path/to/queue --json` to inspect damaged evidence. The
+sidecar has a 16 MiB whole-batch limit. An oversized root stays
+canonical-ID-only: move future work to a new base root and start numbering
+there. Numbering the old root requires a separate sidecar format or retention
+change, not a partial backfill.
 
 Backfill reads Claude and Pi capture records through the same record path.
-agy records join when its capture writer lands. Codex capture remains
-unsupported until that writer exists.
+Claude and Pi owner input is captured. Codex and agy owner input is not
+captured.
 
 Writer use requires a release that contains the display-alias reader. Hosts
 that run `amq-zap` on a numbered root need that reader release or newer.
