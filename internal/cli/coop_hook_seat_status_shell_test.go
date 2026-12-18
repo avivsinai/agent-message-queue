@@ -37,7 +37,7 @@ func TestClaudeSeatStatusInstalledCommandClearsFinished(t *testing.T) {
 	}
 	bin := buildAdoptionSmokeAMQ(t)
 	var command string
-	for _, hook := range coopSeatStatusHooks(bin, filepath.Join(t.TempDir(), "sessions"), dialogguard.ClaudeVersion{2, 1, 78}, true) {
+	for _, hook := range coopSeatStatusHooks(bin, dialogguard.ClaudeVersion{2, 1, 78}, true) {
 		if hook.Event == "UserPromptSubmit" {
 			command = hook.Command
 		}

@@ -144,6 +144,11 @@ func runLaunchSeatReplace(args []string) error {
 			return wErr
 		}
 	} else if result.ExitCode == ExitSuccess {
+		if result.Warning != "" {
+			if err := writeStdout("  %s: %s\n", result.Handle, sanitizeForTTY(result.Warning)); err != nil {
+				return err
+			}
+		}
 		return writeStdoutLine(result.Outcome)
 	}
 	if result.ExitCode != ExitSuccess {

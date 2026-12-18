@@ -139,8 +139,17 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		return
 	}
 	result.Backend = selected
-	if !hasBinding {
+	// A preview refuses the placement that the create would refuse.
+	wouldCreate := func() {
+		if _, err := admitCreatePlacement(request, selected, backend); err != nil {
+			refuse(PlacementUnsupportedReason)
+			result.Detail = err.Error()
+			return
+		}
 		result.Outcome = OutcomeWouldCreate
+	}
+	if !hasBinding {
+		wouldCreate()
 		return nil
 	}
 	boundBackend := request.Backends[binding.Backend]
@@ -227,7 +236,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			refuse("rebind_confirmation_required")
 			return
 		}
-		result.Outcome = OutcomeWouldCreate
+		wouldCreate()
 	default:
 		backendFailure(fmt.Errorf("backend returned invalid Inspect status %q", layout.Status))
 	}

@@ -198,7 +198,11 @@ type PlanRequest struct {
 	ProjectRoot   string
 	SessionRoot   string
 	AMQExecutable string
-	Cwd           string
+	// ProviderVersion is the admitted provider release for a new plan, or
+	// the journal release during replay. Adapters render version-gated args
+	// from this value, never from a call-order-dependent probe cache.
+	ProviderVersion string
+	Cwd             string
 	// AllowExternalCwd is reserved for the public intent compiler. Public
 	// intents can name an absolute sibling worktree after that path is
 	// canonicalized and physically identified. Committed project config keeps
@@ -364,6 +368,9 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 		envRules, argRules, bypassAllowed = agyEnvRules(), agyArgRules(), agyBypassArgs()
 	default:
 		return "", fmt.Errorf("executable %q does not select an adapter-known provider", executable)
+	}
+	if err := validateSeatStatusProvider(env, provider); err != nil {
+		return "", err
 	}
 	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
 		return "", err
@@ -591,6 +598,9 @@ func ValidateAdapterCapabilities(adapter HarnessAdapter, capabilities AdapterCap
 }
 
 func validatePlanRequest(request PlanRequest, executable, provider string, envRules map[string]valueRule, argRules map[string]argumentRule, bypassAllowed map[string]struct{}) (string, error) {
+	if err := validateSeatStatusProvider(request.EnvOverlay, provider); err != nil {
+		return "", err
+	}
 	if err := validateResumeInput(request, provider); err != nil {
 		return "", err
 	}

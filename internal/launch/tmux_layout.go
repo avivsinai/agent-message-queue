@@ -440,6 +440,15 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	return created, nil
 }
 
+// launcherPane names the tmux pane that runs this process.
+func (b *TmuxBackend) launcherPane() (string, error) {
+	pane := strings.TrimSpace(b.getenv("TMUX_PANE"))
+	if b.socketPath(); !b.socketFromActive || !tmuxPaneID(pane) {
+		return "", fmt.Errorf("TMUX_PANE names no pane of this tmux server; run amq launch inside the tmux pane to open the team beside")
+	}
+	return pane, nil
+}
+
 func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxCreateTimeout(req))
 	defer cancel()

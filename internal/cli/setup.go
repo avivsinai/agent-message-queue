@@ -436,11 +436,13 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		Layout:             launch.LayoutIntent{Type: options.layout},
 	}
 	if options.fleetExplicit {
+		projectConfig.Layout = fleet.Layout
 		projectConfig.External = fleet.External
 		projectConfig.Named = fleet.Named
 		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
 		projectConfig.Consultants = fleet.Consultants
 	} else if projectExists {
+		projectConfig.Layout.Target = existingProject.Layout.Target
 		projectConfig.External = existingProject.External
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
@@ -648,8 +650,12 @@ func printSetupPreview(preview setupPreview) error {
 	if preview.Named != nil {
 		named = fmt.Sprint(*preview.Named)
 	}
+	layout := preview.Layout.Type
+	if preview.Layout.Target != "" {
+		layout += ", target " + preview.Layout.Target
+	}
 	if err := writeStdout("Queue root: %s\nLayout: %s\nNamed (project default): %s\nRecover exited seats: %t\n\nChanges:\n",
-		preview.QueueRoot, preview.Layout.Type, named, preview.RecoverExitedSeats); err != nil {
+		preview.QueueRoot, layout, named, preview.RecoverExitedSeats); err != nil {
 		return err
 	}
 	if len(preview.Changes) == 0 {
