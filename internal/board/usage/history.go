@@ -129,6 +129,9 @@ type HistoryMerger struct {
 	committed          bool
 	pendingIncremental *historyIncrementalResult
 	incremental        *historyRetained
+	// preparedIndex is the index a declined PrepareIncrementalListPrices
+	// read. The next merge takes it when the index revision is unchanged.
+	preparedIndex *edge.HistoryIndex
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -194,7 +197,7 @@ func (m *HistoryMerger) ReleaseBuckets() {
 	}
 	m.cacheValid = false
 	m.buckets, m.responses = nil, nil
-	m.pendingIncremental = nil
+	m.pendingIncremental, m.preparedIndex = nil, nil
 }
 
 var (
@@ -389,13 +392,38 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	if !errors.Is(err, errHistoryIncrementalLimit) {
 		return merged, err
 	}
-	m.pendingIncremental = nil
+	m.pendingIncremental, m.preparedIndex = nil, nil
 	return m.mergeOnce(prices, listPrices, responseFilter)
+}
+
+// loadMergeIndex reads the index for one merge. A merge that runs an armed
+// selection needs only the index metadata; a merge after a declined
+// preparation reuses that preparation's index. Both compare the revision
+// with a fresh metadata read. Every other merge reads the full index.
+func (m *HistoryMerger) loadMergeIndex(priceHash string, listPrices bool, responseFilter *HistoryResponseFilter) (edge.HistoryIndex, error) {
+	prepared := m.preparedIndex
+	m.preparedIndex = nil
+	armed := m.pendingIncremental != nil && listPrices && responseFilter == nil && m.pendingIncremental.priceHash == priceHash
+	if prepared == nil && !armed {
+		return m.store.LoadIndex()
+	}
+	meta, err := loadHistoryIndexMeta(m.store)
+	if err != nil {
+		return meta, err
+	}
+	if armed && meta.Revision == m.pendingIncremental.revision {
+		return meta, nil
+	}
+	if prepared != nil && prepared.Revision == meta.Revision {
+		return *prepared, nil
+	}
+	return m.store.LoadIndex()
 }
 
 func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
-	index, err := m.store.LoadIndex()
+	priceHash, priceErr := historyPriceHash(prices)
+	index, err := m.loadMergeIndex(priceHash, listPrices, responseFilter)
 	if errors.Is(err, edge.ErrHistoryPending) {
 		cached := m.cacheValid && m.listPrices == listPrices && m.responseFilterHash == filterHash
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
@@ -408,9 +436,8 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 		return HistoryMerge{}, err
 	}
 	revision, more, full, unindexed := index.Revision, index.More, index.Full, index.UnindexedFiles
-	priceHash, err := historyPriceHash(prices)
-	if err != nil {
-		return HistoryMerge{}, err
+	if priceErr != nil {
+		return HistoryMerge{}, priceErr
 	}
 	if m.pendingIncremental != nil {
 		if m.pendingIncremental.revision != revision || m.pendingIncremental.priceHash != priceHash || responseFilter != nil || !listPrices {
