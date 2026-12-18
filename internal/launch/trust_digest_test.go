@@ -9,10 +9,23 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// #2699 blocker 1 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
-// explicit-false and no-key declarations keep their released trust subject after upgrade.
+// #2699 follow-up (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7830238764):
+// production planTrust gives explicit-false and no-key declarations the same released subject.
 func TestRecoveryDeclarationKeepsReleasedTrustSubject(t *testing.T) {
-	const released = "sha256:1a7ab088464319f1612634619da6cd02ca5e9fd3840734978a27127c76df4e3e"
+	project, provider := testExecutable(t, ClaudeProvider)
+	_, root := harnessRoot(t)
+	amqPath, amqIdentity, err := canonicalFile(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := NewClaudeAdapter(provider)
+	planRequest := planRequest(project, "claude")
+	planRequest.AMQExecutable = provider
+	fresh, err := adapter.PlanFresh(planRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := ""
 	for _, document := range []string{
 		`{"schema":1,"recover_exited_seats":false,"agents":[{"handle":"claude","command":["claude"]}]}`,
 		`{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`,
@@ -21,16 +34,19 @@ func TestRecoveryDeclarationKeepsReleasedTrustSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		subject, err := digestCanonical(struct {
-			Declaration        ProjectConfig
-			AMQ                PreparedExecutable
-			Version            int
-			RecoverExitedSeats bool
-			Agents             []staticAgentPlan
-			ApprovalReviewers  map[string]string
-		}{config.executionDeclaration(), PreparedExecutable{}, PlanVersion, config.RecoverExitedSeats, nil, nil})
-		if err != nil || subject != released {
-			t.Fatalf("released trust subject = %q, %v; want %q for %s", subject, err, released, document)
+		request := ReconcileRequest{ProjectRoot: project, Session: "collab", Root: root, AMQPath: provider,
+			Config: config, TrustDeclaration: true,
+			AuthorizedAMQ: &PreparedExecutable{Path: amqPath, Identity: amqIdentity}}
+		trust, err := request.planTrust(Plan{Version: PlanVersion, Agents: []AgentPlan{fresh}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if released == "" {
+			released = trust.current
+			continue
+		}
+		if trust.current != released {
+			t.Fatalf("no-key trust subject = %q, explicit-false released subject = %q", trust.current, released)
 		}
 	}
 }

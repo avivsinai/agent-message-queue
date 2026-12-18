@@ -8,6 +8,23 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.282.0](https://github.com/avivsinai/agent-message-queue/compare/v0.281.0...v0.282.0) (2026-12-18)
+
+
+### Features
+
+* **instruction:** read agy owner-input evidence before its writer ships ([#2716](https://github.com/avivsinai/agent-message-queue/issues/2716)) ([3817432](https://github.com/avivsinai/agent-message-queue/commit/38174328b7cb700b22522a712d27ca6da7a55f8e))
+
+
+### Bug Fixes
+
+* **wake:** give a parked doorbell one full reminder at its first parked offer ([#2714](https://github.com/avivsinai/agent-message-queue/issues/2714)) ([70c0845](https://github.com/avivsinai/agent-message-queue/commit/70c08452ce81f8976812a0130fd94bf837975bc8))
+
+
+### Performance Improvements
+
+* **board:** reuse unchanged history aggregates ([#2685](https://github.com/avivsinai/agent-message-queue/issues/2685)) ([197ed14](https://github.com/avivsinai/agent-message-queue/commit/197ed14c99b882bbcf422133daa374173e522ce1))
+
 ## [0.281.0](https://github.com/avivsinai/agent-message-queue/compare/v0.280.0...v0.281.0) (2026-12-18)
 
 
