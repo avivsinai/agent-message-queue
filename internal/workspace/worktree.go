@@ -223,6 +223,9 @@ func worktreeFilterOverrides(ctx context.Context, projectRoot string) ([]string,
 		return nil, err
 	}
 	if err != nil && !gitExitOne(err) {
+		if ErrorCode(err) == "worktree_git_timeout" {
+			return nil, err
+		}
 		return nil, worktreeError("worktree_identity_unreadable", "cannot inspect Git filter configuration: %v", err)
 	}
 	drivers := map[string]struct{}{}
@@ -300,8 +303,11 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 	var stdout, stderr cappedGitOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
-	if stdout.overflow || stderr.overflow {
-		return nil, worktreeError("worktree_identity_unreadable", "git output exceeds 1 MiB")
+	if err != nil && ctx.Err() != nil {
+		// The kill came from the context, not from Git failing: a budget
+		// expired or a caller canceled. Report that fact instead of a
+		// repository-state refusal.
+		return nil, worktreeError("worktree_git_timeout", "git %s did not finish within its budget: %v", gitCommandName(argv), ctx.Err())
 	}
 	if err != nil {
 		return nil, &worktreeGitCommandError{err: err, stderr: strings.TrimSpace(stderr.data.String())}
@@ -330,6 +336,21 @@ func gitNeedsFetch(err error) bool {
 	}
 	stderr := strings.ToLower(commandErr.stderr)
 	return strings.Contains(stderr, "lazy fetch") && strings.Contains(stderr, "disabled")
+}
+
+// gitCommandName names the git subcommand for a typed diagnostic.
+func gitCommandName(argv []string) string {
+	for _, arg := range argv {
+		switch arg {
+		case "-C", "-c", "--git-dir", "--work-tree", "--git-path":
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return arg
+	}
+	return "git"
 }
 
 func gitExitOne(err error) bool {
