@@ -409,7 +409,10 @@ func TestCaptureSucceedsWhenPruneFails(t *testing.T) {
 	next.EventID = "capture-survives-prune-failure"
 	next.Words = "new owner words must survive housekeeping"
 	next.ObservedAt = input.ObservedAt.Add(2 * time.Second)
-	result, err := CaptureTerminal(root, next)
+	// No budget: a slow runner that spends the 200 ms capture budget defers
+	// pruning without a log line (macOS CI run 50248478877), and this test
+	// covers a failed record, not a deferred pass.
+	result, err := captureTerminalWithPruneBudget(root, next, 0)
 	if err != nil || !result.Captured || result.Pruned != 0 {
 		t.Fatalf("capture with failed housekeeping = %#v, %v", result, err)
 	}
