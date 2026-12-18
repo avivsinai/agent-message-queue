@@ -1219,21 +1219,32 @@ func TestWakePiBridgeBudgetLineSurvivesRevivedCohort(t *testing.T) {
 		h.advance(5 * time.Second)
 		h.deliver()
 	}
-	// Four claimed presentations park the cohort.
+	// Four claimed presentations park the cohort. "running" keeps the
+	// turns alive: an ended turn would spend the failure budget here.
 	for i := 0; i < 4; i++ {
 		h.advance(20 * time.Second)
 		heartbeat()
-		cycle("ended")
+		cycle("running")
 	}
 	if h.cfg.doorbell.phase != wakeDoorbellParked {
 		t.Fatalf("setup: doorbell phase = %v, want parked", h.cfg.doorbell.phase)
 	}
+	if got := h.cfg.piBridgeFailures; got != 0 {
+		t.Fatalf("setup: failures = %d, want 0", got)
+	}
+	if h.cfg.piBridgeFailed {
+		t.Fatal("setup: the signal is already spent")
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("setup: typed before the budget: %q", got)
+	}
 	// Revived cohorts spend the lifetime reminder-attempt cap before any
 	// turn fails; emulate the post-revive ladder at its cap.
 	h.cfg.doorbell.reminderAttempts = wakeDoorbellLifetimeAttemptCap
-	// Three failed turns on the unread cohort.
+	// Three failed turns on the unread cohort; the parked offer only
+	// comes due on its attention-retry cadence.
 	for i := 0; i < 3; i++ {
-		h.advance(20 * time.Second)
+		h.advance(wakeDoorbellAttentionRetryMax)
 		heartbeat()
 		cycle("ended")
 	}
