@@ -16,14 +16,27 @@ func processImageVersion(pid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !selfupgrade.InStore(path) {
-		mapped, err := selfupgrade.InspectDarwinMappedImage(pid, selfupgrade.ProcessExecutablePath)
-		if err != nil {
-			return "", err
-		}
-		path = mapped.Path
+	if selfupgrade.InStore(path) {
+		return selfupgrade.ReadEmbeddedVersion(path)
 	}
-	return selfupgrade.ReadEmbeddedVersion(path)
+	mapped, err := selfupgrade.InspectDarwinMappedImage(pid, selfupgrade.ProcessExecutablePath)
+	if err != nil {
+		return "", err
+	}
+	file, err := os.Open(mapped.Path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint64(stat.Dev) != mapped.Identity.Device || stat.Ino != mapped.Identity.Inode {
+		return "", fmt.Errorf("running process image changed during version inspection")
+	}
+	return selfupgrade.ReadEmbeddedVersionFromOpenFile(file)
 }
 
 func processImageMatches(pid int, installedExe string) (bool, error) {
