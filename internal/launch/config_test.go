@@ -135,6 +135,13 @@ func TestProjectConfigWithoutResumeInputKeepsRosterDigest(t *testing.T) {
 	if digest != beforeResumeInput {
 		t.Fatalf("roster digest = %s, want pre-resume-input digest %s", digest, beforeResumeInput)
 	}
+	// #2699's crash-journal ruling (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+	// a released explicit-true declaration keeps its roster digest and resumes its journal.
+	cfg.RecoverExitedSeats = true
+	const releasedRecovery = "840b95ab49b15d979709064c7437e98c1e336366e934d2611727d3ae36aedc73"
+	if got, err := projectConfigDigest(cfg); err != nil || got != releasedRecovery {
+		t.Fatalf("explicit recovery roster digest = %s, %v; want released %s", got, err, releasedRecovery)
+	}
 }
 
 // Reject resume input on policies and providers that cannot use it.

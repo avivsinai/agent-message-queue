@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,199 @@ type teamCreateTestEnv struct {
 	project   string
 	evidence  string
 	applyCall int
+}
+
+func TestTeamFleetEnablesRecovery(t *testing.T) {
+	repository := board.TeamRepository{ProjectRoot: t.TempDir(), Harness: "claude", Models: map[string]string{"standard": "model-coder"}}
+	fleet, encoded, err := teamFleet(board.TeamCreateRequest{Name: "demo"}, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fleet.RecoverExitedSeats || !bytes.Contains(encoded, []byte(`"recover_exited_seats": true`)) {
+		t.Fatalf("team declaration recovery = %t, %s", fleet.RecoverExitedSeats, encoded)
+	}
+}
+
+// v0.279.0 non-terminal actions must survive the new declaration default.
+func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	raw, err := os.ReadFile(filepath.Join("testdata", "legacy_team_v0.279.0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 13 {
+		t.Fatalf("legacy goldens = %d rows, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		var state string
+		if err := json.Unmarshal(row["state"], &state); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(state, func(t *testing.T) {
+			normalized := bytes.ReplaceAll(row["payload"], []byte("__BASE__"), []byte(f.base))
+			normalized = bytes.ReplaceAll(normalized, []byte("__PROJECT__"), []byte(f.project))
+			var saved teamCreatePlan
+			if err := json.Unmarshal(normalized, &saved); err != nil {
+				t.Fatal(err)
+			}
+			for i := range saved.DeclarationFiles {
+				if saved.DeclarationFiles[i].Path != ".amqrc" || saved.DeclarationFiles[i].Existing {
+					continue
+				}
+				amqrc, err := json.MarshalIndent(map[string]string{"root": saved.SessionRoot}, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(append(amqrc, '\n')))
+			}
+			normalized, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := decodeTeamCreatePlan(normalized, f.request, f.store)
+			if err != nil {
+				t.Fatalf("decode v0.279.0 %s action: %v", state, err)
+			}
+			if plan.Fleet.RecoverExitedSeats || !bytes.Equal(plan.FleetData, saved.FleetData) {
+				t.Fatalf("legacy recovery or fleet bytes changed: %+v", plan.Fleet)
+			}
+			if plan.SetupDigest != saved.SetupDigest || plan.SubjectDigest != saved.SubjectDigest {
+				t.Fatalf("legacy authorization digests changed: setup %q != %q, subject %q != %q", plan.SetupDigest, saved.SetupDigest, plan.SubjectDigest, saved.SubjectDigest)
+			}
+			if state == teamLaunchPrepared {
+				for i := range saved.DeclarationFiles {
+					if saved.DeclarationFiles[i].Path == ".amq/launch.json" {
+						saved.DeclarationFiles[i].SHA256 = strings.Repeat("ab", 32)
+					}
+				}
+				wrong, err := json.Marshal(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := decodeTeamCreatePlan(wrong, f.request, f.store); err == nil {
+					t.Fatal("wrong declaration hash was accepted")
+				}
+			}
+		})
+	}
+}
+
+func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	fleet, data, err := legacyTeamFleet(f.request, f.plan.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.plan.Fleet, f.plan.FleetData = fleet, data
+	f.plan.Launcher = "tmux"
+	plan, _, err := createTeamSession(t.Context(), f.store, f.env, f.plan, teamCreateOperations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.SetupDigest = "sha256:" + strings.Repeat("a", 64)
+	plan.SubjectDigest = "sha256:" + strings.Repeat("4", 64)
+	if _, found, err := f.store.ReserveOwnerAction(f.answer, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve legacy action = %v, %t", err, found)
+	}
+	result := board.AnswerResult{ActionID: f.answer.ActionID}
+	if err := teamSaveProgress(f.store, f.answer, board.OwnerActionPending, teamSetupPreview, result, plan); err != nil {
+		t.Fatal(err)
+	}
+	ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, false)
+	resumed := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if resumed.Indeterminate || resumed.Reason != "" || resumed.ID != "message-one" || f.applyCall != 1 {
+		t.Fatalf("legacy resume = %+v, applies=%d", resumed, f.applyCall)
+	}
+	saved, found, err := f.store.LookupOwnerAction(f.answer)
+	if err != nil || !found || saved.State != teamComplete {
+		t.Fatalf("legacy resumed state = %+v, %t, %v", saved, found, err)
+	}
+	continued, err := decodeTeamCreatePlan(saved.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if continued.Fleet.RecoverExitedSeats || !bytes.Equal(continued.FleetData, data) ||
+		continued.SetupDigest != plan.SetupDigest || continued.SubjectDigest != plan.SubjectDigest {
+		t.Fatalf("legacy resumed plan = %+v", continued)
+	}
+	childFleet, err := os.ReadFile(plan.FleetPath)
+	if err != nil || !bytes.Equal(childFleet, data) {
+		t.Fatalf("saved fleet changed during setup: %s, %v", childFleet, err)
+	}
+}
+
+func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		option launchapi.DecisionChoiceV1
+	}{
+		{name: "resume", option: launchapi.DecisionAcceptDegraded},
+		{name: "abort removes canonical declaration", option: launchapi.DecisionAbort},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			firstOps := newTeamTestOperations(t, f.base, true, &f.applyCall)
+			first := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, firstOps, func(context.Context) bool { return true })
+			if first.Indeterminate || len(first.Choices) != 1 {
+				t.Fatalf("first submit = %+v", first)
+			}
+			saved, found, err := f.store.LookupOwnerAction(f.answer)
+			if err != nil || !found || saved.State != teamLaunchPrepared {
+				t.Fatalf("saved launch choice = %+v, %t, %v", saved, found, err)
+			}
+			plan, err := decodeTeamCreatePlan(saved.Payload, f.request, f.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fleet, data, err := legacyTeamFleet(f.request, plan.Repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.Fleet, plan.FleetData = fleet, data
+			currentDeclaration, err := internallaunch.MarshalProjectConfig(plan.Fleet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range plan.DeclarationFiles {
+				if plan.DeclarationFiles[i].Path == ".amq/launch.json" && !plan.DeclarationFiles[i].Existing {
+					plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(currentDeclaration))
+				}
+			}
+			payload, err := json.Marshal(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.CommitOwnerAction(f.answer, saved.State, saved.State, saved.Result, payload, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(plan.FleetPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			answer := f.answer
+			answer.Item, answer.Option = first.Choices[0].ActionID, string(tc.option)
+			ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, false)
+			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+			if result.Indeterminate {
+				t.Fatalf("legacy %s = %+v", tc.option, result)
+			}
+			if tc.option == launchapi.DecisionAcceptDegraded {
+				if result.ID != "message-one" || f.applyCall != 1 {
+					t.Fatalf("legacy resume = %+v, applies=%d", result, f.applyCall)
+				}
+			} else {
+				if !strings.Contains(result.Reason, "Launch aborted") || f.applyCall != 0 {
+					t.Fatalf("legacy abort = %+v, applies=%d", result, f.applyCall)
+				}
+				if _, err := os.Stat(filepath.Join(f.project, ".amq", "launch.json")); !os.IsNotExist(err) {
+					t.Fatalf("canonical declaration remains after Abort: %v", err)
+				}
+			}
+		})
+	}
 }
 
 func TestTeamCreateFakeCommand(t *testing.T) {
@@ -127,7 +321,7 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 			panic(err)
 		}
 		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
-			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named,
+			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
 			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
 		if slices.Contains(argv, "--preview") {
 			write(teamSetupResult{Status: "preview", Preview: preview, Written: []string{}})
@@ -337,6 +531,11 @@ func provisionTeamTestRoster(sessionRoot string, handles []string) ([]string, er
 
 func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
 	t.Helper()
+	return newTeamTestOperationsForRecovery(t, base, capability, applyCall, true)
+}
+
+func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool, applyCall *int, expectedRecovery bool) teamCreateOperations {
+	t.Helper()
 	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
 		ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}
 	if capability {
@@ -352,6 +551,9 @@ func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall
 			}
 			if request.Target.SessionRoot != filepath.Join(base, request.Target.Session) || request.Target.BaseRoot != "" || request.Launcher != "tmux" {
 				return launchapi.PrepareResultV1{}, errors.New("wrong authenticated team target")
+			}
+			if request.RecoverExitedSeats != expectedRecovery {
+				return launchapi.PrepareResultV1{}, errors.New("team launch changed the approved recovery value")
 			}
 			actions := []launchapi.RequiredActionV1{action}
 			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
