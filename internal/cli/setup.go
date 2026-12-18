@@ -432,7 +432,8 @@ func buildSetupState(options setupOptions) (setupState, error) {
 
 	projectConfig := launch.ProjectConfig{
 		Schema: launch.ProjectConfigSchema, DefaultSession: defaultSession, Agents: agents,
-		Layout: launch.LayoutIntent{Type: options.layout},
+		RecoverExitedSeats: true,
+		Layout:             launch.LayoutIntent{Type: options.layout},
 	}
 	if options.fleetExplicit {
 		projectConfig.External = fleet.External
