@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.283.0](https://github.com/avivsinai/agent-message-queue/compare/v0.282.0...v0.283.0) (2026-12-18)
+
+
+### Features
+
+* **instruction:** read Codex owner-input evidence before its writer ships ([#2726](https://github.com/avivsinai/agent-message-queue/issues/2726)) ([55e8c6a](https://github.com/avivsinai/agent-message-queue/commit/55e8c6a4b2d46390bfd3ee90cb2981df8884954c))
+
+
+### Bug Fixes
+
+* **board:** clarify permission-learning decisions ([#2727](https://github.com/avivsinai/agent-message-queue/issues/2727)) ([b2e0aff](https://github.com/avivsinai/agent-message-queue/commit/b2e0aff0c10708aa3ba1f021fce80dbdca39479a))
+* **instruction:** refuse an imported record as a supersede successor ([#2717](https://github.com/avivsinai/agent-message-queue/issues/2717)) ([956590d](https://github.com/avivsinai/agent-message-queue/commit/956590d3ff700f04c394f945bcd19cdd78e315a9))
+* **launch:** report refused close seats as still running ([#2721](https://github.com/avivsinai/agent-message-queue/issues/2721)) ([89c410b](https://github.com/avivsinai/agent-message-queue/commit/89c410b2da9d3e4f54785a4d572bebe6c904ebd1))
+* **setup:** accept every provider's committed trust and bypass flags ([#2718](https://github.com/avivsinai/agent-message-queue/issues/2718)) ([14ed0de](https://github.com/avivsinai/agent-message-queue/commit/14ed0de0cf4c5967f17bd3c83aa0e42cca7a608d))
+* **setup:** provision an existing session root directly instead of nesting it ([#2719](https://github.com/avivsinai/agent-message-queue/issues/2719)) ([8dd7ba7](https://github.com/avivsinai/agent-message-queue/commit/8dd7ba71cc11fa55b826f0e1d6e945b1784b1fe3))
+* **wake:** keep the parked cadence while a draft holds the input ([#2731](https://github.com/avivsinai/agent-message-queue/issues/2731)) ([8dfd9eb](https://github.com/avivsinai/agent-message-queue/commit/8dfd9eba681add393f209470073d5fd13bef7a1b))
+* **wake:** use hook stale deadline for reminders ([#2722](https://github.com/avivsinai/agent-message-queue/issues/2722)) ([9869480](https://github.com/avivsinai/agent-message-queue/commit/986948074ab5940749fd505094bd0bb8d907ccb0))
+
 ## [0.282.0](https://github.com/avivsinai/agent-message-queue/compare/v0.281.0...v0.282.0) (2026-12-18)
 
 
