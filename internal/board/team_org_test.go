@@ -246,33 +246,46 @@ func TestTeamOrgCoordinatorNotesRetainEverySeat(t *testing.T) {
 }
 
 func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
-	m := Model{Config: DefaultConfig(), TeamPage: TeamViewPage{recordsPresent: true, Sessions: []TeamSessionPage{{
-		Session: "alpha",
-		Agents: []teamAgentFace{
-			{Handle: "confirmed", Role: "lead", State: "waits_on_dialog"},
-			{Handle: "uncertain", Role: "coder", State: "working"},
-			{Handle: "unmeasured", Role: "coder", State: "working", Waiting: []TeamOwnerQuestion{{ID: "owner-question"}}},
-		},
-	}}}, Stations: []Station{
-		{Session: "alpha", Handle: "confirmed", Dialog: &SeatDialog{}},
-		{Session: "alpha", Handle: "uncertain", DialogMay: "may still show a prompt"},
-		{Session: "alpha", Handle: "unmeasured"},
-	}}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	opened := now.Add(-30 * time.Minute).Format(time.RFC3339)
+	cases := []struct {
+		handle, dialog, want string
+		retained             bool
+	}{
+		{"s-open", "open", "waits on a prompt", false},
+		{"s-unconfirmed", "unconfirmed", "prompt state not confirmed", false},
+		{"s-retained", "open", "prompt state not confirmed", true},
+		{"s-none", "none", "prompt state not reported", false},
+		{"s-notassessed", "not_assessed", "prompt state not reported", false},
+		{"s-nil", "", "prompt state not reported", false},
+	}
+	var stations []Station
+	agents := []teamAgentFace{{Handle: "lead-a", Role: "lead", State: "working"}}
+	for _, test := range cases {
+		agent := RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: test.handle, ValidHandle: true, Counted: true,
+			PresenceSource: "notifier_live", RetainedDialog: test.retained}}
+		if test.dialog != "" {
+			agent.Dialog = &RosterDialog{State: test.dialog, OpenedAt: opened}
+		}
+		station := newStation(&Model{}, agent, true, now, cfg, now)
+		stations = append(stations, station)
+		face := teamAgentFace{Handle: test.handle, Role: "coder", State: string(station.State)}
+		if test.handle == "s-nil" {
+			face.Waiting = []TeamOwnerQuestion{{ID: "owner-question"}}
+		}
+		agents = append(agents, face)
+	}
+	m := Model{Config: cfg, GeneratedAt: now, TeamPage: TeamViewPage{recordsPresent: true,
+		Sessions: []TeamSessionPage{{Session: "alpha", Agents: agents}}}, Stations: stations}
 	org := buildTeamOrg(m)
-	if org == nil || len(org.Teams) != 1 {
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != len(cases) {
 		t.Fatalf("chart = %+v", org)
 	}
 	m.TeamPage.Org = org
-	for _, test := range []struct {
-		node TeamOrgNode
-		want string
-	}{
-		{org.Teams[0].Leads[0], "waits on a prompt"},
-		{org.Teams[0].Coders[0], "prompt state not confirmed"},
-		{org.Teams[0].Coders[1], "prompt state not reported"},
-	} {
-		if test.node.PromptNote != test.want {
-			t.Errorf("%s prompt note = %q, want %q", test.node.Handle, test.node.PromptNote, test.want)
+	for i, test := range cases {
+		if got := org.Teams[0].Coders[i].PromptNote; got != test.want {
+			t.Errorf("%s prompt note = %q, want %q", test.handle, got, test.want)
 		}
 	}
 	var page strings.Builder
@@ -292,8 +305,8 @@ func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
 	if !strings.Contains(chart, "prompt state not reported") || strings.Contains(chart, "no prompt") {
 		t.Fatalf("unmeasured prompt text is untruthful or missing")
 	}
-	if !strings.Contains(chart, `<span class="team-org-lead-team">alpha</span>`) {
-		t.Fatalf("lead card does not name its team")
+	if !strings.Contains(chart, `<span class="team-org-lead-team">alpha</span>`) || strings.Contains(chart, `<span class="team-org-name">alpha</span>`) {
+		t.Fatalf("lead card does not name its team, or a duplicate header remains")
 	}
 }
 

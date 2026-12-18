@@ -58,7 +58,7 @@
     item.setAttribute("data-team-org-session", face.session);
     var members = (face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []);
     if (anyWaiting(members)) { item.setAttribute("data-team-org-waits", "true"); }
-    if ((face.leads || []).length !== 1) { item.append(element("span", "team-org-name", face.name)); }
+    if ((face.leads || []).length !== 1 || face.lead_note) { item.append(element("span", "team-org-name", face.name)); }
     if (face.record_read_error) {
       var error = element("p", "read-error", "record unreadable; hierarchy unavailable.");
       error.setAttribute("data-team-org-error", "");
@@ -68,7 +68,7 @@
     var branches = element("ul");
     if (face.lead_note) { branches.append(element("li", "team-org-missing", face.lead_note)); }
     if (face.seat_note) { branches.append(element("li", "team-org-missing", face.seat_note)); }
-    var groups = [group("Team lead", face.leads, "team-org-leads", face.name),
+    var groups = [group("Team lead", face.leads, "team-org-leads", (face.leads || []).length === 1 && !face.lead_note ? face.name : ""),
       group("Consultants", face.consultants, "team-org-consultants"),
       group("Coders", face.coders, "team-org-coders"),
       group("Role not declared", face.others, "team-org-others")].filter(Boolean);
@@ -238,9 +238,9 @@
   }
   function connectCanvas(parts, from, to, waits) {
     var middle = (from.y + to.y) / 2;
-    addCanvasEdge(parts, false, from.x, from.y, middle - from.y, waits);
+    addCanvasEdge(parts, false, from.x, Math.min(from.y, middle), Math.abs(middle - from.y), waits);
     addCanvasEdge(parts, true, Math.min(from.x, to.x), middle, Math.abs(to.x - from.x), waits);
-    addCanvasEdge(parts, false, to.x, middle, to.y - middle, waits);
+    addCanvasEdge(parts, false, to.x, Math.min(middle, to.y), Math.abs(to.y - middle), waits);
   }
   function layoutCanvas(parts) {
     if (!parts.frame || !parts.stage || !parts.edges || !canvasActive(parts) || !parts.frame.clientWidth) { canvasLayout = null; return; }
@@ -249,10 +249,8 @@
     if (root) { items.push({node:root, width:260, x:24, y:24}); }
     var rootHeight = root ? root.offsetHeight : 0;
     teams.forEach(function (team) {
-      var columns = 1;
       var width = 520;
       team.style.setProperty("--team-width", width + "px");
-      team.style.setProperty("--columns", String(columns));
       items.push({node:team, width:width, x:0, y:root ? rootHeight + 72 : 24});
     });
     var heights = items.map(function (item) { return item.node.offsetHeight; });
@@ -276,17 +274,19 @@
       teams.forEach(function (team) {
         var position = items.filter(function (item) { return item.node === team; })[0];
         if (rootCard && position) {
-          connectCanvas(parts, {x:rootCard.x + rootCard.width / 2, y:rootCard.y + rootCard.height},
-            {x:position.x + position.width / 2, y:position.y}, team.getAttribute("data-team-org-waits") === "true");
+          var lead = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); })[0];
+          var target = lead ? {x:lead.x + lead.width / 2, y:lead.y + lead.height / 2} : {x:position.x + position.width / 2, y:position.y};
+          connectCanvas(parts, {x:rootCard.x + rootCard.width / 2, y:rootCard.y + rootCard.height}, target, team.getAttribute("data-team-org-waits") === "true");
         }
       });
     }
     teams.forEach(function (team) {
       var position = items.filter(function (item) { return item.node === team; })[0];
+      var lead = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); })[0];
       cards.forEach(function (card) {
-        if (!team.contains(card.node)) { return; }
-        connectCanvas(parts, {x:position.x + position.width / 2, y:position.y + 24},
-          {x:card.x + card.width / 2, y:card.y}, card.waits);
+        if (!team.contains(card.node) || card === lead) { return; }
+        var from = lead ? {x:lead.x + lead.width / 2, y:lead.y + lead.height / 2} : {x:position.x + position.width / 2, y:position.y};
+        connectCanvas(parts, from, {x:card.x + card.width / 2, y:card.y + card.height / 2}, card.waits);
       });
     });
     parts.stage.style.width = stageWidth + "px";
@@ -314,7 +314,6 @@
         item.node.style.removeProperty("--x");
         item.node.style.removeProperty("--y");
         item.node.style.removeProperty("--team-width");
-        item.node.style.removeProperty("--columns");
       });
     }
     if (parts.stage) {

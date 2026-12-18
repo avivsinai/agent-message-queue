@@ -122,7 +122,6 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 			case "consultant":
 				team.Consultants = append(team.Consultants, node)
 			case "lead":
-				node.teamName = team.Name
 				team.Leads = append(team.Leads, node)
 			default:
 				if teamCoder(agent.Role) {
@@ -138,6 +137,9 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 			team.LeadNote = fmt.Sprintf("%d leads: ambiguous", count)
 		case len(team.Leads) == 0:
 			team.LeadNote = "no lead recorded"
+		}
+		if len(team.Leads) == 1 && team.LeadNote == "" {
+			team.Leads[0].teamName = team.Name
 		}
 		if len(session.Agents) == 0 {
 			team.SeatNote = "no seats"
@@ -222,9 +224,12 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	}
 	station, hasStation := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
 	if station.Dialog != nil {
-		node.PromptNote = "waits on a prompt"
-	} else if station.DialogMay != "" {
-		node.PromptNote = "prompt state not confirmed"
+		switch station.Dialog.State {
+		case "open":
+			node.PromptNote = "waits on a prompt"
+		case "unconfirmed":
+			node.PromptNote = "prompt state not confirmed"
+		}
 	}
 	if len(face.Waiting) > 0 {
 		node.State = "waits"

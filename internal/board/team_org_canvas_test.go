@@ -21,7 +21,7 @@ func TestTeamOrgCanvasInputAndPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []string{"@media screen and (min-width: 601px)", "height: clamp(420px,65vh,760px)", "overflow: clip", "touch-action: none", "background: var(--surface)", "@media screen and (max-width: 600px)", "@media print", "transform: none !important"} {
+	for _, rule := range []string{".team-org.is-canvas .team-org-leads { grid-column: 1; }", ".team-org.is-canvas .team-org-consultants { grid-column: 2; }", "grid-template-columns: 1fr; gap: 10px;", "@media screen and (min-width: 601px)", "height: clamp(420px,65vh,760px)", "overflow: clip", "touch-action: none", "background: var(--surface)", "@media screen and (max-width: 600px)", "@media print", "transform: none !important"} {
 		if !strings.Contains(string(css), rule) {
 			t.Fatalf("chart canvas CSS lacks %q", rule)
 		}
@@ -108,7 +108,7 @@ class FakeElement {
     const children = this.children.filter(child => child.tag);
     if (!children.length) return this._text ? 24 : 0;
     if (this.tag === "ul" && this.parentElement && (this.parentElement.classList.contains("team-org-coders") || this.parentElement.classList.contains("team-org-others"))) {
-      const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
+      const columns = 1;
       let height = 0;
       for (let i = 0; i < children.length; i += columns) height += Math.max(...children.slice(i, i + columns).map(child => child.offsetHeight)) + 10;
       return Math.max(0, height - 10);
@@ -120,8 +120,9 @@ class FakeElement {
     if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
     if (this.tag !== "li" || !this.parentElement || this.parentElement.tag !== "ul") return 0;
     const group = this.parentElement.parentElement;
+    if (group && group.classList.contains("team-org-consultants")) return 260;
     if (!group || (!group.classList.contains("team-org-coders") && !group.classList.contains("team-org-others"))) return 0;
-    const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1), index = this.parentElement.children.indexOf(this);
+    const columns = 1, index = this.parentElement.children.indexOf(this);
     return (index % columns) * (this.children[0].offsetWidth + 10);
   }
   get offsetTop() {
@@ -135,6 +136,7 @@ class FakeElement {
     }
     if (this.tag === "li" && this.parentElement && this.parentElement.tag === "ul") {
       const group = this.parentElement.parentElement, index = this.parentElement.children.indexOf(this);
+      if (group && group.classList.contains("team-org-consultants")) return 0;
       let top = 0;
       if (group && (group.classList.contains("team-org-coders") || group.classList.contains("team-org-others"))) {
         const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
@@ -196,6 +198,7 @@ function point(node) {
   if (top) { x += Number(top.style.values["--x"].slice(0, -2)); y += Number(top.style.values["--y"].slice(0, -2)); }
   const view = transform(); return {x:(x + node.offsetWidth / 2) * view.k + view.dx, y:(y + node.offsetHeight / 2) * view.k + view.dy};
 }
+function worldPoint(node) { const p = point(node), v = transform(); return {x:(p.x - v.dx) / v.k, y:(p.y - v.dy) / v.k}; }
 function assert(ok, message) { if (!ok) throw new Error(message); }
 function clamp2(k) { return Math.max(0.5, Math.min(2, k)); }
 hiddenView = true; render(); hiddenView = false; render();
@@ -205,9 +208,12 @@ assert(current.container.classList.contains("is-canvas"), "default canvas mode w
 assert(current.tree.querySelectorAll("[data-team-org-node]").length === 123, "one DOM lost seats or notes");
 assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
 assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
-assert(current.tree.querySelectorAll("[data-team-org-session]")[0].style.values["--columns"] === "1", "coders did not use one column");
+assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelector(".team-org-name") && current.tree.querySelectorAll("[data-team-org-session]")[1].querySelector(".team-org-name"), "single-lead team kept a duplicate name header");
 const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
 assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includes("lead-a"), "lead card lost its team name or handle");
+assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
+const consultantCard = current.tree.querySelector(".team-org-consultants").querySelector("[data-team-org-node]"), leadCenter = worldPoint(leadCard), consultantCenter = worldPoint(consultantCard), waitY = (leadCenter.y + consultantCenter.y) / 2;
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-h") && edge.getAttribute("data-team-org-waits") === "true" && Math.abs(parseFloat(edge.style.values["--y"]) - waitY) < 0.001 && parseFloat(edge.style.values["--w"]) > 0), "lead-to-consultant wait connector collapsed: " + JSON.stringify({waitY, edges:current.edges.children.map(edge => edge.style.values)}));
 assert(transform().k >= 0.75, "initial fit is unreadable");
 const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
 const edgeCount = current.edges.children.length;
@@ -336,6 +342,14 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
   const teams = current.tree.querySelectorAll("[data-team-org-session]");
   assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
+model = makeModel(); model.team_org.teams = model.team_org.teams.slice(0, 1); model.team_org.teams[0].coders = model.team_org.teams[0].coders.slice(0, 3);
+encoded.textContent = JSON.stringify(model); current = makeView(); render(); click(current.container.querySelector("[data-team-org-fit]"));
+wheel({deltaY:10000, ctrlKey:true}); flushFrames();
+const shortCard = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-node]");
+shortCard.dispatchEvent(event("pointerdown", {button:0, pointerId:21, clientX:300, clientY:200}));
+shortCard.dispatchEvent(event("pointermove", {pointerId:21, buttons:1, clientX:9000, clientY:9000}));
+shortCard.dispatchEvent(event("pointerup", {pointerId:21, clientX:9000, clientY:9000}));
+{ const v = transform(), h = Number(current.stage.style.height.slice(0, -2)); assert(Math.abs(v.dy - (600 - 24 - h * v.k)) < 0.001, "a short chart missed its upper pan bound: " + JSON.stringify(v) + " height=" + h); }
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
 	cmd := exec.Command(node, "-")

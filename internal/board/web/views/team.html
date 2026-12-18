@@ -24,7 +24,7 @@
       {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator · Head of the org</span>{{template "team-org-node" .}}</li>{{end}}
       {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
       {{range .Teams}}<li class="team-org-team" data-team-org-session="{{.Session}}">
-        {{if ne (len .Leads) 1}}<span class="team-org-name">{{.Name}}</span>{{end}}
+        {{if or (ne (len .Leads) 1) .LeadNote}}<span class="team-org-name">{{.Name}}</span>{{end}}
         {{if .RecordReadError}}<p class="read-error" data-team-org-error>record unreadable; hierarchy unavailable.</p>{{else}}
         <ul>
           {{if .LeadNote}}<li class="team-org-missing">{{.LeadNote}}</li>{{end}}
