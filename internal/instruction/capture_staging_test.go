@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -65,6 +66,61 @@ func TestCaptureLockTimeoutStagesAndNextCaptureIngests(t *testing.T) {
 		if len(entry.Name()) >= len(stagedCapturePrefix) && entry.Name()[:len(stagedCapturePrefix)] == stagedCapturePrefix {
 			t.Fatalf("staged file remains after successful ingestion: %s", entry.Name())
 		}
+	}
+}
+
+// PR #2716 review: a valid future Codex record must stay staged in a release
+// whose reader understands it but whose writer is still closed.
+func TestStagedCaptureIngestionRefusesReaderOnlyHarness(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.Harness = "codex"
+	cfg.NativeSession = "01a165af-5f6d-7270-bb60-671490b46ea1"
+	cfg.TargetID = "codex:01a165af5f6d7270bb60671490b46ea1"
+	cfg.Instance = "0123456789abcdef0123456789abcdef"
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("agents/lead/extensions/instructions", "capture.json", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input.Harness = cfg.Harness
+	input.NativeSession = cfg.NativeSession
+	input.TargetID = cfg.TargetID
+	input.Instance = cfg.Instance
+	input.Words = "future Codex owner words"
+	input.SourceBodySHA256 = Digest(input.Words)
+	proof, data, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare Codex capture = %q, %v", reason, err)
+	}
+	proof.Source.Method = "UserPromptSubmit"
+	msg, err := format.ParseMessage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Header.Context = map[string]any{CaptureContext: proof}
+	data, err = msg.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageCaptureMessage(root, input.EventID, data); err != nil {
+		t.Fatal(err)
+	}
+	before, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestStagedCaptures(root)
+	after, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Writes != before.Writes {
+		t.Fatalf("reader-only staged ingestion advanced writes from %d to %d", before.Writes, after.Writes)
+	}
+	if _, err := lookupCaptureRecord(root, input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reader-only Codex staged record became visible: %v", err)
 	}
 }
 

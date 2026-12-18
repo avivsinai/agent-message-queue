@@ -30,6 +30,8 @@ const (
 
 var ErrCaptureLimit = errors.New("owner evidence retention limit requires pruning")
 
+const captureHarnessUnsupported = "capture_harness_unsupported"
+
 // supportedCaptureHarnesses is the writer list used by instruction configure.
 var supportedCaptureHarnesses = []string{"claude", "pi"}
 
@@ -390,6 +392,10 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 		out.Reason = "capture_disabled"
 		return out, nil
 	}
+	if !slices.Contains(supportedCaptureHarnesses, input.Harness) {
+		out.Reason = captureHarnessUnsupported
+		return out, nil
+	}
 	if input.SourceBodySHA256 == "" {
 		input.SourceBodySHA256 = Digest(input.Words)
 	}
@@ -418,6 +424,10 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 		}
 		if !cfg.Enabled {
 			out.Reason = "capture_disabled"
+			return nil
+		}
+		if !slices.Contains(supportedCaptureHarnesses, input.Harness) {
+			out.Reason = captureHarnessUnsupported
 			return nil
 		}
 		matches := input.Harness == cfg.Harness && input.NativeSession == cfg.NativeSession &&

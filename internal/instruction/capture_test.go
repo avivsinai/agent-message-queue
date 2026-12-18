@@ -96,10 +96,10 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	}
 }
 
-// Rollback compatibility review: released readers reject a Codex config after
-// rolling back from the Codex writer release; see the PR description.
+// PR #2716 review: a rollback reader accepts Codex settings, but
+// CaptureTerminal must refuse them before writing an unverifiable owner record.
 func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
-	root, _, cfg, _ := captureFixture(t)
+	root, _, cfg, input := captureFixture(t)
 	cfg.Harness = "codex"
 	cfg.NativeSession = "01a165af-5f6d-7270-bb60-671490b46ea1"
 	cfg.TargetID = "codex:01a165af5f6d7270bb60671490b46ea1"
@@ -114,6 +114,18 @@ func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
 	got, err := ReadCaptureConfig(root, "lead")
 	if err != nil || !got.Enabled || got.Harness != "codex" || got.NativeSession != cfg.NativeSession || got.TargetID != cfg.TargetID || got.Instance != cfg.Instance {
 		t.Fatalf("Codex reader config = %+v, %v", got, err)
+	}
+	input.Harness = cfg.Harness
+	input.NativeSession = cfg.NativeSession
+	input.TargetID = cfg.TargetID
+	input.Instance = cfg.Instance
+	input.Words = "reader support must not open the writer"
+	captured, err := CaptureTerminal(root, input)
+	if err != nil || captured.Captured || captured.Reason != "capture_harness_unsupported" {
+		t.Fatalf("reader-only Codex capture = %+v, %v", captured, err)
+	}
+	if _, err := Lookup(root, root.Base(), input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reader-only Codex input wrote evidence: %v", err)
 	}
 }
 
