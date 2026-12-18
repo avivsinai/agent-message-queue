@@ -236,16 +236,17 @@ func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
 			Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
 		return prepared, detailed, err
 	}
-	missionHasDeadline := false
+	var missionDeadline time.Time
 	operations.exec = func(ctx context.Context, pinned board.Env, dir string, argv []string, stdin io.Reader) ([]byte, error) {
-		_, missionHasDeadline = ctx.Deadline()
+		missionDeadline, _ = ctx.Deadline()
 		return execPinnedOwnerAMQ(ctx, pinned, dir, argv, stdin)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	parentDeadline, _ := ctx.Deadline()
 	result := continueTeamCreate(ctx, fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
-	if result.Reason != "" || result.Indeterminate || result.ID == "" || applyCalls != 1 || !missionHasDeadline {
-		t.Fatalf("creation result = %+v, apply calls = %d, mission deadline = %t", result, applyCalls, missionHasDeadline)
+	if result.Reason != "" || result.Indeterminate || result.ID == "" || applyCalls != 1 || missionDeadline.IsZero() || missionDeadline.After(parentDeadline) {
+		t.Fatalf("creation result = %+v, apply calls = %d, mission deadline = %s, parent = %s", result, applyCalls, missionDeadline, parentDeadline)
 	}
 }
 
@@ -280,6 +281,25 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 	}
 	if confirms != 1 || refreshes != 1 || protects != 1 || submits != 1 || !strings.Contains(stdout.String(), "Team alpha launched") || !strings.Contains(stdout.String(), "Ctrl-C and SIGHUP are ignored until 2030-01-02") {
 		t.Fatalf("calls=%d/%d/%d/%d output=%q", confirms, refreshes, protects, submits, stdout.String())
+	}
+}
+
+func TestTeamNewLaunchChoiceReachesSubmit(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	q := reserveTeamNewAction(t, fixture, teamNewDefaultMission)
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return true, nil }
+	hooks.submit = func(_ context.Context, _ board.Store, _ board.Env, preview teamNewPreview, submitted board.AnswerRequest) board.AnswerResult {
+		if submitted.Item != "stale" || submitted.Option != "fresh_once" {
+			t.Fatalf("submitted choice = %q=%q", submitted.Item, submitted.Option)
+		}
+		return completeTeamNewResult(preview)
+	}
+	options := teamNewOptions{actionID: q.ActionID, coders: -1, mission: teamNewDefaultMission,
+		choices: teamNewChoiceList{"stale=fresh_once"}}
+	if err := runTeamNewWithHooks(options, strings.NewReader("\n"), &bytes.Buffer{}, fixture.resolve, hooks); err != nil {
+		t.Fatal(err)
 	}
 }
 

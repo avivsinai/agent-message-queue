@@ -21,15 +21,40 @@ func TestTeamNewConfirmFlushesPendingInput(t *testing.T) {
 	if _, err := master.WriteString("stale\n"); err != nil {
 		t.Fatal(err)
 	}
+	stopWriting := make(chan struct{})
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		time.Sleep(100 * time.Millisecond)
-		_, _ = master.WriteString("\n")
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				_, _ = master.WriteString("\n")
+			case <-stopWriting:
+				return
+			}
+		}
 	}()
-	defer func() { <-writerDone }()
-	confirmed, err := confirmTeamNewTTY(newTeamNewInput(slave), slave)
-	if err != nil || !confirmed {
-		t.Fatalf("pty confirmation = %t, err=%v", confirmed, err)
+	defer func() {
+		close(stopWriting)
+		<-writerDone
+	}()
+	type confirmation struct {
+		confirmed bool
+		err       error
+	}
+	result := make(chan confirmation, 1)
+	go func() {
+		confirmed, err := confirmTeamNewTTY(newTeamNewInput(slave), slave)
+		result <- confirmation{confirmed: confirmed, err: err}
+	}()
+	select {
+	case answer := <-result:
+		if answer.err != nil || !answer.confirmed {
+			t.Fatalf("pty confirmation = %t, err=%v", answer.confirmed, answer.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("pty confirmation did not return within 10 seconds")
 	}
 }

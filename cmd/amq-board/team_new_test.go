@@ -353,12 +353,26 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := expected
-	changed.Seats = append([]teamNewSeatTrust(nil), expected.Seats...)
-	changed.Seats[0].WrapperIdentity = "changed"
-	changedToken, err := teamNewTrustToken(changed)
-	if err != nil || changedToken == token {
-		t.Fatalf("wrapper identity did not change trust token: %q", changedToken)
+	for _, test := range []struct {
+		name   string
+		change func(*teamNewExpectedTrust)
+	}{
+		{name: "launcher", change: func(facts *teamNewExpectedTrust) { facts.Launcher = "commands" }},
+		{name: "executable identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].ExecutableIdentity = "changed" }},
+		{name: "wrapper", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].Wrapper = "changed" }},
+		{name: "wrapper identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].WrapperIdentity = "changed" }},
+		{name: "approvals reviewer", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].ApprovalReviewer = "changed" }},
+		{name: "terminal only", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].TerminalOnlyReason = "changed" }},
+	} {
+		t.Run("token covers "+test.name, func(t *testing.T) {
+			changed := expected
+			changed.Seats = append([]teamNewSeatTrust(nil), expected.Seats...)
+			test.change(&changed)
+			changedToken, err := teamNewTrustToken(changed)
+			if err != nil || changedToken == token {
+				t.Fatalf("%s did not change trust token: %q", test.name, changedToken)
+			}
+		})
 	}
 	var output bytes.Buffer
 	if err := printTeamNewPreview(&output, preview); err != nil {

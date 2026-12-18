@@ -313,7 +313,7 @@ func printTeamNewResult(writer io.Writer, result board.AnswerResult) error {
 func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
 	output, ok := stdout.(interface{ Fd() uintptr })
 	if input.file == nil || !ok || !term.IsTerminal(int(input.file.Fd())) || !term.IsTerminal(int(output.Fd())) {
-		return false, exitcode.UsageError("Enter requires a real TTY on stdin and stdout; use --yes --trust with an exact digest")
+		return false, exitcode.UsageError("Enter requires a real TTY on stdin and stdout; use --yes --trust with the exact trust token")
 	}
 	if _, err := fmt.Fprint(stdout, "Press Enter to create this team; any other input cancels: "); err != nil {
 		return false, err

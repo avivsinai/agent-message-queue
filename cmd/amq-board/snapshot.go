@@ -138,7 +138,9 @@ func boardServeLog(stderr *os.File) io.Writer {
 var errBoardWatcherRunning = errors.New("another board watcher runs on this board")
 
 func runSync(args []string) int {
-	return runSyncWithContext(context.Background(), args)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runSyncWithContext(ctx, args)
 }
 
 func runSyncWithContext(parent context.Context, args []string) int {
@@ -189,11 +191,6 @@ func runSyncWithContext(parent context.Context, args []string) int {
 		return exitGeneral
 	}
 	ctx := parent
-	stop := func() {}
-	if ctx == nil {
-		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	}
-	defer stop()
 	env := newEnv(dir, execRunner{})
 	bc, err := readBoardRoute(ctx, env, *session)
 	if err != nil {

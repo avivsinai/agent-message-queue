@@ -427,7 +427,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.StringVar(&options.mission, "mission", teamNewDefaultMission, "initial mission")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "print the preview without creating anything")
 	flags.BoolVar(&options.plan, "plan", false, "print the preview as JSON")
-	flags.BoolVar(&options.yes, "yes", false, "create after matching the exact preview digest")
+	flags.BoolVar(&options.yes, "yes", false, "create after matching the exact preview trust token")
 	flags.StringVar(&options.trust, "trust", "", "exact trust token from the preview")
 	flags.StringVar(&options.actionID, "action-id", "", "resume a saved team action")
 	flags.Var(&options.choices, "choice", "launch choice as ITEM=OPTION")
