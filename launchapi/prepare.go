@@ -70,8 +70,9 @@ func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, int
 		},
 		Launcher: request.Launcher, RecoverExitedSeats: request.RecoverExitedSeats, ApprovePi: request.ApprovePi, IntentDigest: intentDigest, SubjectSchema: internallaunch.SubjectSchemaV2,
 		Placement: toInternalPlacement(request.Placement), CallerContext: callerContext,
-		AMQExecutable: request.AMQExecutable,
-		Participants:  make([]internallaunch.PrepareParticipant, 0, len(request.Intent.Participants)),
+		AMQExecutable:     request.AMQExecutable,
+		SeatStatusWarning: slices.Contains(request.Features, FeatureSeatStatusWarning),
+		Participants:      make([]internallaunch.PrepareParticipant, 0, len(request.Intent.Participants)),
 	}
 	for _, participant := range request.Intent.Participants {
 		provider := ""
@@ -241,7 +242,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			Handle: observation.Handle, Mailbox: observation.Mailbox, Runnable: observation.Runnable,
 			Conversation: observation.Conversation, Execution: observation.Execution,
 			Resource: observation.Resource, ReasonCode: observation.ReasonCode,
-			Disposition: observation.Disposition, StartMode: observation.StartMode,
+			Disposition: observation.Disposition, StartMode: observation.StartMode, Warning: observation.Warning,
 		})
 	}
 	seenProviders := make(map[string]struct{})

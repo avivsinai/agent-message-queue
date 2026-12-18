@@ -218,6 +218,8 @@ type PrepareRequestV1 struct {
 	// absolute or found on PATH and must not be project-contained. Empty
 	// means the running executable.
 	AMQExecutable string `json:"amq_executable,omitempty"`
+	// Features requests optional result fields for this Prepare and its Apply.
+	Features []string `json:"features,omitempty"`
 }
 
 type RequiredActionKindV1 string
@@ -350,6 +352,7 @@ type ParticipantObservationV1 struct {
 	ReasonCode   string `json:"reason_code,omitempty"`
 	Disposition  string `json:"disposition,omitempty"`
 	StartMode    string `json:"start_mode,omitempty"`
+	Warning      string `json:"warning,omitempty"`
 }
 
 type PlannedWriteKindV1 string
@@ -462,4 +465,5 @@ const (
 	FeatureExecutableIdentity = "executable_identity"
 	FeatureAMQExecutable      = "amq_executable"
 	FeatureAgyAdapter         = "agy_adapter_v1"
+	FeatureSeatStatusWarning  = "seat_status_warning_v1"
 )

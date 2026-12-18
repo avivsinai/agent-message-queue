@@ -97,6 +97,7 @@ type SeatReplaceResult struct {
 	Binding             string            `json:"binding"`
 	Target              SeatReplaceTarget `json:"target"`
 	SiblingsUntouched   []string          `json:"siblings_untouched"`
+	Warning             string            `json:"warning,omitempty"`
 	Remedy              *string           `json:"remedy"`
 	declarationEdit     *ModelDeclarationEdit
 }
@@ -635,6 +636,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	r.TrustDigest = freshDigest
+	r.Warning = targetPlanned.plan.SeatStatusWarning
 	r.Target.ConversationDisposition = "fresh"
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)
