@@ -47,13 +47,13 @@ again with the board passkey to finish the recorded write. If an editor-style
 replace changes the settings identity and blocks that retry, `Keep blocked`
 replaces the unapplied write and closes the question. An applied write cannot
 be replaced. If write intent exists or the rule may already be present, Block
-refuses and asks for passkey retry. A mid-apply crash followed by an
-editor-style replace still needs a manual settings fix. Retry finishes only
-apply and close. An ordinary board reply
+refuses and asks for passkey retry. Board passkey retry completes the same
+question and rule from any device, including a phone-recorded pending write.
+A mid-apply crash followed by an editor-style replace still needs a manual
+settings fix. Retry finishes only apply and close. An ordinary board reply
 remains refused because it would suppress the phone question without recording
 a choice. The terminal never writes an allow rule. Remember-only choices stay
-on the phone or in the terminal question flow. Restart `amq-board` after
-upgrading so the passkey write control is available.
+on the phone or in the terminal question flow.
 
 The three-answer shape adds `Remember and write user rule` with the exact
 rule and final settings path in its signed option text. Phone publication and

@@ -159,7 +159,12 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 	sameDecision := false
 	if record.Decision != nil {
 		existing := *record.Decision
-		sameDecision = existing.Kind == decision.Kind && existing.AutoAllowRule == decision.AutoAllowRule && reflect.DeepEqual(existing.Proof, decision.Proof)
+		// Fresh board proof can finish the same recorded write from any channel.
+		// The original channel and proof remain unchanged.
+		sameWriteRetry := existing.Kind == permlearn.KindWrite && decision.Kind == permlearn.KindWrite &&
+			existing.AutoAllowRule == decision.AutoAllowRule && existing.Proof.QuestionID == decision.Proof.QuestionID &&
+			existing.Proof.QuestionDigest == decision.Proof.QuestionDigest
+		sameDecision = sameWriteRetry || existing.Kind == decision.Kind && existing.AutoAllowRule == decision.AutoAllowRule && reflect.DeepEqual(existing.Proof, decision.Proof)
 	}
 	if !sameDecision {
 		if err := learningStore.Record(decision); err != nil {
