@@ -247,10 +247,10 @@ assert(current.home.children.includes(current.article) && current.panel.hidden &
 click(leadOpen);
 const listMode = current.container.querySelector('[data-team-org-mode="list"]'), canvasMode = current.container.querySelector('[data-team-org-mode="canvas"]');
 listMode.focus(); click(listMode);
-assert(leadOpen.getAttribute("aria-expanded") === "false" && current.home.children.includes(current.article), "List left a card expanded");
+assert(leadOpen.getAttribute("aria-expanded") == null && leadOpen.getAttribute("role") === "presentation" && leadOpen.getAttribute("tabindex") === "-1" && !leadOpen.disabled && current.home.children.includes(current.article), "List left an unavailable or expanded card control: " + JSON.stringify({attrs:leadOpen.attrs, disabled:leadOpen.disabled}));
 click(leadOpen); assert(current.home.children.includes(current.article) && current.panel.hidden, "List card click moved the article into the panel");
 canvasMode.focus(); click(canvasMode);
-assert(document.activeElement === canvasMode && document.activeElement !== current.article, "List to Canvas moved focus without a panel click");
+assert(document.activeElement === canvasMode && document.activeElement !== current.article && leadOpen.getAttribute("role") == null && leadOpen.getAttribute("tabindex") == null && leadOpen.getAttribute("aria-expanded") === "true", "List to Canvas did not restore native card semantics and focus");
 click(current.close);
 const coderOpen = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-open]"), beforeCoderHash = window.location.hash;
 click(coderOpen);
@@ -259,8 +259,8 @@ assert(window.location.hash === beforeCoderHash && current.coderAgent.classList.
 current.composer.value = "draft"; current.composer.focus(); current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
 assert(current.panelBody.children.includes(current.article) && current.composer.value === "draft", "Escape discarded a non-empty composer");
 current.close.focus(); current.close.dispatchEvent(event("keydown", {key:"Escape"}));
-assert(current.panelBody.children.includes(current.article), "Escape outside the composer ignored its non-empty draft");
-current.composer.value = ""; current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
+assert(current.home.children.includes(current.article) && current.composer.value === "draft" && document.activeElement === coderOpen, "Escape outside the composer was blocked or discarded its draft");
+click(coderOpen); current.composer.value = ""; current.composer.focus(); current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
 assert(current.home.children.includes(current.article) && document.activeElement === coderOpen, "empty-composer Escape did not close and restore focus");
 // #2682 part 3 review: another team's seat must not replace the URL's selected team.
 const otherCoder = current.tree.querySelectorAll("[data-team-org-open]").find(node => node.getAttribute("data-team-session") === "session-5" && node.getAttribute("data-team-handle") === "coder-0");

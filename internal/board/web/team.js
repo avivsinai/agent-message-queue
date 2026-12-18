@@ -86,7 +86,8 @@
   }
   function move(node, parent, next) {
     var saved = panes(node).map(function (pane) {
-      return {pane:pane, top:pane.scrollTop, atBottom:pane.scrollHeight - pane.scrollTop - pane.clientHeight < 24};
+      var previous = positions[pane.dataset.teamChat];
+      return {pane:pane, top:previous ? previous.top : pane.scrollTop, atBottom:previous ? previous.atBottom : true};
     });
     parent.insertBefore(node, next);
     saved.forEach(function (entry) {

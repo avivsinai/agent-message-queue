@@ -189,10 +189,10 @@
     }
     Array.prototype.forEach.call(view.querySelectorAll(".team-session"), function (article) { article.hidden = article !== node; });
     node.hidden = false;
-    if (node.parentElement !== parts.body) { moveTeamPanelNode(node, parts.body, null); }
-    node.setAttribute("tabindex", "-1");
     parts.panel.hidden = false;
     if (parts.workspace) { parts.workspace.classList.add("is-panel-open"); }
+    if (node.parentElement !== parts.body) { moveTeamPanelNode(node, parts.body, null); }
+    node.setAttribute("tabindex", "-1");
     if (teamPanel.card) { teamPanel.card.setAttribute("aria-expanded", "false"); }
     teamPanel.card = card || null;
     if (teamPanel.card) {
@@ -255,13 +255,19 @@
     }
     var parts = teamPanelParts(view), cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]"));
     if (!canvasActive(canvasParts(view))) {
-      cards.forEach(function (card) { card.disabled = true; card.setAttribute("aria-expanded", "false"); });
+      cards.forEach(function (card) {
+        card.disabled = false;
+        card.setAttribute("role", "presentation");
+        card.setAttribute("tabindex", "-1");
+        card.removeAttribute("aria-expanded");
+        card.removeAttribute("aria-controls");
+      });
       restoreTeamPanelNode();
       if (parts.panel) { parts.panel.hidden = true; }
       if (parts.workspace) { parts.workspace.classList.remove("is-panel-open"); }
       return;
     }
-    cards.forEach(function (card) { card.disabled = false; });
+    cards.forEach(function (card) { card.disabled = false; card.removeAttribute("role"); card.removeAttribute("tabindex"); card.setAttribute("aria-expanded", "false"); });
     if (teamPanel.closed) { return; }
     if (teamPanel.active) {
       var card = cards.filter(function (entry) { return teamPanel.coordinator ? entry.hasAttribute("data-team-org-coordinator") : entry.getAttribute("data-team-session") === teamPanel.session && entry.getAttribute("data-team-handle") === teamPanel.handle; })[0];
@@ -306,8 +312,7 @@
     });
     parts.panel.addEventListener("keydown", function (event) {
       if (event.key !== "Escape") { return; }
-      var composer = event.target.closest("[data-owner-send-text]") || parts.panel.querySelector("[data-owner-send-text]");
-      if (composer && composer.value.trim()) { return; }
+      if (event.target.matches("[data-owner-send-text]") && event.target.value.trim()) { return; }
       event.preventDefault();
       closeTeamPanel(view, true);
     });
