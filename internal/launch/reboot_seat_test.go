@@ -344,6 +344,17 @@ func TestAbsentLayoutHolderEvidenceRules(t *testing.T) {
 			ticket.GhosttySeat.Holder = nil
 			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-000000000099"
 		}, wantStatus: "action_required", wantReason: "joined_seat_never_started", wantRemedy: "was joined but never started", bindingAnchor: true},
+		{name: "spawn-attempted joined seat keeps closed reason", mutate: func(ticket *ExecutionTicket) {
+			ticket.State = ExecutionSpawnAttempted
+			ticket.GhosttySeat.Holder = nil
+			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-000000000099"
+		}, wantStatus: "action_required", wantReason: "current_boot_seat_closed", bindingAnchor: true},
+		{name: "pending unanchored ticket keeps closed reason", mutate: func(ticket *ExecutionTicket) {
+			ticket.State = ExecutionPending
+			ticket.GhosttySeat.Holder = nil
+			ticket.GhosttySeat.Layout = "019c5a10-75d8-7eef-8db7-000000000001"
+			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-000000000099"
+		}, wantStatus: "action_required", wantReason: "current_boot_seat_closed"},
 		{name: "unreadable ticket refuses", corrupt: true, wantStatus: "action_required", wantReason: "seat_evidence_unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
