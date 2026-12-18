@@ -822,15 +822,15 @@ seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
 caller input only; committed `.amq/launch.json` and role arguments cannot set
 it.
 
-A direct operator provider command can carry `--approve`/`-a` or
-`--no-approve`/`-na`. Committed `.amq/launch.json` and role arguments may
-carry only `--no-approve`/`-na`; a committed `--approve` or `-a` refuses and
-names `--approve-pi`. Project approval is operator input only.
+Pi provider arguments may carry only `--no-approve`/`-na`. An `--approve` or
+`-a` argument refuses and names `--approve-pi`, whether it comes from committed
+`.amq/launch.json`, role arguments, or API participant arguments. Project
+approval is operator input only through `--approve-pi`/`approve_pi`.
 
-A direct user flag passes as written, with the same exact-subject trust
+An explicit denial passes as written, with the same exact-subject trust
 confirmation as other bypass flags. `--approve-pi` then adds nothing and logs
 that decision. AMQ does not read Pi `trust.json` for that seat on start or
-replay. Without a user flag, the resulting argv is part of the trusted plan
+replay. Without a denial flag, the resulting argv is part of the trusted plan
 digest, Prepare and Apply must use the same opt-in, and a nearest saved `false`
 wins: AMQ omits its automatic `--approve` and logs the checked file and
 matching key. An unreadable or invalid trust store fails closed. AMQ only
@@ -841,12 +841,12 @@ way as Pi. A relative result is refused because AMQ and the seat can have
 different working directories. AMQ pins the absolute directory in the seat
 environment, so Pi reads the same `trust.json` that AMQ checked. Launch
 journals record the opt-in. A replay refuses a changed opt-in and, without a
-user flag, checks the saved denial again before starting the seat. Decision
+denial flag, checks the saved denial again before starting the seat. Decision
 logs name the file and matching entry only when argv is built for an actual
 start, not for Prepare or dry-run.
 
-A direct Pi provider command with a user trust flag, committed Pi
-`--no-approve`/`-na`, agy `--dangerously-skip-permissions`, Codex `--yolo`,
+Pi `--no-approve`/`-na`, agy
+`--dangerously-skip-permissions`, Codex `--yolo`,
 Cursor `--force`/`--yolo`, or Claude `--permission-mode bypassPermissions`
 needs this AMQ release or later on every machine that launches the project.
 Older releases refuse that seat (code 6) and can start the other seats.

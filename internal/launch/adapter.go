@@ -474,6 +474,11 @@ func staticBypassArgCount(args []string, index int, allowed map[string]struct{})
 }
 
 func validateStaticProviderArgs(args []string, rules map[string]argumentRule, bypassAllowed map[string]struct{}) error {
+	if _, pi := bypassAllowed["--no-approve"]; pi {
+		if err := validatePiStaticApprovalArgs(args); err != nil {
+			return err
+		}
+	}
 	if _, ok := rules["--permission-mode"]; ok {
 		if err := validateSingleStaticArgument(args, "--permission-mode"); err != nil {
 			return err

@@ -33,11 +33,6 @@ func (adapter *PiAdapter) Name() string      { return PiProvider }
 func (adapter *PiAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *PiAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	for _, arg := range request.Args {
-		if arg == "--approve" || arg == "-a" {
-			return fmt.Errorf("committed Pi %s cannot approve project code; use operator --approve-pi", arg)
-		}
-	}
 	return validateCommittedConfig(request, piEnvRules(), piArgRules(), piBypassArgs())
 }
 
@@ -190,8 +185,17 @@ func piArgRules() map[string]argumentRule {
 	return map[string]argumentRule{"--model": {value: true, validate: validPiModel}}
 }
 
-// Trust decisions are explicit owner-trusted input, carried by the shared
-// operator-argument path. Adapter grammar still owns AMQ's protocol flags.
+func validatePiStaticApprovalArgs(args []string) error {
+	for _, arg := range args {
+		if arg == "--approve" || arg == "-a" {
+			return fmt.Errorf("Pi %s cannot approve project code; use operator --approve-pi", arg)
+		}
+	}
+	return nil
+}
+
+// Only denial flags are declarative. Approval comes from --approve-pi or
+// approve_pi so AMQ can check the operator's saved trust decision.
 func piBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--approve": {}, "-a": {}, "--no-approve": {}, "-na": {}}
+	return map[string]struct{}{"--no-approve": {}, "-na": {}}
 }

@@ -1750,6 +1750,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "provider_arguments_changed"
+			item.DebugDetail = partitionErr.Error()
 			result.Agents = append(result.Agents, item)
 			continue
 		}

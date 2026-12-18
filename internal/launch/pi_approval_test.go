@@ -240,8 +240,8 @@ func TestPiApprovalMissingWorktreeKeepsSymlinkedParentDenial(t *testing.T) {
 	}
 }
 
-func TestPiUserTrustFlagsSkipSavedTrust(t *testing.T) {
-	for _, flag := range []string{"--approve", "-a", "--no-approve", "-na"} {
+func TestPiExplicitDenialSkipsSavedTrust(t *testing.T) {
+	for _, flag := range []string{"--no-approve", "-na"} {
 		t.Run(flag, func(t *testing.T) {
 			project, executable := testExecutable(t, PiProvider)
 			agentDir := t.TempDir()
@@ -254,14 +254,48 @@ func TestPiUserTrustFlagsSkipSavedTrust(t *testing.T) {
 			request.BypassArgs = []string{flag}
 			plan, err := NewPiAdapter(executable).PlanFresh(request)
 			if err != nil {
-				t.Fatalf("user trust flag read the saved trust store: %v", err)
+				t.Fatalf("explicit denial read the saved trust store: %v", err)
 			}
-			expectedApprovals := 0
-			if flag == "--approve" {
-				expectedApprovals = 1
+			if countArg(plan.Argv, "--approve") != 0 || countArg(plan.Argv, flag) != 1 {
+				t.Fatalf("denial flag %q built argv %v", flag, plan.Argv)
 			}
-			if countArg(plan.Argv, "--approve") != expectedApprovals || countArg(plan.Argv, flag) != 1 {
-				t.Fatalf("user flag %q built argv %v", flag, plan.Argv)
+		})
+	}
+}
+
+// #2718: launch.json could approve project code over a saved operator denial.
+func TestReconcileRefusesCommittedPiApproval(t *testing.T) {
+	for _, flag := range []string{"--approve", "-a"} {
+		t.Run(flag, func(t *testing.T) {
+			_, executable := testExecutable(t, PiProvider)
+			agentDir := t.TempDir()
+			t.Setenv(piAgentDirEnv, agentDir)
+			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+			request := reconcileFixture(t, backend)
+			request.Config.Agents[0].Adapter = PiProvider
+			request.Config.Agents[0].Command = []string{"pi", flag}
+			request.Config.Agents[0].ResumePolicy = ResumeFresh
+			pi := NewPiAdapter(executable)
+			pi.probe = fakeCommandProbe{path: executable, outputs: map[string]string{"--version": "1.2.0", "--help": "--session-id"}}
+			request.Adapters[PiProvider] = pi
+			request.ApprovePi = false
+			data, err := json.Marshal(map[string]bool{request.ProjectRoot: false})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Reconcile(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.AggregateCode != 6 || len(result.Agents) != 1 || result.Agents[0].Code != 6 ||
+				!strings.Contains(result.Agents[0].DebugDetail, flag) || !strings.Contains(result.Agents[0].DebugDetail, "--approve-pi") {
+				t.Fatalf("committed approval result = %#v", result)
+			}
+			if backend.creates != 0 {
+				t.Fatalf("committed approval started %d seats", backend.creates)
 			}
 		})
 	}
