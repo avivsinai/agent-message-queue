@@ -290,8 +290,8 @@ func TestReconcileRefusesCommittedPiApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.AggregateCode != 6 || len(result.Agents) != 1 || result.Agents[0].Code != 6 ||
-				!strings.Contains(result.Agents[0].DebugDetail, flag) || !strings.Contains(result.Agents[0].DebugDetail, "--approve-pi") {
+			if result.AggregateCode != 6 || result.Reason != "pi_approval_requires_operator" || len(result.Agents) != 1 || result.Agents[0].Code != 6 ||
+				!strings.Contains(result.Detail, flag) || !strings.Contains(result.Detail, "--approve-pi") {
 				t.Fatalf("committed approval result = %#v", result)
 			}
 			if backend.creates != 0 {

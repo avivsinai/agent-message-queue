@@ -185,10 +185,16 @@ func piArgRules() map[string]argumentRule {
 	return map[string]argumentRule{"--model": {value: true, validate: validPiModel}}
 }
 
+type piApprovalRequiresOperatorError struct{ arg string }
+
+func (err *piApprovalRequiresOperatorError) Error() string {
+	return fmt.Sprintf("pi %s cannot approve project code; use operator --approve-pi", err.arg)
+}
+
 func validatePiStaticApprovalArgs(args []string) error {
 	for _, arg := range args {
 		if arg == "--approve" || arg == "-a" {
-			return fmt.Errorf("pi %s cannot approve project code; use operator --approve-pi", arg)
+			return &piApprovalRequiresOperatorError{arg: arg}
 		}
 	}
 	return nil

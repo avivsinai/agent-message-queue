@@ -435,6 +435,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		case 6:
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, 6)
+			if result.Reason == "pi_approval_requires_operator" {
+				for _, agent := range result.Agents {
+					if agent.Code == 6 && agent.Reason == result.Reason {
+						result.Detail = agent.DebugDetail
+						break
+					}
+				}
+			}
 			// 5485: even a single stale no-turn seat needs a next step.
 			if launcher == "" {
 				launcher = boundLauncher
@@ -1749,7 +1757,12 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		policy := cfg.ResumePolicy
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
-			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "provider_arguments_changed"
+			reason := "provider_arguments_changed"
+			var approvalErr *piApprovalRequiresOperatorError
+			if errors.As(partitionErr, &approvalErr) {
+				reason = "pi_approval_requires_operator"
+			}
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, reason
 			item.DebugDetail = partitionErr.Error()
 			result.Agents = append(result.Agents, item)
 			continue
