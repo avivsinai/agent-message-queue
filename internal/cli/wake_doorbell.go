@@ -30,12 +30,15 @@ const (
 )
 
 type wakeDoorbellState struct {
-	phase                        wakeDoorbellPhase
-	cohort                       map[string]*wakeFileIdentity
-	presentationConfirmed        bool
-	attempts                     uint
-	reminderAttempts             uint
-	parkedOffers                 uint
+	phase                 wakeDoorbellPhase
+	cohort                map[string]*wakeFileIdentity
+	presentationConfirmed bool
+	attempts              uint
+	reminderAttempts      uint
+	parkedOffers          uint
+	// promotedOffer records the one full raw/paste attempt already charged
+	// to this parked cohort. It is process-local, like the retry ladder.
+	promotedOffer                bool
 	attemptBudget                uint
 	nextAttempt                  time.Time
 	nextParkedOffer              time.Time
@@ -66,12 +69,13 @@ type wakeDoorbellState struct {
 }
 
 type wakeDoorbellPlan struct {
-	attempt         bool
-	prompt          string
-	submitOnly      bool
-	contentChange   bool
-	progress        bool
-	nonStackingOnly bool
+	attempt             bool
+	prompt              string
+	submitOnly          bool
+	contentChange       bool
+	progress            bool
+	nonStackingOnly     bool
+	promotedParkedOffer bool
 }
 
 // planHeld is plan with hold-by-priority. holds maps an inbox file name to
@@ -210,6 +214,7 @@ func (state *wakeDoorbellState) arm(current map[string]os.FileInfo) {
 	state.phase = wakeDoorbellRetrying
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
+	state.promotedOffer = false
 	if state.attemptBudget == 0 {
 		state.attemptBudget = wakeDoorbellInitialAttemptBudget
 	}
@@ -220,6 +225,12 @@ func (state *wakeDoorbellState) confirmPresentation() {
 }
 
 func (state *wakeDoorbellState) recordAttempt(now time.Time) {
+	// Only a promoted terminal attempt records directly from parked. A
+	// non-stacking Pi bridge offer uses recordParkedOffer instead.
+	promoted := state.phase == wakeDoorbellParked && !state.promotedOffer
+	if promoted {
+		state.promotedOffer = true
+	}
 	if state.attemptBudget == 0 {
 		state.attemptBudget = wakeDoorbellInitialAttemptBudget
 	}
@@ -257,6 +268,7 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 	if state.attemptBudget >= wakeDoorbellLifetimeAttemptCap {
 		return false
 	}
+	state.promotedOffer = false
 	state.attemptBudget++
 	state.parkedOffers = 0
 	state.nextParkedOffer = time.Time{}
@@ -271,6 +283,7 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 func (state *wakeDoorbellState) reviveParkedCohortForUrgent(current map[string]os.FileInfo) {
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
+	state.promotedOffer = false
 	state.attemptBudget = state.reminderAttempts + 1
 	state.parkedOffers = 0
 	state.nextParkedOffer = time.Time{}

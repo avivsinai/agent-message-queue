@@ -367,9 +367,9 @@ func TestParkedHoldRechecksWithoutCountingAnOffer(t *testing.T) {
 
 // Issue #1660: informational mail must stay readable without triggering
 // a turn, even when the hook channel has to fall back to terminal input.
-// sd9k: a parked cohort has no queueable delivery for a non-pi seat. The
-// bridge's NotApplicable result must not fall through and type at its bound.
-func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
+// The 2026-12-17 observed case supersedes #1772's no-terminal-offer rule:
+// one bounded reminder prevents an idle seat from waiting for new mail.
+func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.send("pending", format.PriorityNormal)
 	for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 20; i++ {
@@ -382,11 +382,11 @@ func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
 	}
 	h.now = h.deadline()
 	h.scan(h.cfg)
-	if got := h.rings(); got != 0 {
-		t.Fatalf("parked non-pi seat typed %d doorbells", got)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("parked non-pi seat typed %d doorbells, want one", got)
 	}
-	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellInitialAttemptBudget {
-		t.Fatalf("typed attempt count = %d, want unchanged cap %d", got, wakeDoorbellInitialAttemptBudget)
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellInitialAttemptBudget+1 {
+		t.Fatalf("typed attempt count = %d, want one promoted attempt", got)
 	}
 	wantNextOffer := h.now.Add(wakeDoorbellAttentionRetryMax)
 	if got := h.deadline(); !got.Equal(wantNextOffer) {
@@ -398,6 +398,11 @@ func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
 	}
 	if h.cfg.doorbell.phase != wakeDoorbellParked {
 		t.Fatalf("phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	h.now = h.deadline()
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("unchanged cohort typed %d later offers, want zero", got)
 	}
 }
 
@@ -448,7 +453,11 @@ func TestWakePassiveAdditionLeavesCohortUnchanged(t *testing.T) {
 			if got := h.rings(); got != 1 {
 				t.Fatalf("legacy message rang %d times", got)
 			}
-			h.cfg.doorbell.phase = tc.phase
+			if tc.phase == wakeDoorbellParked {
+				h.cfg.doorbell.parkCurrentCohort(h.now)
+			} else {
+				h.cfg.doorbell.phase = tc.phase
+			}
 			before := h.cfg.doorbell
 			h.deliver("fyi.md", "fyi", format.PriorityNormal, format.NotifyPassive, nil)
 			h.scan(h.cfg)

@@ -1360,7 +1360,7 @@ func deliverNewMessageNotification(
 	}
 	now := cfg.wakeDoorbellNow()
 	previousCohort := cfg.doorbell.cohort
-	plan := cfg.doorbell.planHeld(now, currentPending, cfg.holds)
+	plan := promoteParkedTerminalOffer(cfg, cfg.doorbell.planHeld(now, currentPending, cfg.holds))
 	if plan.progress && cfg.startupReleaseAttempted && wakeCohortDrained(previousCohort, pending.physical) {
 		cfg.startupInputProven = true
 	}
@@ -1409,7 +1409,7 @@ func deliverNewMessageNotification(
 		// ledger record nor an input attempt.
 		state, readErr := cfg.dialogState()
 		if state != wakeDialogClosed {
-			if plan.nonStackingOnly {
+			if plan.nonStackingOnly || plan.promotedParkedOffer {
 				cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 				persistWakeDoorbellStatusBestEffort(cfg)
 				return nil
@@ -1979,6 +1979,22 @@ func shouldInterruptNow(cfg *wakeConfig, now time.Time) bool {
 		return true
 	}
 	return now.Sub(cfg.lastInterrupt) >= cfg.settings.interruptCooldown
+}
+
+// promoteParkedTerminalOffer gives one unchanged parked cohort a single full
+// raw/paste reminder at its first parked offer. Ordinary attempt accounting
+// spends promotedOffer, so a gate that holds delivery does not consume it.
+// Attended and native paths keep their existing behavior. A live Pi bridge
+// still derives its non-stacking offer from the parked phase.
+func promoteParkedTerminalOffer(cfg *wakeConfig, plan wakeDoorbellPlan) wakeDoorbellPlan {
+	mode := effectiveInjectMode(cfg)
+	if !plan.nonStackingOnly || cfg.doorbell.promotedOffer || cfg.settings.attended ||
+		mode != wakeInjectModeRaw && mode != wakeInjectModePaste {
+		return plan
+	}
+	plan.nonStackingOnly = false
+	plan.promotedParkedOffer = true
+	return plan
 }
 
 func effectiveInjectMode(cfg *wakeConfig) string {

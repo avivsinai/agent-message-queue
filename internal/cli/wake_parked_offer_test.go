@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -38,6 +39,77 @@ func TestReviewParkedOffersPreserveAdditionAfterUrgent(t *testing.T) {
 	next := state.plan(now.Add(wakeDoorbellRetryMax+time.Second), current)
 	if !next.attempt || next.nonStackingOnly {
 		t.Fatalf("parked offers ate ordinary revivals: budget=%d phase=%v plan=%+v", state.attemptBudget, state.phase, next)
+	}
+}
+
+// Observed case in the PR body: on 2026-12-17, a seat went idle with unread
+// mail and received no reminder until new mail arrived 27 minutes later.
+func TestParkedTerminalOfferPromotesOnce(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.send("pending", "normal")
+	for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 20; i++ {
+		h.scan(h.cfg)
+		h.rings()
+		h.advance(wakeDoorbellRetryMax)
+	}
+	h.advance(wakeDoorbellAttentionRetryMax)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("first parked offer rang %d times, want one full reminder", got)
+	}
+	for range 2 {
+		h.advance(wakeDoorbellAttentionRetryMax)
+		h.scan(h.cfg)
+		if got := h.rings(); got != 0 {
+			t.Fatalf("unchanged cohort rang %d more times, want zero", got)
+		}
+	}
+	h.send("new-message", "normal")
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("new message rang %d times, want one", got)
+	}
+	h.advance(wakeDoorbellAttentionRetryMax)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("new cohort's first offer rang %d times, want one", got)
+	}
+
+	// The lifetime cap still wins over a promoted offer. At the cap, new
+	// messages join the parked cohort but cannot authorize more typing.
+	h.cfg.doorbell.attemptBudget = wakeDoorbellLifetimeAttemptCap
+	for i := range 3 {
+		h.send(fmt.Sprintf("capped-%d", i), "normal")
+		h.scan(h.cfg)
+		h.advance(wakeDoorbellAttentionRetryMax)
+		h.scan(h.cfg)
+		if got := h.rings(); got != 0 {
+			t.Fatalf("capped addition %d rang %d times, want zero", i, got)
+		}
+	}
+}
+
+// The observed case must still respect a dialog: a blocked promotion remains
+// available after the dialog closes instead of being spent by the hold.
+func TestBlockedParkedTerminalOfferRemainsAvailable(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.send("pending", "normal")
+	for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 20; i++ {
+		h.scan(h.cfg)
+		h.rings()
+		h.advance(wakeDoorbellRetryMax)
+	}
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogOpen, nil }
+	h.advance(wakeDoorbellAttentionRetryMax)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("open dialog received %d reminders", got)
+	}
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogClosed, nil }
+	h.advance(wakeDialogRecheck)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("closed dialog left %d reminders, want the one held promotion", got)
 	}
 }
 
