@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	instructionHeaderCacheVersion = 4
+	instructionHeaderCacheVersion = 5
 	maxInstructionHeaderEntries   = 50000
 	maxInstructionHeaderCacheSize = 6 << 20
 )
@@ -21,6 +21,7 @@ const (
 type instructionHeaderFlags struct {
 	Lifecycle bool                  `json:"lifecycle,omitempty"`
 	Capture   bool                  `json:"capture,omitempty"`
+	Import    bool                  `json:"import,omitempty"`
 	File      fsq.FileVersionFields `json:"file"`
 }
 
@@ -78,7 +79,7 @@ func (cache *instructionHeaderCache) save(root string, seen map[string]bool) {
 	}
 	hasEvidence := false
 	for _, flags := range cache.Entries {
-		hasEvidence = hasEvidence || flags.Lifecycle || flags.Capture
+		hasEvidence = hasEvidence || flags.Lifecycle || flags.Capture || flags.Import
 	}
 	if !hasEvidence || !cache.Changed {
 		return
