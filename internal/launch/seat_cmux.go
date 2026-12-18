@@ -511,6 +511,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		return r
 	}
 	r.TrustDigest = freshDigest
+	r.Warning = targetPlanned.plan.SeatStatusWarning
 	r.Target.ConversationDisposition = string(DispositionFresh)
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)
