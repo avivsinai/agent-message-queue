@@ -460,4 +460,5 @@ const (
 	FeatureCallerContext      = "caller_context"
 	FeatureExecutableIdentity = "executable_identity"
 	FeatureAMQExecutable      = "amq_executable"
+	FeatureAgyAdapter         = "agy_adapter_v1"
 )
