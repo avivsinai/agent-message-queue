@@ -132,7 +132,6 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 		defer func() { _ = recover() }()
 		owner, err := resolve(in.ConversationID)
 		if err != nil {
-			say(os.Stderr, "agy owner-input capture refused: %v\n", err)
 			return
 		}
 		at := time.Now().UTC()

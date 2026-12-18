@@ -65,6 +65,25 @@ func TestPromptPluginUsesAbsoluteExecWrapper(t *testing.T) {
 	}
 }
 
+func TestPromptPluginWrapperExecsStableBinary(t *testing.T) {
+	home := t.TempDir()
+	if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := InspectPromptPlugin(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper, err := os.ReadFile(plugin.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLastLine := "exec '/stable/amq-remote' agy prompt-hook \"$@\"\n"
+	if !strings.HasSuffix(string(wrapper), wantLastLine) {
+		t.Fatalf("wrapper does not exec the stable receiver: %q", wrapper)
+	}
+}
+
 func TestPromptPluginRefusesForeignDirectory(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".agents", "plugins", pluginDirName)
