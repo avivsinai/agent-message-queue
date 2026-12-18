@@ -483,8 +483,9 @@ directory, and a completed final turn. It must not launch, signal, stop, or
 write to a source harness, and it must not emit transcript text. Live,
 ambiguous, unreadable, mismatched, or incomplete sources refuse with exit 6.
 An unverified provider, or a provider without a registered inspector, refuses
-before tickets, launch state, or backends are created. The CLI registers
-Claude's inspector. Provider-specific proof types use this interface.
+before tickets, launch state, or backends are created. The CLI registers the
+Claude and pi inspectors. A launch API caller without a registered inspector
+fails closed. Provider-specific proof types use this interface.
 
 A successful proof uses the adapter's ordinary `PlanResume`, then the existing
 ticket, journal, lease, and acknowledgement lifecycle. The exact native UUID is
@@ -506,10 +507,15 @@ and has no durable `join_deltas` entry. A source that became live elsewhere
 refuses before backend creation and retains the journal. Completed join
 progress is not treated as a new external source owner.
 
-Owner and pending-ticket checks are scoped to the selected session root. A
-foreign matching UUID is not treated as an owner. If a claim has no matching
-original journal, inspect that journal and provider execution before
-deliberately abandoning it. There is no automatic orphan recovery.
+Ready records, pending native requests, and execution tickets are checked in
+the base root and every direct session root under the pinned base root. One
+base-root adoption lock covers the final cross-root scan, source revalidation,
+and all execution-ticket writes. Lock order is session lease, handle locks,
+then the base-root adoption lock. Roots outside that base are not scanned. The
+cross-root exclusion guarantee requires every adopter to use the base-locking
+version. If a claim has no matching original journal, inspect that journal and
+provider execution before deliberately abandoning it. There is no automatic
+orphan recovery.
 
 An unacknowledged pending adoption without its original journal cannot be
 recovered automatically. The declaration and exact native ID must be retained;

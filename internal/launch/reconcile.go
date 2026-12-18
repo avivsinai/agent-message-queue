@@ -128,6 +128,8 @@ type ReconcileRequest struct {
 	Placement *Placement
 	// consultantHighWater is derived from binding+journal+config for this apply.
 	consultantHighWater int
+	// nativeAdoptionBase is opened only while the base-root adoption lock is held.
+	nativeAdoptionBase *fsq.DeliveryRoot
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive map[string]string
 	// joinLayout is the launch nonce of the running layout that new seats join.
@@ -553,6 +555,15 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err := lease.LockHandles(handles...); err != nil {
 		return result, err
 	}
+	releaseNativeAdoption, err := acquireNativeAdoptionBaseLock(&request, planned)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if releaseNativeAdoption != nil {
+			returnErr = errors.Join(returnErr, releaseNativeAdoption())
+		}
+	}()
 	if err := callCrashHook(request.CrashHook, "lease_acquired"); err != nil {
 		return result, err
 	}
@@ -897,6 +908,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		if err := writeExecutionTickets(ticketRequest, lease, ticketAgents, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
 			return result, err
+		}
+		if releaseNativeAdoption != nil {
+			if err := releaseNativeAdoption(); err != nil {
+				return result, err
+			}
+			releaseNativeAdoption = nil
 		}
 		createPlan := plan
 		if joinBinding != nil {
@@ -1735,6 +1752,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi, logDecisions: !request.DryRun,
 			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
+			nativeAdoptionBase: request.nativeAdoptionBase,
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
 		hasConversation := loadErr == nil

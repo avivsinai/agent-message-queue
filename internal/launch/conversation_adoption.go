@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 const (
@@ -133,7 +134,7 @@ func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.Deli
 	} else if ticketErr != nil && !errors.Is(ticketErr, os.ErrNotExist) {
 		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("inspect seat %s execution ticket: %w", base.Handle, ticketErr))
 	}
-	if err := checkNativeConversationOwners(root, base.Handle, identity); err != nil {
+	if err := checkNativeConversationOwnersAcrossSessions(root, base.Session, base.nativeAdoptionBase, base.Handle, identity); err != nil {
 		return err
 	}
 	cwd := base.Cwd
@@ -190,6 +191,7 @@ func revalidateAdoptedNativeConversations(ctx context.Context, request Reconcile
 		base := PlanRequest{
 			Handle: agent.plan.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot,
 			Cwd: agent.plan.Cwd, LaunchNonce: agent.plan.LaunchNonce, EnvOverlay: cloneEnv(agent.plan.EnvOverlay),
+			nativeAdoptionBase: request.nativeAdoptionBase,
 		}
 		if err := verifyAdoptedNativeConversationRecovery(ctx, request.Root, agent.adapter, base, agent.plan.ConversationID, recoveryNonce, recoveredBackend, request.NativeConversationInspectors); err != nil {
 			return i, err
@@ -225,13 +227,121 @@ func freshNativeDeclarationRemedy(handle string, record ConversationRecord, want
 }
 
 func checkNativeConversationOwners(root *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
+	return checkNativeConversationOwnersAcrossSessions(root, "", nil, handle, identity)
+}
+
+func checkNativeConversationOwnersAcrossSessions(root *fsq.DeliveryRoot, session string, base *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
+	baseRoot, closeBase, err := openNativeAdoptionBase(root, session, base)
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, err)
+	}
+	defer func() { _ = closeBase() }()
+	if err := checkNativeConversationOwnersInRoot(baseRoot, handle, identity, os.SameFile(baseRoot.FileInfo(), root.FileInfo())); err != nil {
+		return err
+	}
+	entries, err := baseRoot.ReadDir(".")
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("list native adoption base root: %w", err))
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		child, err := baseRoot.OpenDirectChild(entry.Name())
+		if err != nil {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("open sibling root %s: %w", filepath.Join(baseRoot.Base(), entry.Name()), err))
+		}
+		agents, statErr := child.Stat("agents")
+		if errors.Is(statErr, os.ErrNotExist) {
+			_ = child.Close()
+			continue
+		}
+		if statErr != nil {
+			_ = child.Close()
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("inspect sibling root %s agents: %w", child.Base(), statErr))
+		}
+		if !agents.IsDir() {
+			_ = child.Close()
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("sibling root %s agents is not a directory", child.Base()))
+		}
+		selected := os.SameFile(child.FileInfo(), root.FileInfo())
+		scanRoot := child
+		if selected {
+			scanRoot = root
+		}
+		checkErr := checkNativeConversationOwnersInRoot(scanRoot, handle, identity, selected)
+		closeErr := child.Close()
+		if checkErr != nil {
+			return checkErr
+		}
+		if closeErr != nil {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("close sibling root %s: %w", child.Base(), closeErr))
+		}
+	}
+	return nil
+}
+
+func openNativeAdoptionBase(root *fsq.DeliveryRoot, session string, opened *fsq.DeliveryRoot) (*fsq.DeliveryRoot, func() error, error) {
+	if opened != nil {
+		return opened, func() error { return nil }, nil
+	}
+	basePath := root.Base()
+	if session != "" {
+		basePath = filepath.Dir(basePath)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(basePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, err := fsq.OpenDeliveryRoot(basePath, identity)
+	if err != nil {
+		return nil, nil, err
+	}
+	return base, base.Close, nil
+}
+
+// acquireNativeAdoptionBaseLock runs innermost, after the session lease and
+// handle locks. It never waits for a session-creation or session lease lock.
+// The same opened base root guards the final scan through ticket durability.
+func acquireNativeAdoptionBaseLock(request *ReconcileRequest, planned []plannedAgent) (func() error, error) {
+	adopted := slices.ContainsFunc(planned, func(agent plannedAgent) bool { return agent.adopted })
+	if !adopted {
+		return nil, nil
+	}
+	base, _, err := openNativeAdoptionBase(request.Root, request.Session, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.nativeAdoptionBase = base
+	file, err := openAdvisoryLock(base, "meta/launch/native-adoption.lock")
+	if err != nil {
+		_ = base.Close()
+		return nil, err
+	}
+	if err := lockExclusive(file); err != nil {
+		_ = file.Close()
+		_ = base.Close()
+		return nil, err
+	}
+	released := false
+	return func() error {
+		if released {
+			return nil
+		}
+		released = true
+		request.nativeAdoptionBase = nil
+		return errors.Join(lock.Unlock(file), file.Close(), base.Close())
+	}, nil
+}
+
+func checkNativeConversationOwnersInRoot(root *fsq.DeliveryRoot, handle string, identity ConversationIdentity, selected bool) error {
 	entries, err := root.ReadDir(conversationDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("list owned conversations: %w", err))
 	}
 	for _, entry := range entries {
 		otherHandle, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || otherHandle == handle {
+		if !ok || (selected && otherHandle == handle) {
 			continue
 		}
 		record, err := LoadConversation(root, otherHandle)
@@ -255,7 +365,7 @@ func checkNativeConversationOwners(root *fsq.DeliveryRoot, handle string, identi
 	}
 	for _, entry := range tickets {
 		otherHandle, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || otherHandle == handle {
+		if !ok || (selected && otherHandle == handle) {
 			continue
 		}
 		ticket, err := LoadExecutionTicket(root, otherHandle)
