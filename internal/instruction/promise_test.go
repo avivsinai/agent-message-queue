@@ -16,7 +16,6 @@ import (
 
 func promiseTestAction(operation, actor, instructionID, expected string, number int) Action {
 	action := newTestAction(operation, actor, instructionID)
-	action.MessageID = "zz-" + operation + "-" + instructionID
 	action.ExpectedID = expected
 	action.Promise = number
 	action.Created = action.Created.Add(3 * time.Minute)
@@ -29,6 +28,7 @@ func TestPromiseLifecycleProjection(t *testing.T) {
 	add.Due = "2026-12-16T18:00:00Z"
 	add.Trigger = "after review"
 	add.Reason = "deliver the exact result"
+	add.MessageID = derivedID(t, add)
 	writeActionHistory(t, root, add)
 	current := add.MessageID
 	// The reader stores the third escalation ID without requiring a question record.
@@ -45,6 +45,7 @@ func TestPromiseLifecycleProjection(t *testing.T) {
 	closePromise := promiseTestAction(ActionPromiseClose, "lead", input.EventID, current, 1)
 	closePromise.Created = closePromise.Created.Add(10 * time.Minute)
 	closePromise.Reason = "delivered"
+	closePromise.MessageID = derivedID(t, closePromise)
 	writeActionHistory(t, root, closePromise)
 	_, lifecycle, err := Project(root, root.Base(), input.EventID)
 	if err != nil {
@@ -68,6 +69,7 @@ func TestPromiseThirdRedateRequiresEscalation(t *testing.T) {
 	add := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
 	add.Due = "2026-12-16T18:00:00Z"
 	add.Reason = "deliver"
+	add.MessageID = derivedID(t, add)
 	writeActionHistory(t, root, add)
 	current := add.MessageID
 	for number := 0; number < 3; number++ {
@@ -120,11 +122,10 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 	var lastCreated time.Time
 	for step, operation := range []string{ActionPromiseAdd, ActionPromiseRedate, ActionPromiseRedate} {
 		action := promiseTestAction(operation, "lead", input.EventID, current, 1)
-		action.MessageID = "zz-promise-step-" + string(rune('0'+step))
 		action.Created = action.Created.Add(time.Duration(step) * time.Minute)
 		action.Due = "2026-12-17T18:00:00Z"
 		action.Reason = "deliver or move"
-		_, lifecycle, err := Apply(root, action)
+		_, lifecycle, _, err := Apply(root, action)
 		if err != nil {
 			t.Fatalf("setup %s: %v", operation, err)
 		}
@@ -173,12 +174,12 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 				writePromiseThreadMessage(t, root, closing)
 			}
 			third := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, current, 1)
-			third.MessageID = "zz-promise-third-" + suffix
 			third.Created = lastCreated.Add(2 * time.Minute)
 			third.Due = "2026-12-18T18:00:00Z"
 			third.Reason = "the dependency moved again"
 			third.EscalationID = question.Header.ID
-			_, lifecycle, err := Apply(root, third)
+			thirdID := derivedID(t, third)
+			_, lifecycle, _, err := Apply(root, third)
 			if tt.name != "valid" {
 				if !errors.Is(err, ErrConflict) {
 					t.Fatalf("invalid escalation = %v", err)
@@ -186,7 +187,7 @@ func TestPromiseThirdRedateValidatesEscalation(t *testing.T) {
 				if tt.name == "wrong recipient" && !strings.Contains(err.Error(), "must be from the assignee to the owner") {
 					t.Fatalf("wrong-recipient refusal = %v", err)
 				}
-				path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", third.MessageID+".md")
+				path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", thirdID+".md")
 				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 					t.Fatalf("invalid escalation wrote %s: %v", path, statErr)
 				}
@@ -224,28 +225,34 @@ func writePromiseThreadMessage(t *testing.T, root *fsq.DeliveryRoot, message for
 
 func TestPromiseWritesRejectOutOfOrder(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		created   func(time.Time) time.Time
-		messageID string
+		name         string
+		created      func(time.Time) time.Time
+		smallerIDNow bool
 	}{
-		{name: "backdated", created: func(created time.Time) time.Time { return created.Add(-time.Second) }, messageID: "zz-order-redate"},
-		{name: "same time smaller ID", created: func(created time.Time) time.Time { return created }, messageID: "aa-order-redate"},
+		{name: "backdated", created: func(created time.Time) time.Time { return created.Add(-time.Second) }},
+		{name: "same time smaller ID", created: func(created time.Time) time.Time { return created }, smallerIDNow: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			root, input, _, promoted := promotedFixture(t, "lead", "lead")
 			add := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
-			add.MessageID = "zz-order-add"
 			add.Due = "2026-12-16T18:00:00Z"
 			add.Reason = "deliver"
-			if _, _, err := Apply(root, add); err != nil {
+			_, _, addID, err := Apply(root, add)
+			if err != nil {
 				t.Fatal(err)
 			}
+			add.MessageID = addID
 			redate := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, add.MessageID, 1)
-			redate.MessageID = tt.messageID
 			redate.Created = tt.created(add.Created)
 			redate.Due = "2026-12-17T18:00:00Z"
 			redate.Reason = "clock moved"
-			if _, _, err := Apply(root, redate); !errors.Is(err, ErrConflict) {
+			// Agent IDs are derived, so pick the first reason whose ID at the
+			// same stamp sorts before the add.
+			for n := 0; tt.smallerIDNow && derivedID(t, redate) >= add.MessageID; n++ {
+				redate.Reason = "clock moved " + string(rune('a'+n))
+			}
+			redate.MessageID = derivedID(t, redate)
+			if _, _, _, err := Apply(root, redate); !errors.Is(err, ErrConflict) {
 				t.Fatalf("out-of-order re-date = %v", err)
 			}
 			path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", redate.MessageID+".md")
@@ -267,9 +274,10 @@ func TestPromiseWrites(t *testing.T) {
 			seed := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
 			seed.Due = "2026-12-16T18:00:00Z"
 			seed.Reason = "deliver"
+			seed.MessageID = derivedID(t, seed)
 			writeActionHistory(t, root, seed)
 			action := promiseTestAction(operation, "lead", input.EventID, seed.MessageID, 1)
-			action.MessageID = "zz-" + operation + "-released"
+			action.Created = action.Created.Add(time.Second)
 			action.Reason = "valid text or reason"
 			if operation == ActionPromiseAdd {
 				action.Promise = 2
@@ -277,10 +285,11 @@ func TestPromiseWrites(t *testing.T) {
 			if operation != ActionPromiseClose {
 				action.Due = "2026-12-17T18:00:00Z"
 			}
-			_, lifecycle, err := Apply(root, action)
+			_, lifecycle, committed, err := Apply(root, action)
 			if err != nil {
 				t.Fatalf("released writer: %v", err)
 			}
+			action.MessageID = committed
 			if lifecycle.CurrentID != action.MessageID {
 				t.Fatalf("current lifecycle ID = %q, want %q", lifecycle.CurrentID, action.MessageID)
 			}

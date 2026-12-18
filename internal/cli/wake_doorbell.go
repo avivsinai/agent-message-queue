@@ -30,12 +30,15 @@ const (
 )
 
 type wakeDoorbellState struct {
-	phase                        wakeDoorbellPhase
-	cohort                       map[string]*wakeFileIdentity
-	presentationConfirmed        bool
-	attempts                     uint
-	reminderAttempts             uint
-	parkedOffers                 uint
+	phase                 wakeDoorbellPhase
+	cohort                map[string]*wakeFileIdentity
+	presentationConfirmed bool
+	attempts              uint
+	reminderAttempts      uint
+	parkedOffers          uint
+	// promotedOffer records the one full raw/paste attempt already charged
+	// to this parked cohort. It is process-local, like the retry ladder.
+	promotedOffer                bool
 	attemptBudget                uint
 	nextAttempt                  time.Time
 	nextParkedOffer              time.Time
@@ -66,12 +69,13 @@ type wakeDoorbellState struct {
 }
 
 type wakeDoorbellPlan struct {
-	attempt         bool
-	prompt          string
-	submitOnly      bool
-	contentChange   bool
-	progress        bool
-	nonStackingOnly bool
+	attempt             bool
+	prompt              string
+	submitOnly          bool
+	contentChange       bool
+	progress            bool
+	nonStackingOnly     bool
+	promotedParkedOffer bool
 }
 
 // planHeld is plan with hold-by-priority. holds maps an inbox file name to
@@ -153,9 +157,8 @@ func (state *wakeDoorbellState) planHeld(
 		state.holdUntil = earliestWakeHold(holds, current, nil)
 		state.holdSkip = nil
 	}
-	// Parked means: no more typed reminders for this cohort. A parked
-	// cohort is still offered, at the slowest existing cadence, to a
-	// delivery that cannot stack reminders.
+	// Parked stops the ordinary typed retry ladder. The first bound may
+	// promote one built-in raw/paste reminder; other offers stay non-stacking.
 	if state.phase == wakeDoorbellParked {
 		if len(state.cohort) > 0 && !now.Before(state.nextParkedOffer) {
 			return wakeDoorbellPlan{attempt: true, prompt: coopWakeDoorbell, nonStackingOnly: true}
@@ -210,6 +213,7 @@ func (state *wakeDoorbellState) arm(current map[string]os.FileInfo) {
 	state.phase = wakeDoorbellRetrying
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
+	state.promotedOffer = false
 	if state.attemptBudget == 0 {
 		state.attemptBudget = wakeDoorbellInitialAttemptBudget
 	}
@@ -220,6 +224,12 @@ func (state *wakeDoorbellState) confirmPresentation() {
 }
 
 func (state *wakeDoorbellState) recordAttempt(now time.Time) {
+	// Only a promoted terminal attempt records directly from parked. A
+	// non-stacking Pi bridge offer uses recordParkedOffer instead.
+	promoted := state.phase == wakeDoorbellParked && !state.promotedOffer
+	if promoted {
+		state.promotedOffer = true
+	}
 	if state.attemptBudget == 0 {
 		state.attemptBudget = wakeDoorbellInitialAttemptBudget
 	}
@@ -254,9 +264,10 @@ func (state *wakeDoorbellState) reconcileAnnouncedCohort(current map[string]os.F
 func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInfo) bool {
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
-	if state.attemptBudget >= wakeDoorbellLifetimeAttemptCap {
+	if state.attemptBudget >= wakeDoorbellLifetimeAttemptCap || state.reminderAttempts >= wakeDoorbellLifetimeAttemptCap {
 		return false
 	}
+	state.promotedOffer = false
 	state.attemptBudget++
 	state.parkedOffers = 0
 	state.nextParkedOffer = time.Time{}
@@ -271,6 +282,7 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 func (state *wakeDoorbellState) reviveParkedCohortForUrgent(current map[string]os.FileInfo) {
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
+	state.promotedOffer = false
 	state.attemptBudget = state.reminderAttempts + 1
 	state.parkedOffers = 0
 	state.nextParkedOffer = time.Time{}
@@ -328,6 +340,9 @@ func (state *wakeDoorbellState) recordDialogHold(now time.Time, recheck time.Dur
 
 func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 	state.recordAttemptWithBase(now, wakeDoorbellRetryBase, wakeDoorbellRetryMax)
+	if state.phase == wakeDoorbellParked {
+		state.nextParkedOffer = state.nextAttempt
+	}
 }
 
 // parkCurrentCohort is the acknowledgement seam: a future injected-ack policy
@@ -396,6 +411,9 @@ func (state *wakeDoorbellState) recordAttentionAttempt(now time.Time) {
 		wakeDoorbellAttentionRetryBase,
 		wakeDoorbellAttentionRetryMax,
 	)
+	if state.phase == wakeDoorbellParked {
+		state.nextParkedOffer = state.nextAttempt
+	}
 	// Additions join the continuously unread cohort and are rendered at its
 	// existing attention deadline. Pulling every decayed retry back to the
 	// 30-second floor lets a steady arrival stream defeat the attention ladder.
