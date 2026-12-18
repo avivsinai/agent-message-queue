@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -92,6 +93,27 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	cfg.Seat = thread.HumanHandle
 	if err := WriteCaptureConfig(root, cfg); err == nil {
 		t.Fatal("enabled capture accepted the reserved owner mailbox as a lead seat")
+	}
+}
+
+// Rollback compatibility review: released readers reject a Codex config after
+// rolling back from the Codex writer release; see the PR description.
+func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
+	root, _, cfg, _ := captureFixture(t)
+	cfg.Harness = "codex"
+	cfg.NativeSession = "01a165af-5f6d-7270-bb60-671490b46ea1"
+	cfg.TargetID = "codex:01a165af5f6d7270bb60671490b46ea1"
+	cfg.Instance = "0123456789abcdef0123456789abcdef"
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "extensions", "instructions"), "capture.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadCaptureConfig(root, "lead")
+	if err != nil || !got.Enabled || got.Harness != "codex" || got.NativeSession != cfg.NativeSession || got.TargetID != cfg.TargetID || got.Instance != cfg.Instance {
+		t.Fatalf("Codex reader config = %+v, %v", got, err)
 	}
 }
 
