@@ -2572,7 +2572,7 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
 			return err
 		}
 		var err error
-		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(); err != nil {
+		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(chunk); err != nil {
 			return err
 		}
 		if cfg.inputGuard != nil {

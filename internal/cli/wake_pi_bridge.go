@@ -883,7 +883,7 @@ func (cfg *wakeConfig) piBridgeDoorbellFacts(sortedIDs []string, now time.Time) 
 
 var errWakePiBridgeWriteHeld = errors.New("pi bridge state holds terminal input")
 
-func (cfg *wakeConfig) checkPiBridgeTerminalWrite() (string, error) {
+func (cfg *wakeConfig) checkPiBridgeTerminalWrite(chunk string) (string, error) {
 	if !cfg.piBridgeTerminalTransport() || cfg.root == "" || cfg.me == "" {
 		return "", nil
 	}
@@ -900,6 +900,13 @@ func (cfg *wakeConfig) checkPiBridgeTerminalWrite() (string, error) {
 	case piBridgeActionNotApplicable:
 		return "", nil
 	case piBridgeActionTerminalAllowed:
+		// At the failure budget, before the line is spent, only the
+		// doorbell line itself and its Enter key may reach the terminal:
+		// an interrupt key here would abort the live pi's turn.
+		if decision.branch == "doorbell_turns_failed" &&
+			chunk != harness.Doorbell && chunk != "\r" {
+			return "", errWakePiBridgeWriteHeld
+		}
 		return formatPiBridgeReason(decision.branch, facts.Liveness, facts.ProcessDetail), nil
 	default:
 		return "", errWakePiBridgeWriteHeld

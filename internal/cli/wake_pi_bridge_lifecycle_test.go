@@ -1391,3 +1391,52 @@ func TestWakePiBridgeSpentBudgetHoldsEveryTerminalWrite(t *testing.T) {
 		}
 	}
 }
+
+// TestWakePiBridgeBudgetAuthorizesOnlyTheDoorbellLine: at the failure
+// budget, before the line is spent, the terminal gate must hold every write
+// except the doorbell line and its Enter key.
+func TestWakePiBridgeBudgetAuthorizesOnlyTheDoorbellLine(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.interruptKey = "\x03"
+	h.bridgeDecision = "claimed"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "m0.md"), []byte("m0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "m0.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.pending = map[string]os.FileInfo{"m0.md": info}
+	h.cfg.cohortIDs = []string{"m0"}
+	h.deliverPending()
+	for i := 0; i < 40 && h.cfg.piBridgeFailures < 3; i++ {
+		h.advance(5 * time.Minute)
+		before := newestWakePiBridgeAttempt(h)
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		if a == "" || a == before {
+			continue
+		}
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("setup: failures = %d, want 3", got)
+	}
+	if h.cfg.piBridgeFailed {
+		t.Fatal("setup: the line is already spent")
+	}
+	h.typedChunks()
+	h.cfg.wakeOwner = nil
+	h.cfg.lastInterrupt = time.Time{}
+	injectWakeInterruptKey(h.cfg, []string{"urgent.md"}, h.pendingFiles())
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("interrupt key typed at the failure budget: %q", got)
+	}
+}
