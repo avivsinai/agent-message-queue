@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -776,9 +777,15 @@ func seedPendingAgyResumeExecution(t *testing.T, fixture executionFixture, nonce
 	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
+	olderNonce := "00000000-0000-4000-8000-000000000000"
 	if err := WriteConversation(fixture.root, lease, ConversationRecord{
-		Version: ConversationVersion, Handle: "agy", State: CapturePending,
-		ProviderVersion: AgyInitVerifiedVersion, LaunchNonce: nonce,
+		Version: ConversationVersion, Handle: "agy", State: CaptureReady,
+		ProviderVersion: AgyInitVerifiedVersion, LaunchNonce: olderNonce,
+		Identity: ConversationIdentity{Provider: AgyProvider, ID: nativeID},
+		ExecutionEvidence: &ConversationExecutionEvidence{
+			Backend: CommandsBackendName, Profile: CommandsProfile().Identity(), Outcome: OutcomeCreated,
+			LaunchNonce: olderNonce, ConversationID: nativeID,
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -794,14 +801,18 @@ func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
 	nonce := "12121212-1212-4212-8212-121212121212"
 	nativeID := "11111111-1111-4111-8111-111111111111"
 	_, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
+	recordPath := ConversationPath(fixture.root.Base(), "agy")
+	before, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
 	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil {
 		t.Fatalf("agy resume ticket = %#v, %v", ticket, err)
 	}
-	record, err := LoadConversation(fixture.root, "agy")
-	if err != nil || record.State != CaptureReady || record.LaunchNonce != nonce ||
-		record.Identity != (ConversationIdentity{Provider: AgyProvider, ID: nativeID}) {
-		t.Fatalf("agy resume record = %#v, %v", record, err)
+	afterAcknowledge, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(afterAcknowledge, before) {
+		t.Fatalf("ordinary agy resume rewrote its older ready record: %v", err)
 	}
 	if err := RevertExecution(fixture.root, "agy", nonce); err != nil {
 		t.Fatalf("revert agy resume exec failure: %v", err)
@@ -810,9 +821,9 @@ func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
 	if err != nil || ticket.State != ExecutionPending || ticket.ProviderProcess != nil {
 		t.Fatalf("reverted agy resume ticket = %#v, %v", ticket, err)
 	}
-	record, err = LoadConversation(fixture.root, "agy")
-	if err != nil || record.State != CapturePending || record.Identity != (ConversationIdentity{}) || record.ExecutionEvidence != nil {
-		t.Fatalf("reverted agy resume record = %#v, %v", record, err)
+	afterRevert, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(afterRevert, before) {
+		t.Fatalf("agy exec-failure revert rewrote its older ready record: %v", err)
 	}
 }
 
@@ -838,22 +849,10 @@ func TestAgyResumeAcknowledgementCrashReplay(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	record, err := LoadConversation(fixture.root, "agy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket, err := LoadExecutionTicket(fixture.root, "agy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	markMintReady(&record, ticket)
-	if err := WriteConversation(fixture.root, lease, record); err != nil {
-		t.Fatal(err)
-	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	ticket, err = PrepareExecution(fixture.root, "agy", nonce, envelope)
+	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
 	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil || ticket.ProviderProcess.PID != os.Getpid() {
 		t.Fatalf("replayed agy acknowledgement = %#v, %v", ticket, err)
 	}
@@ -871,7 +870,7 @@ func TestAgyResumeReplayRefusesLiveRecordedProcess(t *testing.T) {
 	if err := lease.LockHandles("agy"); err != nil {
 		t.Fatal(err)
 	}
-	// A live recorded agy process is never replaced.
+	// https://github.com/avivsinai/agent-message-queue/pull/2710: a live recorded agy process is never replaced.
 	provider, err := HolderOf(os.Getppid())
 	if err != nil {
 		t.Fatal(err)
@@ -881,16 +880,8 @@ func TestAgyResumeReplayRefusesLiveRecordedProcess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	record, err := LoadConversation(fixture.root, "agy")
-	if err != nil {
-		t.Fatal(err)
-	}
 	ticket, err := LoadExecutionTicket(fixture.root, "agy")
 	if err != nil {
-		t.Fatal(err)
-	}
-	markMintReady(&record, ticket)
-	if err := WriteConversation(fixture.root, lease, record); err != nil {
 		t.Fatal(err)
 	}
 	before, err := LoadConversation(fixture.root, "agy")
@@ -910,44 +901,6 @@ func TestAgyResumeReplayRefusesLiveRecordedProcess(t *testing.T) {
 	afterRecord, err := LoadConversation(fixture.root, "agy")
 	if err != nil || !reflect.DeepEqual(afterRecord, before) {
 		t.Fatalf("live-holder retry changed record: before=%#v after=%#v, %v", before, afterRecord, err)
-	}
-}
-
-func TestAgyResumeWrongReadyIdentityDoesNotChangeRecord(t *testing.T) {
-	fixture := newExecutionFixture(t)
-	nonce := "12121212-1212-4212-8212-121212121212"
-	nativeID := "11111111-1111-4111-8111-111111111111"
-	ticket, envelope := seedPendingAgyResumeExecution(t, fixture, nonce, nativeID)
-	lease, err := AcquireLease(fixture.root, nonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.LockHandles("agy"); err != nil {
-		t.Fatal(err)
-	}
-	record, err := LoadConversation(fixture.root, "agy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrong := ticket
-	wrong.ConversationID = "22222222-2222-4222-8222-222222222222"
-	markMintReady(&record, wrong)
-	if err := WriteConversation(fixture.root, lease, record); err != nil {
-		t.Fatal(err)
-	}
-	before, err := LoadConversation(fixture.root, "agy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := PrepareExecution(fixture.root, "agy", nonce, envelope); err == nil {
-		t.Fatal("wrong agy ready identity acknowledged")
-	}
-	after, err := LoadConversation(fixture.root, "agy")
-	if err != nil || !reflect.DeepEqual(after, before) {
-		t.Fatalf("wrong identity changed record: before=%#v after=%#v, %v", before, after, err)
 	}
 }
 

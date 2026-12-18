@@ -247,7 +247,7 @@ func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T
 
 // Review of PR #2044: fresh vs resumed tickets must compare the right input
 // field for non-daemon Codex, daemon Codex (PreSpawnAcquire), and Grok.
-func TestKeepConversationPreflightChecksInitialInputAcrossProviders(t *testing.T) {
+func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,6 @@ func TestKeepConversationPreflightChecksInitialInputAcrossProviders(t *testing.T
 		{name: "fresh codex daemon changed initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
 		{name: "fresh grok unchanged initial_input", provider: GrokProvider, oldInput: inputA, newInput: inputA},
 		{name: "fresh grok added initial_input", provider: GrokProvider, oldInput: nil, newInput: inputA, wantErr: "prompt/initial_input changed"},
-		{name: "resumed agy acknowledged unchanged initial_input", provider: AgyProvider, resumed: true, oldInput: inputA, newInput: inputA},
 	}
 
 	for _, tc := range cases {
@@ -337,13 +336,6 @@ func TestKeepConversationPreflightChecksInitialInputAcrossProviders(t *testing.T
 				if err == nil {
 					next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: GrokProvider, ID: prev.ConversationID}})
 				}
-			case AgyProvider:
-				adapter := NewAgyAdapter(provider)
-				providerVersion = AgyInitVerifiedVersion
-				prev, err = adapter.PlanResume(ResumeRequest{PlanRequest: oldReq, Conversation: ConversationIdentity{Provider: AgyProvider, ID: convID}})
-				if err == nil {
-					next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: AgyProvider, ID: convID}})
-				}
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -354,14 +346,10 @@ func TestKeepConversationPreflightChecksInitialInputAcrossProviders(t *testing.T
 			if recordConvID == "" {
 				recordConvID = convID
 			}
-			backend, profile := CommandsBackendName, CommandsProfile().Identity()
-			if tc.provider == AgyProvider {
-				backend, profile = "", ""
-			}
 			ticketReq := ExecutionTicketRequest{
 				Handle: "worker", LaunchNonce: testLaunchNonce, Mode: prev.AdapterMode, Provider: tc.provider,
 				ProviderVersion: providerVersion, PreSpawnAcquire: prev.PreSpawnAcquire,
-				Backend: backend, Profile: profile,
+				Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
 				ConversationID: ticketConvID, ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
 				ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: prev.Argv, DynamicArgv: prev.DynamicArgv,
 				InitialInput: prev.InitialInput, TargetEnv: prev.EnvOverlay,

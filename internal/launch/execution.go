@@ -1096,6 +1096,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, fmt.Errorf("identify provider process: %w", err)
 		}
 		if ticket.State == ExecutionSpawnAttempted && ticket.Provider == AgyProvider && ticket.ConversationID != "" {
+			// A future agy seat backend must refresh its seat holder in this same write.
 			// Rebind only this process or a holder proven dead after a crash.
 			prior := ticket.ProviderProcess
 			if prior == nil {
@@ -1170,13 +1171,7 @@ func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 		return ticket, err
 	}
 	if record.State == CapturePending {
-		if record.LaunchNonce != ticket.LaunchNonce || !validUUID(ticket.ConversationID) {
-			return ticket, errors.New("pending conversation does not match agy resume generation")
-		}
-		markMintReady(&record, ticket)
-		if err := WriteConversation(root, lease, record); err != nil {
-			return ticket, err
-		}
+		return ticket, NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("pending agy conversation requires native adoption proof"))
 	} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
 		return ticket, errors.New("ready conversation does not match agy resume target")
 	}
