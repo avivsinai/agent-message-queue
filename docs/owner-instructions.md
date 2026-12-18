@@ -242,9 +242,33 @@ amq instruction start-numbering --root /path/to/queue --me user --json
 
 The command is owner-only and idempotent. It refuses a base or session that
 already has owner records: import the existing numbers first. It also refuses
-a session root. Existing unaliased records wait for the import or backfill
-path. A root with only native owner records has no bundle to import, so it
-cannot start numbering until backfill ships.
+a session root. For a root that already has native records, preview and
+confirm backfill from the unpinned owner terminal:
+
+```sh
+amq instruction backfill --root /path/to/queue --me user --dry-run --json
+amq instruction backfill --root /path/to/queue --me user --confirm <plan-sha256> --json
+```
+
+The preview binds the exact assignments and shows counts and number ranges.
+Missing native records append in `(created, canonical ID, target root)` order.
+Imported and existing native aliases never move, so native source times do not
+interleave with legacy imported numbers. One alias lock covers the confirmed
+snapshot and one atomic write. After confirmation, new native records number
+exactly as after `start-numbering`; running `start-numbering` later returns
+`started: false` without rewriting the sidecar. A changed plan requires a new
+dry-run. Repeating the dry-run and confirmation after a commit is a no-op.
+
+A native record committed during a long backfill can exceed its 750 ms alias
+lock wait and defer its alias. Run backfill again to repair any deferred
+alias. The sidecar has a 16 MiB whole-batch limit. An oversized root stays
+canonical-ID-only: move future work to a new base root and start numbering
+there. Numbering the old root requires a separate sidecar format or retention
+change, not a partial backfill.
+
+Backfill reads Claude and Pi capture records through the same record path.
+agy records join when its capture writer lands. Codex capture remains
+unsupported until that writer exists.
 
 This writer ships after a release that contains the display-alias reader.
 Hosts that run `amq-zap` on a numbered root need that reader release or newer.
@@ -255,8 +279,8 @@ top-level value as raw JSON.
 The native writer allocates after the canonical owner-outbox or capture commit.
 It never changes an existing alias. The canonical record and alias index are
 separate commits, so a crash, lock timeout, staged capture, or import
-reservation can leave an alias missing until a later backfill. This never
-rolls back the canonical record.
+reservation can leave an alias missing until backfill. This never rolls back
+the canonical record.
 
 Writer fields have these meanings:
 

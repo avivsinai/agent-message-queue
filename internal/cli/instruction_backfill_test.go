@@ -1,0 +1,188 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
+)
+
+type backfillCLIResult struct {
+	Schema              string `json:"schema"`
+	DryRun              bool   `json:"dry_run"`
+	PlanSHA256          string `json:"plan_sha256"`
+	StartsNumbering     bool   `json:"starts_numbering"`
+	StartNumberingAfter string `json:"start_numbering_after"`
+	Kinds               map[string]struct {
+		ExistingImported int    `json:"existing_imported"`
+		ExistingNative   int    `json:"existing_native"`
+		Backfill         int    `json:"backfill"`
+		First            string `json:"first"`
+		Last             string `json:"last"`
+		NextAfter        uint64 `json:"next_after"`
+	} `json:"kinds"`
+	Assignments []struct {
+		Created string `json:"created"`
+		Root    string `json:"root"`
+		ID      string `json:"id"`
+		Kind    string `json:"kind"`
+		Alias   string `json:"alias"`
+	} `json:"assignments"`
+}
+
+func runBackfillCLI(t *testing.T, root string, args ...string) backfillCLIResult {
+	t.Helper()
+	command := append([]string{"backfill", "--root", root, "--json"}, args...)
+	stdout, stderr, err := runDisplayInstruction(t, command...)
+	if err != nil {
+		t.Fatalf("backfill: %v, stderr = %q", err, stderr)
+	}
+	var result backfillCLIResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("backfill JSON = %q: %v", stdout, err)
+	}
+	return result
+}
+
+func assertBackfillShow(t *testing.T, root, alias, wantID string) {
+	t.Helper()
+	stdout, stderr, err := runDisplayInstruction(t, "show", alias, "--root", root, "--json")
+	if err != nil {
+		t.Fatalf("show %s: %v, stderr = %q", alias, err, stderr)
+	}
+	var show struct {
+		Record struct {
+			MessageID     string `json:"message_id"`
+			DisplayNumber string `json:"display_number"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil || show.Record.MessageID != wantID || show.Record.DisplayNumber != alias {
+		t.Fatalf("show %s = %s, %v", alias, stdout, err)
+	}
+}
+
+// PR review: a root with native records could not start numbering.
+func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := initializedSendMailboxRoot(t, "user")
+	send := func(kind, body string, labels ...string) string {
+		args := []string{"--root", root, "--me", "user", "--to", "user", "--allow-self", "--kind", kind, "--body", body, "--json"}
+		if len(labels) > 0 {
+			args = append(args, "--labels", labels[0])
+		}
+		return runSendJSONForTest(t, args...)["id"].(string)
+	}
+	first := send("todo", "first native instruction")
+	second := send("decision", "native standing order", "standing-order")
+	third := send("decision", "plain native decision")
+
+	preview := runBackfillCLI(t, root, "--dry-run")
+	if !preview.DryRun || !preview.StartsNumbering || preview.StartNumberingAfter != "no_op" || preview.PlanSHA256 == "" {
+		t.Fatalf("preview = %#v", preview)
+	}
+	if preview.Kinds["owner_record"].Backfill != 2 || preview.Kinds["standing_order"].Backfill != 1 || len(preview.Assignments) != 3 {
+		t.Fatalf("preview counts = %#v", preview.Kinds)
+	}
+	if _, err := os.Stat(filepath.Join(root, displayid.SidecarPath)); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created sidecar: %v", err)
+	}
+	committed := runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
+	if committed.DryRun || len(committed.Assignments) != 3 {
+		t.Fatalf("commit = %#v", committed)
+	}
+	aliases := map[string]string{}
+	for _, assignment := range committed.Assignments {
+		aliases[assignment.ID] = assignment.Alias
+	}
+	if aliases[first] != fmt.Sprintf("OR-%04d", 1) || aliases[second] != "S1" || aliases[third] != fmt.Sprintf("OR-%04d", 2) {
+		t.Fatalf("aliases = %#v", aliases)
+	}
+	for id, alias := range aliases {
+		assertBackfillShow(t, root, alias, id)
+	}
+
+	before, err := os.ReadFile(filepath.Join(root, displayid.SidecarPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rerun := runBackfillCLI(t, root, "--dry-run")
+	if len(rerun.Assignments) != 0 || rerun.Kinds["owner_record"].Backfill != 0 {
+		t.Fatalf("rerun preview = %#v", rerun)
+	}
+	runBackfillCLI(t, root, "--confirm", rerun.PlanSHA256)
+	afterRerun, err := os.ReadFile(filepath.Join(root, displayid.SidecarPath))
+	if err != nil || string(afterRerun) != string(before) {
+		t.Fatalf("no-op rerun rewrote sidecar: %v", err)
+	}
+	fourth := send("todo", "native after backfill")
+	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 3), fourth)
+	stdout, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", root, "--json")
+	if err != nil {
+		t.Fatalf("start after backfill: %v, stderr = %q", err, stderr)
+	}
+	var started struct {
+		Started bool `json:"started"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &started); err != nil || started.Started {
+		t.Fatalf("start after backfill = %s, %v", stdout, err)
+	}
+	after, err := os.ReadFile(filepath.Join(root, displayid.SidecarPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) == string(before) {
+		t.Fatal("new native allocation did not advance the sidecar")
+	}
+}
+
+// PR review: imported and native records needed an explicit mixed-root order.
+func TestInstructionBackfillAppendsAfterImportedHistory(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := initializedSendMailboxRoot(t, "user")
+	first := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self", "--kind", "todo", "--body", "native one", "--json")["id"].(string)
+	second := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self", "--kind", "todo", "--body", "native two", "--json")["id"].(string)
+	bundle, digest := writeCLIImportBundle(t)
+	stdout, stderr, err := runDisplayInstruction(t, "import", "--root", root, "--from", bundle, "--expect-sha256", digest, "--json")
+	if err != nil {
+		t.Fatalf("import: %v, stdout = %q, stderr = %q", err, stdout, stderr)
+	}
+	preview := runBackfillCLI(t, root, "--dry-run")
+	summary := preview.Kinds["owner_record"]
+	if summary.ExistingImported != 1 || summary.Backfill != 2 || summary.First != fmt.Sprintf("OR-%04d", 9002) || summary.Last != fmt.Sprintf("OR-%04d", 9003) {
+		t.Fatalf("mixed preview = %#v", summary)
+	}
+	committed := runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
+	aliases := map[string]string{}
+	for _, assignment := range committed.Assignments {
+		aliases[assignment.ID] = assignment.Alias
+	}
+	assertBackfillShow(t, root, aliases[first], first)
+	assertBackfillShow(t, root, aliases[second], second)
+	if aliases[first] != fmt.Sprintf("OR-%04d", 9002) || aliases[second] != fmt.Sprintf("OR-%04d", 9003) {
+		t.Fatalf("mixed aliases = %#v", aliases)
+	}
+}
+
+// PR review: a promoted capture had to retain its original OR kind.
+func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := initializedSendMailboxRoot(t, "user")
+	capture := writeInstructionCLICapture(t, root, "backfill-promoted-capture", "standing owner words\n", time.Now().UTC())
+	stdout, stderr, err := runDisplayInstruction(t, "promote", "--root", root, "--me", "user", "--kind", "standing-order", "--assignee", "user", "--json", capture.EventID)
+	if err != nil {
+		t.Fatalf("promote: %v, stdout = %q, stderr = %q", err, stdout, stderr)
+	}
+	preview := runBackfillCLI(t, root, "--dry-run")
+	if len(preview.Assignments) != 1 || preview.Assignments[0].Kind != string(displayid.KindOwnerRecord) || preview.Assignments[0].Alias != fmt.Sprintf("OR-%04d", 1) {
+		t.Fatalf("capture preview = %#v", preview)
+	}
+	runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
+	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), capture.EventID)
+}

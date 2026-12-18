@@ -68,6 +68,7 @@ func init() {
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
 				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
 				{Name: "start-numbering", Summary: "Start display aliases on an empty base root"},
+				{Name: "backfill", Summary: "Number existing native owner records on a base root"},
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated/withdrawn resolution"},
