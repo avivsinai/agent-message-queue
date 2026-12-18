@@ -1,7 +1,6 @@
 package launch
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -46,8 +45,11 @@ func authorityWrapperLines(handle string, wrapper *Wrapper) []string {
 	if len(wrapper.Args) == 0 {
 		return []string{fmt.Sprintf("%s: runs through wrapper %s", handle, authorityToken(wrapper.Executable))}
 	}
-	args, _ := json.Marshal(wrapper.Args)
-	return []string{fmt.Sprintf("%s: runs through wrapper %s with args %s", handle, authorityToken(wrapper.Executable), args)}
+	args := make([]string, len(wrapper.Args))
+	for i, arg := range wrapper.Args {
+		args[i] = strconv.Quote(arg)
+	}
+	return []string{fmt.Sprintf("%s: runs through wrapper %s with args [%s]", handle, authorityToken(wrapper.Executable), strings.Join(args, ","))}
 }
 
 var authoritySafeToken = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`).MatchString
@@ -164,7 +166,7 @@ func authorityProviderLines(handle, provider string, args []string, reviewer str
 		}
 	}
 	if reviewer != "" {
-		add("lets an automatic reviewer decide Codex approval requests (approvals_reviewer=%s)", reviewer)
+		add("lets an automatic reviewer decide Codex approval requests (approvals_reviewer=%s)", authorityToken(reviewer))
 	}
 	return lines
 }
@@ -180,10 +182,10 @@ func authorityInputLines(handle, provider string, initial, resume *InitialInputR
 	}
 	var lines []string
 	if initial != nil {
-		lines = append(lines, fmt.Sprintf("%s: supplies committed initial instructions to %s (%s, %s)", handle, name, initial.Kind, initial.SHA256))
+		lines = append(lines, fmt.Sprintf("%s: supplies committed initial instructions to %s (initial_input, %s)", handle, name, initial.SHA256))
 	}
 	if resume != nil {
-		lines = append(lines, fmt.Sprintf("%s: supplies committed resume instructions to %s (%s, %s)", handle, name, resume.Kind, resume.SHA256))
+		lines = append(lines, fmt.Sprintf("%s: supplies committed resume instructions to %s (resume_input, %s)", handle, name, resume.SHA256))
 	}
 	return lines
 }

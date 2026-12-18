@@ -1,6 +1,10 @@
 package launch
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -34,7 +38,6 @@ func TestAuthorityLinesProviderWording(t *testing.T) {
 		{name: "cursor yolo", provider: CursorProvider, args: []string{"--yolo"}, want: "coder: bypasses Cursor approval checks (--yolo)"},
 		{name: "grok sandbox", provider: GrokProvider, args: []string{"--sandbox", "workspace-write"}, want: "coder: sets the Grok sandbox to workspace-write"},
 		{name: "grok tools", provider: GrokProvider, args: []string{"--tools", "shell,read"}, want: `coder: enables Grok tools: "shell,read"`},
-		{name: "pi approve", provider: PiProvider, args: []string{"--approve"}, want: "coder: grants Pi project-code approval (--approve)"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := ProjectAgentConfig{Handle: "coder", Adapter: test.provider, Command: append([]string{test.provider}, test.args...)}
@@ -63,6 +66,45 @@ func TestAuthorityLinesUsesFinalPlan(t *testing.T) {
 	}
 }
 
+func TestAuthorityLinesPiFinalApproval(t *testing.T) {
+	project, executable := testExecutable(t, PiProvider)
+	config := ProjectAgentConfig{Handle: "coder", Adapter: PiProvider, Command: []string{"pi"}}
+	for _, approved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approved_%t", approved), func(t *testing.T) {
+			agentDir := t.TempDir()
+			data, err := json.Marshal(map[string]bool{project: approved})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+			request := planRequest(project, PiProvider)
+			request.ApprovePi = true
+			plan, err := NewPiAdapter(executable).PlanFresh(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"coder: grants Pi project-code approval (--approve)"}
+			if !approved {
+				want = nil
+			}
+			if got := AuthorityLines(config, &plan); !reflect.DeepEqual(got, want) {
+				t.Fatalf("AuthorityLines = %q, want %q; argv=%v", got, want, plan.Argv)
+			}
+		})
+	}
+}
+
+func TestAuthorityLinesWrapperWithoutArgs(t *testing.T) {
+	config := ProjectAgentConfig{Handle: "coder", Adapter: ClaudeProvider, Command: []string{"claude"}, Wrapper: &Wrapper{Executable: "/bin/sh"}}
+	want := []string{"coder: runs through wrapper /bin/sh"}
+	if got := AuthorityLines(config, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("AuthorityLines = %q, want %q", got, want)
+	}
+}
+
 func TestAuthorityLinesInputAndNoAuthority(t *testing.T) {
 	config := ProjectAgentConfig{
 		Handle: "coder", Adapter: ClaudeProvider,
@@ -71,8 +113,8 @@ func TestAuthorityLinesInputAndNoAuthority(t *testing.T) {
 		ResumeInput:  &InitialInputRequest{Kind: InitialInputArgument, SHA256: "sha256:resume"},
 	}
 	want := []string{
-		"coder: supplies committed initial instructions to Claude Code (argument, sha256:initial)",
-		"coder: supplies committed resume instructions to Claude Code (argument, sha256:resume)",
+		"coder: supplies committed initial instructions to Claude Code (initial_input, sha256:initial)",
+		"coder: supplies committed resume instructions to Claude Code (resume_input, sha256:resume)",
 	}
 	if got := AuthorityLines(config, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("AuthorityLines = %q, want %q", got, want)
@@ -95,53 +137,80 @@ func TestAuthorityLinesInputAndNoAuthority(t *testing.T) {
 }
 
 func TestAuthorityGrammarCoverage(t *testing.T) {
-	for _, test := range []struct {
-		provider               string
-		rules                  map[string]argumentRule
-		bypass                 map[string]struct{}
-		authority, noAuthority map[string]struct{}
-	}{
-		{provider: ClaudeProvider, rules: claudeArgRules(), bypass: claudeBypassArgs(),
-			authority:   setOf("--allowedTools", "--permission-mode", "--dangerously-skip-permissions", "--permission-mode bypassPermissions"),
+	expected := map[string]struct{ authority, noAuthority map[string]struct{} }{
+		ClaudeProvider: {authority: setOf("--allowedTools", "--permission-mode", "--dangerously-skip-permissions", "--permission-mode bypassPermissions"),
 			noAuthority: setOf("--effort", "--model", "-n", "--name", "--no-chrome", "--safe-mode", "--verbose")},
-		{provider: CodexProvider, rules: codexArgRules(), bypass: codexBypassArgs(),
-			authority:   setOf("-c", "--sandbox", "--search", "--dangerously-bypass-approvals-and-sandbox", "--yolo"),
+		CodexProvider: {authority: setOf("-c", "--sandbox", "--search", "--dangerously-bypass-approvals-and-sandbox", "--yolo"),
 			noAuthority: setOf("--ask-for-approval", "--model", "--no-alt-screen")},
-		{provider: AgyProvider, rules: agyArgRules(), bypass: agyBypassArgs(),
-			authority: setOf("--mode", "--dangerously-skip-permissions"), noAuthority: setOf("--model", "--effort")},
-		{provider: CursorProvider, rules: cursorArgRules(), bypass: cursorBypassArgs(),
-			authority: setOf("--force", "--yolo"), noAuthority: setOf("--model")},
-		{provider: GrokProvider, rules: grokArgRules(), bypass: grokBypassArgs(),
-			authority: setOf("--tools", "--sandbox"), noAuthority: setOf("--disallowed-tools", "--effort", "--model", "--no-alt-screen", "--no-auto-update")},
-		{provider: PiProvider, rules: piArgRules(), bypass: piBypassArgs(),
-			authority: setOf(), noAuthority: setOf("--model", "--no-approve", "-na")},
-	} {
-		t.Run(test.provider, func(t *testing.T) {
-			for name := range test.rules {
-				if _, ok := test.authority[name]; !ok {
-					if _, reviewed := test.noAuthority[name]; !reviewed {
-						t.Errorf("argument %q has no authority classification", name)
+		AgyProvider:    {authority: setOf("--mode", "--dangerously-skip-permissions"), noAuthority: setOf("--model", "--effort")},
+		CursorProvider: {authority: setOf("--force", "--yolo"), noAuthority: setOf("--model")},
+		GrokProvider: {authority: setOf("--tools", "--sandbox"),
+			noAuthority: setOf("--disallowed-tools", "--effort", "--model", "--no-alt-screen", "--no-auto-update")},
+		PiProvider:  {authority: setOf(), noAuthority: setOf("--model", "--no-approve", "-na")},
+		ACPProvider: {authority: setOf(), noAuthority: setOf()},
+	}
+	for provider, grammar := range committedProviderGrammars {
+		t.Run(provider, func(t *testing.T) {
+			classification, ok := expected[provider]
+			if !ok {
+				t.Fatalf("provider has no authority classification")
+			}
+			if grammar.argRules != nil {
+				for name := range grammar.argRules() {
+					if _, ok := classification.authority[name]; !ok {
+						if _, reviewed := classification.noAuthority[name]; !reviewed {
+							t.Errorf("argument %q has no authority classification", name)
+						}
 					}
 				}
 			}
-			for name := range test.bypass {
-				if _, ok := test.authority[name]; !ok {
-					if _, reviewed := test.noAuthority[name]; !reviewed {
-						t.Errorf("bypass %q has no authority classification", name)
+			if grammar.bypassArgs != nil {
+				for name := range grammar.bypassArgs() {
+					if _, ok := classification.authority[name]; !ok {
+						if _, reviewed := classification.noAuthority[name]; !reviewed {
+							t.Errorf("bypass %q has no authority classification", name)
+						}
 					}
+				}
+			}
+			for name := range grammar.envRules() {
+				if !slices.Contains([]string{"COLORTERM", "LANG", "LC_ALL", "NO_COLOR", "TERM", "AMQ_SEAT_STATUS"}, name) {
+					t.Errorf("environment key %q has no authority classification", name)
 				}
 			}
 		})
 	}
-	for name := range codexConfigOverrideValues {
-		if !slices.Contains([]string{"approvals_reviewer", "sandbox_workspace_write.network_access", "sandbox_workspace_write.writable_roots", "check_for_update_on_startup", "model_reasoning_effort"}, name) {
-			t.Errorf("Codex override %q has no authority classification", name)
+	for _, value := range claudePermissionModeValues {
+		if !slices.Contains([]string{"acceptEdits", "auto", "dontAsk", "manual", "plan"}, value) {
+			t.Errorf("Claude permission mode %q has no authority classification", value)
 		}
 	}
-	for _, rules := range []map[string]valueRule{commonCommittedEnvRules(), claudeEnvRules(), piEnvRules()} {
-		for name := range rules {
-			if !slices.Contains([]string{"COLORTERM", "LANG", "LC_ALL", "NO_COLOR", "TERM", "AMQ_SEAT_STATUS"}, name) {
-				t.Errorf("environment key %q has no authority classification", name)
+	for _, value := range agyModeValues {
+		if !slices.Contains([]string{"accept-edits", "auto", "plan"}, value) {
+			t.Errorf("agy mode %q has no authority classification", value)
+		}
+	}
+	for _, value := range codexAskForApprovalValues {
+		if value != "on-request" {
+			t.Errorf("Codex approval policy %q has no authority classification", value)
+		}
+	}
+	overrides := map[string]struct{ authority, noAuthority []string }{
+		"approvals_reviewer":                     {authority: []string{"auto_review", "guardian_subagent"}, noAuthority: []string{"user"}},
+		"sandbox_workspace_write.network_access": {authority: []string{"true"}, noAuthority: []string{"false"}},
+		"sandbox_workspace_write.writable_roots": {authority: []string{codexMailboxesToken}, noAuthority: []string{"[]"}},
+		"check_for_update_on_startup":            {noAuthority: []string{"false"}},
+		"model_reasoning_effort":                 {noAuthority: []string{"minimal", "low", "medium", "high", "xhigh"}},
+	}
+	for key, rule := range codexConfigOverrideValues {
+		classification, ok := overrides[key]
+		if !ok {
+			t.Errorf("Codex override %q has no authority classification", key)
+			continue
+		}
+		for value := range rule.values {
+			if !slices.Contains(classification.authority, value) && !slices.Contains(classification.noAuthority, value) {
+				t.Errorf("Codex override %s=%s has no authority classification", key, value)
 			}
 		}
 	}
@@ -169,9 +238,23 @@ func TestAuthorityPiShortApprovalIsNotPlanInput(t *testing.T) {
 
 func TestAuthorityLinesQuoteWrapperAndToolText(t *testing.T) {
 	config := ProjectAgentConfig{Handle: "coder", Adapter: ClaudeProvider,
-		Command: []string{"claude", "--allowedTools", "Read\nBash"}, Wrapper: &Wrapper{Executable: "/tmp/a b\nwrapper", Args: []string{"-c", "echo\nnext"}}}
+		Command: []string{"claude", "--allowedTools", "Read\nBash"}, Wrapper: &Wrapper{Executable: "/tmp/a b\nwrapper", Args: []string{"-c", "echo\nnext", "\u0085", "\u009b", "\x7f"}}}
 	lines := AuthorityLines(config, nil)
 	if len(lines) != 2 || strings.Contains(lines[0], "\n") || strings.Contains(lines[1], "\n") {
 		t.Fatalf("authority lines contain a raw newline: %q", lines)
+	}
+	for _, control := range []string{"\u0085", "\u009b", "\x7f"} {
+		if strings.Contains(lines[0], control) {
+			t.Fatalf("wrapper line contains terminal control %q: %q", control, lines[0])
+		}
+	}
+}
+
+func TestAuthorityLinesQuotesDaemonReviewer(t *testing.T) {
+	config := ProjectAgentConfig{Handle: "coder", Adapter: CodexProvider, Command: []string{"codex"}}
+	plan := &AgentPlan{Handle: "coder", ApprovalReviewer: "auto\nreview"}
+	lines := AuthorityLines(config, plan)
+	if len(lines) != 1 || strings.Contains(lines[0], "\n") || !strings.Contains(lines[0], `approvals_reviewer="auto\nreview"`) {
+		t.Fatalf("daemon reviewer line is not quoted: %q", lines)
 	}
 }

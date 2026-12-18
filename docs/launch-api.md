@@ -180,7 +180,7 @@ Operator bypass input also accepts the exact two-argument Claude form
 accepts at most one `--permission-mode` flag so provider values cannot be
 reordered.
 
-Human trust prompts, text dry-runs, and setup previews print an `Authority:`
+`amq launch` trust prompts, text dry-runs, and setup previews print an `Authority:`
 block before their existing plan or agent details. It names each seat's
 permission bypasses, automatic approval reviewers, sandbox and tool grants,
 wrappers, and committed initial or resume instructions in plain words. Input

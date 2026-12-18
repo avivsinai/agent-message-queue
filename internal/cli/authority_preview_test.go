@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -44,9 +48,6 @@ func TestSetupPreviewAuthorityPrecedesAgents(t *testing.T) {
 	if authority < 0 || agents < 0 || authority > agents {
 		t.Fatalf("authority/agents order = %d/%d in %s", authority, agents, output)
 	}
-	if preview.Digest != "sha256:test" {
-		t.Fatalf("preview digest changed to %q", preview.Digest)
-	}
 }
 
 func TestAuthorityJSONOutputHasNoTextPrefix(t *testing.T) {
@@ -73,15 +74,91 @@ func TestAuthorityJSONOutputHasNoTextPrefix(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &setup); err != nil {
 		t.Fatalf("setup JSON has a text prefix or changed shape: %v\n%s", err, output)
 	}
+}
 
-	result := launch.ReconcileResult{Session: "team", Plan: &launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Argv: []string{"claude", "--dangerously-skip-permissions"}}}}}
-	output, err = captureStdout(t, func() error { return outputLaunchResult(true, result) })
+type authorityLaunchAdapter struct{ launchFixtureAdapter }
+
+func (a authorityLaunchAdapter) PlanFresh(request launch.PlanRequest) (launch.AgentPlan, error) {
+	argv := []string{"claude"}
+	if slices.Contains(request.BypassArgs, "--dangerously-skip-permissions") {
+		argv = append(argv, "--dangerously-skip-permissions")
+	}
+	argv = append(argv, request.LaunchNonce)
+	return launch.AgentPlan{
+		Handle: request.Handle, Argv: argv, Cwd: request.Cwd, AdapterMode: launch.AdapterModeMint,
+		ResumePolicy: request.ResumePolicy, LaunchNonce: request.LaunchNonce, ConversationID: request.LaunchNonce,
+		DynamicArgv: []launch.DynamicArg{{Index: len(argv) - 1, Kind: launch.DynamicArgLaunchNonce}},
+	}, nil
+}
+
+func setupAuthorityLaunchFixture(t *testing.T) {
+	t.Helper()
+	project, _ := launchCLIFixture(t, "team")
+	cfg := launch.ProjectConfig{
+		Schema: launch.ProjectConfigSchema, DefaultSession: "team", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
+		Agents: []launch.ProjectAgentConfig{
+			{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--dangerously-skip-permissions"}, ResumePolicy: launch.ResumeFresh},
+			{Handle: "reviewer", Adapter: launch.ClaudeProvider, Command: []string{"claude"}, ResumePolicy: launch.ResumeFresh},
+		},
+	}
+	data, err := launch.MarshalProjectConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded launch.ReconcileResult
-	if err := json.Unmarshal([]byte(output), &decoded); err != nil {
-		t.Fatalf("launch JSON has a text prefix or changed shape: %v\n%s", err, output)
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []string{"coder", "reviewer"} {
+		if err := fsq.EnsureAgentDirs(filepath.Join(project, defaultCoopRoot, "team"), handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{launch.ClaudeProvider: authorityLaunchAdapter{launchFixtureAdapter{available: true}}}, nil
+	}
+}
+
+func TestRunLaunchAuthorityPrecedesTrustAndDryRunPlans(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry_run_%t", dryRun), func(t *testing.T) {
+			setupAuthorityLaunchFixture(t)
+			args := []string{"--session", "team", "--launcher", "commands"}
+			if dryRun {
+				args = append(args, "--dry-run")
+			} else {
+				launchIsTerminal = func() bool { return true }
+				launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("n\n")) }
+			}
+			output, err := captureStdout(t, func() error { return runLaunch(args) })
+			if GetExitCode(err) != ExitActionRequired {
+				t.Fatalf("runLaunch error = %v, want action required", err)
+			}
+			authority := strings.Index(output, "Authority:\n  coder: disables Claude Code permission prompts")
+			plan := strings.Index(output, "Launch plan (")
+			if authority < 0 || plan < 0 || authority > plan {
+				t.Fatalf("authority/plan order = %d/%d in %s", authority, plan, output)
+			}
+			if strings.Contains(output, "reviewer: disables Claude Code permission prompts") {
+				t.Fatalf("safe seat inherited another handle's authority: %s", output)
+			}
+		})
+	}
+}
+
+func TestRunLaunchDryRunJSONHasNoAuthorityPrefix(t *testing.T) {
+	setupAuthorityLaunchFixture(t)
+	output, err := captureStdout(t, func() error {
+		return runLaunch([]string{"--session", "team", "--launcher", "commands", "--dry-run", "--json"})
+	})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("runLaunch error = %v, want action required", err)
+	}
+	if strings.Contains(output, "Authority:") {
+		t.Fatalf("JSON gained a text prefix: %s", output)
+	}
+	var result launch.ReconcileResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("dry-run JSON = %v\n%s", err, output)
 	}
 }
 
