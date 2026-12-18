@@ -51,9 +51,10 @@ func TestReportExecutionOutcomes(t *testing.T) {
 					t.Fatal(err)
 				}
 				reason := test.reason
-				if test.state == ExecutionAcknowledged {
+				switch test.state {
+				case ExecutionAcknowledged:
 					reason = "child_spawn_acknowledged"
-				} else if test.state == ExecutionSpawnAttempted {
+				case ExecutionSpawnAttempted:
 					reason = "spawn_attempted"
 				}
 				ticket, err := NewExecutionTicket(ExecutionTicketRequest{
