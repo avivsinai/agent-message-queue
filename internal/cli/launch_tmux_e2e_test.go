@@ -55,7 +55,7 @@ case "$1" in
   --help) echo "--session-id <uuid> --resume [value]"; exit 0 ;;
 esac
 printf '%%s\n' "$*" >> %s
-exec /bin/sleep 60
+while :; do /bin/sleep 60; done
 `, shellQuoteArg(providerLog))
 	if err := os.WriteFile(provider, []byte(providerScript), 0o700); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,11 @@ exec /bin/sleep 60
 	)
 	serverRunning := false
 	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", serverRunning) })
-	firstOutput := runRealAMQ(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
+	firstOutput, firstErrOutput, firstErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
+	if firstErr != nil {
+		ticket, ticketErr := launch.LoadExecutionTicket(root, "claude")
+		t.Fatalf("fresh launch failed: %v stdout=%s stderr=%s ticket=%#v ticketErr=%v", firstErr, firstOutput, firstErrOutput, ticket, ticketErr)
+	}
 	serverRunning = true
 	var first launch.ReconcileResult
 	if err := json.Unmarshal(firstOutput, &first); err != nil || first.AggregateCode != 0 || first.Outcome != launch.OutcomeCreated {
@@ -224,27 +228,48 @@ func TestTmuxRealBinaryLaunchReportsProviderExecFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := filepath.Join(binDir, "claude")
-	if err := os.WriteFile(provider, []byte(`#!/bin/sh
-case "$1" in
-  --version) echo "1.0.0 (Claude Code)"; exit 0 ;;
-  --help) echo "--session-id <uuid> --resume [value]"; exit 0 ;;
-esac
-exec /bin/sleep 60
-`), 0o700); err != nil {
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("C compiler is not installed for the deterministic exec-failure fixture")
+	}
+	providerSource := filepath.Join(binDir, "claude.c")
+	if err := os.WriteFile(providerSource, []byte(`#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static const unsigned char invalid_elf[64] = {
+  0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0
+};
+int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+    puts("1.0.0 (Claude Code)");
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], "--help") == 0) {
+    char replacement[4096];
+    int size = snprintf(replacement, sizeof(replacement), "%s.next", argv[0]);
+    if (size < 0 || (size_t)size >= sizeof(replacement)) return 2;
+    FILE *file = fopen(replacement, "wb");
+    if (file == NULL) return 3;
+    if (fwrite(invalid_elf, 1, sizeof(invalid_elf), file) != sizeof(invalid_elf)) return 4;
+    if (fclose(file) != 0 || chmod(replacement, 0700) != 0 || rename(replacement, argv[0]) != 0) return 5;
+    puts("--session-id <uuid> --resume [value]");
+    return 0;
+  }
+  return 99;
+}
+`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// k58q: an invalid ELF machine type passes regular-file admission, but
-	// the final execve fails before any provider code runs.
-	wrapper := filepath.Join(binDir, "seat-wrapper")
-	invalidELF := []byte{
-		0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0,
+	if output, err := exec.Command(cc, providerSource, "-o", provider).CombinedOutput(); err != nil {
+		t.Fatalf("build provider exec-failure fixture: %v: %s", err, output)
 	}
-	if err := os.WriteFile(wrapper, invalidELF, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// k58q: the native --help probe replaces its admitted executable with
+	// invalid ELF after the parent snapshots its identity. Final execve fails
+	// deterministically; no provider body or shell fallback can run instead.
 	testPath := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	t.Setenv("PATH", testPath)
 	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
@@ -257,7 +282,6 @@ exec /bin/sleep 60
 		Schema: launch.ProjectConfigSchema, DefaultSession: "collab", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
 		Agents: []launch.ProjectAgentConfig{{
 			Handle: "claude", Adapter: launch.ClaudeProvider, Command: []string{launch.ClaudeProvider}, ResumePolicy: launch.ResumeEnabled,
-			Wrapper: &launch.Wrapper{Executable: wrapper},
 		}},
 	})
 	if err != nil {
@@ -301,11 +325,7 @@ exec /bin/sleep 60
 		t.Fatal(err)
 	}
 	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
-	wrappedPlan := freshPlan
-	wrappedPlan.Argv = append([]string{wrapper}, freshPlan.Argv...)
-	wrappedPlan.Wrapper = &launch.Wrapper{Executable: wrapper}
-	wrappedPlan.DynamicArgv[0].Index++
-	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{wrappedPlan}}, root)
+	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}}, root)
 
 	socketDir, err := os.MkdirTemp("/tmp", "amq-tmux-e2e-")
 	if err != nil {
@@ -326,10 +346,9 @@ exec /bin/sleep 60
 	var exitErr *exec.ExitError
 	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() == 0 ||
 		result.AggregateCode == 0 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
-		result.Agents[0].Code != 1 || result.Agents[0].Reason != "spawn_failed" ||
+		result.Agents[0].Code == 0 || (result.Agents[0].Reason != "spawn_failed" && result.Agents[0].Reason != "execution_unconfirmed") ||
 		!strings.Contains(result.Agents[0].DebugDetail, "pane") {
-		ticket, ticketErr := launch.LoadExecutionTicket(root, "claude")
-		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s, ticket = %#v, ticketErr = %v", stdout, launchErr, stderr, ticket, ticketErr)
+		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s", stdout, launchErr, stderr)
 	}
 	if elapsed := time.Since(started); elapsed >= 5*time.Second {
 		t.Fatalf("provider exec failure reporting took %s, want under 5s", elapsed)

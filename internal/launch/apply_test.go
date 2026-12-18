@@ -121,7 +121,7 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	}
 	result, err := Apply(context.Background(), request, dependencies)
 	children.Wait()
-	if err != nil || result.Outcome != ApplyOutcomeApplied {
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "execution_unconfirmed" {
 		t.Fatalf("Apply = %#v, %v", result, err)
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(prepare.Target.SessionRoot)
@@ -756,11 +756,14 @@ func applyMixedLiveMissing(t *testing.T, onLive string) ApplyResult {
 	return result
 }
 
-func TestApplyReportsAcknowledgedChildExecution(t *testing.T) {
+func TestApplyAcknowledgedWithoutExecIsUnconfirmed(t *testing.T) {
 	request, dependencies, _, done := committedRunnableApplyFixture(t)
 	result, err := Apply(context.Background(), request, dependencies)
-	if err != nil || result.Outcome != ApplyOutcomeApplied || result.ReasonCode != "" {
-		t.Fatalf("Apply with acknowledged child = %#v, %v", result, err)
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("Apply with pre-exec acknowledgement = %#v, %v", result, err)
+	}
+	if len(result.Observations) != 1 || result.Observations[0].ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("pre-exec observations = %#v", result.Observations)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

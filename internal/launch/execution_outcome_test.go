@@ -9,6 +9,48 @@ import (
 )
 
 // k58q: only this run's matching ticket may settle a newly opened seat.
+func TestProviderExecConfirmed(t *testing.T) {
+	dir := t.TempDir()
+	launcher := filepath.Join(dir, "amq")
+	provider := filepath.Join(dir, "claude")
+	for path, body := range map[string]string{launcher: "launcher", provider: "provider"} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launcherID, err := probeExecutableIdentityJSON(launcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerID, err := probeExecutableIdentityJSON(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInspect, oldExecutable := inspectProcess, readProcessExecutable
+	t.Cleanup(func() { inspectProcess, readProcessExecutable = oldInspect, oldExecutable })
+	inspectProcess = func(pid int) processInfo {
+		return processInfo{PID: pid, Running: true, StartToken: holder.ProcessStart, BootID: holder.BootID}
+	}
+	path := launcher
+	readProcessExecutable = func(int) (string, error) { return path, nil }
+	ticket := ExecutionTicket{ExecutionProcess: &holder, LauncherExecutableIdentity: launcherID, ProviderExecutableIdentity: providerID}
+	if providerExecConfirmed(ticket) {
+		t.Fatal("still running the launcher image was accepted as provider execution")
+	}
+	path = provider
+	if !providerExecConfirmed(ticket) {
+		t.Fatal("provider image was not accepted")
+	}
+	ticket.ExecutionProcess = nil
+	if providerExecConfirmed(ticket) {
+		t.Fatal("legacy ticket without process proof was accepted")
+	}
+}
+
 func TestReportExecutionOutcomes(t *testing.T) {
 	const (
 		nonce = "019c5a10-75d8-7eef-8db7-5ee77f70e8a1"
@@ -25,7 +67,7 @@ func TestReportExecutionOutcomes(t *testing.T) {
 		wantCode    int
 		wantReason  string
 	}{
-		{name: "acknowledged executes", state: ExecutionAcknowledged, mode: AdapterModeMint, ticketNonce: nonce},
+		{name: "acknowledged without exec proof is unconfirmed", state: ExecutionAcknowledged, mode: AdapterModeMint, ticketNonce: nonce, wantCode: 6, wantReason: "execution_unconfirmed"},
 		{name: "capture spawn attempted executes", state: ExecutionSpawnAttempted, mode: AdapterModeCapture, ticketNonce: nonce},
 		{name: "spawn failed", state: ExecutionPending, mode: AdapterModeMint, reason: "spawn_failed", ticketNonce: nonce, wantCode: 1, wantReason: "spawn_failed"},
 		{name: "pending is unconfirmed", state: ExecutionPending, mode: AdapterModeMint, ticketNonce: nonce, wantCode: 6, wantReason: "execution_unconfirmed"},

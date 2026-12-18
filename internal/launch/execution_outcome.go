@@ -3,6 +3,8 @@ package launch
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -95,8 +97,8 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 		}
 		switch {
 		case ticket.State == ExecutionAcknowledged:
-			seat.settled = true
-			return true
+			seat.settled = providerExecConfirmed(ticket)
+			return seat.settled
 		case ticket.State == ExecutionSpawnAttempted && ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire:
 			seat.settled = true
 			return true
@@ -109,6 +111,58 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 		return false
 	}
 	return true
+}
+
+var readProcessExecutable = ProcessExecutable
+
+// providerExecConfirmed distinguishes a pre-exec acknowledgement from the
+// provider image that replaced it. Missing, changed, or unexpected process
+// identity stays unsettled and becomes execution_unconfirmed at the deadline.
+func providerExecConfirmed(ticket ExecutionTicket) bool {
+	defer func() {
+		if os.Getenv("AMQ_DEBUG_EXEC_PROOF") != "" && ticket.ExecutionProcess != nil {
+			path, pathErr := ProcessExecutable(ticket.ExecutionProcess.PID)
+			args, argsErr := ProcessArgs(ticket.ExecutionProcess.PID)
+			fmt.Fprintf(os.Stderr, "exec proof pid=%d path=%q pathErr=%v args=%q argsErr=%v\n", ticket.ExecutionProcess.PID, path, pathErr, args, argsErr)
+		}
+	}()
+	holder := ticket.ExecutionProcess
+	if holder == nil || ticket.LauncherExecutableIdentity == "" || ticket.ProviderExecutableIdentity == "" {
+		return false
+	}
+	state, _ := InspectHolder(*holder)
+	if state != LeaseValid {
+		return false
+	}
+	path, err := readProcessExecutable(holder.PID)
+	if err != nil {
+		return false
+	}
+	identity, err := probeExecutableIdentityJSON(path)
+	if err != nil || identity == ticket.LauncherExecutableIdentity {
+		return false
+	}
+	if identity == ticket.ProviderExecutableIdentity {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(path))
+	if base != "sh" && base != "bash" && base != "zsh" && base != "dash" && base != "node" && base != "nodejs" {
+		return false
+	}
+	args, err := ProcessArgs(holder.PID)
+	if err != nil {
+		return false
+	}
+	for _, arg := range args[1:] {
+		if !filepath.IsAbs(arg) {
+			continue
+		}
+		argID, statErr := probeExecutableIdentityJSON(arg)
+		if statErr == nil && argID == ticket.ProviderExecutableIdentity {
+			return true
+		}
+	}
+	return false
 }
 
 func executionTicketMatchesBinding(ticket ExecutionTicket, backend string, seat ExecutionSeat) bool {

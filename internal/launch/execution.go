@@ -141,6 +141,11 @@ type ExecutionTicket struct {
 	// recorded at spawn_attempted. Only that process and its descendants may
 	// report the provider's identity for this ticket.
 	ProviderProcess *HolderIdentity `json:"provider_process,omitempty"`
+	// ExecutionProcess and LauncherExecutableIdentity identify the wrapper
+	// that acknowledged immediately before Unix exec. The outcome reporter
+	// accepts that acknowledgement only after this process changes image.
+	ExecutionProcess           *HolderIdentity `json:"execution_process,omitempty"`
+	LauncherExecutableIdentity string          `json:"launcher_executable_identity,omitempty"`
 }
 
 type ExecutionTicketRequest struct {
@@ -1166,7 +1171,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
 			return ticket, fmt.Errorf("ready conversation does not match execution target")
 		}
-		return CompareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged")
+		return acknowledgeProviderExec(root, lease, handle)
 	case AdapterModeUnsupported:
 		// Launch owns no conversation identity for this seat; the process
 		// keeps its own. Starting it is the whole acknowledgement.
@@ -1178,10 +1183,28 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		} else if ticket.State != ExecutionSpawnAttempted {
 			return ticket, fmt.Errorf("execution ticket state is %q, want pending", ticket.State)
 		}
-		return CompareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged")
+		return acknowledgeProviderExec(root, lease, handle)
 	default:
 		return ticket, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
 	}
+}
+
+func acknowledgeProviderExec(root *fsq.DeliveryRoot, lease *Lease, handle string) (ExecutionTicket, error) {
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		return ExecutionTicket{}, fmt.Errorf("identify acknowledging launcher: %w", err)
+	}
+	launcher, err := os.Executable()
+	if err != nil {
+		return ExecutionTicket{}, fmt.Errorf("resolve acknowledging launcher: %w", err)
+	}
+	identity, err := probeExecutableIdentityJSON(launcher)
+	if err != nil {
+		return ExecutionTicket{}, fmt.Errorf("identify acknowledging launcher executable: %w", err)
+	}
+	return compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", func(ticket *ExecutionTicket) {
+		ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = &holder, identity
+	})
 }
 
 func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket) (ExecutionTicket, error) {
@@ -1683,7 +1706,9 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 				return err
 			}
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) { ticket.ProviderProcess = nil })
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
+			ticket.ProviderProcess, ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = nil, nil, ""
+		})
 		return err
 	}
 	if ticket.Mode == AdapterModeUnsupported {
