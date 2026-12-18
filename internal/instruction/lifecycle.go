@@ -322,7 +322,7 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if action.Actor != thread.HumanHandle {
 			var err error
 			record, lifecycle, undelivered, err = deliverUndeliveredLifecycle(root, action, history)
-			if err != nil || lifecycle.State != "" {
+			if err != nil {
 				return err
 			}
 		}

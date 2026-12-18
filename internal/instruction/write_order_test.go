@@ -48,6 +48,10 @@ func TestUndeliveredLifecycleActionConvergesOnRetry(t *testing.T) {
 	if err != nil || lifecycle.State != StateOpen || lifecycle.CurrentID != ActionPromote+"-"+input.EventID {
 		t.Fatalf("retry = %#v, %v", lifecycle, err)
 	}
+	_, projected, err = Project(root, root.Base(), input.EventID)
+	if err != nil || projected.State != StateOpen {
+		t.Fatalf("retried projection = %#v, %v", projected, err)
+	}
 	entries, err := root.ReadDir("agents/lead/outbox/sent")
 	if err != nil {
 		t.Fatal(err)
