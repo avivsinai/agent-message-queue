@@ -132,8 +132,10 @@ func TestCrossProjectOwnerTodoDoesNotAllocateDisplayAlias(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: displayTestID}); found {
-				t.Fatalf("non-record received alias %q", alias)
+			for _, kind := range []displayid.Kind{displayid.KindOwnerRecord, displayid.KindStandingOrder} {
+				if alias, found := index.Lookup(kind, displayid.Target{Root: "base", ID: displayTestID}); found {
+					t.Fatalf("non-record received alias %q", alias)
+				}
 			}
 		})
 	}
