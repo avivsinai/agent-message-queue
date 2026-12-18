@@ -61,6 +61,13 @@ const (
 	// a doorbell via pi's followUp API while pi is busy.
 	wakePiBridgeBusyRevision     = 9
 	wakePiBridgeLegacyBusyReason = "pi is busy with other work"
+	// wakePiBridgeDoorbellFailureBudget is how many consecutive failed
+	// doorbell turns one unread cohort tolerates before the wake stops
+	// re-asking the bridge and takes the terminal path once (branch
+	// doorbell_turns_failed): a stalled-but-alive turn renews its own
+	// busy hold forever, and without a budget the seat looks wakeable
+	// for hours while wake re-asks without end and nobody is told.
+	wakePiBridgeDoorbellFailureBudget = 3
 	// wakePiBridgeUncertainCause is the canonical hold cause reported by R2.
 	wakePiBridgeUncertainCause = "the pi bridge does not answer; mail waits until its turn ends or the seat restarts"
 )
@@ -196,6 +203,14 @@ type piBridgeFacts struct {
 	ProcessDetail string
 	OwnerProofErr error
 	RunningTurn   bool
+	// DoorbellFailures counts consecutive failed doorbell turns for the
+	// wake's current unread cohort (an accepted turn that ended with the
+	// mail still unread, or a claimed attempt pi dropped without
+	// starting). DoorbellFailed records that the cohort's one terminal
+	// doorbell_turns_failed line already fired. Both are wake-side state
+	// projected into the facts; zero on every other caller.
+	DoorbellFailures int
+	DoorbellFailed   bool
 }
 
 // piBridgeAction is the pure decision returned by decidePiBridge.
@@ -328,6 +343,12 @@ func decidePiBridge(f piBridgeFacts) piBridgeDecision {
 	default: // piBridgeProcessAlive
 		switch f.Liveness.State {
 		case piBridgeLivenessLive:
+			if f.DoorbellFailed {
+				return piBridgeDecision{action: piBridgeActionBusyHold, branch: "doorbell_turns_failed", detail: "pi keeps failing its doorbell turns; the wake re-asks nothing until the mail drains"}
+			}
+			if f.DoorbellFailures >= wakePiBridgeDoorbellFailureBudget {
+				return piBridgeDecision{action: piBridgeActionTerminalAllowed, branch: "doorbell_turns_failed", fullLine: true}
+			}
 			if !f.OwnerBound {
 				return piBridgeDecision{action: piBridgeActionPublishAsk, branch: "bridge_by_mailbox"}
 			}
@@ -834,8 +855,16 @@ func (cfg *wakeConfig) runPiBridgeDoorbellAttempt(_ wakePayload) wakePiBridgeDoo
 	if cfg.piBridgeCadenceDone == nil {
 		cfg.piBridgeCadenceDone = map[string]bool{}
 	}
+	if cfg.piBridgeFailureCounted == nil {
+		cfg.piBridgeFailureCounted = map[string]bool{}
+	}
 	facts := cfg.piBridgeDoorbellFacts(ids, now)
-	return cfg.executePiBridgeDecision(dir, doorbellDir, ids, facts, decidePiBridge(facts), now)
+	facts.DoorbellFailures, facts.DoorbellFailed = cfg.piBridgeFailures, cfg.piBridgeFailed
+	dec := decidePiBridge(facts)
+	if dec.branch == "doorbell_turns_failed" && dec.action == piBridgeActionTerminalAllowed {
+		cfg.piBridgeFailed = true
+	}
+	return cfg.executePiBridgeDecision(dir, doorbellDir, ids, facts, dec, now)
 }
 
 func (cfg *wakeConfig) piBridgeTerminalTransport() bool {
@@ -861,7 +890,11 @@ func (cfg *wakeConfig) checkPiBridgeTerminalWrite() (string, error) {
 	}
 	ids := append([]string(nil), cfg.cohortIDs...)
 	sort.Strings(ids)
-	facts := cfg.piBridgeDoorbellFacts(ids, cfg.wakeDoorbellNow())
+	now := cfg.wakeDoorbellNow()
+	facts := cfg.piBridgeDoorbellFacts(ids, now)
+	// The one doorbell_turns_failed terminal line must pass this gate, so
+	// the post-terminal quiet flag stays out of the write authorization.
+	facts.DoorbellFailures = cfg.piBridgeFailures
 	decision := decidePiBridge(facts)
 	switch decision.action {
 	case piBridgeActionNotApplicable:
@@ -984,6 +1017,97 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 	default:
 		return askOpen
 	}
+}
+
+// newestWakePiBridgeAttemptForCohort names the cohort's newest attempt whose
+// request file is on disk, by the same suffix order the ask ladder uses.
+// A failed turn's evidence is read from that group's own files.
+func newestWakePiBridgeAttemptForCohort(doorbellDir, prefix string) string {
+	entries, err := os.ReadDir(doorbellDir)
+	if err != nil {
+		return ""
+	}
+	newest := ""
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") ||
+			strings.HasSuffix(name, ".decision.json") ||
+			strings.HasSuffix(name, ".result.json") ||
+			strings.HasSuffix(name, ".cohort.json") ||
+			strings.HasSuffix(name, ".turn.json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if !strings.HasPrefix(id, prefix) || !wakePiBridgeAttemptShape(id) {
+			continue
+		}
+		if newerPiBridgeAttempt(id, newest) {
+			newest = id
+		}
+	}
+	return newest
+}
+
+// wakePiBridgeDoorbellFailureCohort keys the failure count by the unread
+// cohort's id set: a drain empties the set and new mail changes it, so both
+// reset the count without extra bookkeeping.
+func wakePiBridgeDoorbellFailureCohort(ids []string) string {
+	sorted := append([]string(nil), ids...)
+	sort.Strings(sorted)
+	h := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	return fmt.Sprintf("%x", h[:8])
+}
+
+// notePiBridgeDoorbellFailures counts evidence of failed doorbell turns for
+// the current unread cohort and resets it when the cohort drains or changes:
+// an accepted attempt whose turn attestation reached "ended" while the same
+// cohort is still unread, or a claimed attempt pi dropped without starting
+// (an accepted:false result). The legacy pre-revision-9 busy refusal,
+// stale-heartbeat holds, running-turn holds and withdrawn asks are not
+// evidence of a failed turn and do not count. Each attempt counts once.
+// At the budget the next pass takes the terminal path once (branch
+// doorbell_turns_failed) and publishes no new ask until the mail drains.
+// notePiBridgeDoorbellFailures reads the cohort's doorbell files only. It
+// never resolves the bridge process: the delivery pass must stay free of
+// extra process inspections before its own decision pass, and the failure
+// evidence (decision, result, turn attestation) is all on disk.
+func (cfg *wakeConfig) notePiBridgeDoorbellFailures(ids []string) {
+	cohort := wakePiBridgeDoorbellFailureCohort(ids)
+	if cohort != cfg.piBridgeFailureCohort {
+		cfg.piBridgeFailureCohort = cohort
+		cfg.piBridgeFailures = 0
+		cfg.piBridgeFailed = false
+	}
+	doorbellDir := filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "doorbell")
+	prefix := wakePiBridgeAttemptPrefix(ids)
+	attemptID := newestWakePiBridgeAttemptForCohort(doorbellDir, prefix)
+	if attemptID == "" || cfg.piBridgeFailureCounted[attemptID] {
+		return
+	}
+	decision, _, _ := readWakePiBridgeDecisionState(doorbellDir, attemptID)
+	failure := false
+	switch decision {
+	case "claimed":
+		accepted, hasResult := readWakePiBridgeResult(doorbellDir, attemptID)
+		if !hasResult {
+			break // the claim is still open; its turn may be running
+		}
+		if !accepted {
+			failure = true // pi dropped the claimed doorbell without starting it
+			break
+		}
+		turn, err := readWakePiBridgeTurnFile(filepath.Join(doorbellDir, attemptID+".turn.json"))
+		failure = err == nil && turn != nil && turn.Phase == "ended"
+	case "failed":
+		// A revision-9 bridge marks a dropped claim with a failed decision
+		// instead of an accepted:false result; both are the same evidence.
+		failure = true
+	}
+	if !failure || cfg.piBridgeFailed {
+		return
+	}
+	cfg.piBridgeFailureCounted[attemptID] = true
+	cfg.piBridgeFailures++
 }
 
 func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string, facts piBridgeFacts, action piBridgeAction, now time.Time) wakePiBridgeDoorbellResult {
@@ -1525,6 +1649,25 @@ func readWakePiBridgeAcceptedAt(doorbellDir, attemptID string, now time.Time) (t
 		return time.Time{}, false
 	}
 	return at.UTC(), true
+}
+
+// readWakePiBridgeResult reads one attempt's result file, validated against
+// the attempt it answers; ok is false when no valid result exists yet.
+func readWakePiBridgeResult(doorbellDir, attemptID string) (accepted, ok bool) {
+	data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".result.json"))
+	if err != nil {
+		return false, false
+	}
+	var res struct {
+		Protocol string `json:"protocol"`
+		Accepted bool   `json:"accepted"`
+		Attempt  string `json:"attempt"`
+	}
+	if json.Unmarshal(data, &res) != nil ||
+		res.Protocol != wakePiBridgeProtocol || res.Attempt != attemptID {
+		return false, false
+	}
+	return res.Accepted, true
 }
 
 // readWakePiBridgeTurnFile reads one turn attestation file.

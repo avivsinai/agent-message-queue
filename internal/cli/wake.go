@@ -93,6 +93,10 @@ type wakeConfig struct {
 	piBridgeAttemptsProcessed map[string]bool                                  // doorbell attempts whose decision this wake already acted on
 	piBridgeParkedAttempts    map[string]bool                                  // attempt ids published as non-stacking offers, retained until their groups retire
 	piBridgeCadenceDone       map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
+	piBridgeFailures          int                                              // consecutive failed doorbell turns for the current unread cohort
+	piBridgeFailureCohort     string                                           // id-set key the failure count belongs to; a drain or new mail resets it
+	piBridgeFailureCounted    map[string]bool                                  // doorbell attempts already counted as failures
+	piBridgeFailed            bool                                             // this cohort's one terminal doorbell_turns_failed line already fired
 	piBridgeHold              wakePiBridgeHoldLog                              // the last logged hold and its unread cohort
 	piBridgeHoldActive        bool                                             // the uncertain bridge owns the held-notice ladder
 	lastPiBridgeBypassDetail  string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write
@@ -1338,6 +1342,15 @@ func deliverNewMessageNotification(
 	// ordinary ticks; the delivery path collects too, before any early
 	// return, so a delivery tick never skips a result that already landed.
 	cfg.reconcilePiBridgeHold(pending.physical)
+	// Failed doorbell turns are counted before the results collector runs:
+	// the collector records a finished claim's ledger row and prunes the
+	// group, and the count must observe the attempt's own evidence while it
+	// is still on disk.
+	if len(cfg.cohortIDs) > 0 {
+		ids := append([]string(nil), cfg.cohortIDs...)
+		sort.Strings(ids)
+		cfg.notePiBridgeDoorbellFailures(ids)
+	}
 	cfg.collectPiBridgeResults()
 	if cfg.settings.attended {
 		cfg.endPiBridgeHold("cause changed (seat became attended)")
@@ -1441,6 +1454,15 @@ func deliverNewMessageNotification(
 	// An unpromoted parked offer skips the attended, native, held-hook and
 	// terminal delivery paths. Only the one-queued-ask bridge can take it.
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
+	if bridge.holdCause == "doorbell_turns_failed" && bridge.outcome == wakePiBridgeBusyHold {
+		// The cohort's failure budget spent: log once like a hold transition,
+		// hold the notice ladder, and never re-ask until the mail drains.
+		cfg.notePiBridgeHold(bridge, pending)
+		cfg.endPiBridgeHoldNotice()
+		cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
+		persistWakeDoorbellStatusBestEffort(cfg)
+		return nil
+	}
 	cfg.notePiBridgeHold(bridge, pending)
 	cfg.maybePublishPiUrgentSteer(bridge, now)
 	cfg.notePiBridgeUrgentSteerResult(cfg.piBridgeInspectLiveness(now))
