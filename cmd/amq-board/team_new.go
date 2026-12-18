@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -48,10 +49,20 @@ type teamNewSeatTrust struct {
 	TerminalOnlyReason string `json:"terminal_only_reason,omitempty"`
 }
 
+type teamNewTrustAction struct {
+	Kind             string   `json:"kind"`
+	AllowedDecisions []string `json:"allowed_decisions"`
+}
+
 type teamNewExpectedTrust struct {
-	PlanDigest string             `json:"plan_digest"`
-	Launcher   string             `json:"launcher"`
-	Seats      []teamNewSeatTrust `json:"seats"`
+	PlanDigest           string               `json:"plan_digest"`
+	Launcher             string               `json:"launcher"`
+	TrustQuestionVersion int                  `json:"trust_question_version"`
+	TrustRequired        bool                 `json:"trust_required"`
+	TrustSession         string               `json:"trust_session"`
+	TrustProjectRoot     string               `json:"trust_project_root"`
+	TrustActions         []teamNewTrustAction `json:"trust_actions"`
+	Seats                []teamNewSeatTrust   `json:"seats"`
 }
 
 func teamNewTrustToken(expected teamNewExpectedTrust) (string, error) {
@@ -78,6 +89,7 @@ type teamNewPreview struct {
 	Expected    teamNewExpectedTrust      `json:"-"`
 
 	trustConfirmation bool
+	afterCommit       func()
 }
 
 type teamNewSeatPreview struct {
@@ -148,9 +160,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
 	}
 	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
-	coderSeats := append([]board.TeamCreateSeat(nil), defaults.Seats[1:]...)
-	if !haveDefaults {
-		coderSeats = nil
+	var coderSeats []board.TeamCreateSeat
+	if haveDefaults {
+		coderSeats = append([]board.TeamCreateSeat(nil), defaults.Seats[1:]...)
 	}
 	if options.coders >= 0 && options.coders != len(coderSeats) {
 		template := board.TeamCreateSeat{Type: "coder", Harness: repository.Harness}
@@ -270,7 +282,19 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 
 func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, prepared launchapi.PrepareResultV1,
 	detailed launchapi.PrepareDetails) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
-	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher, Seats: []teamNewSeatTrust{}}
+	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher,
+		TrustQuestionVersion: 1, TrustSession: plan.Request.Name, TrustProjectRoot: plan.Repository.ProjectRoot,
+		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}}
+	for _, action := range prepared.RequiredActions {
+		allowed := make([]string, 0, len(action.AllowedDecisions))
+		for _, decision := range action.AllowedDecisions {
+			allowed = append(allowed, string(decision))
+		}
+		expected.TrustActions = append(expected.TrustActions, teamNewTrustAction{Kind: string(action.Kind), AllowedDecisions: allowed})
+	}
+	expected.TrustRequired = slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+		return action.Kind == launchapi.RequiredActionTrustConfirmation
+	})
 	seats := []teamNewSeatPreview{}
 	if len(detailed.Participants) != len(prepared.Preview.Participants) {
 		return expected, nil, errors.New("launch preview trust facts do not match the team plan")
@@ -330,6 +354,13 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 	}
 	if expected.Launcher != fresh.Launcher {
 		return errors.New("launch launcher changed")
+	}
+	if expected.TrustRequired != fresh.TrustRequired {
+		return errors.New("launch trust requirement changed")
+	}
+	if expected.TrustQuestionVersion != fresh.TrustQuestionVersion || expected.TrustSession != fresh.TrustSession ||
+		expected.TrustProjectRoot != fresh.TrustProjectRoot || !reflect.DeepEqual(expected.TrustActions, fresh.TrustActions) {
+		return errors.New("launch trust question changed")
 	}
 	if len(expected.Seats) != len(fresh.Seats) {
 		return errors.New("launch seat count changed")

@@ -87,6 +87,15 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	}
 }
 
+// Review finding: --lead without saved defaults sliced an empty defaults list.
+func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
+	request, err := teamNewRequest(teamNewOptions{name: "demo", launcher: "tmux", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+		board.TeamRepository{Name: "demo", Harness: "claude"})
+	if err != nil || len(request.Seats) != 1 || request.Seats[0].Harness != "claude" {
+		t.Fatalf("request = %+v, err=%v", request, err)
+	}
+}
+
 func fakeTeamNewPrepare(project string) teamNewDetailedPrepareFunc {
 	return func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 		participants := make([]launchapi.ParticipantPreviewV1, 0, len(request.Intent.Participants))
@@ -359,6 +368,12 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 		change func(*teamNewExpectedTrust)
 	}{
 		{name: "launcher", change: func(facts *teamNewExpectedTrust) { facts.Launcher = "commands" }},
+		{name: "trust requirement", change: func(facts *teamNewExpectedTrust) { facts.TrustRequired = true }},
+		{name: "trust session", change: func(facts *teamNewExpectedTrust) { facts.TrustSession = "changed" }},
+		{name: "trust project", change: func(facts *teamNewExpectedTrust) { facts.TrustProjectRoot = "changed" }},
+		{name: "trust action kind", change: func(facts *teamNewExpectedTrust) {
+			facts.TrustActions = append(facts.TrustActions, teamNewTrustAction{Kind: "changed", AllowedDecisions: []string{"deny"}})
+		}},
 		{name: "executable identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].ExecutableIdentity = "changed" }},
 		{name: "wrapper", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].Wrapper = "changed" }},
 		{name: "wrapper identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].WrapperIdentity = "changed" }},
@@ -388,26 +403,43 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 
 func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
 	for _, test := range []struct {
-		name, fact string
-		mutate     func(*launchapi.PrepareParticipantDetails)
+		name, fact          string
+		withoutInitialTrust bool
+		mutate              func(*launchapi.PrepareResultV1, *launchapi.PrepareParticipantDetails)
 	}{
-		{name: "executable identity", fact: "executable identity", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+		{name: "trust requirement removed", fact: "trust requirement", mutate: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareParticipantDetails) {
+			prepared.RequiredActions = nil
+		}},
+		{name: "trust requirement added", fact: "trust requirement", withoutInitialTrust: true,
+			mutate: func(_ *launchapi.PrepareResultV1, _ *launchapi.PrepareParticipantDetails) {}},
+		{name: "trust question", fact: "trust question", mutate: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareParticipantDetails) {
+			prepared.RequiredActions[0].AllowedDecisions = []launchapi.DecisionChoiceV1{launchapi.DecisionDeny}
+		}},
+		{name: "executable identity", fact: "executable identity", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
 			participant.Executable.Identity = json.RawMessage(`"changed"`)
 		}},
-		{name: "wrapper identity", fact: "wrapper identity", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+		{name: "wrapper identity", fact: "wrapper identity", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
 			participant.Wrapper.Identity = json.RawMessage(`"changed"`)
 		}},
-		{name: "approvals reviewer", fact: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+		{name: "approvals reviewer", fact: "approvals reviewer", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
 			participant.ApprovalReviewer = "changed"
 		}},
-		{name: "terminal only reason", fact: "terminal-only reason", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+		{name: "terminal only reason", fact: "terminal-only reason", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
 			participant.TerminalOnlyReason = "changed"
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture, repository, request := teamNewPreviewFixture(t)
 			cfg, _ := loadConfig(fixture.project)
-			preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, fakeTeamNewPrepare(fixture.project))
+			prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+				if !test.withoutInitialTrust {
+					prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+						Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+				}
+				return prepared, detailed, err
+			}
+			preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -422,6 +454,10 @@ func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
 					t.Fatal(err)
 				}
 				detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"original"`)}
+				if !test.withoutInitialTrust {
+					prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+						Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+				}
 				preview.Expected, _, err = teamNewTrustFacts(preview.Plan, request, prepared, detailed)
 				if err != nil {
 					t.Fatal(err)
@@ -448,7 +484,7 @@ func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
 				if test.name == "wrapper identity" {
 					detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"original"`)}
 				}
-				test.mutate(&detailed.Participants[0])
+				test.mutate(&prepared, &detailed.Participants[0])
 				return prepared, detailed, err
 			}
 			result := runTeamLaunch(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: teamSetupApplied}, q, preview.Plan, operations)

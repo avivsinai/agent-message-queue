@@ -30,8 +30,10 @@ func (choices *teamNewChoiceList) Set(value string) error {
 }
 
 type teamNewInput struct {
-	reader *bufio.Reader
-	file   *os.File
+	reader            *bufio.Reader
+	file              *os.File
+	trustConfirmation bool
+	trustSession      string
 }
 
 func newTeamNewInput(reader io.Reader) *teamNewInput {
@@ -91,12 +93,24 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if err != nil {
 		return err
 	}
-	cfg, _ := loadConfig(cwd)
+	cfg, warnings := loadConfig(cwd)
+	for _, warning := range warnings {
+		if strings.Contains(warning, "using defaults") {
+			return exitcode.ActionRequiredError("board configuration could not be read: %s", warning)
+		}
+	}
 	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
 	if err != nil {
 		return err
 	}
 	input := newTeamNewInput(stdin)
+	if options.mission == "-" {
+		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
+		if err != nil {
+			return err
+		}
+		options.mission = string(mission)
+	}
 	var request board.TeamCreateRequest
 	var defaults teamDefaults
 	var defaultsPath string
@@ -122,13 +136,6 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if err != nil {
 			return err
 		}
-	}
-	if options.mission == "-" {
-		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
-		if err != nil {
-			return err
-		}
-		options.mission = string(mission)
 	}
 	amqExecutable, err := teamNewSiblingExecutable("amq")
 	if err != nil {
@@ -191,6 +198,8 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return exitcode.ActionRequiredError("plan or trust facts changed; copy the Trust token value from a fresh team new preview")
 		}
 	} else {
+		input.trustConfirmation = preview.trustConfirmation
+		input.trustSession = preview.Request.Name
 		confirmed, err := hooks.confirm(input, stdout)
 		if err != nil {
 			return err
@@ -201,11 +210,12 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 	}
 	deadline := hooks.now().Add(teamNewCreationTimeout)
-	if _, err := fmt.Fprintf(stdout, "Ctrl-C and SIGHUP are ignored until %s.\n", deadline.UTC().Format(time.RFC3339)); err != nil {
-		return err
+	unprotect := func() {}
+	defer func() { unprotect() }()
+	preview.afterCommit = func() {
+		unprotect = hooks.protect()
+		_, _ = fmt.Fprintf(stdout, "Launch committed. Ctrl-C and SIGHUP are ignored until %s while Mission delivery finishes.\n", deadline.UTC().Format(time.RFC3339))
 	}
-	unprotect := hooks.protect()
-	defer unprotect()
 	if saveDefaults {
 		if err := hooks.saveDefaults(defaultsPath, defaults); err != nil {
 			return err
@@ -271,7 +281,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		return result
 	}
 	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected}
+		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
@@ -315,7 +325,11 @@ func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
 	if input.file == nil || !ok || !term.IsTerminal(int(input.file.Fd())) || !term.IsTerminal(int(output.Fd())) {
 		return false, exitcode.UsageError("Enter requires a real TTY on stdin and stdout; use --yes --trust with the exact trust token")
 	}
-	if _, err := fmt.Fprint(stdout, "Press Enter to create this team; any other input cancels: "); err != nil {
+	prompt := "Press Enter to create this team; any other input cancels: "
+	if input.trustConfirmation {
+		prompt = "Press Enter to grant trust for " + input.trustSession + " and create this team; any other input cancels: "
+	}
+	if _, err := fmt.Fprint(stdout, prompt); err != nil {
 		return false, err
 	}
 	if input.reader.Buffered() != 0 {

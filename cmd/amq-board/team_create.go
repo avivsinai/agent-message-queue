@@ -48,6 +48,10 @@ const (
 	// Existing declarations are bounded before parsing; no browser field
 	// controls their path or size.
 	teamDeclarationMaxBytes = 1 << 20
+
+	// Browser schema-2 creation stays gated. The terminal supplies expected
+	// trust facts; browser schema-2 enablement needs its own trust preview.
+	teamCreateSchema2Writer = false
 )
 
 // teamCreatePlan is private owner state. It never travels in a browser
@@ -116,6 +120,7 @@ type teamCreateOperations struct {
 	afterSessionCreate func()
 	beforeSetupApply   func()
 	beforeMission      func()
+	afterLaunchCommit  func()
 }
 
 var errTeamProjectRootConflict = errors.New("the selected project .amqrc selects a different queue root")
@@ -651,7 +656,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = "a launch choice requires an existing team action"
 		return result
 	}
-	if request.SchemaVersion == 2 && operations.expectedTrust == nil {
+	if request.SchemaVersion == 2 && !teamCreateSchema2Writer && operations.expectedTrust == nil {
 		result.Reason = "schema-2 team creation requires exact preview trust; run amq team new"
 		return result
 	}
@@ -1085,19 +1090,6 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			result.Reason = fmt.Sprintf("%s; resume with amq team new --action-id %s and confirm again", err, q.ActionID)
 			return result
 		}
-	} else {
-		for _, participant := range detailed.Participants {
-			if participant.ApprovalReviewer != "" {
-				result.Reason = "launch has an approvals reviewer that the board did not show; run amq team new"
-				return result
-			}
-		}
-		if slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
-			return action.Kind == launchapi.RequiredActionTrustConfirmation
-		}) {
-			result.Reason = "launch requires trust confirmation that the board did not show; run amq team new"
-			return result
-		}
 	}
 	choices, initialDecisions, err := teamLaunchChoices(prepared)
 	if err != nil {
@@ -1196,6 +1188,9 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	plan.LaunchGeneration = applied.BindingGeneration
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch changed the hub roster; inspect the session before sending Mission", nil)
+	}
+	if operations.afterLaunchCommit != nil {
+		operations.afterLaunchCommit()
 	}
 	if err := teamSaveProgress(store, q, teamLaunchApplying, teamApplied, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed but its progress could not be saved; inspect before sending Mission", err)

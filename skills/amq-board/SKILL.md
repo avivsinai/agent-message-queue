@@ -31,6 +31,12 @@ Add `--json` to read its fields. With `--task`, use an exact task ID or alias. P
 
 ## Create a team
 
+From a configured Git worktree, run `amq team new` for the owner-terminal
+schema-2 flow. It prints one preview and asks for Enter once. Save reusable
+lead, coder, and launcher choices with `amq team defaults`; scripted creation
+requires `--yes --trust` with the exact preview trust token. The browser's New
+team view remains schema 1.
+
 New team is the owner-only, one-Start team/session creation view. It requires
 user-owned `team.roots` and an unpinned owner terminal. Entry calls
 `internal/ownerproof.GuardWrite` on the base and new session root before any

@@ -466,8 +466,13 @@ func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall
 
 func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool, applyCall *int, expectedRecovery bool) teamCreateOperations {
 	t.Helper()
-	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
-		ReasonCode: "provider_capability_missing", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}}
+	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+		ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}
+	if capability {
+		action.ActionID = "sha256:" + strings.Repeat("2", 64)
+		action.Kind, action.ReasonCode = launchapi.RequiredActionUnsupportedCapability, "provider_capability_missing"
+		action.AllowedDecisions = []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}
+	}
 	return teamCreateOperations{
 		prepare: func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
 			if err := request.Validate(); err != nil {
@@ -480,14 +485,9 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 			if request.RecoverExitedSeats != expectedRecovery {
 				return launchapi.PrepareResultV1{}, errors.New("team launch changed the approved recovery value")
 			}
-			actions := []launchapi.RequiredActionV1{}
-			outcome := launchapi.PrepareOutcomeReady
-			if capability {
-				actions = append(actions, action)
-				outcome = launchapi.PrepareOutcomeActionRequired
-			}
+			actions := []launchapi.RequiredActionV1{action}
 			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
-				Outcome: outcome, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
+				Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
 				Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: actions}, nil
 		},
 		apply: func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -496,14 +496,10 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 				t.Fatalf("invalid fake apply request: %v", err)
 				return launchapi.ApplyResultV1{}, err
 			}
-			wantDecisions := 0
-			if capability {
-				wantDecisions = 1
-			}
-			if request.SubjectDigest != "sha256:"+strings.Repeat("4", 64) || len(request.Decisions) != wantDecisions {
+			if request.SubjectDigest != "sha256:"+strings.Repeat("4", 64) || len(request.Decisions) != 1 || request.Decisions[0].ActionID != action.ActionID {
 				return launchapi.ApplyResultV1{}, errors.New("wrong subject or decision")
 			}
-			if capability && (request.Decisions[0].ActionID != action.ActionID || request.Decisions[0].Choice != launchapi.DecisionAcceptDegraded) {
+			if request.Decisions[0].Choice != launchapi.DecisionTrustExactSubject && request.Decisions[0].Choice != launchapi.DecisionAcceptDegraded {
 				return launchapi.ApplyResultV1{}, errors.New("unauthorized launch choice")
 			}
 			var roster []string

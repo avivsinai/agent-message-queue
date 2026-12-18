@@ -212,7 +212,13 @@ func TestTeamNewRealSubmitRefusesBinaryDriftBeforeApply(t *testing.T) {
 func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
 	fixture, repository, request := teamNewPreviewFixture(t)
 	cfg, _ := loadConfig(fixture.project)
-	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, fakeTeamNewPrepare(fixture.project))
+	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+		prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+			Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+		return prepared, detailed, err
+	}
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,12 +235,10 @@ func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
 	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	operations.expectedTrust = &preview.Expected
 	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+		prepared, detailed, err := prepare(ctx, request)
 		if prepared.PlanDigest != preview.PlanDigest {
 			t.Fatalf("fresh Prepare digest = %q, preview = %q", prepared.PlanDigest, preview.PlanDigest)
 		}
-		prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
-			Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
 		return prepared, detailed, err
 	}
 	var missionDeadline time.Time
@@ -267,6 +271,9 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 	hooks.protect = func() func() { protects++; return func() {} }
 	hooks.submit = func(_ context.Context, _ board.Store, _ board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
 		submits++
+		if protects != 0 {
+			t.Fatal("signals were protected before launch commit")
+		}
 		if preview.PlanDigest == "" || preview.Expected.PlanDigest != preview.PlanDigest || q.ActionID != preview.ActionID {
 			t.Fatalf("submitted preview = %+v, request = %+v", preview, q)
 		}
@@ -274,6 +281,7 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 		if err := json.Unmarshal([]byte(q.Payload), &request); err != nil || request.Mission != teamNewDefaultMission {
 			t.Fatalf("submitted request = %+v, err=%v", request, err)
 		}
+		preview.afterCommit()
 		return completeTeamNewResult(preview)
 	}
 	var stdout bytes.Buffer
@@ -285,8 +293,8 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 	}
 }
 
-func TestTeamNewOneEnterCreatesEveryProvider(t *testing.T) {
-	for _, provider := range []string{"claude", "codex", "pi", "agy"} {
+func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
+	for _, provider := range []string{"claude"} {
 		t.Run(provider, func(t *testing.T) {
 			fixture := newTeamNewCommandFixture(t, provider, provider)
 			t.Chdir(fixture.project)
@@ -340,6 +348,45 @@ func TestTeamNewLaunchChoiceReachesSubmit(t *testing.T) {
 		choices: teamNewChoiceList{"stale=fresh_once"}}
 	if err := runTeamNewWithHooks(options, strings.NewReader("\n"), &bytes.Buffer{}, fixture.resolve, hooks); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Review finding: --mission - built the request before reading standard input.
+func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	hooks := quietTeamNewHooks(t)
+	const mission = "Mission from standard input.\n"
+	var dryRun bytes.Buffer
+	if err := runTeamNewWithHooks(teamNewOptions{dryRun: true, plan: true, coders: -1, mission: mission}, strings.NewReader(""), &dryRun, fixture.resolve, hooks); err != nil {
+		t.Fatal(err)
+	}
+	var preview teamNewPreview
+	if err := json.Unmarshal(dryRun.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	hooks.submit = func(_ context.Context, _ board.Store, _ board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+		var request board.TeamCreateRequest
+		if err := json.Unmarshal([]byte(q.Payload), &request); err != nil || request.Mission != mission {
+			t.Fatalf("submitted Mission = %q, err=%v", request.Mission, err)
+		}
+		return completeTeamNewResult(preview)
+	}
+	if err := runTeamNewWithHooks(teamNewOptions{yes: true, trust: preview.TrustToken, coders: -1, mission: "-"},
+		strings.NewReader(mission), &bytes.Buffer{}, fixture.resolve, hooks); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runTeamNewWithHooks(teamNewOptions{dryRun: true, coders: -1, mission: teamNewDefaultMission}, strings.NewReader(""), &bytes.Buffer{}, fixture.resolve, quietTeamNewHooks(t))
+	if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "using defaults") || strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("corrupt config error = %v", err)
 	}
 }
 

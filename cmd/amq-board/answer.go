@@ -179,7 +179,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
 	if q.Action == board.ActionTeamCreate {
-		return submitTeamCreate(ctx, store, env, state, q, teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed, apply: launchapi.Apply}, versionMatches)
+		return submitTeamCreate(ctx, store, env, state, q, teamCreateOperations{prepare: launchapi.Prepare, apply: launchapi.Apply}, versionMatches)
 	}
 	if q.Action == board.ActionChangeModel {
 		return submitOwnerModelChange(ctx, store, env, state, q, versionMatches)

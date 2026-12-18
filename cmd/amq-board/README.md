@@ -221,16 +221,21 @@ that New team uses. It preserves existing values and other roots, refuses
 invalid JSON and duplicate names or roots, and atomically updates only the
 user file. With no roots, New team prints this command form.
 
-`amq team new` and `amq team defaults` are not supported on Windows.
+`amq team new` and `amq team defaults` are not supported on Windows because
+native Windows terminal supervision is not a contract; see
+[#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
 `amq team defaults` saves owner-only lead, coder, and launcher defaults in
 `~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
 worktree, prints one schema-2 launch preview, and asks for Enter once before
 creation. `--dry-run` stops without writes and `--plan` prints the preview as
 JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`. The token
-covers the plan and the executable, wrapper, reviewer, and terminal-only trust
-facts. `--mission -` requires that form because interactive confirmation owns
-stdin. After confirmation, Ctrl-C and SIGHUP are ignored until the stated deadline.
+covers the versioned trust question, plan, executable, wrapper, reviewer, and
+terminal-only trust facts. The question binds the session, project, and
+required-action choices, not the internal subject digest whose session identity
+exists only after session create. `--mission -` requires that form because interactive confirmation owns
+stdin. After confirmation, Ctrl-C and SIGHUP stay active until launch commit. After commit,
+they are ignored until the stated deadline while Mission delivery finishes.
 `--action-id` resumes a saved action and `--choice ITEM=OPTION` answers a launch
 choice. Resume fills the default mission; a custom mission must be given again
 with `--mission` before any write. Both commands use the matching `amq-board`
@@ -266,11 +271,9 @@ Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
 session root before any lookup, reservation, or write. A marked agent session
 or conflicting root pin gets HTTP 403 before mutation.
 
-One Start confirms setup. The browser creates only schema-1 teams. A schema-2
-action without the CLI's exact preview trust refuses before reservation. If
-Prepare requires trust confirmation or any seat has an approvals reviewer, the
-board refuses before trust or Apply and tells the owner to run `amq team new`.
-The browser never adds `trust_exact_subject` itself. Before
+One Start confirms setup and the exact initial launch trust subject. The
+browser creates only schema-1 teams. A schema-2 action without the CLI's exact
+preview trust refuses before reservation. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
@@ -281,8 +284,8 @@ prepared request both enable `recover_exited_seats`, so new board seats record
 holder and conversation evidence for later in-place recovery on tmux, Ghostty
 and Rex. Cmux seats use `amq launch seat replace`. A saved team
 action keeps its original recovery choice when it resumes. An existing
-declaration without the key keeps recovery off; adding the key requires trust
-confirmation through `amq team new`. An existing declaration for another team is
+declaration without the key keeps recovery off; adding the key opts in with one
+trust confirmation per session. An existing declaration for another team is
 preserved and refused. A different prepared
 subject also stops the existing choice before Apply. Only a real stale,
 rebind, capability, or other native launch decision adds a second
