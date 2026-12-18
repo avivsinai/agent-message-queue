@@ -139,6 +139,23 @@ func TestDeclaredTargetTheLauncherCannotPlaceRefusesBeforeAnyWrite(t *testing.T)
 	}
 }
 
+// Review of PR #2741: a rebind that closes the running layout closed it
+// before the placement check, so a launcher that cannot place the declared
+// target left no team open.
+func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	req := rexReconcileRequest(t, b)
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("launch = %+v, %v", result, err)
+	}
+	req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
+	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil || rexLaunchedTabs(fake) != 1 {
+		t.Fatalf("rebind = %+v, %v, tabs = %d", result, err, rexLaunchedTabs(fake))
+	}
+}
+
 // Review of PR #2741: a journal that moved here from another host gave the
 // launch that host's pane id, so the team could open beside an unrelated
 // local pane.

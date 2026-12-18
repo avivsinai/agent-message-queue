@@ -3,6 +3,7 @@ package launch
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,7 @@ func TestReconcileOnLiveKeepJoin(t *testing.T) {
 		opened  []string
 		outcome Outcome
 		reason  string
+		remedy  string
 	}{
 		{
 			name: "a running seat has no saved conversation yet",
@@ -72,6 +74,16 @@ func TestReconcileOnLiveKeepJoin(t *testing.T) {
 			},
 			opened: []string{"tester"}, outcome: OutcomeCreated,
 		},
+		{
+			// Review of PR #2741: the refusal did not say that the declared
+			// target is what blocks the join.
+			name: "the declaration names a placement target",
+			arrange: func(t *testing.T, req *ReconcileRequest, backend *reconcileBackend) {
+				ready(t, *req, backend, "claude")
+				req.Placement = &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
+			},
+			outcome: OutcomeActionRequired, reason: PlacementUnsupportedReason, remedy: "layout.target",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectPresent}
@@ -99,6 +111,9 @@ func TestReconcileOnLiveKeepJoin(t *testing.T) {
 			result, err := Reconcile(req)
 			if err != nil || result.Outcome != test.outcome || result.Reason != test.reason || !slices.Equal(backend.planHandles, test.opened) {
 				t.Fatalf("launch = %+v, %v, opened %v", result, err, backend.planHandles)
+			}
+			if !strings.Contains(result.Remedy, test.remedy) {
+				t.Fatalf("remedy = %q", result.Remedy)
 			}
 			if test.outcome != OutcomeActionRequired && result.AggregateCode != 0 {
 				t.Fatalf("exit code = %d", result.AggregateCode)
