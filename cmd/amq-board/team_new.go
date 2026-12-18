@@ -12,17 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
-	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/update"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
@@ -33,8 +31,28 @@ const teamNewDefaultMission = "Read the project and report the first verified ne
 
 type teamNewOptions struct {
 	name, repo, lead, harness, coderModel, launcher, mission string
+	actionID, trust                                          string
 	coders                                                   int
-	dryRun, plan                                             bool
+	dryRun, plan, yes                                        bool
+	choices                                                  teamNewChoiceList
+	explicit                                                 map[string]bool
+}
+
+type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launch.PrepareResult, error)
+
+type teamNewSeatTrust struct {
+	Handle             string
+	ExecutableIdentity string
+	Wrapper            string
+	WrapperIdentity    string
+	ApprovalReviewer   string
+	TerminalOnlyReason string
+}
+
+type teamNewExpectedTrust struct {
+	PlanDigest string
+	Launcher   string
+	Seats      []teamNewSeatTrust
 }
 
 type teamNewPreview struct {
@@ -48,20 +66,26 @@ type teamNewPreview struct {
 	Seats       []teamNewSeatPreview      `json:"seats"`
 	Plan        teamCreatePlan            `json:"-"`
 	Prepared    launchapi.PrepareResultV1 `json:"-"`
+	Expected    teamNewExpectedTrust      `json:"-"`
 
 	trustConfirmation bool
 }
 
 type teamNewSeatPreview struct {
-	Type           string   `json:"type"`
-	Handle         string   `json:"handle"`
-	Harness        string   `json:"harness"`
-	Model          string   `json:"model"`
-	Executable     string   `json:"executable"`
-	Argv           []string `json:"argv"`
-	Cwd            string   `json:"cwd,omitempty"`
-	Worktree       string   `json:"worktree,omitempty"`
-	EnvOverlayKeys []string `json:"env_overlay_keys,omitempty"`
+	Type               string   `json:"type"`
+	Handle             string   `json:"handle"`
+	Harness            string   `json:"harness"`
+	Model              string   `json:"model"`
+	Executable         string   `json:"executable"`
+	Argv               []string `json:"argv"`
+	Cwd                string   `json:"cwd,omitempty"`
+	Worktree           string   `json:"worktree,omitempty"`
+	EnvOverlayKeys     []string `json:"env_overlay_keys,omitempty"`
+	ExecutableIdentity string   `json:"executable_identity"`
+	Wrapper            string   `json:"wrapper,omitempty"`
+	WrapperIdentity    string   `json:"wrapper_identity,omitempty"`
+	ApprovalReviewer   string   `json:"approval_reviewer,omitempty"`
+	TerminalOnlyReason string   `json:"terminal_only_reason,omitempty"`
 }
 
 func teamNewRootsAddHint(path string) string {
@@ -172,44 +196,16 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 
 func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
 	request board.TeamCreateRequest, repository board.TeamRepository, actionID string,
-	prepare func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error)) (teamNewPreview, error) {
+	prepare teamNewDetailedPrepareFunc) (teamNewPreview, error) {
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		return teamNewPreview{}, err
 	}
-	healthy := map[string]bool{}
-	for _, source := range state.Input.Results {
-		healthy[source.Name] = source.Result.Status == board.StatusOK && !source.Result.ReadFailed
-	}
-	if !healthy["amq"] || !healthy["amq-history"] {
-		return teamNewPreview{}, errors.New("published AMQ sources are unavailable or degraded")
-	}
-	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), store.Freshness()); err != nil {
-		return teamNewPreview{}, errors.New("update first: the published view is stale")
-	}
-	plan, err := makeTeamCreatePlan(request, repository, store, env.Now())
+	plan, pinned, err := teamCreateAdmissionPlan(ctx, store, env, state, cfg, request, repository, false,
+		func(ctx context.Context, env board.Env, selection boardSelection) (board.Store, board.Env, error) {
+			return resolveBoardSelectionGuardedWithHost(ctx, env, selection, false, boardHostIDReadOnly)
+		})
 	if err != nil {
 		return teamNewPreview{}, err
-	}
-	coordinator, coordinatorCount := board.TeamCoordinatorFromRoster(state.ProjectFresh(cfg.Board, env.Now(), version, store.Freshness()).Roster)
-	if coordinatorCount > 1 || (coordinatorCount == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil)) {
-		return teamNewPreview{}, errors.New("the published coordinator route is missing, ambiguous, or invalid")
-	}
-	plan.Coordinator = coordinator
-	pinned, err := teamBaseEnvironmentWithResolver(ctx, store, env, func(ctx context.Context, env board.Env, selection boardSelection) (board.Store, board.Env, error) {
-		return resolveBoardSelectionGuardedWithHost(ctx, env, selection, false, boardHostIDReadOnly)
-	})
-	if err != nil {
-		return teamNewPreview{}, err
-	}
-	if err := team.CheckLaunchAllowed(store.BaseRoot, request.Name); err != nil {
-		return teamNewPreview{}, err
-	}
-	exists, err := teamSessionExists(ctx, pinned, store.BaseRoot, request.Name)
-	if err != nil {
-		return teamNewPreview{}, err
-	}
-	if exists {
-		return teamNewPreview{}, errors.New("team name is already used by a session")
 	}
 	launcher, err := teamSetupPreflight(ctx, pinned, plan)
 	if err != nil {
@@ -220,7 +216,14 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	prepared, err := prepare(ctx, prepareRequest)
+	preview, err := prepareTeamNewPreview(ctx, plan, repository, actionID, prepareRequest, prepare)
+	preview.Request = request
+	return preview, err
+}
+
+func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository board.TeamRepository, actionID string,
+	prepareRequest launchapi.PrepareRequestV1, prepare teamNewDetailedPrepareFunc) (teamNewPreview, error) {
+	prepared, detailed, err := prepare(ctx, prepareRequest)
 	if err != nil {
 		return teamNewPreview{}, err
 	}
@@ -231,7 +234,7 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 		return teamNewPreview{}, exitcode.ActionRequiredError("launch preparation refused: %s", prepared.Reason)
 	}
 	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired ||
-		prepared.Preview.Target != prepareRequest.Target || prepared.Preview.Backend != launcher ||
+		prepared.Preview.Target != prepareRequest.Target || prepared.Preview.Backend != plan.Launcher ||
 		len(prepared.PlanDigest) != len("sha256:")+sha256.Size*2 || !strings.HasPrefix(prepared.PlanDigest, "sha256:") ||
 		len(prepared.Preview.Participants) != len(plan.Fleet.Agents) {
 		return teamNewPreview{}, errors.New("launch preview does not match the team plan")
@@ -239,22 +242,51 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 	if _, err := hex.DecodeString(strings.TrimPrefix(prepared.PlanDigest, "sha256:")); err != nil {
 		return teamNewPreview{}, errors.New("launch preview has an invalid plan digest")
 	}
-	preview := teamNewPreview{ActionID: actionID, Request: request, ProjectRoot: repository.ProjectRoot,
-		Launcher: launcher, PlanDigest: prepared.PlanDigest, Outcome: prepared.Outcome, Reason: prepared.Reason,
-		Plan: plan, Prepared: prepared, Seats: []teamNewSeatPreview{},
+	expected, seats, err := teamNewTrustFacts(plan, plan.Request, prepared, detailed)
+	if err != nil {
+		return teamNewPreview{}, err
+	}
+	preview := teamNewPreview{ActionID: actionID, Request: plan.Request, ProjectRoot: repository.ProjectRoot,
+		Launcher: plan.Launcher, PlanDigest: prepared.PlanDigest, Outcome: prepared.Outcome, Reason: prepared.Reason,
+		Plan: plan, Prepared: prepared, Expected: expected, Seats: seats,
 		trustConfirmation: slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
 			return action.Kind == launchapi.RequiredActionTrustConfirmation
 		})}
+	return preview, nil
+}
+
+func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, prepared launchapi.PrepareResultV1,
+	detailed launch.PrepareResult) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
+	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher, Seats: []teamNewSeatTrust{}}
+	seats := []teamNewSeatPreview{}
+	if len(detailed.Participants) != len(prepared.Preview.Participants) {
+		return expected, nil, errors.New("launch preview trust facts do not match the team plan")
+	}
 	for i, participant := range prepared.Preview.Participants {
 		agent := plan.Fleet.Agents[i]
-		if participant.Handle != agent.Handle {
-			return teamNewPreview{}, errors.New("launch preview participant does not match the team plan")
+		detail := detailed.Participants[i]
+		if participant.Handle != agent.Handle || detail.Handle != agent.Handle {
+			return expected, nil, errors.New("launch preview participant does not match the team plan")
 		}
 		if participant.PlannedOutcome == launchapi.PrepareOutcomeUnsupported {
-			return teamNewPreview{}, exitcode.ActionRequiredError("launch preparation refused: %s (%s) is not supported by the installed harness", participant.Handle, participant.Provider)
+			return expected, nil, exitcode.ActionRequiredError("launch preparation refused: %s (%s) is not supported by the installed harness", participant.Handle, participant.Provider)
 		}
-		if participant.Command == nil || len(participant.Command.Argv) == 0 {
-			return teamNewPreview{}, errors.New("launch preview participant does not match the team plan")
+		if participant.Command == nil || len(participant.Command.Argv) == 0 || detail.Executable == nil || len(detail.Executable.Identity) == 0 {
+			return expected, nil, errors.New("launch preview participant does not match the team plan")
+		}
+		executable := detail.Executable.Consulted
+		if executable == "" {
+			executable = participant.Command.Argv[0]
+		}
+		wrapper, wrapperIdentity := "", ""
+		if agent.Wrapper != nil {
+			if detail.Wrapper == nil || len(detail.Wrapper.Identity) == 0 {
+				return expected, nil, errors.New("launch preview wrapper identity is unavailable")
+			}
+			wrapper = strings.Join(append([]string{agent.Wrapper.Executable}, agent.Wrapper.Args...), " ")
+			wrapperIdentity = string(detail.Wrapper.Identity)
+		} else if detail.Wrapper != nil {
+			return expected, nil, errors.New("launch preview wrapper does not match the team plan")
 		}
 		keys := make([]string, 0, len(participant.Command.EnvOverlay))
 		for key := range participant.Command.EnvOverlay {
@@ -262,14 +294,28 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 		}
 		slices.Sort(keys)
 		seat := teamNewSeatPreview{Type: request.Seats[i].Type, Handle: agent.Handle, Harness: request.Seats[i].Harness,
-			Model: request.Seats[i].Model, Executable: participant.Command.Argv[0], Argv: slices.Clone(participant.Command.Argv),
-			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys}
+			Model: request.Seats[i].Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
+			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys, ExecutableIdentity: string(detail.Executable.Identity),
+			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer, TerminalOnlyReason: detail.TerminalOnlyReason}
 		if participant.Worktree != nil {
 			seat.Worktree = participant.Worktree.Path
 		}
-		preview.Seats = append(preview.Seats, seat)
+		seats = append(seats, seat)
+		expected.Seats = append(expected.Seats, teamNewSeatTrust{Handle: agent.Handle, ExecutableIdentity: seat.ExecutableIdentity,
+			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer, TerminalOnlyReason: detail.TerminalOnlyReason})
 	}
-	return preview, nil
+	return expected, seats, nil
+}
+
+func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepared launchapi.PrepareResultV1, detailed launch.PrepareResult) error {
+	fresh, _, err := teamNewTrustFacts(plan, plan.Request, prepared, detailed)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(expected, fresh) {
+		return errors.New("launch trust facts changed; run team new for a fresh preview and confirmation")
+	}
+	return nil
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
@@ -285,6 +331,24 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	for _, seat := range preview.Seats {
 		if _, err := fmt.Fprintf(writer, "Seat %s %s: %s %s\n  command: %s\n", seat.Type, seat.Handle, seat.Harness, seat.Model, strings.Join(seat.Argv, " ")); err != nil {
 			return err
+		}
+		if _, err := fmt.Fprintf(writer, "  executable identity: %s\n", seat.ExecutableIdentity); err != nil {
+			return err
+		}
+		if seat.Wrapper != "" {
+			if _, err := fmt.Fprintf(writer, "  wrapper: %s\n  wrapper identity: %s\n", seat.Wrapper, seat.WrapperIdentity); err != nil {
+				return err
+			}
+		}
+		if seat.ApprovalReviewer != "" {
+			if _, err := fmt.Fprintf(writer, "  approvals reviewer: %s\n", seat.ApprovalReviewer); err != nil {
+				return err
+			}
+		}
+		if seat.TerminalOnlyReason != "" {
+			if _, err := fmt.Fprintf(writer, "  terminal only: %s\n", seat.TerminalOnlyReason); err != nil {
+				return err
+			}
 		}
 		if seat.Cwd != "" {
 			if _, err := fmt.Fprintf(writer, "  cwd: %s\n", seat.Cwd); err != nil {
@@ -322,6 +386,10 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.StringVar(&options.mission, "mission", teamNewDefaultMission, "initial mission")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "print the preview without creating anything")
 	flags.BoolVar(&options.plan, "plan", false, "print the preview as JSON")
+	flags.BoolVar(&options.yes, "yes", false, "create after matching the exact preview digest")
+	flags.StringVar(&options.trust, "trust", "", "exact PlanDigest from the preview")
+	flags.StringVar(&options.actionID, "action-id", "", "resume a saved team action")
+	flags.Var(&options.choices, "choice", "launch choice as ITEM=OPTION")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -332,6 +400,8 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, "amq-board: team new accepts no positional arguments")
 		return exitUsage
 	}
+	options.explicit = map[string]bool{}
+	flags.Visit(func(flag *flag.Flag) { options.explicit[flag.Name] = true })
 	if err := runTeamNewPreview(options, stdin, stdout, resolveTeamNewPreviewContext); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
@@ -339,63 +409,9 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
-func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
+func runTeamNewPreview(options teamNewOptions, stdin io.Reader, stdout io.Writer,
 	resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error)) error {
-	if !options.dryRun {
-		return exitcode.UsageError("team creation needs the confirmation path; use --dry-run for this preview")
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	cfg, _ := loadConfig(cwd)
-	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-	if err != nil {
-		return err
-	}
-	defaultsPath, err := teamDefaultsPath()
-	if err != nil {
-		return err
-	}
-	defaults, haveDefaults, err := readTeamDefaults(defaultsPath)
-	if err != nil {
-		return err
-	}
-	request, err := teamNewRequest(options, defaults, haveDefaults, repository)
-	if err != nil {
-		return err
-	}
-	amqExecutable, err := teamNewSiblingExecutable("amq")
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
-		return err
-	}
-	store, env, state, err := resolve(ctx, cwd, amqExecutable)
-	if err != nil {
-		return err
-	}
-	actionID, err := newBoardActionID(env.Now())
-	if err != nil {
-		return err
-	}
-	preview, err := previewTeamCreate(ctx, store, env, state, cfg, request, repository, actionID, launchapi.Prepare)
-	if err != nil {
-		return err
-	}
-	if options.plan {
-		encoder := json.NewEncoder(stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(preview)
-	}
-	if err := printTeamNewPreview(stdout, preview); err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(stdout, "Dry run: no team action was reserved and no project files were changed.")
-	return err
+	return runTeamNewWithHooks(options, stdin, stdout, resolve, defaultTeamNewHooks())
 }
 
 func resolveTeamNewPreviewContext(ctx context.Context, cwd, amqExecutable string) (board.Store, board.Env, board.Snapshot, error) {

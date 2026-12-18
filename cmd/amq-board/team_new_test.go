@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -86,9 +87,10 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	}
 }
 
-func fakeTeamNewPrepare(project string) func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
-	return func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+func fakeTeamNewPrepare(project string) teamNewDetailedPrepareFunc {
+	return func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launch.PrepareResult, error) {
 		participants := make([]launchapi.ParticipantPreviewV1, 0, len(request.Intent.Participants))
+		detailed := launch.PrepareResult{Participants: make([]launch.PreparedParticipant, 0, len(request.Intent.Participants))}
 		for _, participant := range request.Intent.Participants {
 			argv := append([]string{filepath.Join("/fake", participant.Executable)}, participant.Args...)
 			preview := launchapi.ParticipantPreviewV1{Handle: participant.Handle, Provider: filepath.Base(participant.Executable), Runnable: true,
@@ -97,10 +99,12 @@ func fakeTeamNewPrepare(project string) func(context.Context, launchapi.PrepareR
 				preview.Worktree = &launchapi.WorktreePreviewV1{Path: participant.Worktree.Path}
 			}
 			participants = append(participants, preview)
+			detailed.Participants = append(detailed.Participants, launch.PreparedParticipant{Handle: participant.Handle, Provider: filepath.Base(participant.Executable),
+				Executable: &launch.ConsultedExecutable{Consulted: preview.Command.Argv[0], Identity: json.RawMessage(`"identity-` + participant.Handle + `"`)}})
 		}
 		return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 			Outcome: launchapi.PrepareOutcomeReady, SubjectDigest: "sha256:" + strings.Repeat("4", 64), PlanDigest: "sha256:" + strings.Repeat("a", 64),
-			Preview: launchapi.PreviewV1{Target: request.Target, Backend: request.Launcher, Participants: participants}}, nil
+			Preview: launchapi.PreviewV1{Target: request.Target, Backend: request.Launcher, Participants: participants}}, detailed, nil
 	}
 }
 
@@ -251,7 +255,7 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 				t.Fatalf("preview = %+v", preview)
 			}
 			for i, seat := range preview.Seats {
-				if seat.Harness != test.harnesses[i] || !filepath.IsAbs(seat.Executable) {
+				if seat.Harness != test.harnesses[i] || !filepath.IsAbs(seat.Executable) || seat.ExecutableIdentity == "" {
 					t.Fatalf("seat = %+v", seat)
 				}
 			}
@@ -287,10 +291,10 @@ func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
 		fixture, repository, request := teamNewPreviewFixture(t)
 		cfg, _ := loadConfig(fixture.project)
 		prepare := fakeTeamNewPrepare(fixture.project)
-		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
-			result, err := prepare(ctx, request)
+		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launch.PrepareResult, error) {
+			result, _, err := prepare(ctx, request)
 			result.Outcome, result.Reason = launchapi.PrepareOutcomeUnsupported, "launcher_not_available"
-			return result, err
+			return result, launch.PrepareResult{}, err
 		}
 		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
 		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available") {
@@ -306,18 +310,77 @@ func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
 		repository.HarnessModels = map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}}
 		cfg, _ := loadConfig(fixture.project)
 		prepare := fakeTeamNewPrepare(fixture.project)
-		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
-			result, err := prepare(ctx, request)
+		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launch.PrepareResult, error) {
+			result, detailed, err := prepare(ctx, request)
 			result.Outcome = launchapi.PrepareOutcomeActionRequired
 			result.Preview.Participants[0].PlannedOutcome = launchapi.PrepareOutcomeUnsupported
 			result.Preview.Participants[0].Command = nil
-			return result, err
+			return result, detailed, err
 		}
 		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
 		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), request.Name+"-lead (codex)") || !strings.Contains(err.Error(), "installed harness") {
 			t.Fatalf("unsupported participant error = %v", err)
 		}
 	})
+}
+
+func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, fakeTeamNewPrepare(fixture.project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := preview.Plan
+	plan.Fleet.Agents[0].Wrapper = &launch.Wrapper{Executable: "/opt/team-wrapper", Args: []string{"--profile", "lead"}}
+	prepareRequest, err := teamPrepareRequest(plan, fixture.store, fixture.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(t.Context(), prepareRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailed.Participants[0].Wrapper = &launch.ConsultedExecutable{Identity: json.RawMessage(`"wrapper-id"`)}
+	detailed.Participants[0].ApprovalReviewer = "reviewer"
+	detailed.Participants[0].TerminalOnlyReason = "daemon seat"
+	expected, seats, err := teamNewTrustFacts(plan, request, prepared, detailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.Expected, preview.Seats = expected, seats
+	var output bytes.Buffer
+	if err := printTeamNewPreview(&output, preview); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"/opt/team-wrapper --profile lead", "wrapper-id", "approvals reviewer: reviewer", "terminal only: daemon seat"} {
+		if !strings.Contains(output.String(), text) {
+			t.Fatalf("preview omitted %q: %s", text, output.String())
+		}
+	}
+}
+
+func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, fakeTeamNewPrepare(fixture.project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyCalls := 0
+	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
+	operations.expectedTrust = &preview.Expected
+	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launch.PrepareResult, error) {
+		prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+		prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+			Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+		detailed.Participants[0].Executable.Identity = json.RawMessage(`"changed"`)
+		return prepared, detailed, err
+	}
+	result := runTeamLaunch(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: teamSetupApplied}, fixture.answer, preview.Plan, operations)
+	if !strings.Contains(result.Reason, "fresh preview and confirmation") || applyCalls != 0 {
+		t.Fatalf("drift result = %+v, apply calls = %d", result, applyCalls)
+	}
 }
 
 func TestTeamNewOwnerProofBeforeAnyFileAccess(t *testing.T) {

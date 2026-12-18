@@ -1285,6 +1285,7 @@
     "Seats": false,
     "Plan": false,
     "Prepared": false,
+    "Expected": false,
     "Seat.Type": false,
     "Seat.Handle": false,
     "Seat.Harness": false,
@@ -1293,7 +1294,12 @@
     "Seat.Argv": false,
     "Seat.Cwd": false,
     "Seat.Worktree": false,
-    "Seat.EnvOverlayKeys": false
+    "Seat.EnvOverlayKeys": false,
+    "Seat.ExecutableIdentity": false,
+    "Seat.Wrapper": false,
+    "Seat.WrapperIdentity": false,
+    "Seat.ApprovalReviewer": false,
+    "Seat.TerminalOnlyReason": false
   },
   "version": 1
 }

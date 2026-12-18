@@ -352,6 +352,9 @@ type PreparedParticipant struct {
 	OnLive          string                  `json:"on_live,omitempty"`
 	Executable      *ConsultedExecutable    `json:"executable_identity,omitempty"`
 	Wrapper         *ConsultedExecutable    `json:"wrapper_executable_identity,omitempty"`
+
+	ApprovalReviewer   string `json:"-"`
+	TerminalOnlyReason string `json:"-"`
 }
 
 type PrepareRoster struct {
@@ -1332,6 +1335,8 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	plan.Worktree = cloneWorktreePlan(worktree)
 	prepared.Command = previewStaticCommand(plan)
 	prepared.preSpawnAcquire = plan.PreSpawnAcquire
+	prepared.ApprovalReviewer = plan.ApprovalReviewer
+	prepared.TerminalOnlyReason = plan.TerminalOnlyReason
 	return prepared, observation, &plan, actions, nil
 }
 

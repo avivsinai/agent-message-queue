@@ -1,0 +1,374 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+	"golang.org/x/term"
+)
+
+const teamNewCreationTimeout = 10 * time.Minute
+
+type teamNewChoiceList []string
+
+func (choices *teamNewChoiceList) String() string { return strings.Join(*choices, ",") }
+func (choices *teamNewChoiceList) Set(value string) error {
+	*choices = append(*choices, value)
+	return nil
+}
+
+type teamNewInput struct {
+	reader *bufio.Reader
+	file   *os.File
+}
+
+func newTeamNewInput(reader io.Reader) *teamNewInput {
+	file, _ := reader.(*os.File)
+	return &teamNewInput{reader: bufio.NewReader(reader), file: file}
+}
+
+type teamNewHooks struct {
+	confirm      func(*teamNewInput, io.Writer) (bool, error)
+	questions    func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error)
+	refresh      func() int
+	submit       func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
+	protect      func() func()
+	now          func() time.Time
+	saveDefaults func(string, teamDefaults) error
+}
+
+func defaultTeamNewHooks() teamNewHooks {
+	return teamNewHooks{confirm: confirmTeamNewTTY, questions: askTeamNewDefaults,
+		refresh: func() int { return runSync(nil) }, submit: submitTeamNewAction,
+		protect: protectTeamNewSignals, now: time.Now, saveDefaults: writeTeamDefaults}
+}
+
+func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writer,
+	resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error), hooks teamNewHooks) error {
+	if options.dryRun && options.yes || options.plan && options.yes {
+		return exitcode.UsageError("--yes cannot be combined with --dry-run or --plan")
+	}
+	if options.trust != "" && !options.yes {
+		return exitcode.UsageError("--trust requires --yes")
+	}
+	if options.yes && options.trust == "" {
+		return exitcode.UsageError("--yes requires --trust sha256:<PlanDigest>")
+	}
+	if len(options.choices) > 1 || len(options.choices) == 1 && options.actionID == "" {
+		return exitcode.UsageError("one --choice ITEM=OPTION requires --action-id")
+	}
+	choiceItem, choiceOption := "", ""
+	if len(options.choices) == 1 {
+		item, option, found := strings.Cut(options.choices[0], "=")
+		if !found || item == "" || option == "" {
+			return exitcode.UsageError("--choice must be ITEM=OPTION")
+		}
+		choiceItem, choiceOption = item, option
+	}
+	if options.mission == "-" && !options.yes {
+		return exitcode.UsageError("--mission - requires --yes --trust because Enter owns stdin")
+	}
+	if options.actionID != "" {
+		for _, name := range []string{"name", "lead", "coders", "harness", "coder-model", "launcher"} {
+			if options.explicit[name] {
+				return exitcode.UsageError("--action-id uses the saved request; do not change %s", name)
+			}
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	cfg, _ := loadConfig(cwd)
+	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
+	if err != nil {
+		return err
+	}
+	input := newTeamNewInput(stdin)
+	var request board.TeamCreateRequest
+	var defaults teamDefaults
+	var defaultsPath string
+	saveDefaults := false
+	if options.actionID == "" {
+		defaultsPath, err = teamDefaultsPath()
+		if err != nil {
+			return err
+		}
+		var haveDefaults bool
+		defaults, haveDefaults, err = readTeamDefaults(defaultsPath)
+		if err != nil {
+			return err
+		}
+		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan {
+			defaults, err = hooks.questions(input, stdout, repository)
+			if err != nil {
+				return err
+			}
+			haveDefaults, saveDefaults = true, true
+		}
+		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
+		if err != nil {
+			return err
+		}
+	}
+	if options.mission == "-" {
+		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
+		if err != nil {
+			return err
+		}
+		options.mission = string(mission)
+	}
+	amqExecutable, err := teamNewSiblingExecutable("amq")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
+		return err
+	}
+	store, env, state, err := resolve(ctx, cwd, amqExecutable)
+	if err != nil {
+		return err
+	}
+	var preview teamNewPreview
+	if options.actionID == "" {
+		actionID, err := newBoardActionID(env.Now())
+		if err != nil {
+			return err
+		}
+		preview, err = previewTeamCreate(ctx, store, env, state, cfg, request, repository, actionID, launchapi.PrepareDetailed)
+		if err != nil {
+			return err
+		}
+	} else {
+		preview, err = previewSavedTeamCreate(ctx, store, env, options.actionID, options.mission, launchapi.PrepareDetailed)
+		if err != nil {
+			return err
+		}
+	}
+	if options.plan {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(preview)
+	}
+	if err := printTeamNewPreview(stdout, preview); err != nil {
+		return err
+	}
+	if options.dryRun {
+		_, err = fmt.Fprintln(stdout, "Dry run: no team action was reserved and no project files were changed.")
+		return err
+	}
+	if options.yes {
+		if options.trust != preview.PlanDigest {
+			return exitcode.ActionRequiredError("plan digest changed; run team new for a fresh preview and --trust")
+		}
+	} else {
+		confirmed, err := hooks.confirm(input, stdout)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			_, err = fmt.Fprintln(stdout, "Declined: no team action was reserved and no project files were changed.")
+			return err
+		}
+	}
+	payload, err := json.Marshal(preview.Request)
+	if err != nil {
+		return err
+	}
+	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload), Item: choiceItem, Option: choiceOption}
+	if options.actionID != "" {
+		if _, _, err := store.LookupOwnerAction(q); errors.Is(err, board.ErrOwnerActionConflict) {
+			return exitcode.ActionRequiredError("the saved action used a custom mission; rerun with the same --mission text")
+		} else if err != nil {
+			return exitcode.ActionRequiredError("saved team action could not be validated: %v", err)
+		}
+	}
+	deadline := hooks.now().Add(teamNewCreationTimeout)
+	if _, err := fmt.Fprintf(stdout, "Ctrl-C and SIGHUP are ignored until %s.\n", deadline.UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	unprotect := hooks.protect()
+	defer unprotect()
+	if saveDefaults {
+		if err := hooks.saveDefaults(defaultsPath, defaults); err != nil {
+			return err
+		}
+	}
+	log.Printf("team-new action=%s plan_digest=%s", preview.ActionID, preview.PlanDigest)
+	if code := hooks.refresh(); code != 0 {
+		return exitcode.ActionRequiredError("board sync failed; update the board before team new")
+	}
+	submitCtx, submitCancel := context.WithDeadline(context.Background(), deadline)
+	defer submitCancel()
+	result := hooks.submit(submitCtx, store, env, preview, q)
+	return printTeamNewResult(stdout, result)
+}
+
+func previewSavedTeamCreate(ctx context.Context, store board.Store, env board.Env, actionID, mission string,
+	prepare teamNewDetailedPrepareFunc) (teamNewPreview, error) {
+	record, found, err := store.ReadOwnerAction(actionID)
+	if err != nil || !found {
+		return teamNewPreview{}, exitcode.ActionRequiredError("saved team action %s is unavailable", actionID)
+	}
+	if record.Terminal {
+		return teamNewPreview{}, exitcode.ActionRequiredError("saved team action %s is already terminal", actionID)
+	}
+	if len(record.Payload) == 0 {
+		return teamNewPreview{}, exitcode.ActionRequiredError("saved team action %s has no launch plan", actionID)
+	}
+	var decoded teamCreatePlan
+	decoder := json.NewDecoder(bytes.NewReader(record.Payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return teamNewPreview{}, errors.New("invalid saved team launch plan")
+	}
+	plan, err := decodeTeamCreatePlan(record.Payload, decoded.Request, store)
+	if err != nil {
+		return teamNewPreview{}, err
+	}
+	pinned, err := teamBaseEnvironmentWithResolver(ctx, store, env, func(ctx context.Context, env board.Env, selection boardSelection) (board.Store, board.Env, error) {
+		return resolveBoardSelectionGuardedWithHost(ctx, env, selection, false, boardHostIDReadOnly)
+	})
+	if err != nil {
+		return teamNewPreview{}, err
+	}
+	if err := pinned.Run.(execRunner).amqValidate(ctx); err != nil {
+		return teamNewPreview{}, err
+	}
+	prepareRequest, err := teamPrepareRequest(plan, store, pinned)
+	if err != nil {
+		return teamNewPreview{}, err
+	}
+	preview, err := prepareTeamNewPreview(ctx, plan, plan.Repository, actionID, prepareRequest, prepare)
+	preview.Request.Mission = mission
+	return preview, err
+}
+
+func submitTeamNewAction(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+	if result, done := ownerAnswerPreflight(store, env, q); done {
+		return result
+	}
+	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
+		apply: launchapi.Apply, expectedTrust: &preview.Expected}
+	versionMatches := func(ctx context.Context) bool {
+		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
+	}
+	var result board.AnswerResult
+	err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
+		if err := q.CheckSignoffGuard(ctx); err != nil {
+			result = board.AnswerResult{Reason: err.Error()}
+			result.MarkOwnerIdentityRefusal()
+			return
+		}
+		result = submitTeamCreate(ctx, store, env, state, q, operations, versionMatches)
+	})
+	if err != nil {
+		return board.AnswerResult{Reason: "the published board or action lock is unavailable"}
+	}
+	return result
+}
+
+func printTeamNewResult(writer io.Writer, result board.AnswerResult) error {
+	for _, choice := range result.Choices {
+		if _, err := fmt.Fprintf(writer, "Launch choice %s (%s): %s\n  options: %s\n", choice.ActionID, choice.Kind,
+			choice.ReasonCode, strings.Join(choice.AllowedDecisions, ",")); err != nil {
+			return err
+		}
+	}
+	if len(result.Choices) != 0 {
+		return exitcode.ActionRequiredError("team action %s needs a launch choice; rerun with --action-id and --choice", result.ActionID)
+	}
+	if result.Reason != "" {
+		return exitcode.ActionRequiredError("team creation did not complete: %s", result.Reason)
+	}
+	if result.Indeterminate {
+		return exitcode.ActionRequiredError("team action %s needs inspection before retry", result.ActionID)
+	}
+	_, err := fmt.Fprintf(writer, "Team %s launched. Lead: %s Thread: %s\n", result.Session, result.Recipient, result.Thread)
+	return err
+}
+
+func confirmTeamNewTTY(input *teamNewInput, stdout io.Writer) (bool, error) {
+	output, ok := stdout.(interface{ Fd() uintptr })
+	if input.file == nil || !ok || !term.IsTerminal(int(input.file.Fd())) || !term.IsTerminal(int(output.Fd())) {
+		return false, exitcode.UsageError("Enter requires a real TTY on stdin and stdout; use --yes --trust with an exact digest")
+	}
+	if _, err := fmt.Fprint(stdout, "Press Enter to create this team; any other input cancels: "); err != nil {
+		return false, err
+	}
+	if input.reader.Buffered() != 0 {
+		if _, err := input.reader.Discard(input.reader.Buffered()); err != nil {
+			return false, err
+		}
+	}
+	if err := flushTeamNewTerminalInput(int(input.file.Fd())); err != nil {
+		return false, err
+	}
+	line, err := input.reader.ReadString('\n')
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimRight(line, "\r\n") == "", nil
+}
+
+func askTeamNewDefaults(input *teamNewInput, stdout io.Writer, repository board.TeamRepository) (teamDefaults, error) {
+	lead := repository.Harness + ":" + repository.LeadModel()
+	coderModel := repository.LeadModel()
+	if len(repository.DefaultCoders) != 0 {
+		coderModel = repository.Models[repository.DefaultCoders[0]]
+	}
+	coders := "1:" + repository.Harness + ":" + coderModel
+	launcher := ""
+	for _, candidate := range repository.LauncherPreference {
+		if candidate != "commands" {
+			launcher = candidate
+			break
+		}
+	}
+	answers := make([]string, 3)
+	for i, question := range []struct{ label, fallback string }{{"Lead", lead}, {"Coders", coders}, {"Launcher", launcher}} {
+		if question.fallback == "" || strings.HasSuffix(question.fallback, ":") {
+			return teamDefaults{}, errors.New("repository defaults are incomplete; run amq team defaults explicitly")
+		}
+		if _, err := fmt.Fprintf(stdout, "%s [%s]: ", question.label, question.fallback); err != nil {
+			return teamDefaults{}, err
+		}
+		answer, err := input.reader.ReadString('\n')
+		if err != nil {
+			return teamDefaults{}, err
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == "" {
+			answer = question.fallback
+		}
+		answers[i] = answer
+	}
+	leadHarness, leadModel, err := parseTeamHarnessModel(answers[0], "claude")
+	if err != nil {
+		return teamDefaults{}, exitcode.UsageError("invalid lead: %v", err)
+	}
+	coderSeats, err := parseTeamDefaultCoders(answers[1])
+	if err != nil {
+		return teamDefaults{}, exitcode.UsageError("invalid coders: %v", err)
+	}
+	defaults := teamDefaults{Launcher: answers[2], Seats: []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}}
+	defaults.Seats = append(defaults.Seats, coderSeats...)
+	if err := validateTeamDefaults(defaults); err != nil {
+		return teamDefaults{}, exitcode.UsageError("invalid team defaults: %v", err)
+	}
+	return defaults, nil
+}

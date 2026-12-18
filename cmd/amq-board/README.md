@@ -222,10 +222,16 @@ user file. With no roots, New team prints this command form.
 `amq team new` and `amq team defaults` are not supported on Windows.
 
 `amq team defaults` saves owner-only lead, coder, and launcher defaults in
-`~/.amq/team-defaults.json`. `amq team new --dry-run` resolves the current
-configured Git worktree and prints the schema-2 launch preview without
-reserving a team action or changing project files. `--plan` prints that preview as JSON.
-Both commands use the matching `amq-board` sibling and owner proof.
+`~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
+worktree, prints one schema-2 launch preview, and asks for Enter once before
+creation. `--dry-run` stops without writes and `--plan` prints the preview as
+JSON. Scripted creation uses `--yes --trust sha256:<PlanDigest>`; `--mission -`
+requires that form because interactive confirmation owns stdin. After
+confirmation, Ctrl-C and SIGHUP are ignored until the stated deadline.
+`--action-id` resumes a saved action and `--choice ITEM=OPTION` answers a launch
+choice. Resume fills the default mission; a custom mission must be given again
+with `--mission` before any write. Both commands use the matching `amq-board`
+sibling and owner proof.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.

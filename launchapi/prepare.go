@@ -18,18 +18,26 @@ import (
 // Prepare validates and compiles caller intent, then inspects the exact target
 // without creating or changing filesystem, trust, lease, or backend state.
 func Prepare(ctx context.Context, request PrepareRequestV1) (PrepareResultV1, error) {
+	result, _, err := PrepareDetailed(ctx, request)
+	return result, err
+}
+
+// PrepareDetailed returns the V1 result and the same internal result used to
+// build it. AMQ's owner terminal uses the internal-only trust facts before
+// Apply; this does not add fields to the V1 wire contract.
+func PrepareDetailed(ctx context.Context, request PrepareRequestV1) (PrepareResultV1, internallaunch.PrepareResult, error) {
 	if err := request.Validate(); err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, internallaunch.PrepareResult{}, err
 	}
 	internalRequest, dependencies, err := prepareInputs(request)
 	if err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, internallaunch.PrepareResult{}, err
 	}
 	internalResult, err := internallaunch.Prepare(ctx, internalRequest, dependencies)
 	if err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, internallaunch.PrepareResult{}, err
 	}
-	return fromInternalPrepareResult(internalResult), nil
+	return fromInternalPrepareResult(internalResult), internalResult, nil
 }
 
 func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, internallaunch.PrepareDependencies, error) {

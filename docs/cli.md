@@ -320,7 +320,7 @@ $ amq team --help
 amq team - Record existing and managed teams
 
 Subcommands:
-  new       Preview a team with per-seat harnesses
+  new       Preview and create a team with per-seat harnesses
   defaults  Save or reset owner team defaults
   declare   Declare an existing fleet's seats and models
   list      List valid and skipped team records
@@ -1596,12 +1596,16 @@ Subcommands:
 ```text
 $ amq team new --help
 Usage:
-  amq team new --dry-run [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
+  amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
                [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER]
-               [--name NAME] [--mission TEXT] [--plan]
+               [--name NAME] [--mission TEXT] [--dry-run|--plan]
+  amq team new --yes --trust sha256:PLAN_DIGEST [options]
+  amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
 
-Preview a schema-2 team from a configured Git worktree. No team action is
-reserved and no project files are changed. Use --plan for JSON.
+Preview a schema-2 team from a configured Git worktree, then press Enter once
+to create it. --dry-run and --plan stop after the preview and write nothing.
+--yes requires the exact preview PlanDigest. --mission - requires --yes --trust.
+Resume fills the default mission; a custom mission must be given again.
 Not supported on Windows.
 ```
 
