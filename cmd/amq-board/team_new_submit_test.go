@@ -201,6 +201,12 @@ func TestTeamNewRealSubmitRefusesBinaryDriftBeforeApply(t *testing.T) {
 	if result.Reason != "" || result.Indeterminate || result.ID == "" || applyCalls != 1 {
 		t.Fatalf("remedy result = %+v, apply calls = %d", result, applyCalls)
 	}
+	declaration := resumed.Plan.FleetData
+	for _, flag := range []string{"--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--approve", "--force"} {
+		if strings.Contains(string(declaration), flag) {
+			t.Fatalf("team declaration contains approval bypass %s: %s", flag, declaration)
+		}
+	}
 }
 
 func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
