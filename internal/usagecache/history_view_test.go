@@ -130,12 +130,20 @@ func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
 		t.Fatalf("LoadIndexMeta = %+v", meta)
 	}
 
-	if err := store.SaveIndex(HistoryIndex{Revision: 8, Pending: true}); err != nil {
+	// The recovery field is written after the file map, so the header alone
+	// cannot report a pending index.
+	if err := store.SaveIndex(HistoryIndex{
+		Revision: 8,
+		Files:    map[string]HistoryFile{record.Path: record.File},
+		Recovery: &edge.HistoryRecovery{After: `/work/"a"\\.jsonl`},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	pendingMeta, err := store.LoadIndexMeta()
-	if !errors.Is(err, edge.ErrHistoryPending) || pendingMeta.Revision != 8 {
-		t.Fatalf("pending LoadIndexMeta = %+v, %v", pendingMeta, err)
+	pendingIndex, indexErr := store.LoadIndex()
+	pendingIndex.Files = nil
+	if !errors.Is(err, edge.ErrHistoryPending) || !errors.Is(indexErr, edge.ErrHistoryPending) || !reflect.DeepEqual(pendingMeta, pendingIndex) {
+		t.Fatalf("pending LoadIndexMeta = %+v, %v; LoadIndex = %+v, %v", pendingMeta, err, pendingIndex, indexErr)
 	}
 
 	raw := []byte(`{"schema":1,"merge":{"buckets":[],"stats":{"revision":7}},"source_time":"2026-12-12T12:00:00Z"}`)
@@ -160,5 +168,17 @@ func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
 	wantHash := sha256.Sum256(loaded)
 	if streamHash != wantHash || diskHash != wantHash || !reflect.DeepEqual(loaded, raw) {
 		t.Fatalf("hash/content mismatch: stream=%x disk=%x want=%x loaded=%s", streamHash, diskHash, wantHash, loaded)
+	}
+
+	// A #2739 review found that a read failure was mislabeled as corruption.
+	// A directory opens successfully on Unix but cannot supply JSON bytes.
+	if err := os.Remove(filepath.Join(store.dir, historyIndexFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(store.dir, historyIndexFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadIndexMeta(); err == nil || errors.Is(err, edge.ErrCorrupt) {
+		t.Fatalf("LoadIndexMeta read failure = %v; want non-corruption error", err)
 	}
 }

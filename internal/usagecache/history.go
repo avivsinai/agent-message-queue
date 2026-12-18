@@ -235,17 +235,13 @@ func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]b
 	}
 	var sum [32]byte
 	_, err := fsq.WriteStateFileStream(s.dir, historyViewFile, 0600, func(w io.Writer) error {
-		bw := bufio.NewWriterSize(w, 64<<10)
 		hw := &trimmedHashWriter{h: sha256.New()}
-		lw := &boundedStreamWriter{name: historyViewFile, limit: maxHistoryIndex, w: bw, h: hw}
+		lw := &boundedStreamWriter{name: historyViewFile, limit: maxHistoryIndex, w: w, h: hw}
 		if err := write(lw); err != nil {
 			return err
 		}
 		if !hw.started {
 			return fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
-		}
-		if err := bw.Flush(); err != nil {
-			return err
 		}
 		hw.h.Sum(sum[:0])
 		return nil
@@ -365,11 +361,29 @@ type historyIndexMeta struct {
 	Recovery       *edge.HistoryRecovery `json:"recovery,omitempty"`
 }
 
-// LoadIndexMeta reads the durable index header without decoding its file map.
+// LoadIndexMeta reads the durable index header and trailer without decoding
+// or buffering its file map: it streams the file and skips the map's bytes.
+// It validates only the header fields it returns. The next full LoadIndex
+// checks the skipped bytes; the collector runs that decoder on every pass.
 func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
+	f, err := os.Open(filepath.Join(s.dir, historyIndexFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return HistoryIndex{}, nil
+	}
+	if err != nil {
+		return HistoryIndex{}, err
+	}
+	defer func() { _ = f.Close() }()
+	counted := &countingReader{r: io.LimitReader(f, maxHistoryIndex+1)}
+	members, err := jsonObjectWithout(bufio.NewReaderSize(counted, 64<<10), "files")
+	if err == nil && counted.n > maxHistoryIndex {
+		err = fmt.Errorf("%s: %w: over %d bytes", historyIndexFile, edge.ErrCorrupt, maxHistoryIndex)
+	}
 	var meta historyIndexMeta
-	found, err := s.load(historyIndexFile, maxHistoryIndex, &meta)
-	if err != nil || !found {
+	if err == nil {
+		err = json.Unmarshal(members, &meta)
+	}
+	if err != nil {
 		return HistoryIndex{}, err
 	}
 	if meta.Schema != historySchema {
@@ -388,6 +402,183 @@ func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
 		return index, edge.ErrHistoryPending
 	}
 	return index, nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// jsonObjectWithout reads one JSON object from r and returns it with the
+// member named skip removed. The skipped value is scanned, not kept. Only
+// trailing whitespace may follow the object.
+func jsonObjectWithout(r *bufio.Reader, skip string) ([]byte, error) {
+	c, err := jsonNextByte(r)
+	if err != nil {
+		return nil, err
+	}
+	if c != '{' {
+		return nil, errors.New("not a JSON object")
+	}
+	var out, key bytes.Buffer
+	out.WriteByte('{')
+	kept := 0
+	for first := true; ; first = false {
+		c, err = jsonNextByte(r)
+		if err != nil {
+			return nil, err
+		}
+		if c == '}' && first {
+			break
+		}
+		if c != '"' {
+			return nil, errors.New("JSON object key expected")
+		}
+		key.Reset()
+		if err := jsonCopyValue(r, c, &key); err != nil {
+			return nil, err
+		}
+		var name string
+		if err := json.Unmarshal(key.Bytes(), &name); err != nil {
+			return nil, err
+		}
+		if c, err = jsonNextByte(r); err != nil || c != ':' {
+			return nil, errors.New("JSON object colon expected")
+		}
+		if c, err = jsonNextByte(r); err != nil {
+			return nil, err
+		}
+		if name == skip {
+			err = jsonCopyValue(r, c, nil)
+		} else {
+			if kept > 0 {
+				out.WriteByte(',')
+			}
+			kept++
+			out.Write(key.Bytes())
+			out.WriteByte(':')
+			err = jsonCopyValue(r, c, &out)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if c, err = jsonNextByte(r); err != nil {
+			return nil, err
+		}
+		if c == '}' {
+			break
+		}
+		if c != ',' {
+			return nil, errors.New("JSON object separator expected")
+		}
+	}
+	out.WriteByte('}')
+	if _, err := jsonNextByte(r); err != io.EOF {
+		return nil, errors.New("data after the JSON object")
+	}
+	return out.Bytes(), nil
+}
+
+// jsonNextByte returns the next byte that is not JSON whitespace.
+func jsonNextByte(r *bufio.Reader) (byte, error) {
+	for {
+		c, err := r.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			return c, nil
+		}
+	}
+}
+
+// jsonCopyValue copies the JSON value that starts with first to w, or skips
+// it when w is nil. It tracks strings and nesting only; the copied bytes are
+// validated by their decoder.
+func jsonCopyValue(r *bufio.Reader, first byte, w *bytes.Buffer) error {
+	put := func(c byte) {
+		if w != nil {
+			w.WriteByte(c)
+		}
+	}
+	put(first)
+	switch first {
+	case '"':
+		return jsonCopyString(r, w)
+	case '{', '[':
+		for depth := 1; depth > 0; {
+			c, err := r.ReadByte()
+			if err != nil {
+				return io.ErrUnexpectedEOF
+			}
+			put(c)
+			switch c {
+			case '"':
+				if err := jsonCopyString(r, w); err != nil {
+					return err
+				}
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+		return nil
+	}
+	for {
+		c, err := r.ReadByte()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			return r.UnreadByte()
+		}
+		put(c)
+	}
+}
+
+// jsonCopyString copies the rest of a string whose opening quote was read.
+// A quote ends the string unless an odd run of backslashes precedes it; the
+// run is counted across buffer-sized chunks.
+func jsonCopyString(r *bufio.Reader, w *bytes.Buffer) error {
+	carry := 0
+	for {
+		chunk, err := r.ReadSlice('"')
+		if w != nil {
+			w.Write(chunk)
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return io.ErrUnexpectedEOF
+		}
+		body := chunk
+		if err == nil {
+			body = chunk[:len(chunk)-1]
+		}
+		slashes := 0
+		for slashes < len(body) && body[len(body)-1-slashes] == '\\' {
+			slashes++
+		}
+		if slashes == len(body) {
+			slashes += carry
+		}
+		if err == bufio.ErrBufferFull {
+			carry = slashes
+			continue
+		}
+		if slashes%2 == 0 {
+			return nil
+		}
+		carry = 0
+	}
 }
 
 func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
