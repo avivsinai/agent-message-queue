@@ -562,7 +562,8 @@ func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 				if err := lease.LockHandles(handle); err != nil {
 					t.Fatal(err)
 				}
-				if ownerKind == "ready" {
+				switch ownerKind {
+				case "ready":
 					record := ConversationRecord{
 						Version: ConversationVersion, Handle: handle, State: CaptureReady, LaunchNonce: testLaunchNonce,
 						Identity: ConversationIdentity{Provider: provider, ID: nativeID},
@@ -573,14 +574,14 @@ func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 					if err := WriteConversation(sibling, lease, record); err != nil {
 						t.Fatal(err)
 					}
-				} else if ownerKind == "pending" {
+				case "pending":
 					if err := WriteConversation(sibling, lease, ConversationRecord{
 						Version: ConversationVersion, Handle: handle, State: CapturePending, LaunchNonce: testLaunchNonce,
 						PiSession: &PiSessionConfirmation{Requested: nativeID, DispatchedAt: time.Now()},
 					}); err != nil {
 						t.Fatal(err)
 					}
-				} else {
+				default:
 					ticket := adoptionSiblingTicket(t, request, sibling, handle, provider, nativeID)
 					if err := WriteExecutionTicket(sibling, lease, ticket); err != nil {
 						t.Fatal(err)
