@@ -59,8 +59,10 @@ Wake treats a terminal notification as an attempt, not delivery, and retries
 on a capped backoff. Input-injecting attempts for an unchanged cohort stop
 after four attempts; the cohort then parks until inbox progress or an eligible
 new message. A parked cohort is offered again every 15 minutes to a live pi
-bridge, which queues at most one doorbell; typed, external-injector, and
-Claude-native delivery paths keep their caps and are not offered that retry.
+bridge, which queues at most one doorbell. A built-in raw/paste terminal on a
+non-Pi seat gets one full reminder at its first parked bound, within the same
+eight-attempt lifetime cap and the ordinary input-stale guard. External-injector,
+Claude-native, and Pi terminal paths keep their caps and are not offered that retry.
 On a pi-family seat using the terminal path (no bridge loaded, or
 the pi process has exited and been replaced by a shell), a possibly-submitted
 write (text plus Enter) gets at most one later full re-ring while its mail

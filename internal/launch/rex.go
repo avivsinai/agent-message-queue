@@ -523,7 +523,7 @@ func (b *RexBackend) Close(req CloseRequest) (CloseResult, error) {
 				return err
 			}
 			if !rows[id].exited {
-				return fmt.Errorf("rex pane %s still has a process", id)
+				return terminalOccupiedError{terminal: "rex pane " + id}
 			}
 			return nil
 		},

@@ -132,9 +132,12 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if b.Backend == LauncherGhostty {
 		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
 			state := refuse(reason)
-			if reason == "current_boot_seat_closed" {
-				state.Remedy = "Seat " + handle + " ran on the current boot after recovering on it. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
-			} else {
+			switch reason {
+			case "current_boot_seat_closed":
+				state.Remedy = "Seat " + handle + " was closed on the current boot. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
+			case "joined_seat_never_started":
+				state.Remedy = "Seat " + handle + " was joined but never started. Run amq launch --session " + filepath.Base(root.Base()) + " from its project directory to reopen it."
+			default:
 				state.Remedy = "Inspect the execution evidence for seat " + handle + " and repair it before resuming " + filepath.Base(root.Base()) + "."
 			}
 			return state
@@ -163,6 +166,9 @@ func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, c
 		}
 		if ticket.GhosttySeat.Holder == nil {
 			if ticket.LaunchNonce != binding.LaunchNonce {
+				if ticket.State == ExecutionPending && ticket.GhosttySeat.Layout == binding.LaunchNonce && ticket.GhosttySeat.Terminal == "" {
+					return handle, "joined_seat_never_started"
+				}
 				return handle, "current_boot_seat_closed"
 			}
 			continue

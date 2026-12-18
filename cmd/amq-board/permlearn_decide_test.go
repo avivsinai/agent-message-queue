@@ -129,12 +129,12 @@ func withRealPermlearnWriteQuestion(f *answerFixture) {
 	writeRealPermlearnRule(f, "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action.")
 }
 
-func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, enabled bool, beforeSubmit ...func()) board.AnswerResult {
+func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, beforeSubmit ...func()) board.AnswerResult {
 	t.Helper()
-	return submitPermlearnWriteDeadlineForTest(t, f, enabled, time.Now().Add(time.Minute), beforeSubmit...)
+	return submitPermlearnWriteDeadlineForTest(t, f, time.Now().Add(time.Minute), beforeSubmit...)
 }
 
-func submitPermlearnWriteDeadlineForTest(t *testing.T, f *answerFixture, enabled bool, deadline time.Time, beforeSubmit ...func()) board.AnswerResult {
+func submitPermlearnWriteDeadlineForTest(t *testing.T, f *answerFixture, deadline time.Time, beforeSubmit ...func()) board.AnswerResult {
 	t.Helper()
 	item := f.key
 	for _, candidate := range f.model.Inbox.Items {
@@ -146,7 +146,7 @@ func submitPermlearnWriteDeadlineForTest(t *testing.T, f *answerFixture, enabled
 	q.SetSignoffDeadline(deadline)
 	var result board.AnswerResult
 	err := f.store.WithAnswerSnapshot(t.Context(), func(state board.Snapshot) {
-		digest, err := boardPermlearnWriteDigestEnabled(state, q, "test-credential", enabled)
+		digest, err := boardPermlearnWriteDigest(state, q, "test-credential")
 		if err != nil {
 			result = board.AnswerResult{Reason: err.Error()}
 			return
@@ -155,7 +155,7 @@ func submitPermlearnWriteDeadlineForTest(t *testing.T, f *answerFixture, enabled
 		for _, change := range beforeSubmit {
 			change()
 		}
-		result = submitPermlearnDecisionWithConsent(t.Context(), f.store, f.env, state, q, func(context.Context) bool { return true }, enabled)
+		result = submitPermlearnDecision(t.Context(), f.store, f.env, state, q, func(context.Context) bool { return true })
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func submitPermlearnWriteDeadlineForTest(t *testing.T, f *answerFixture, enabled
 
 func TestPermlearnBoardWriteEnabledWritesExactRule(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
-	result := submitPermlearnWriteForTest(t, f, true)
+	result := submitPermlearnWriteForTest(t, f)
 	if !result.OK {
 		t.Fatalf("board write = %+v", result)
 	}
@@ -203,7 +203,7 @@ func TestPermlearnBoardWriteEnabledWritesExactRule(t *testing.T) {
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
 		t.Fatalf("close markers = %d, want 1", closed)
 	}
-	if retry := submitPermlearnWriteForTest(t, f, true); !retry.OK {
+	if retry := submitPermlearnWriteForTest(t, f); !retry.OK {
 		t.Fatalf("same-proof retry = %+v", retry)
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
@@ -214,7 +214,7 @@ func TestPermlearnBoardWriteEnabledWritesExactRule(t *testing.T) {
 func TestPermlearnBoardWriteRejectsChangedSettingsAfterSignoff(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
 	settingsPath := filepath.Join(f.home, ".claude", "settings.json")
-	result := submitPermlearnWriteForTest(t, f, true, func() {
+	result := submitPermlearnWriteForTest(t, f, func() {
 		if err := os.WriteFile(settingsPath, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +244,7 @@ func TestPermlearnBoardWriteAfterSiblingAMQWrite(t *testing.T) {
 	if _, err := claude.EnsureAutoAllowAt(settingsPath, "", &permlearn.AutoAllowFileIdentity{Exists: false}, otherRule, func(bool) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if result := submitPermlearnWriteForTest(t, f, true); !result.OK {
+	if result := submitPermlearnWriteForTest(t, f); !result.OK {
 		t.Fatalf("sibling AMQ write blocked board write: %+v", result)
 	}
 	data, err := os.ReadFile(settingsPath)
@@ -272,7 +272,7 @@ func TestPermlearnBoardWriteRetriesApplyAfterRecord(t *testing.T) {
 	if err := learningStore.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if result := submitPermlearnWriteForTest(t, f, true); !result.OK {
+	if result := submitPermlearnWriteForTest(t, f); !result.OK {
 		t.Fatalf("apply retry = %+v", result)
 	}
 	if _, err := os.Stat(record.Question.SettingsPath); err != nil {
@@ -319,7 +319,7 @@ func TestPermlearnBoardWriteRetriesCrashMidApply(t *testing.T) {
 	}
 	_ = registry.Close()
 	_ = learningStore.Close()
-	if result := submitPermlearnWriteForTest(t, f, true); !result.OK {
+	if result := submitPermlearnWriteForTest(t, f); !result.OK {
 		t.Fatalf("mid-apply retry = %+v", result)
 	}
 	check, err := openBoardLearningStore(f.rootDir)
@@ -336,7 +336,7 @@ func TestPermlearnBoardWriteRetriesCrashMidApply(t *testing.T) {
 func TestPermlearnBoardWriteRejectsUnicodeFormatRule(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
 	writeRealPermlearnRule(f, "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action.\u200b")
-	result := submitPermlearnWriteForTest(t, f, true)
+	result := submitPermlearnWriteForTest(t, f)
 	if result.OK {
 		t.Fatalf("format-character write = %+v", result)
 	}
@@ -368,7 +368,7 @@ func requirePermlearnNoDecision(t *testing.T, f *answerFixture) {
 
 func TestPermlearnBoardWriteRejectsExpiredSignoff(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
-	result := submitPermlearnWriteDeadlineForTest(t, f, true, time.Now().Add(-time.Second))
+	result := submitPermlearnWriteDeadlineForTest(t, f, time.Now().Add(-time.Second))
 	if result.OK {
 		t.Fatalf("expired signoff = %+v", result)
 	}
@@ -380,7 +380,7 @@ func TestPermlearnBoardWriteRejectsExpiredSignoff(t *testing.T) {
 
 func TestPermlearnBoardWriteRejectsStaleQuestionAfterSignoff(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
-	result := submitPermlearnWriteForTest(t, f, true, func() {
+	result := submitPermlearnWriteForTest(t, f, func() {
 		learningStore, err := openBoardLearningStore(f.rootDir)
 		if err != nil {
 			t.Fatal(err)
@@ -406,37 +406,6 @@ func TestPermlearnBoardWriteRejectsStaleQuestionAfterSignoff(t *testing.T) {
 	requirePermlearnNoDecision(t, f)
 	if _, err := os.Stat(filepath.Join(f.home, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatalf("stale question created settings: %v", err)
-	}
-}
-
-func TestPermlearnBoardWriteGateOffWritesNothing(t *testing.T) {
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
-	item := f.key
-	for _, candidate := range f.model.Inbox.Items {
-		if strings.HasSuffix(candidate.ID, "#"+f.opener) {
-			item = candidate.ID
-		}
-	}
-	if err := f.store.WithAnswerSnapshot(t.Context(), func(state board.Snapshot) {
-		_, digestErr := boardPermlearnWriteDigest(state, board.AnswerRequest{Action: board.ActionPermlearnWrite, Item: item, Option: permlearn.WriteDecisionLabel()}, "test-credential")
-		if digestErr == nil {
-			t.Fatal("closed gate issued a write digest")
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	response := f.serve(f.request(`{"action":"permlearn.write","item":"$ITEM","option":"Remember and write user rule"}`))
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "later release") {
-		t.Fatalf("response = %d %s", response.Code, response.Body.String())
-	}
-	learningStore, err := openBoardLearningStore(f.rootDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = learningStore.Close() }()
-	records, err := learningStore.List()
-	if err != nil || len(records) != 1 || records[0].Decision != nil {
-		t.Fatalf("gated write records = %+v, %v", records, err)
 	}
 }
 
@@ -512,7 +481,7 @@ func TestPermlearnBoardBlockDoesNotRetryDifferentDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := f.serve(f.request(`{"action":"permlearn.block","item":"$ITEM","option":"Keep blocked"}`))
-	if response.Code != http.StatusConflict {
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "recorded kind block") {
 		t.Fatalf("different-decision response = %d %s", response.Code, response.Body.String())
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {

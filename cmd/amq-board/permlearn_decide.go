@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -60,13 +61,6 @@ func boardLearningRecord(state board.Snapshot, item string) (board.Message, perm
 }
 
 func boardPermlearnWriteDigest(state board.Snapshot, q board.AnswerRequest, credentialID string) (string, error) {
-	return boardPermlearnWriteDigestEnabled(state, q, credentialID, permlearn.BoardAutoAllowConsentEnabled())
-}
-
-func boardPermlearnWriteDigestEnabled(state board.Snapshot, q board.AnswerRequest, credentialID string, enabled bool) (string, error) {
-	if !enabled {
-		return "", errors.New("permission write turns on in a later release; nothing was written")
-	}
 	_, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
 		return "", err
@@ -90,11 +84,15 @@ func boardPermlearnWriteDigestEnabled(state board.Snapshot, q board.AnswerReques
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
-	return submitPermlearnDecisionWithConsent(ctx, store, env, state, q, versionMatches, permlearn.BoardAutoAllowConsentEnabled())
+func permlearnAlreadyDecidedReason(decision *permlearn.Decision) string {
+	kind := "unknown"
+	if decision != nil && decision.Kind != "" {
+		kind = string(decision.Kind)
+	}
+	return fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)
 }
 
-func submitPermlearnDecisionWithConsent(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool, enabled bool) board.AnswerResult {
+func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	message, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
@@ -125,14 +123,11 @@ func submitPermlearnDecisionWithConsent(ctx context.Context, store board.Store, 
 		}
 		decision.Kind = permlearn.KindBlock
 	case board.ActionPermlearnWrite:
-		if !enabled {
-			return refuse("permission write turns on in a later release; nothing was written")
-		}
 		signedDigest, credential := q.SignoffProof()
 		if signedDigest == "" || credential == "" {
 			return refuse("permission write requires passkey confirmation")
 		}
-		digest, err := boardPermlearnWriteDigestEnabled(state, q, credential, enabled)
+		digest, err := boardPermlearnWriteDigest(state, q, credential)
 		if err != nil {
 			return refuse(err.Error())
 		}
@@ -155,10 +150,17 @@ func submitPermlearnDecisionWithConsent(ctx context.Context, store board.Store, 
 	if record.Decision != nil {
 		existing := *record.Decision
 		if existing.Kind != decision.Kind || existing.AutoAllowRule != decision.AutoAllowRule || !reflect.DeepEqual(existing.Proof, decision.Proof) {
-			return refuse("permission-learning question was already decided")
+			return refuse(permlearnAlreadyDecidedReason(&existing))
 		}
 	} else if err := learningStore.Record(decision); err != nil {
-		return refuse("permission-learning question was already decided")
+		if !errors.Is(err, permlearn.ErrDecisionExists) {
+			return refuse(err.Error())
+		}
+		record, showErr := learningStore.Show(record.Key)
+		if showErr != nil {
+			return refuse(showErr.Error())
+		}
+		return refuse(permlearnAlreadyDecidedReason(record.Decision))
 	}
 	applyErr := error(nil)
 	if decision.Kind == permlearn.KindWrite {

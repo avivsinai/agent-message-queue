@@ -435,6 +435,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		case 6:
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, 6)
+			if result.Reason == "pi_approval_requires_operator" {
+				for _, agent := range result.Agents {
+					if agent.Code == 6 && agent.Reason == result.Reason {
+						result.Detail = agent.DebugDetail
+						break
+					}
+				}
+			}
 			// 5485: even a single stale no-turn seat needs a next step.
 			if launcher == "" {
 				launcher = boundLauncher
@@ -769,7 +777,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
-				result.Remedy = joinRefusalRemedy(reason, request.Session)
+				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend)
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
 				return result, nil
@@ -794,9 +802,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				if err := markExitedRexSeats(request, binding, &result); err != nil {
 					recordRexSeatRefusal(&result, err)
 					return result, nil
-				}
-				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
-					joinBinding = nil
 				}
 			}
 		}
@@ -847,6 +852,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		joinJournal = joinBinding != nil && backendName == LauncherTMux
 	case *RexBackend:
 		joinJournal = joinBinding != nil && backendName == LauncherRex
+	case *GhosttyBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherGhostty
 	}
 	persistCandidate := func(candidate BindingRecord) error {
 		candidate.BootID = journal.BootID
@@ -903,7 +910,24 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, err
 			}
 		}
-		ticketAgents := agentsForCreate(planned, joinBinding)
+		createAgents := agentsForCreate(planned, joinBinding)
+		ticketAgents := createAgents
+		if backendName == LauncherGhostty && hasJournal {
+			ticketAgents = nil
+			for _, agent := range createAgents {
+				acknowledged := false
+				if slices.ContainsFunc(journal.JoinDeltas, func(delta JoinDelta) bool { return delta.Handle == agent.plan.Handle }) {
+					ticket, err := LoadExecutionTicket(request.Root, agent.plan.Handle)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						return result, err
+					}
+					acknowledged = err == nil && ticket.LaunchNonce == agent.plan.LaunchNonce && (ticket.State != ExecutionPending || ticket.SeatExecHolder() != nil)
+				}
+				if !acknowledged {
+					ticketAgents = append(ticketAgents, agent)
+				}
+			}
+		}
 		ticketRequest := request
 		if joinBinding != nil {
 			ticketRequest.joinLayout = joinBinding.LaunchNonce
@@ -920,14 +944,24 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		createPlan := plan
 		if joinBinding != nil {
 			createPlan = Plan{RecoverExitedSeats: plan.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0)}
-			for _, agent := range ticketAgents {
+			for _, agent := range createAgents {
 				createPlan.Agents = append(createPlan.Agents, agent.plan)
+			}
+		}
+		var joinRearm func(string) error
+		if journalActive && joinJournal && backendName == LauncherGhostty {
+			joinRearm = func(handle string) error {
+				for _, agent := range createAgents {
+					if agent.plan.Handle == handle {
+						return rearmExecutionTickets(ticketRequest, lease, []plannedAgent{agent}, amqExecutable, backendName, detect.Profile.Identity())
+					}
+				}
+				return fmt.Errorf("ghostty join re-arm has no planned agent for %s", handle)
 			}
 		}
 		var joinProgress func(JoinDelta) error
 		if journalActive && joinJournal {
 			joinProgress = func(delta JoinDelta) error {
-				// A retry that reopens a seat replaces its record.
 				journal.JoinDeltas = append(slices.DeleteFunc(slices.Clone(journal.JoinDeltas),
 					func(prior JoinDelta) bool { return prior.Handle == delta.Handle }), delta)
 				if err := WriteJournal(request.Root, lease, journal); err != nil {
@@ -964,6 +998,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
 			JoinRetry:        joinBinding != nil && hasJournal,
+			JoinRearm:        joinRearm,
 			JoinNeighbors:    journal.JoinNeighbors,
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
 			PersistCandidate: candidateHook,
@@ -1196,15 +1231,21 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
 		if journal.ApprovePi && adapter.Name() == PiProvider {
-			pi, ok := adapter.(*PiAdapter)
-			if !ok {
-				return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
-			}
-			revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+			_, bypassArgs, err := PartitionStaticProviderArgs(PiProvider, cfg.Command[1:])
 			if err != nil {
-				return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+				return nil, fmt.Errorf("launch journal pi arguments for %q: %w", plan.Handle, err)
 			}
-			plan = revalidated
+			if !piUserTrustOverride(bypassArgs) {
+				pi, ok := adapter.(*PiAdapter)
+				if !ok {
+					return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
+				}
+				revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+				if err != nil {
+					return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+				}
+				plan = revalidated
+			}
 		}
 		adopted := cfg.AdoptConversation != "" && plan.ConversationID == cfg.AdoptConversation &&
 			journal.Conversations[i].State == CapturePending
@@ -1458,9 +1499,18 @@ func plannedAgentResults(results []AgentReconcileResult, planned []plannedAgent)
 }
 
 func writeExecutionTickets(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string) error {
-	return writeTicketsForAttempt(request, lease, planned, amqPath, backend, profile, nil)
+	return writeTicketsForAttemptMode(request, lease, planned, amqPath, backend, profile, nil, false)
 }
+
+func rearmExecutionTickets(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string) error {
+	return writeTicketsForAttemptMode(request, lease, planned, amqPath, backend, profile, nil, true)
+}
+
 func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string, attempt *TmuxSeatAttempt) error {
+	return writeTicketsForAttemptMode(request, lease, planned, amqPath, backend, profile, attempt, false)
+}
+
+func writeTicketsForAttemptMode(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string, attempt *TmuxSeatAttempt, rearm bool) error {
 	written := make([]plannedAgent, 0, len(planned))
 	for _, agent := range planned {
 		_, priorErr := LoadExecutionTicket(request.Root, agent.plan.Handle)
@@ -1473,11 +1523,17 @@ func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []pl
 			return errors.Join(err, removeExecutionTickets(request.Root, lease, written))
 		}
 		ticket.RecoveryAttempt = attempt
-		if err := WriteExecutionTicket(request.Root, lease, ticket); err != nil {
+		var writeErr error
+		if rearm {
+			writeErr = writeExecutionTicketMode(request.Root, lease, ticket, true, true)
+		} else {
+			writeErr = WriteExecutionTicket(request.Root, lease, ticket)
+		}
+		if writeErr != nil {
 			if created {
 				written = append(written, agent)
 			}
-			return errors.Join(fmt.Errorf("write execution ticket for %s: %w", agent.plan.Handle, err), removeExecutionTickets(request.Root, lease, written))
+			return errors.Join(fmt.Errorf("write execution ticket for %s: %w", agent.plan.Handle, writeErr), removeExecutionTickets(request.Root, lease, written))
 		}
 		if created {
 			written = append(written, agent)
@@ -1520,6 +1576,8 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ticket.SeatLayoutNonce = request.joinLayout
 	} else if request.joinLayout != "" && ticket.Backend == LauncherRex {
 		ticket.RexSeat = &rexExecution{Layout: request.joinLayout}
+	} else if request.joinLayout != "" && ticket.Backend == LauncherGhostty {
+		ticket.GhosttySeat = &ghosttyExecution{Layout: request.joinLayout}
 	}
 	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
 		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle)
@@ -1743,7 +1801,13 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		policy := cfg.ResumePolicy
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
-			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "provider_arguments_changed"
+			reason := "provider_arguments_changed"
+			var approvalErr *piApprovalRequiresOperatorError
+			if errors.As(partitionErr, &approvalErr) {
+				reason = "pi_approval_requires_operator"
+			}
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, reason
+			item.DebugDetail = partitionErr.Error()
 			result.Agents = append(result.Agents, item)
 			continue
 		}

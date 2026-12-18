@@ -203,6 +203,8 @@ fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Focus reveals an off-screen card, and page replacement
 restores its frame position. Phone, print, and no-script views retain the list.
 The chart adds no execution controls or another data read.
+Team panel behavior, interaction, accessibility, and fallbacks follow the
+[board product contract](../../internal/board/web/PRODUCT.md).
 
 ## New team
 
@@ -255,8 +257,14 @@ root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
 applies its own fleet through
-`amq setup`, then uses the typed launch Prepare/Apply API. An existing
-declaration for another team is preserved and refused. A different prepared
+`amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
+prepared request both enable `recover_exited_seats`, so new board seats record
+holder and conversation evidence for later in-place recovery on tmux, Ghostty
+and Rex. Cmux seats use `amq launch seat replace`. A saved team
+action keeps its original recovery choice when it resumes. An existing
+declaration without the key keeps recovery off; adding the key opts in with one
+trust confirmation per session. An existing declaration for another team is
+preserved and refused. A different prepared
 subject also stops the existing choice before Apply. Only a real stale,
 rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
@@ -504,14 +512,12 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
-closes the question. The #2670 change added the board write proof reader.
-The board-only writer gate stays closed until a release after the first
-release containing #2670, and only with or after the phone gate, which alone
-publishes rule-bearing questions and registers `amq permissions forget`.
-v0.280.0 refuses board KindWrite. The terminal keeps Block only. When the
-board gate opens, board write uses passkey signoff with a
-separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery.
+closes the question. `Remember and write user rule` uses passkey signoff with
+a separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+question, exact rule, settings path, link route, and file identity. Same-proof
+retry finishes only apply and close. The terminal keeps Block only. Restart
+`amq-board` after upgrading so the passkey write control is available.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence

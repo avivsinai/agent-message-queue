@@ -1,10 +1,6 @@
 package cli
 
-import (
-	"fmt"
-
-	"github.com/avivsinai/agent-message-queue/internal/permlearn"
-)
+import "fmt"
 
 func permissionChildren() []CommandInfo {
 	children := []CommandInfo{
@@ -12,9 +8,7 @@ func permissionChildren() []CommandInfo {
 		{Name: "list", Summary: "List permission-learning records"},
 		{Name: "show", Summary: "Show one permission-learning record"},
 		{Name: "decide", Summary: "Record an owner-terminal block decision"},
-	}
-	if permlearn.AutoAllowConsentEnabled() {
-		children = append(children, CommandInfo{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"})
+		{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"},
 	}
 	return append(children, CommandInfo{Name: "reset", Summary: "Preserve and reset permission-learning state"})
 }
@@ -67,13 +61,14 @@ func init() {
 				{Name: "list", Summary: "List all owner records and their lifecycle as JSON"},
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
 				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
+				{Name: "start-numbering", Summary: "Start display aliases on an empty base root"},
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated/withdrawn resolution"},
 				{Name: "accept", Summary: "Accept the exact current deviation through the unpinned owner terminal"},
 				{Name: "supersede", Summary: "Link an instruction successor through the unpinned owner terminal"},
 				{Name: "promise", Summary: "List promises and record doer due-time changes"},
-				{Name: "import", Summary: "Validate inert owner-history bundles from the unpinned owner terminal"},
+				{Name: "import", Summary: "Validate or import inert owner history from the unpinned owner terminal"},
 			},
 		},
 		{

@@ -27,39 +27,38 @@ flow renders its phone buttons and verifies the signed answer. Every phone quest
 owner. The thread keeps the `permlearn/` prefix and 64-hex digest.
 `context.task_ref` is the thread's first 64 ASCII bytes: `permlearn/` plus the
 first 54 hex characters. The message format accepts its length, and the phone
-answer reconciler still matches the prefix. While readers are mixed, a soft class
-publishes the released four answers: `Allow (remember only)`,
+answer reconciler still matches the prefix. A soft class without an exact
+rule publishes four record-only answers: `Allow (remember only)`,
 `Tool (remember only)`, `Teach (remember only)`, and the recommended
-`Keep blocked`. Hard and unknown classes publish no question. These answers
-remain record-only.
+`Keep blocked`. Hard and unknown classes publish no question. A soft class
+with an exact rule uses the three-answer shape below.
 
-The board offers only `Keep blocked` for a record-only question. Two clicks on
-the same live card record board proof and close the question through the
-ordinary settled-through marker. If close fails, retrying the same choice only
-retries the close; it does not record another decision. An ordinary board reply remains refused
-because it would suppress the phone question without recording a choice.
-The #2670 change added the board write proof reader. The board-only writer
-gate opens only in a release after the first release containing #2670
-(v0.280.0 refuses board KindWrite), and only with or after
-`learningConsentWireEnabled`, which alone publishes rule-bearing questions
-and registers `amq permissions forget`. Terminal decisions accept Block only.
-`amq permissions decide <key> write`
-refuses before reading the store and names the phone question and board
-passkey as the available write paths. Remember-only choices stay on the phone.
+The board offers `Keep blocked` for a record-only question. Two clicks on the
+same live card record board proof and close the question through the ordinary
+settled-through marker. If close fails, retrying the same choice only retries
+the close; it does not record another decision. A question with an exact rule
+also offers `Remember and write user rule`. Its passkey challenge binds the
+question, exact rule, settings path, link route, and file identity. The fixed
+15-second server Undo hold starts after passkey verification. The board then
+re-checks the delivered bytes and settings identity, records board proof,
+applies the exact rule, and closes the question. Same-proof retry finishes only
+apply and close; it cannot overwrite another decision. An ordinary board reply
+remains refused because it would suppress the phone question without recording
+a choice. The terminal never writes an allow rule. Remember-only choices stay
+on the phone or in the terminal question flow. Restart `amq-board` after
+upgrading so the passkey write control is available.
 
-The new three-answer shape adds `Remember and write user rule` with the exact
-rule and final settings path in its signed option text. The phone shape and
-its write kind and proof stay off until the separate phone consent gate opens.
-The write option is also absent when the approved action has no faithful bounded shape. Records still carry
-`project_root` and `action_exact` while the gate is closed so events recorded
-by this release retain their project and exact-action eligibility when the
-later gate opens. Those fields do not authorize a write. An older v0.274.0
-rewrite drops both fields, and repeating the same event does not restore them.
-This fails closed; the gate-opening change must handle it.
+The three-answer shape adds `Remember and write user rule` with the exact
+rule and final settings path in its signed option text. Phone publication and
+apply emit this shape. The write option is absent when the approved action has
+no faithful bounded shape. Records carry `project_root` and `action_exact` so
+events retain their project and exact-action eligibility. Those fields do not
+authorize a write. An older v0.274.0 rewrite drops both fields, and repeating
+the same event does not restore them, so that event remains record-only.
 Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
 `<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
-through their normal renderers. Terminal write is not offered; the terminal
-keeps Block only.
+through their normal renderers. `amq permissions decide <key> write` is
+always refused. Terminal decisions accept only `block`.
 
 A phone write answer starts a 15-second Undo window from the machine agent's
 receipt time. It records no learning decision and writes no settings during
@@ -73,7 +72,15 @@ re-arming; Undo then names the recorded write and the `amq permissions forget`
 command. A relay slow enough to exceed the sleep threshold keeps re-arming the
 window instead of committing; restore timely delivery to finish the write. A
 write recorded without a hold is never auto-applied after upgrade; restart the
-machine agent before using the write choice.
+machine agent before using the write choice. During a mixed upgrade, a machine
+agent running v0.281.0 or v0.282.0 can keep showing `Writing in 15 s` without
+a decision or settings write until it restarts. Restart the machine agent
+after the upgrade so held writes complete. A process running v0.276.0 to
+v0.280.x can instead record `applied=false` and close the answer without a
+rule or warning; use `amq permissions show <key>` and restart instead of
+treating that outcome as Remember-only. On those versions, a failed first
+apply followed by the new binary starting within two seconds of that failure
+can write without an Undo window.
 
 Phone Deny requires two distinct signed events. The first arms confirmation
 only in memory; the second must reply to the confirmation notice. A restart or
@@ -100,11 +107,10 @@ consent permits AMQ to create that exact path. Platforms without file
 identity support produce a record-only question. Apply, show, forget, and reset use only the
 stored identity, not the login service or terminal environment. Apply
 re-verifies the delivered question bytes, committed digest, and visible
-identity before writing. Only Claude has a writer in this release. Codex, pi,
-agy, and Cursor have no writer yet; that is a temporary coverage limit with a
-follow-up. A relative
+identity before writing. A relative
 `CLAUDE_CONFIG_DIR` produces a remembered-only question. AMQ never writes
-project, local, or managed settings.
+project, local, or managed settings. Codex, Pi, and agy have no learned-rule
+writer because they have no Claude-style settings allow list.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the exact normalized action, and the canonical
@@ -114,12 +120,10 @@ is stored. Any compound, directory-changing command or option, repository
 location override, or unknown analysis clears that boolean. Plain `git fetch`
 can offer a rule; `cd ../other && git fetch` cannot. Argument-bearing commands
 such as `kill 1234` and `go test ./...` also produce no exact-action rule.
-Display text is still cleared before storage. Backticks are escaped,
-wildcards and shapes over 200 bytes are refused. Invalid UTF-8 or any Unicode
-control or format character (Cc or Cf), including bidi and zero-width
-characters, makes a rule ineligible on phone and board. Empty, wildcard,
-masked, unbounded, partial, control-bearing, or oversized shapes produce no
-write option but still allow a record-only question. Tool
+Display text is still cleared before storage. Controls and
+newlines become spaces, backticks are escaped, wildcards and shapes over 200
+bytes are refused. Empty, wildcard, masked, unbounded, partial, or oversized
+shapes produce no write option but still allow a record-only question. Tool
 names must match
 `^[A-Za-z0-9_-]{1,64}$`; the project path must be clean and absolute. Unsafe
 names produce a remembered-only question. The signed question digest binds
@@ -127,9 +131,7 @@ the exact rule text. Approving in one full path does not approve another
 repository with the same folder name. The user settings file and the learning
 record therefore contain that local path. Settings paths are bounded to 512
 bytes, rules to 1024 bytes, and the signed consent summary to 2300 codepoints.
-The write option is built and validated, but stays off while the mixed-reader
-gate is closed. A later change enables it after deployed readers accept the
-new labels, kinds, proof, and longer text. Before delivery AMQ also measures
+Before delivery AMQ also measures
 the body and every option with space for the phone's fixed text. If the whole
 question exceeds 3000 bytes, it publishes the released record-only choices. Symlink aliases of the same final settings
 target count as one shared destination; a link that moves after consent is not
@@ -182,18 +184,18 @@ remembered with `applied=false`, sends `Choice remembered. Auto-mode rule was
 not verified.`, and does not enter a retry loop.
 
 The option text is identical on the terminal, board, and phone. No writer
-emits an `effect` key or an option summary over 200 codepoints yet. This
-includes `amq send` and `amq reply` decision files. The decision reader still
-accepts that field and longer consent summaries for compatibility. A later
-change can enable them after deployed readers accept them.
+emits an `effect` key. `amq send` and `amq reply` decision files limit option
+summaries to 200 codepoints. Phone learning consent summaries can use 2300
+codepoints. The decision reader still accepts the effect field for
+compatibility.
 
-Board write proof carries the board channel, question ID, question digest,
-and write label, with no answer or event ID. Terminal write proof is invalid.
-Readers require the exact question rule and a published decision at or after
-publication. Released
-readers that do not know this shape fail closed on the whole learning store;
-a reset on such an older binary can move that store aside, so apply local
-writes only after every local reader upgrades.
+Board write proof carries the channel, question ID, question digest, and
+write label, with no answer or event ID. Readers require the exact
+question rule and a published decision at or after publication. Phone and
+board writes store `kind: write`. A v0.275.0 or older reader fails closed on
+the whole learning store. Reset on such a binary moves the store aside, after
+which forget loses ownership of AMQ-added rules. Apply phone or board writes
+only after every local reader upgrades.
 
 Publication commits the question ID, thread, creation time, actor, content
 digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes
@@ -247,6 +249,7 @@ amq permissions status --json
 amq permissions list [--json]
 amq permissions show [--json] <key>
 amq permissions decide <key> block
+amq permissions forget <key>
 amq permissions reset
 ```
 
@@ -254,9 +257,10 @@ amq permissions reset
 sessions are refused through `ownerproof.GuardWrite`. Identical replays are
 idempotent and conflicting decisions are refused.
 
-The `amq permissions forget <key>` command is registered only when the
-mixed-reader consent gate opens. Its lifecycle removes only the exact rule
-that AMQ verifiably added and whose text is unchanged. It leaves `$defaults`, lookalike rules, and
+The `amq permissions forget <key>` command is registered. It fits terminal
+Block-only because it only narrows permissions: its lifecycle removes only
+the exact rule that AMQ verifiably added and whose text is unchanged. It never
+records a terminal write decision. It leaves `$defaults`, lookalike rules, and
 every other setting in place. If the same rule existed before AMQ's answer or
 an unforgotten decision in any queue uses it, forget leaves it and says why.
 The last verified shared reference can remove an AMQ-added rule. A missing or

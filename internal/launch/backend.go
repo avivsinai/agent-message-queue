@@ -216,6 +216,9 @@ type CreateRequest struct {
 	// JoinRetry marks a join that an earlier attempt began: a terminal may exist
 	// that JoinDeltas does not record.
 	JoinRetry bool
+	// JoinRearm validates and resets a reopened seat's ticket before the backend
+	// creates its replacement resource. Nil requires no re-arm.
+	JoinRearm func(string) error
 	// JoinNeighbors are the panes beside the layout before the first attempt.
 	JoinNeighbors []string
 	// JoinDeltas records windows already added to JoinBinding so a retry can
@@ -288,8 +291,10 @@ type CloseResult struct {
 	// Closed lists individually acknowledged calls. Outcome also covers the
 	// final, backend-wide absence check.
 	Refused []string `json:"refused,omitempty"`
-	Closed  []string `json:"closed,omitempty"`
-	Absent  []string `json:"absent,omitempty"`
+	// Occupied is the subset of Refused whose terminals are proven occupied.
+	Occupied []string `json:"occupied,omitempty"`
+	Closed   []string `json:"closed,omitempty"`
+	Absent   []string `json:"absent,omitempty"`
 	// Uncertain identifies a call whose effect could not be confirmed.
 	Uncertain    []string `json:"uncertain,omitempty"`
 	NotAttempted []string `json:"not_attempted,omitempty"`

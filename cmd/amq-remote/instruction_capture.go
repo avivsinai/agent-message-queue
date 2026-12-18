@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
@@ -186,6 +187,9 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 						err = errors.New("committed capture readback differs from the submitted evidence")
 					} else {
 						result = instruction.CaptureResult{Captured: true, ID: record.ID}
+						if _, aliasErr := displayid.AllocateRecord(deliveryRoot, displayid.KindOwnerRecord, input.EventID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+							warn(fmt.Errorf("display alias deferred: %w", aliasErr))
+						}
 					}
 				}
 			}
@@ -206,7 +210,7 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 			if result.Reason == "capture_staged" {
 				status = "unknown"
 			}
-		} else if result.Reason == "capture_disabled" || result.Reason == "amq_injected_input" || result.Reason == "amq_wake_notice" || result.Reason == "empty_prompt" {
+		} else if result.Reason == "capture_disabled" || result.Reason == "capture_harness_unsupported" || result.Reason == "amq_injected_input" || result.Reason == "amq_wake_notice" || result.Reason == "empty_prompt" {
 			status = "refused"
 		}
 		if result.Reason == "amq_injected_input" && instruction.HasInjectedWakeLine(req.Words) {

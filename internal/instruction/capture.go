@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -30,10 +31,14 @@ const (
 
 var ErrCaptureLimit = errors.New("owner evidence retention limit requires pruning")
 
-// supportedCaptureHarnesses is the single list of native harnesses that can
-// carry a verified owner-terminal binding. The validator and the CLI help
-// both draw from it so user-facing text cannot drift from accepted values.
+const captureHarnessUnsupported = "capture_harness_unsupported"
+
+// supportedCaptureHarnesses is the writer list used by instruction configure.
 var supportedCaptureHarnesses = []string{"claude", "pi"}
+
+// readerCaptureHarnesses also accepts formats whose writer ships in a later
+// release. Reading a newer config must not make the older writer offer it.
+var readerCaptureHarnesses = []string{"claude", "pi", "agy", "codex"}
 
 // SupportedCaptureHarnesses returns the harness identifiers accepted by
 // `amq instruction configure --harness`. Callers must treat the result as
@@ -44,8 +49,8 @@ func SupportedCaptureHarnesses() []string {
 	return out
 }
 
-func isSupportedCaptureHarness(name string) bool {
-	return slices.Contains(supportedCaptureHarnesses, name)
+func isReadableCaptureHarness(name string) bool {
+	return slices.Contains(readerCaptureHarnesses, name)
 }
 
 // CaptureConfig names exactly which native terminal the operator enabled.
@@ -203,10 +208,10 @@ func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, erro
 	if err != nil {
 		return CaptureConfig{}, err
 	}
-	return cfg, cfg.validate(root, seat)
+	return cfg, cfg.validate(root, seat, false)
 }
 
-func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string) error {
+func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string, writer bool) error {
 	if cfg.Schema != CaptureSchema {
 		return fmt.Errorf("unsupported capture settings schema %d", cfg.Schema)
 	}
@@ -222,8 +227,14 @@ func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string) error {
 	if cfg.MaxAgeSeconds < 1 || cfg.MaxAgeSeconds > int64(365*24*time.Hour/time.Second) {
 		return fmt.Errorf("max_age_seconds must be between 1 and one year")
 	}
-	if cfg.Harness != "" && !isSupportedCaptureHarness(cfg.Harness) {
-		return fmt.Errorf("unsupported capture harness %q", cfg.Harness)
+	if cfg.Harness != "" {
+		supported := isReadableCaptureHarness(cfg.Harness)
+		if writer && cfg.Enabled {
+			supported = slices.Contains(supportedCaptureHarnesses, cfg.Harness)
+		}
+		if !supported {
+			return fmt.Errorf("unsupported capture harness %q", cfg.Harness)
+		}
 	}
 	if cfg.Enabled && seat == thread.HumanHandle {
 		return fmt.Errorf("capture seat must be an owner-facing lead, not the reserved %q handle", thread.HumanHandle)
@@ -245,11 +256,11 @@ func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string) error {
 // WriteCaptureConfig changes only configuration after reloading and applying
 // the same binding checks as capture. The caller must be an unpinned owner.
 func WriteCaptureConfig(root *fsq.DeliveryRoot, cfg CaptureConfig) error {
-	if err := cfg.validate(root, cfg.Seat); err != nil {
+	if err := cfg.validate(root, cfg.Seat, true); err != nil {
 		return err
 	}
 	return WithOwnerEvidenceLock(root, func() error {
-		if err := cfg.validate(root, cfg.Seat); err != nil {
+		if err := cfg.validate(root, cfg.Seat, true); err != nil {
 			return err
 		}
 		if cfg.Enabled {
@@ -361,7 +372,13 @@ func finishStagedCapture(root *fsq.DeliveryRoot, input TerminalInput, expected C
 // CaptureTerminal writes a raw terminal observation, not an instruction. The
 // input's observation time supplies both the evidence and message timestamps.
 func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult, error) {
-	return captureTerminalWithPruneBudget(root, input, capturePruneBudget)
+	out, err := captureTerminalWithPruneBudget(root, input, capturePruneBudget)
+	if err == nil && out.Captured && out.Reason == "" {
+		if _, aliasErr := displayid.AllocateRecord(root, displayid.KindOwnerRecord, input.EventID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+			retentionLogger.Printf("capture %s is saved; display alias deferred: %v", input.EventID, aliasErr)
+		}
+	}
+	return out, err
 }
 
 func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput, pruneBudget time.Duration) (CaptureResult, error) {
@@ -380,6 +397,10 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 	}
 	if !cfg.Enabled {
 		out.Reason = "capture_disabled"
+		return out, nil
+	}
+	if !slices.Contains(supportedCaptureHarnesses, input.Harness) {
+		out.Reason = captureHarnessUnsupported
 		return out, nil
 	}
 	if input.SourceBodySHA256 == "" {
@@ -410,6 +431,10 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 		}
 		if !cfg.Enabled {
 			out.Reason = "capture_disabled"
+			return nil
+		}
+		if !slices.Contains(supportedCaptureHarnesses, input.Harness) {
+			out.Reason = captureHarnessUnsupported
 			return nil
 		}
 		matches := input.Harness == cfg.Harness && input.NativeSession == cfg.NativeSession &&

@@ -17,7 +17,7 @@ import (
 // Regression: the learning thread is longer than the message format's
 // task_ref limit. Keep that thread identity, but bound its task_ref digest.
 // The board must not turn its answer into an unrecorded ordinary reply.
-func TestPermissionLearningQuestionOffersOnlyBoardDeny(t *testing.T) {
+func TestPermissionLearningQuestionOffersBoardDenyAndWrite(t *testing.T) {
 	home := t.TempDir()
 	identity, err := fsq.SnapshotDeliveryRoot(home)
 	if err != nil {
@@ -84,16 +84,19 @@ func TestPermissionLearningQuestionOffersOnlyBoardDeny(t *testing.T) {
 		t.Fatalf("inbox items = %+v", model.Inbox.Items)
 	}
 	item := model.Inbox.Items[0]
-	if len(item.Options) != 1 || item.Options[0].Label != permlearn.LabelBlock || len(item.Answer) != 0 || item.NoAnswer != "" {
+	if len(item.Options) != 2 || item.Options[0].Label != permlearn.LabelBlock ||
+		item.Options[1].Label != permlearn.WriteDecisionLabel() || len(item.Answer) != 0 || item.NoAnswer != "" {
 		t.Fatalf("learning answers = %+v / %+v, no answer = %q", item.Options, item.Answer, item.NoAnswer)
 	}
 	var page bytes.Buffer
 	if err := writeLiveHTML(&page, model, "write-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), "Copy answer:") || strings.Contains(page.String(), "Answer on the phone") ||
-		!strings.Contains(page.String(), `data-option="Keep blocked"`) || strings.Contains(page.String(), "data-permlearn-write") {
-		t.Fatalf("board controls: copy=%t phone=%t deny=%t write=%t", strings.Contains(page.String(), "Copy answer:"), strings.Contains(page.String(), "Answer on the phone"), strings.Contains(page.String(), `data-option="Keep blocked"`), strings.Contains(page.String(), "data-permlearn-write"))
+	genericPhoneRow := `>Answer on the phone, or run `
+	if strings.Contains(page.String(), "Copy answer:") || strings.Contains(page.String(), genericPhoneRow) ||
+		!strings.Contains(page.String(), "Allow and auto-allow: use the board passkey or answer on the phone.") ||
+		!strings.Contains(page.String(), `data-option="Keep blocked"`) || !strings.Contains(page.String(), "data-permlearn-write") {
+		t.Fatalf("board controls: copy=%t generic_phone=%t hint=%t deny=%t write=%t", strings.Contains(page.String(), "Copy answer:"), strings.Contains(page.String(), genericPhoneRow), strings.Contains(page.String(), "Allow and auto-allow: use the board passkey or answer on the phone."), strings.Contains(page.String(), `data-option="Keep blocked"`), strings.Contains(page.String(), "data-permlearn-write"))
 	}
 	taskRef, present, err := format.ParseTaskRef(message.Header.Context)
 	if err != nil || !present {
