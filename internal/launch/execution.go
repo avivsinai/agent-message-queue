@@ -1181,7 +1181,8 @@ func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 }
 
 func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
-	// A ticket without a backend identity keeps the commands identity.
+	// A mint ticket without a backend identity keeps the commands
+	// identity.
 	backend, profile := ticket.Backend, ticket.Profile
 	if backend == "" {
 		backend, profile = CommandsBackendName, CommandsProfile().Identity()
@@ -1606,7 +1607,7 @@ func AwaitParentLaunch(root *fsq.DeliveryRoot, nonce string) error {
 }
 
 // RevertExecution records a provider exec failure. It demotes only a ready
-// generation created by this exact ticket; an older resumed identity is
+// mint generation created by this exact ticket; an older resumed identity is
 // retained.
 func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
@@ -1624,7 +1625,7 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 		}
 		return fmt.Errorf("execution ticket nonce mismatch")
 	}
-	if ticket.Mode == AdapterModeMint || (ticket.Mode == AdapterModeCapture && ticket.Provider == AgyProvider && !ticket.PreSpawnAcquire && ticket.State == ExecutionAcknowledged) {
+	if ticket.Mode == AdapterModeMint {
 		record, loadErr := LoadConversation(root, handle)
 		if loadErr != nil {
 			return loadErr
@@ -1652,7 +1653,11 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 			_, err = CompareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionIdentityAcquired, "spawn_failed")
 			return err
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
+		from := ExecutionSpawnAttempted
+		if ticket.Provider == AgyProvider && ticket.State == ExecutionAcknowledged {
+			from = ExecutionAcknowledged
+		}
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = nil
 		})
 		return err
