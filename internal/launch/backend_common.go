@@ -180,7 +180,15 @@ func checkBindingContext(binding BindingRecord, backend string, profile Profile,
 	return nil
 }
 
-var errCloseRefused = errors.New("terminal close refused")
+var (
+	errCloseRefused     = errors.New("terminal close refused")
+	errTerminalOccupied = errors.New("terminal still has a process")
+)
+
+type terminalOccupiedError struct{ terminal string }
+
+func (e terminalOccupiedError) Error() string { return e.terminal + " still has a process" }
+func (e terminalOccupiedError) Unwrap() error { return errTerminalOccupied }
 
 // ownedTerminalClose accepts only a positively identified layout. An absent
 // parent needs a backend-wide leaf check because terminals can move.
@@ -235,6 +243,9 @@ func (c ownedTerminalClose) run() (result CloseResult) {
 				if err := c.checkVacant(ctx, id); err != nil {
 					result.Reason = err.Error()
 					result.Refused = []string{id}
+					if errors.Is(err, errTerminalOccupied) {
+						result.Occupied = []string{id}
+					}
 					return result
 				}
 			}

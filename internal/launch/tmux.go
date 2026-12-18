@@ -245,7 +245,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 				return err
 			}
 			if strings.TrimSpace(dead) != "1" {
-				return fmt.Errorf("tmux pane %s still has a process", pane)
+				return terminalOccupiedError{terminal: "tmux pane " + pane}
 			}
 			return nil
 		},

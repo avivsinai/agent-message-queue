@@ -518,9 +518,14 @@ func recordStopPreview(r *LayoutCloseResult, result CloseResult, err error, indi
 	r.DryRun = true
 	ok := r.recordBackendResult(result, err, indices)
 	r.DryRun = savedDry
-	// A refused stop preview proves that its bound terminal is still occupied.
+	// Only positive occupancy evidence proves that a refused target is live.
 	for _, id := range result.Refused {
-		if i, found := indices[strings.ToLower(id)]; found {
+		i, found := indices[strings.ToLower(id)]
+		if !found {
+			continue
+		}
+		r.Targets[i].StopState = "unknown"
+		if slices.Contains(result.Occupied, id) {
 			r.Targets[i].StopState = "still_running"
 		}
 	}
