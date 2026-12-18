@@ -30,7 +30,9 @@ var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // AutoAllowRule returns the exact prose shown in the owner question and, after
 // a verified allow answer, inserted into autoMode.allow. Part is the stored,
 // structurally masked command shape and ProjectRoot is the canonical full path;
-// raw tool input is never reconstructed.
+// raw tool input is never reconstructed. ActionExact is required when Shape is
+// empty. With Shape set, structural equality between Shape and Part determines
+// exactness; the risk-class gate excludes interpreters whose shape is not the action.
 func AutoAllowRule(event Event) (string, error) {
 	shape := autoAllowText(event.Part)
 	if shape == "" || len(shape) > maxAutoAllowShapeBytes || strings.ContainsAny(shape, "*?") ||

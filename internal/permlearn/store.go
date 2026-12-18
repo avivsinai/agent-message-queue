@@ -176,8 +176,7 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 		return false, ErrInvalidDecision
 	}
 	copy := decision
-	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board" ||
-		decision.Proof.Channel == "terminal" && decision.Proof.QuestionID != ""
+	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board"
 	if questionProof {
 		if record.Status != Pending || record.Question == nil || !record.Published ||
 			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
@@ -213,16 +212,8 @@ func validateDecision(decision Decision) error {
 	}
 	switch decision.Proof.Channel {
 	case "terminal":
-		if decision.Kind == KindBlock {
-			if decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
-				decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
-				return ErrInvalidDecision
-			}
-			break
-		}
-		if decision.Kind != KindWrite || decision.AutoAllowRule == "" || decision.Proof.OptionLabel != WriteDecisionLabel() ||
-			!validMessageID(decision.Proof.QuestionID) || !validDigest(decision.Proof.QuestionDigest) ||
-			decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+		if decision.Kind != KindBlock || decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
+			decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
 			return ErrInvalidDecision
 		}
 	case "board":
