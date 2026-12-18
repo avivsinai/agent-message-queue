@@ -523,6 +523,24 @@ func testSiblingWorktreeExactRoot(t *testing.T, amqBinary, binDir string) {
 	codexProvider := filepath.Join(providerDir, "codex")
 	wrapperPath := filepath.Join(providerDir, "seat-wrapper")
 	wrapperRecord := filepath.Join(providerDir, "wrapper-argv")
+	hookHelper := filepath.Join(providerDir, "hook-command")
+	hookHelperSource := filepath.Join(providerDir, "hook_command.go")
+	if err := os.WriteFile(hookHelperSource, []byte(`package main
+import ("encoding/json"; "fmt"; "os")
+func main() {
+	if len(os.Args) != 2 { os.Exit(64) }
+	var doc struct { Hooks map[string][]struct { Hooks []struct { Command string } } }
+	if json.Unmarshal([]byte(os.Args[1]), &doc) != nil { os.Exit(64) }
+	groups := doc.Hooks["UserPromptSubmit"]
+	if len(groups) != 1 || len(groups[0].Hooks) != 1 { os.Exit(64) }
+	fmt.Print(groups[0].Hooks[0].Command)
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("go", "build", "-o", hookHelper, hookHelperSource).CombinedOutput(); err != nil {
+		t.Fatalf("build inline-hook helper: %v\n%s", err, output)
+	}
 	proofScript := func(capabilities string) string {
 		return `#!/bin/sh
 set -eu
@@ -534,7 +552,7 @@ if [ -n "${AM_ME:-}" ]; then
         if [ "$1" = "--settings" ]; then settings=$2; shift 2; else shift; fi
       done
       [ -n "$settings" ]
-      hook=$(node -e 'const s=JSON.parse(process.argv[1]); const groups=s.hooks.UserPromptSubmit; if (!Array.isArray(groups) || groups.length !== 1 || groups[0].hooks.length !== 1) process.exit(64); process.stdout.write(groups[0].hooks[0].command);' "$settings")
+      hook=$(` + shellQuoteArg(hookHelper) + ` "$settings")
       printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"inline-managed-proof"}' | /bin/sh -c "$hook"
       exec amq --no-update-check send --root "$AM_ROOT" --me claude --to codex --body "exact-root-message" ;;
     codex) exec amq --no-update-check drain --root "$AM_ROOT" --me codex --include-body ;;
