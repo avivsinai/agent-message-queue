@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.284.0](https://github.com/avivsinai/agent-message-queue/compare/v0.283.0...v0.284.0) (2026-12-18)
+
+
+### Features
+
+* **board:** open a detail panel from the Teams canvas ([#2730](https://github.com/avivsinai/agent-message-queue/issues/2730)) ([cd8ba21](https://github.com/avivsinai/agent-message-queue/commit/cd8ba211418e78e7252aab29648101f9edf9136e)), closes [#2682](https://github.com/avivsinai/agent-message-queue/issues/2682)
+* **instruction:** write stable display aliases and import owner history ([#2725](https://github.com/avivsinai/agent-message-queue/issues/2725)) ([78dced3](https://github.com/avivsinai/agent-message-queue/commit/78dced38a317a58647ca2b5b4c251eaa700c210f))
+* **launch:** join declared seats to a running Ghostty layout ([#2642](https://github.com/avivsinai/agent-message-queue/issues/2642)) ([187cdb4](https://github.com/avivsinai/agent-message-queue/commit/187cdb405bded134a4eb1082d63162ebfde83159))
+* **permissions:** phone writes, Undo and forget; restart machine agent ([29e7edb](https://github.com/avivsinai/agent-message-queue/commit/29e7edb9dc9e4115a144f8aebf048f514215532d))
+
+
+### Bug Fixes
+
+* **launch:** correct the Ghostty placement remedy ([#2742](https://github.com/avivsinai/agent-message-queue/issues/2742)) ([12c8942](https://github.com/avivsinai/agent-message-queue/commit/12c89428d344febedc0c2d9734b0fd1f631dbdd5))
+* **wake:** stop re-asking the pi bridge after repeated failed doorbell turns ([#2734](https://github.com/avivsinai/agent-message-queue/issues/2734)) ([875a6ca](https://github.com/avivsinai/agent-message-queue/commit/875a6caee2f5e21078901560b6b12ef557a08062))
+
+
+### Performance Improvements
+
+* **board:** read history index metadata without a full decode and stream the view ([#2739](https://github.com/avivsinai/agent-message-queue/issues/2739)) ([338ca6d](https://github.com/avivsinai/agent-message-queue/commit/338ca6d677db89953008c54d8a33ff104190071c))
+
 ## [0.283.0](https://github.com/avivsinai/agent-message-queue/compare/v0.282.0...v0.283.0) (2026-12-18)
 
 
