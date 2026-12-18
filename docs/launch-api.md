@@ -845,10 +845,9 @@ denial flag, checks the saved denial again before starting the seat. Decision
 logs name the file and matching entry only when argv is built for an actual
 start, not for Prepare or dry-run.
 
-Pi `--no-approve`/`-na`, agy
-`--dangerously-skip-permissions`, Codex `--yolo`,
-Cursor `--force`/`--yolo`, or Claude `--permission-mode bypassPermissions`
-needs this AMQ release or later on every machine that launches the project.
+Pi `--no-approve`/`-na`, Codex `--yolo`, or Claude
+`--permission-mode bypassPermissions` needs this AMQ release or later on every
+machine that launches the project.
 Older releases refuse that seat (code 6) and can start the other seats.
 
 Approval lets project code run before a model turn. Use it only for a folder

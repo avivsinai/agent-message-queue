@@ -301,7 +301,7 @@ func TestReconcileRefusesCommittedPiApproval(t *testing.T) {
 	}
 }
 
-// #2718: replay scanned raw command tokens instead of partitioned trust flags.
+// #2718: this row detects a removed replay guard through unexpected trust pinning.
 func TestPiApprovalJournalReplayRechecksRequestAndTrust(t *testing.T) {
 	for _, test := range []struct {
 		name     string
