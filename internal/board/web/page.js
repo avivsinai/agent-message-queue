@@ -174,6 +174,9 @@
     });
     filter(chosen);
     placeSecondary();
+    var detail = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-team-detail]") : null;
+    var keepTeamPanelFocus = current === "team" && detail && !detail.hidden;
+    if (keepTeamPanelFocus) { preserveScroll = true; target = null; }
     // The page decides its own scroll for every entry: a view address opens
     // at the top, a record fragment scrolls to its record. The browser
     // scrolls to a fragment's element before hashchange fires, and a young
@@ -212,6 +215,7 @@
     // (it retries while the document is young); one more turn puts the
     // page back where this function decided it belongs.
     window.setTimeout(function () {
+      if (keepTeamPanelFocus) { return; }
       if (preserveScroll && saved.scroll) { window.scrollTo(saved.scroll.x || 0, saved.scroll.y || 0); }
       else if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, 0); }
     }, 0);
