@@ -1019,7 +1019,6 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 	}
 }
 
-
 // wakePiBridgeDoorbellFailureCohort keys the failure count by the unread
 // cohort's id set: a drain empties the set and new mail changes it, so both
 // reset the count without extra bookkeeping.
@@ -1663,7 +1662,6 @@ func readWakePiBridgeAcceptedAt(doorbellDir, attemptID string, now time.Time) (t
 	}
 	return at.UTC(), true
 }
-
 
 // readWakePiBridgeTurnFile reads one turn attestation file.
 func readWakePiBridgeTurnFile(file string) (*wakePiBridgeTurnState, error) {
