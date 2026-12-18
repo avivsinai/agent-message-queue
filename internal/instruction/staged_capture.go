@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -150,6 +151,10 @@ func ingestStagedCaptures(root *fsq.DeliveryRoot) {
 		if err != nil || !cfg.Enabled || cfg.Harness != source.Harness || cfg.NativeSession != source.NativeSession ||
 			cfg.Seat != source.Seat || cfg.TargetID != source.TargetID || cfg.Instance != source.Instance {
 			retentionLogger.Printf("staged capture %s no longer matches its enabled binding", msg.Header.ID)
+			continue
+		}
+		if !slices.Contains(supportedCaptureHarnesses, source.Harness) {
+			retentionLogger.Printf("staged capture %s has a reader-only harness", msg.Header.ID)
 			continue
 		}
 		canonical := filepath.Join(dir, msg.Header.ID+".md")
