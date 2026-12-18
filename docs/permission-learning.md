@@ -176,16 +176,16 @@ remembered with `applied=false`, sends `Choice remembered. Auto-mode rule was
 not verified.`, and does not enter a retry loop.
 
 The option text is identical on the terminal, board, and phone. No writer
-emits an `effect` key or an option summary over 200 codepoints yet. This
-includes `amq send` and `amq reply` decision files. The decision reader still
-accepts that field and longer consent summaries for compatibility. A later
-change can enable them after deployed readers accept them.
+emits an `effect` key. `amq send` and `amq reply` decision files limit option
+summaries to 200 codepoints. Phone learning consent summaries can use 2300
+codepoints. The decision reader still accepts the effect field for
+compatibility.
 
-Board and terminal write proof carries the channel, question ID, question
-digest, and write label, with no answer or event ID. Readers require the exact
+Board write proof carries the channel, question ID, question digest, and
+write label, with no answer or event ID. Readers require the exact
 question rule and a published decision at or after publication. Released
 readers that do not know this shape fail closed on the whole learning store;
-a reset on such an older binary can move that store aside, so apply local
+a reset on such an older binary can move that store aside, so apply board
 writes only after every local reader upgrades.
 
 Publication commits the question ID, thread, creation time, actor, content
