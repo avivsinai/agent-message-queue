@@ -75,9 +75,11 @@ func TestPermissionLearningQuestionOffersOnlyBoardDeny(t *testing.T) {
 	if err := writeLiveHTML(&page, model, "write-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), "Copy answer:") || strings.Contains(page.String(), "Answer on the phone") ||
+	genericPhoneRow := `>Answer on the phone, or run `
+	if strings.Contains(page.String(), "Copy answer:") || strings.Contains(page.String(), genericPhoneRow) ||
+		!strings.Contains(page.String(), "Allow and auto-allow: answer on the phone.") ||
 		!strings.Contains(page.String(), `data-option="Keep blocked"`) || strings.Contains(page.String(), "data-permlearn-write") {
-		t.Fatalf("board controls: copy=%t phone=%t deny=%t write=%t", strings.Contains(page.String(), "Copy answer:"), strings.Contains(page.String(), "Answer on the phone"), strings.Contains(page.String(), `data-option="Keep blocked"`), strings.Contains(page.String(), "data-permlearn-write"))
+		t.Fatalf("board controls: copy=%t generic_phone=%t hint=%t deny=%t write=%t", strings.Contains(page.String(), "Copy answer:"), strings.Contains(page.String(), genericPhoneRow), strings.Contains(page.String(), "Allow and auto-allow: answer on the phone."), strings.Contains(page.String(), `data-option="Keep blocked"`), strings.Contains(page.String(), "data-permlearn-write"))
 	}
 	taskRef, present, err := format.ParseTaskRef(message.Header.Context)
 	if err != nil || !present {
