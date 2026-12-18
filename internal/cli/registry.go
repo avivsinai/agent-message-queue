@@ -1,10 +1,6 @@
 package cli
 
-import (
-	"fmt"
-
-	"github.com/avivsinai/agent-message-queue/internal/permlearn"
-)
+import "fmt"
 
 func permissionChildren() []CommandInfo {
 	children := []CommandInfo{
@@ -12,9 +8,7 @@ func permissionChildren() []CommandInfo {
 		{Name: "list", Summary: "List permission-learning records"},
 		{Name: "show", Summary: "Show one permission-learning record"},
 		{Name: "decide", Summary: "Record an owner-terminal block decision"},
-	}
-	if permlearn.AutoAllowConsentEnabled() {
-		children = append(children, CommandInfo{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"})
+		{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"},
 	}
 	return append(children, CommandInfo{Name: "reset", Summary: "Preserve and reset permission-learning state"})
 }

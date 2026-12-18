@@ -88,7 +88,7 @@ func (adapter *CodexAdapter) ValidateCommittedConfig(request CommittedConfigRequ
 	if err := validateSeatStatusProvider(request.EnvOverlay, CodexProvider); err != nil {
 		return err
 	}
-	return validateCommittedConfig(request, codexEnvRules(), codexArgRules())
+	return validateCommittedConfig(request, codexEnvRules(), codexArgRules(), codexBypassArgs())
 }
 
 // probe returns the Codex CLI's standard capability report, plus the
@@ -380,7 +380,10 @@ func validateCodexConfigOverrides(args []string) error {
 }
 
 func codexBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--dangerously-bypass-approvals-and-sandbox": {}}
+	return map[string]struct{}{
+		"--dangerously-bypass-approvals-and-sandbox": {},
+		"--yolo": {},
+	}
 }
 
 func codexVersion(output string) string {

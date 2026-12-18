@@ -28,7 +28,7 @@ func (adapter *AgyAdapter) ValidateCommittedConfig(request CommittedConfigReques
 	if err := validateSeatStatusProvider(request.EnvOverlay, AgyProvider); err != nil {
 		return err
 	}
-	return validateCommittedConfig(request, agyEnvRules(), agyArgRules())
+	return validateCommittedConfig(request, agyEnvRules(), agyArgRules(), agyBypassArgs())
 }
 
 func (adapter *AgyAdapter) Capabilities(ctx context.Context) AdapterCapabilities {

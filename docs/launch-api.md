@@ -175,6 +175,11 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Google CLI (`agy`) | `--model` | safe value |
 | Google CLI (`agy`) | `--dangerously-skip-permissions` | none; this exact owner-trusted flag precedes the AMQ-owned conversation argument |
 
+Operator bypass input also accepts the exact two-argument Claude form
+`--permission-mode bypassPermissions`. It is not one argv token, and a seat
+accepts at most one `--permission-mode` flag so provider values cannot be
+reordered.
+
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
@@ -308,9 +313,10 @@ A fresh seat that cannot report its conversation within 15 seconds refuses with
 `Google CLI did not report its conversation within 15s`. On failed acquisition
 only, its terminal separately shows `Google CLI said: <first diagnostic line>`;
 provider output never enters the returned error, ticket evidence or stored logs.
-Declared conversation, resume/continue, print, input/output-format and
-permission-protocol flags are refused; allowed `--model`, `--mode`, and
-`--effort` remain passthrough declarations. A version older than 1.5.20 or
+Declared conversation, resume/continue, print, input/output-format and other
+permission-protocol flags are refused. The exact
+`--dangerously-skip-permissions` bypass flag and allowed `--model`, `--mode`,
+and `--effort` remain passthrough declarations. A version older than 1.5.20 or
 one that cannot fulfill the observed identity protocol is refused at Prepare.
 A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
@@ -830,21 +836,33 @@ seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
 caller input only; committed `.amq/launch.json` and role arguments cannot set
 it.
 
-The resulting argv is part of the trusted plan digest. Prepare and Apply must
-use the same opt-in, so the person or program approving the plan sees the
-change. A nearest saved Pi trust entry of `false` wins: AMQ omits `--approve`
-and logs the skip with the checked file and matching key. An unreadable or
-invalid trust store fails closed. AMQ only reads this state and never creates
-or changes `trust.json`.
+Pi provider arguments may carry only `--no-approve`/`-na`. An `--approve` or
+`-a` argument refuses and names `--approve-pi`, whether it comes from committed
+`.amq/launch.json`, role arguments, or API participant arguments. Project
+approval is operator input only through `--approve-pi`/`approve_pi`.
+
+An explicit denial passes as written, with the same exact-subject trust
+confirmation as other bypass flags. `--approve-pi` then adds nothing and logs
+that decision. AMQ does not read Pi `trust.json` for that seat on start or
+replay. Without a denial flag, the resulting argv is part of the trusted plan
+digest, Prepare and Apply must use the same opt-in, and a nearest saved `false`
+wins: AMQ omits its automatic `--approve` and logs the checked file and
+matching key. An unreadable or invalid trust store fails closed. AMQ only
+reads this state and never creates or changes `trust.json`.
 
 AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
 way as Pi. A relative result is refused because AMQ and the seat can have
 different working directories. AMQ pins the absolute directory in the seat
 environment, so Pi reads the same `trust.json` that AMQ checked. Launch
-journals record the opt-in. A replay refuses a changed opt-in and checks the
-saved denial again before starting the seat. Decision logs name the file and
-matching entry only when argv is built for an actual start, not for Prepare or
-dry-run.
+journals record the opt-in. A replay refuses a changed opt-in and, without a
+denial flag, checks the saved denial again before starting the seat. Decision
+logs name the file and matching entry only when argv is built for an actual
+start, not for Prepare or dry-run.
+
+Pi `--no-approve`/`-na`, Codex `--yolo`, or Claude
+`--permission-mode bypassPermissions` needs this AMQ release or later on every
+machine that launches the project.
+Older releases refuse that seat (code 6) and can start the other seats.
 
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool

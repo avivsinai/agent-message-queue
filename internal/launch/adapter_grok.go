@@ -24,7 +24,7 @@ func (adapter *GrokAdapter) Name() string      { return GrokProvider }
 func (adapter *GrokAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *GrokAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	if err := validateCommittedConfig(request, grokEnvRules(), grokArgRules()); err != nil {
+	if err := validateCommittedConfig(request, grokEnvRules(), grokArgRules(), grokBypassArgs()); err != nil {
 		return err
 	}
 	for _, name := range []string{"--tools", "--disallowed-tools"} {
