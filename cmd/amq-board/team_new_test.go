@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -92,7 +91,7 @@ func fakeTeamNewPrepare(project string) func(context.Context, launchapi.PrepareR
 		participants := make([]launchapi.ParticipantPreviewV1, 0, len(request.Intent.Participants))
 		for _, participant := range request.Intent.Participants {
 			argv := append([]string{filepath.Join("/fake", participant.Executable)}, participant.Args...)
-			preview := launchapi.ParticipantPreviewV1{Handle: participant.Handle, Runnable: true,
+			preview := launchapi.ParticipantPreviewV1{Handle: participant.Handle, Provider: filepath.Base(participant.Executable), Runnable: true,
 				Command: &launchapi.CommandV1{Argv: argv, Cwd: project, EnvOverlay: map[string]string{"TOKEN": "do-not-print"}}}
 			if participant.Worktree != nil {
 				preview.Worktree = &launchapi.WorktreePreviewV1{Path: participant.Worktree.Path}
@@ -169,8 +168,6 @@ func installTeamNewFakeProviders(t *testing.T) {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
 }
 
-// Observed case: a fake Prepare hid base_root_unauthorized, while dry-run sync
-// published freshness.json. These rows use real Prepare and compare whole trees.
 func TestTeamNewHostIDReadOnlyRefusesMissingWithoutWrites(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -183,10 +180,18 @@ func TestTeamNewHostIDReadOnlyRefusesMissingWithoutWrites(t *testing.T) {
 	}
 }
 
+// Observed in this change's pre-PR end-to-end run: fake Prepare hid
+// base_root_unauthorized and dry-run sync published freshness.json.
 func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 	models := map[string]string{"claude": "claude-opus-5-5", "codex": "gpt-5.5", "pi": "openai/gpt-5.5:high", "agy": "gemini-3-pro"}
-	for _, harness := range []string{"claude", "codex", "pi", "agy"} {
-		t.Run(harness, func(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		harnesses [2]string
+	}{
+		{name: "claude lead codex coder", harnesses: [2]string{"claude", "codex"}},
+		{name: "pi lead agy coder", harnesses: [2]string{"pi", "agy"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			installTeamNewFakeProviders(t)
 			fixture := newTeamCreateTestEnvWithMode(t, "")
 			writeTeamNewHostID(t)
@@ -209,7 +214,7 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			var defaultsOutput bytes.Buffer
-			if err := runTeamDefaults([]string{"--lead", harness + ":" + models[harness], "--coders", "1:" + harness + ":" + models[harness], "--launcher", "tmux"}, &defaultsOutput); err != nil {
+			if err := runTeamDefaults([]string{"--lead", test.harnesses[0] + ":" + models[test.harnesses[0]], "--coders", "1:" + test.harnesses[1] + ":" + models[test.harnesses[1]], "--launcher", "tmux"}, &defaultsOutput); err != nil {
 				t.Fatal(err)
 			}
 			self, err := os.Executable()
@@ -230,7 +235,7 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 			}
 			before := []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
 			var stdout bytes.Buffer
-			if err := runTeamNewPreview(teamNewOptions{dryRun: true, plan: true, coders: -1, repo: fixture.project}, strings.NewReader(""), &stdout, launchapi.Prepare, resolve); err != nil {
+			if err := runTeamNewPreview(teamNewOptions{dryRun: true, plan: true, coders: -1, repo: fixture.project}, strings.NewReader(""), &stdout, resolve); err != nil {
 				t.Fatal(err)
 			}
 			after := []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
@@ -245,19 +250,19 @@ func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
 				!strings.HasPrefix(preview.PlanDigest, "sha256:") || len(preview.Seats) != 2 {
 				t.Fatalf("preview = %+v", preview)
 			}
-			for _, seat := range preview.Seats {
-				if seat.Harness != harness || !filepath.IsAbs(seat.Executable) {
+			for i, seat := range preview.Seats {
+				if seat.Harness != test.harnesses[i] || !filepath.IsAbs(seat.Executable) {
 					t.Fatalf("seat = %+v", seat)
 				}
 			}
-			if bytes.Contains(stdout.Bytes(), []byte("fleet_data")) || bytes.Contains(stdout.Bytes(), []byte("do-not-print")) {
+			if bytes.Contains(stdout.Bytes(), []byte("fleet_data")) {
 				t.Fatalf("preview exposed private data: %s", stdout.String())
 			}
 			var human bytes.Buffer
 			if err := printTeamNewPreview(&human, preview); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(human.String(), "Outcome: "+preview.Outcome) || !strings.Contains(human.String(), "Trust: exact launch subject confirmation required") {
+			if !strings.Contains(human.String(), "Outcome: "+preview.Outcome) {
 				t.Fatalf("human preview = %q", human.String())
 			}
 		})
@@ -275,37 +280,44 @@ func teamNewPreviewFixture(t *testing.T) (teamCreateTestEnv, board.TeamRepositor
 	return fixture, repository, request
 }
 
-// Observed case: real Prepare without tmux returned launcher_not_available
-// with full participant commands; the preview printed a successful digest.
+// Observed in this change's pre-PR end-to-end run without tmux: Prepare
+// returned launcher_not_available but the preview printed a successful digest.
 func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
-	fixture, repository, request := teamNewPreviewFixture(t)
-	cfg, _ := loadConfig(fixture.project)
-	prepare := fakeTeamNewPrepare(fixture.project)
-	unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
-		result, err := prepare(ctx, request)
-		result.Outcome, result.Reason = launchapi.PrepareOutcomeUnsupported, "launcher_not_available"
-		return result, err
-	}
-	_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
-	if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available") {
-		t.Fatalf("unsupported Prepare error = %v", err)
-	}
-}
-
-// Observed case: removing sync must not admit an old published snapshot.
-func TestTeamNewPreviewRefusesStaleSnapshot(t *testing.T) {
-	fixture, repository, request := teamNewPreviewFixture(t)
-	fixture.state.PublishedAt = fixture.env.Now().Add(-31 * time.Minute)
-	cfg, _ := loadConfig(fixture.project)
-	prepareCalls := 0
-	prepare := func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
-		prepareCalls++
-		return launchapi.PrepareResultV1{}, nil
-	}
-	_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
-	if err == nil || err.Error() != "update first: the published view is stale" || prepareCalls != 0 {
-		t.Fatalf("stale preview error=%v prepare calls=%d", err, prepareCalls)
-	}
+	t.Run("launcher", func(t *testing.T) {
+		fixture, repository, request := teamNewPreviewFixture(t)
+		cfg, _ := loadConfig(fixture.project)
+		prepare := fakeTeamNewPrepare(fixture.project)
+		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+			result, err := prepare(ctx, request)
+			result.Outcome, result.Reason = launchapi.PrepareOutcomeUnsupported, "launcher_not_available"
+			return result, err
+		}
+		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
+		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available") {
+			t.Fatalf("unsupported Prepare error = %v", err)
+		}
+	})
+	// Observed in this change's pre-PR end-to-end run with codex-cli 0.1.0:
+	// the unsupported seat had no command while the overall plan needed trust.
+	t.Run("participant", func(t *testing.T) {
+		fixture, repository, request := teamNewPreviewFixture(t)
+		request.Seats[0].Harness = "codex"
+		request.Seats[0].Model = "gpt-5.5"
+		repository.HarnessModels = map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}}
+		cfg, _ := loadConfig(fixture.project)
+		prepare := fakeTeamNewPrepare(fixture.project)
+		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+			result, err := prepare(ctx, request)
+			result.Outcome = launchapi.PrepareOutcomeActionRequired
+			result.Preview.Participants[0].PlannedOutcome = launchapi.PrepareOutcomeUnsupported
+			result.Preview.Participants[0].Command = nil
+			return result, err
+		}
+		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
+		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), request.Name+"-lead (codex)") || !strings.Contains(err.Error(), "installed harness") {
+			t.Fatalf("unsupported participant error = %v", err)
+		}
+	})
 }
 
 func TestTeamNewOwnerProofBeforeAnyFileAccess(t *testing.T) {

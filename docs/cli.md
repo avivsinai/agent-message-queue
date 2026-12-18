@@ -320,7 +320,7 @@ $ amq team --help
 amq team - Record existing and managed teams
 
 Subcommands:
-  new       Preview or create a team with per-seat harnesses
+  new       Preview a team with per-seat harnesses
   defaults  Save or reset owner team defaults
   declare   Declare an existing fleet's seats and models
   list      List valid and skipped team records

@@ -49,7 +49,7 @@ func init() {
 		{
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			Children: []CommandInfo{
-				{Name: "new", Summary: "Preview or create a team with per-seat harnesses"},
+				{Name: "new", Summary: "Preview a team with per-seat harnesses"},
 				{Name: "defaults", Summary: "Save or reset owner team defaults"},
 				{Name: "declare", Summary: "Declare an existing fleet's seats and models"},
 				{Name: "list", Summary: "List valid and skipped team records"},

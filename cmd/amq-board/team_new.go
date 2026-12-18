@@ -48,6 +48,8 @@ type teamNewPreview struct {
 	Seats       []teamNewSeatPreview      `json:"seats"`
 	Plan        teamCreatePlan            `json:"-"`
 	Prepared    launchapi.PrepareResultV1 `json:"-"`
+
+	trustConfirmation bool
 }
 
 type teamNewSeatPreview struct {
@@ -165,13 +167,6 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if err != nil {
 		return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass a valid name and team settings", err)
 	}
-	agyRequested := repository.Harness == launch.AgyProvider
-	for _, seat := range request.Seats {
-		agyRequested = agyRequested || seat.Harness == launch.AgyProvider
-	}
-	if agyRequested && !slices.Contains(launchapi.Compatibility().Features, launchapi.FeatureAgyAdapter) {
-		return board.TeamCreateRequest{}, exitcode.UsageError("agy team creation needs board agy Prepare in this release")
-	}
 	return request, nil
 }
 
@@ -246,10 +241,19 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 	}
 	preview := teamNewPreview{ActionID: actionID, Request: request, ProjectRoot: repository.ProjectRoot,
 		Launcher: launcher, PlanDigest: prepared.PlanDigest, Outcome: prepared.Outcome, Reason: prepared.Reason,
-		Plan: plan, Prepared: prepared, Seats: []teamNewSeatPreview{}}
+		Plan: plan, Prepared: prepared, Seats: []teamNewSeatPreview{},
+		trustConfirmation: slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+			return action.Kind == launchapi.RequiredActionTrustConfirmation
+		})}
 	for i, participant := range prepared.Preview.Participants {
 		agent := plan.Fleet.Agents[i]
-		if participant.Handle != agent.Handle || participant.Command == nil || len(participant.Command.Argv) == 0 {
+		if participant.Handle != agent.Handle {
+			return teamNewPreview{}, errors.New("launch preview participant does not match the team plan")
+		}
+		if participant.PlannedOutcome == launchapi.PrepareOutcomeUnsupported {
+			return teamNewPreview{}, exitcode.ActionRequiredError("launch preparation refused: %s (%s) is not supported by the installed harness", participant.Handle, participant.Provider)
+		}
+		if participant.Command == nil || len(participant.Command.Argv) == 0 {
 			return teamNewPreview{}, errors.New("launch preview participant does not match the team plan")
 		}
 		keys := make([]string, 0, len(participant.Command.EnvOverlay))
@@ -269,9 +273,14 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nTrust: exact launch subject confirmation required\nPlan digest: %s\n",
+	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
 		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
 		return err
+	}
+	if preview.trustConfirmation {
+		if _, err := fmt.Fprintln(writer, "Trust: exact launch subject confirmation required"); err != nil {
+			return err
+		}
 	}
 	for _, seat := range preview.Seats {
 		if _, err := fmt.Fprintf(writer, "Seat %s %s: %s %s\n  command: %s\n", seat.Type, seat.Handle, seat.Harness, seat.Model, strings.Join(seat.Argv, " ")); err != nil {
@@ -323,7 +332,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, "amq-board: team new accepts no positional arguments")
 		return exitUsage
 	}
-	if err := runTeamNewPreview(options, stdin, stdout, launchapi.Prepare, resolveTeamNewPreviewContext); err != nil {
+	if err := runTeamNewPreview(options, stdin, stdout, resolveTeamNewPreviewContext); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
@@ -331,7 +340,6 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 }
 
 func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
-	prepare func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error),
 	resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error)) error {
 	if !options.dryRun {
 		return exitcode.UsageError("team creation needs the confirmation path; use --dry-run for this preview")
@@ -374,7 +382,7 @@ func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
 	if err != nil {
 		return err
 	}
-	preview, err := previewTeamCreate(ctx, store, env, state, cfg, request, repository, actionID, prepare)
+	preview, err := previewTeamCreate(ctx, store, env, state, cfg, request, repository, actionID, launchapi.Prepare)
 	if err != nil {
 		return err
 	}

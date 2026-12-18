@@ -225,8 +225,7 @@ user file. With no roots, New team prints this command form.
 `~/.amq/team-defaults.json`. `amq team new --dry-run` resolves the current
 configured Git worktree and prints the schema-2 launch preview without
 reserving a team action or changing project files. `--plan` prints that preview as JSON.
-Both commands use the matching `amq-board` sibling and owner proof. Agy is
-available only when the same binary provides board agy Prepare.
+Both commands use the matching `amq-board` sibling and owner proof.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
