@@ -8,16 +8,74 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
+
+// PR review: a staged capture reported saved without an alias.
+func TestOwnerPromptCaptureDuringCleanupAllocatesAlias(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "owner-terminal",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-cl", TargetID: "cc-cl",
+		Instance: "inst-cl", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := instruction.StartNumbering(root); err != nil || !started {
+		t.Fatalf("start = %v %v", started, err)
+	}
+	if err := root.EnsureAgentDirs(thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	file, err := root.OpenLockFile("agents/"+thread.HumanHandle, fsq.OwnerEvidenceCleanupLock, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if ok, err := lock.TryLock(file); err != nil || !ok {
+		t.Fatalf("cleanup lock: %v %v", ok, err)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+	words := "owner words during cleanup"
+	request := ipc.PromptRequest{TargetID: cfg.TargetID, Instance: cfg.Instance,
+		NativeSession: cfg.NativeSession, Mode: "default", Words: words,
+		EventID: "input-cleanup-001", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	var warnings bytes.Buffer
+	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &warnings)(request)
+	if reply.CaptureStatus != "saved" {
+		t.Fatalf("capture reply = %#v, warnings = %q", reply, warnings.String())
+	}
+	index, err := displayid.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: request.EventID}); !found {
+		t.Fatal("saved staged capture has no alias")
+	}
+}
 
 func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 	path := t.TempDir()

@@ -336,8 +336,11 @@ func TestAutoAllowRuleRequiresExactAction(t *testing.T) {
 			if !tc.allow && (ruleErr == nil || record.Event.ActionExact) {
 				t.Fatalf("partial action generation = %q, %v, stored exact = %t", rule, ruleErr, record.Event.ActionExact)
 			}
-			if len(options) != 4 || record.Question.AutoAllowRule != "" {
-				t.Fatalf("deployed-reader gate = %+v, rule = %q", options, record.Question.AutoAllowRule)
+			if tc.allow && (len(options) != 3 || record.Question.AutoAllowRule == "") {
+				t.Fatalf("exact-action write choices = %+v, rule = %q", options, record.Question.AutoAllowRule)
+			}
+			if !tc.allow && (len(options) != 4 || record.Question.AutoAllowRule != "") {
+				t.Fatalf("partial-action choices = %+v, rule = %q", options, record.Question.AutoAllowRule)
 			}
 		})
 	}
@@ -464,8 +467,11 @@ func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
 				return
 			}
 			options := publishedDecisionOptions(t, record)
-			if len(options) != 4 || record.Question.AutoAllowRule != "" {
-				t.Fatalf("command %q deployed-reader options = %d, rule = %q", tc.command, len(options), record.Question.AutoAllowRule)
+			if tc.allow && (len(options) != 3 || record.Question.AutoAllowRule == "") {
+				t.Fatalf("command %q write choices = %+v, rule = %q", tc.command, options, record.Question.AutoAllowRule)
+			}
+			if !tc.allow && (len(options) != 4 || record.Question.AutoAllowRule != "") {
+				t.Fatalf("command %q record-only choices = %+v, rule = %q", tc.command, options, record.Question.AutoAllowRule)
 			}
 		})
 	}
@@ -547,8 +553,8 @@ func TestAutoAllowSameFolderNameInAnotherProjectStillAsks(t *testing.T) {
 	if err != nil || !strings.Contains(secondRule, "/work/two/api") || strings.Contains(secondRule, "/work/one/api") {
 		t.Fatalf("same-named projects shared a rule: %q, %v", secondRule, err)
 	}
-	if secondQuestion.AutoAllowRule != "" || !strings.Contains(string(data), LabelRemember) {
-		t.Fatalf("second project did not get a record-only question: %+v", secondQuestion)
+	if secondQuestion.AutoAllowRule != secondRule || !strings.Contains(string(data), WriteDecisionLabel()) {
+		t.Fatalf("second project did not get its own write question: %+v", secondQuestion)
 	}
 }
 

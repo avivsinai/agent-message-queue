@@ -1058,7 +1058,8 @@ and gets the plain doorbell.
 ## pi bridge doorbell
 
 A seat with a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
-revision 9) is never typed into, whatever `--harness` the wake runs with. The
+revision 9) is never typed into, whatever `--harness` the wake runs with,
+except for the one doorbell_turns_failed operator signal below. The
 bridge is its doorbell. The [pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule)
 owns the process-liveness predicate, owner proof, generation-bound claim,
 one-queued-doorbell limit, `followUp` delivery, and terminal-path bypass rules.
@@ -1070,8 +1071,17 @@ through `amq wake check`, sender hold reports, and held-doorbell notices. The
 cause is `the pi bridge does not answer; mail waits until its turn ends or the
 seat restarts`. Read mail with `amq drain --me <seat> --for-turn` in that
 seat. A busy hold shows there too. The wake retries the bridge until pi
-finishes its turn. The terminal path records `bridge_unloaded`, `no_bridge`,
-or `pi_exited` as its bypass branch.
+finishes its turn.
+
+A doorbell turn that starts and then dies without draining the mail counts
+as one failure for its unread cohort: an accepted:false drop after a claim,
+or an ended turn attestation while the cohort stays unread. After three
+consecutive failures the wake publishes no new bridge ask for that cohort
+and types the full fixed doorbell line once (`doorbell_turns_failed`) as the
+operator signal, then holds quietly until a drain empties the cohort and
+resets the count. The terminal path records `bridge_unloaded`, `no_bridge`,
+`pi_exited`, or `doorbell_turns_failed` as its bypass branch. This
+failure-budget hold is wake memory; `amq wake check` does not show it.
 For a live wake whose bridge is unloaded for new mail,
 `amq doctor --ops --json` reports `pi_bridge: "unloaded"` and the
 `pi_bridge_unloaded` warning, and the Floor wake line shows
