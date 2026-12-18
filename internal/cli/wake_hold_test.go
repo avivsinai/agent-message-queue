@@ -365,8 +365,6 @@ func TestParkedHoldRechecksWithoutCountingAnOffer(t *testing.T) {
 	}
 }
 
-// Issue #1660: informational mail must stay readable without triggering
-// a turn, even when the hook channel has to fall back to terminal input.
 // #2714 and its observed case supersede #1772's no-terminal-offer rule:
 // one bounded reminder prevents an idle seat from waiting 27 minutes for mail.
 func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
@@ -416,8 +414,8 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 		t.Fatalf("new cohort's first offer rang %d times, want one", got)
 	}
 
-	// Review defect: one real cohort with ten undrained additions must stay
-	// inside the cap, with no seeded counters.
+	// Review cap case (https://github.com/avivsinai/agent-message-queue/pull/2714#issuecomment-7829001974):
+	// one real cohort with ten undrained additions and no seeded counters.
 	h = newWakeHoldHarness(t, wakeHoldPolicy{})
 	drive := func() {
 		for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 30; i++ {
@@ -446,6 +444,41 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellLifetimeAttemptCap {
 		t.Fatalf("drive reached %d attempts, want the cap %d", got, wakeDoorbellLifetimeAttemptCap)
 	}
+
+	// Review deferral case (https://github.com/avivsinai/agent-message-queue/pull/2714#issuecomment-7830285862):
+	// a deferred promotion must not become immediately due on every scan.
+	t.Run("deferred promoted attempt", func(t *testing.T) {
+		current := wakeDoorbellTestFiles(t, "pending.md")
+		now := time.Unix(1_800_000_000, 0)
+		state := wakeDoorbellState{}
+		state.arm(current)
+		for range wakeDoorbellInitialAttemptBudget {
+			state.recordAttempt(now)
+		}
+		cfg := wakeConfig{injectMode: wakeInjectModeRaw, doorbell: state}
+		offer := now.Add(wakeDoorbellAttentionRetryMax)
+		plan := promoteParkedTerminalOffer(&cfg, cfg.doorbell.planHeld(offer, current, nil))
+		if !plan.promotedParkedOffer {
+			t.Fatal("first parked offer was not promoted")
+		}
+		recordWakeAttempt(&cfg, offer, current, deferredInjectorErrorForTest())
+		if cfg.doorbell.promotedOffer {
+			t.Fatal("deferred outcome spent the promotion")
+		}
+		deadline, ok := cfg.doorbell.nextDeadline()
+		if !ok || !deadline.After(offer) {
+			t.Fatalf("deferred deadline = %v, %v, want a future deadline", deadline, ok)
+		}
+		attempts := cfg.doorbell.attempts
+		for range 5 {
+			if plan := promoteParkedTerminalOffer(&cfg, cfg.doorbell.planHeld(offer, current, nil)); plan.attempt {
+				t.Fatalf("immediate reattempt: plan = %+v", plan)
+			}
+		}
+		if cfg.doorbell.attempts != attempts {
+			t.Fatalf("attempts grew from %d to %d without a due offer", attempts, cfg.doorbell.attempts)
+		}
+	})
 }
 
 func TestWakePassiveMailStaysQuietAfterHoldAndRestart(t *testing.T) {

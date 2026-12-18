@@ -340,6 +340,9 @@ func (state *wakeDoorbellState) recordDialogHold(now time.Time, recheck time.Dur
 
 func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 	state.recordAttemptWithBase(now, wakeDoorbellRetryBase, wakeDoorbellRetryMax)
+	if state.phase == wakeDoorbellParked {
+		state.nextParkedOffer = state.nextAttempt
+	}
 }
 
 // parkCurrentCohort is the acknowledgement seam: a future injected-ack policy
@@ -408,6 +411,9 @@ func (state *wakeDoorbellState) recordAttentionAttempt(now time.Time) {
 		wakeDoorbellAttentionRetryBase,
 		wakeDoorbellAttentionRetryMax,
 	)
+	if state.phase == wakeDoorbellParked {
+		state.nextParkedOffer = state.nextAttempt
+	}
 	// Additions join the continuously unread cohort and are rendered at its
 	// existing attention deadline. Pulling every decayed retry back to the
 	// 30-second floor lets a steady arrival stream defeat the attention ladder.
