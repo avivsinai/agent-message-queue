@@ -232,7 +232,11 @@ The zero-padded spelling of `OR-12` resolves the same owner record. Owner
 aliases print with at least four digits. Standing orders use `S3`, without
 padding. The alias kind follows the original record: todos, captures, and
 plain owner decisions use OR; a native standing-order decision uses `S<n>`; a
-terminal capture keeps its OR number after promotion to any type. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
+terminal capture keeps its OR number after promotion to any type. Only local
+owner-channel records receive aliases. A todo routed to another project and a
+decision carrying both `standing-order` and `standing-order-withdrawn` receive
+none. A withdrawal carrying only `standing-order-withdrawn` remains a decision
+and receives an OR alias. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
 release reads and writes that index. Start numbering on an empty base root
 with:
 
@@ -246,24 +250,28 @@ a session root. Existing unaliased records wait for the import or backfill
 path. A root with only native owner records has no bundle to import, so it
 cannot start numbering until backfill ships.
 
-This writer ships after a release that contains the display-alias reader.
-Hosts that run `amq-zap` on a numbered root need that reader release or newer.
+Writer use requires a release that contains the display-alias reader. Hosts
+that run `amq-zap` on a numbered root need that reader release or newer.
 The reader requires only `schema` and `aliases` and ignores other top-level
 fields inside schema 1. A native rewrite preserves every unrecognized
 top-level value as raw JSON.
 
 The native writer allocates after the canonical owner-outbox or capture commit.
 It never changes an existing alias. The canonical record and alias index are
-separate commits, so a crash, lock timeout, staged capture, or import
-reservation can leave an alias missing until a later backfill. This never
-rolls back the canonical record.
+separate commits, so a crash, lock timeout, or staged capture can leave an
+alias missing until a later backfill. This never rolls back the canonical
+record. During a pending import, a native record still commits without an
+alias. Rerun the pending import to clear the reservation. Import completion
+does not allocate an alias for that native record; it remains unaliased in
+this release. Later native records can receive aliases after the import
+completes.
 
 Writer fields have these meanings:
 
 | Field | Meaning |
 | --- | --- |
 | `next` | The next unused positive number for each kind. It is greater than every allocated or imported number of that kind. |
-| `import_pending` | True while one reserved import is incomplete. Native records still commit; their aliases wait for backfill. |
+| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases and remain unaliased in this release. Rerun the pending import to clear the reservation and allow later native aliases. |
 | `import_batch` | Present only while pending. `sha256`, `max`, and `reserved_at` bind the exact bundle and its reserved maxima. |
 | `last_import_abort` | Reserved for a future import abort. This release preserves it but never writes it. The reserved range stays used, so numbers are not reused. |
 

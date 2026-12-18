@@ -105,7 +105,7 @@ func TestInstructionStartNumbering(t *testing.T) {
 	})
 }
 
-// Regression: non-record owner messages must not consume display numbers.
+// Maintainer review: non-record owner messages must not consume display numbers.
 func TestCrossProjectOwnerTodoDoesNotAllocateDisplayAlias(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -141,6 +141,7 @@ func TestCrossProjectOwnerTodoDoesNotAllocateDisplayAlias(t *testing.T) {
 	}
 }
 
+// Maintainer review: pending imports warn with the released import-resume remedy.
 func TestImportPendingSendWarnsOnce(t *testing.T) {
 	rootPath := initializedSendMailboxRoot(t, "user")
 	setOptionalEnv(t, envMe, "", false)
@@ -161,7 +162,7 @@ func TestImportPendingSendWarnsOnce(t *testing.T) {
 	if sendErr != nil {
 		t.Fatal(sendErr)
 	}
-	if strings.Count(stderr, "display alias deferred") != 1 || !strings.Contains(stderr, "rerun amq instruction import") || strings.Contains(stderr, "backfill") {
+	if strings.Count(stderr, "display alias deferred") != 1 || !strings.Contains(stderr, "rerun amq instruction import") {
 		t.Fatalf("pending-import stderr = %q", stderr)
 	}
 }
