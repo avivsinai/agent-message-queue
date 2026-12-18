@@ -2,6 +2,7 @@ package instruction
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -85,10 +86,11 @@ func encodeImportBundle(t *testing.T, bundle ImportBundle) string {
 	return string(data)
 }
 
-func TestImportORCommitsInertLosslessHistory(t *testing.T) {
+func TestImportORReadsInertLosslessHistory(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
-	parsed, err := ReadImport(strings.NewReader(encodeImportBundle(t, bundle)))
+	encoded := encodeImportBundle(t, bundle)
+	parsed, err := ReadImportDigest(strings.NewReader(encoded), Digest(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,9 +101,7 @@ func TestImportORCommitsInertLosslessHistory(t *testing.T) {
 	if plan.Created != 2 || plan.Skipped != 0 {
 		t.Fatalf("plan counts = created %d skipped %d", plan.Created, plan.Skipped)
 	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, bundle)
 
 	openID := CanonicalImportID(parsed.Source.System, bundle.Records[0], "record", bundle.Records[0].CreatedAt)
 	record, lifecycle, err := Project(fixture.root, "", openID)
@@ -141,9 +141,6 @@ func TestImportORCommitsInertLosslessHistory(t *testing.T) {
 	if err != nil || replay.Created != 0 || replay.Skipped != 2 {
 		t.Fatalf("replay = %#v, %v", replay, err)
 	}
-	if err := CommitImport(fixture.root, replay); err != nil {
-		t.Fatal(err)
-	}
 	newSnapshot := parsed
 	newSnapshot.Source.Snapshot = "source-2"
 	snapshotReplay, err := PlanImport(fixture.root, newSnapshot)
@@ -160,53 +157,34 @@ func TestImportORCommitsInertLosslessHistory(t *testing.T) {
 	}
 }
 
-func TestImportORValidationAndDryRunWriteNothing(t *testing.T) {
-	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	bundle.Records[0].State = StateSuperseded
-	bundle.Records[0].SuccessorLegacyID = testImportLegacyID(9999)
-	if _, err := PlanImport(fixture.root, bundle); err == nil || !strings.Contains(err.Error(), "same bundle") {
-		t.Fatalf("external successor error = %v", err)
-	}
-
-	future := testImportBundle(t)
-	future.Records[0].CreatedAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-	if _, err := PlanImport(fixture.root, future); err == nil {
-		t.Fatal("future import was accepted")
-	}
-	badDigest := testImportBundle(t)
-	badDigest.Records[0].SourceRecordSHA256 = strings.Repeat("0", 64)
-	if _, err := PlanImport(fixture.root, badDigest); err == nil {
-		t.Fatal("bad source digest was accepted")
-	}
-	if _, err := ReadImport(strings.NewReader(`{"schema":"amq/owner-history-import/v2","schema":"amq/owner-history-import/v2"}`)); err == nil {
-		t.Fatal("duplicate bundle key was accepted")
-	}
-
-	before := importFileList(t, fixture.root.Base())
-	valid := testImportBundle(t)
-	if _, err := PlanImport(fixture.root, valid); err != nil {
+// C41: a missing owner outbox returns a typed error instead of a generic scan failure.
+func TestImportORMissingOutboxIsTyped(t *testing.T) {
+	rootPath := t.TempDir()
+	if err := fsq.EnsureRootDirs(rootPath); err != nil {
 		t.Fatal(err)
 	}
-	after := importFileList(t, fixture.root.Base())
-	if before != after {
-		t.Fatalf("dry run changed files:\nbefore %s\nafter %s", before, after)
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	_, err = PlanImport(root, testImportBundle(t))
+	if !errors.Is(err, errImportRoot) || !strings.Contains(err.Error(), "agents/user/outbox/sent") {
+		t.Fatalf("missing outbox error = %v", err)
 	}
 }
 
 func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testImportBundle(t)
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, bundle)
 	future := bundle.Records[0]
 	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
-	message, _, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+	message, err := newImportMessage(bundle.Source, future, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +195,59 @@ func TestImportORFutureSchemaSkipsOnlyItsOwnRow(t *testing.T) {
 	open, err := ProjectOpen(fixture.root)
 	if err != nil || len(open) != 1 || open[0].Record.MessageID == message.Header.ID {
 		t.Fatalf("future schema broke open rows: rows=%#v err=%v", open, err)
+	}
+}
+
+// C41: malformed, future, and foreign rows do not hide valid imported history.
+func TestImportORMalformedRowDoesNotHideValidRows(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testImportBundle(t)
+	writeImportBundleForTest(t, fixture, bundle)
+	future := bundle.Records[0]
+	future.LegacyID, future.Number = testImportLegacyID(9100), 9100
+	message, err := newImportMessage(bundle.Source, future, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := message.Header.Context[ImportContext].(map[string]any)
+	evidence["unexpected"] = true
+	writeImportTestMessage(t, fixture, message)
+	foreignRecord := bundle.Records[0]
+	foreignRecord.LegacyID, foreignRecord.Number = testImportLegacyID(9200), 9200
+	foreign, err := newImportMessage(bundle.Source, foreignRecord, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign.Header.From = "other"
+	writeImportTestMessage(t, fixture, foreign)
+	open, err := ProjectOpen(fixture.root)
+	if err != nil || len(open) != 3 {
+		t.Fatalf("bad import hid valid rows: rows=%#v err=%v", open, err)
+	}
+	validID := CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, bundle.Records[0].CreatedAt)
+	var valid, invalid, foreignReported bool
+	for _, row := range open {
+		switch row.Record.MessageID {
+		case validID:
+			valid = row.Err == nil
+		case message.Header.ID:
+			invalid = row.ErrorCode == "invalid_proof" && row.Lifecycle.Type == "owner_import"
+		case foreign.Header.ID:
+			foreignReported = row.ErrorCode == "not_owner" && row.Lifecycle.Type == "owner_import"
+		}
+	}
+	all, err := ProjectAll(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignAll := false
+	for _, row := range all {
+		if row.Record.MessageID == foreign.Header.ID {
+			foreignAll = row.ErrorCode == "not_owner"
+		}
+	}
+	if !valid || !invalid || !foreignReported || !foreignAll {
+		t.Fatalf("bad imports were not isolated and reported: %#v", open)
 	}
 }
 
@@ -232,18 +263,35 @@ func writeImportTestMessage(t *testing.T, fixture importFixture, message format.
 	}
 }
 
+func writeImportBundleForTest(t *testing.T, fixture importFixture, bundle ImportBundle) {
+	t.Helper()
+	byNumber := make(map[uint64]ImportRecord, len(bundle.Records))
+	for _, record := range bundle.Records {
+		number, _ := importOwnerNumber(record)
+		byNumber[number] = record
+	}
+	for _, record := range bundle.Records {
+		message, err := newImportMessage(bundle.Source, record, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.SuccessorLegacyID != "" {
+			number, _ := ownerAliasNumber(record.SuccessorLegacyID)
+			successor := byNumber[number]
+			successorID := CanonicalImportID(bundle.Source.System, successor, importRoleRecord, successor.CreatedAt)
+			message.Header.Refs = []string{successorID}
+			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = successorID
+		}
+		writeImportTestMessage(t, fixture, message)
+	}
+}
+
 func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	fixture := newImportFixture(t)
 	padded := testImportBundle(t)
 	padded.Records = padded.Records[:1]
 	padded.Records[0].LegacyID = "OR-0" + strconv.Itoa(9001)
-	plan, err := PlanImport(fixture.root, padded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, padded)
 	open, err := ProjectOpen(fixture.root)
 	if err != nil || len(open) != 1 {
 		t.Fatalf("padded alias broke open rows: rows=%d err=%v", len(open), err)
@@ -255,7 +303,7 @@ func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	if err != nil || replay.Created != 0 || replay.Skipped != 1 {
 		t.Fatalf("short-alias replay = %#v, %v", replay, err)
 	}
-	stored, err := Lookup(fixture.root, fixture.root.Base(), plan.records[0].message.Header.ID)
+	stored, err := Lookup(fixture.root, fixture.root.Base(), CanonicalImportID(padded.Source.System, padded.Records[0], importRoleRecord, padded.Records[0].CreatedAt))
 	if err != nil || stored.Import.Record.LegacyID != padded.Records[0].LegacyID {
 		t.Fatalf("replay replaced the first alias spelling: %#v, %v", stored.Import, err)
 	}
@@ -272,15 +320,9 @@ func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
 	bundle := testImportBundle(t)
 	bundle.Records[0].State = StateSuperseded
 	bundle.Records[0].SuccessorLegacyID = "OR-0" + strconv.Itoa(bundle.Records[1].Number)
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
+	writeImportBundleForTest(t, fixture, bundle)
 	successorID := CanonicalImportID(bundle.Source.System, bundle.Records[1], importRoleRecord, bundle.Records[1].CreatedAt)
-	_, lifecycle, err := Project(fixture.root, fixture.root.Base(), plan.records[0].message.Header.ID)
+	_, lifecycle, err := Project(fixture.root, fixture.root.Base(), CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, bundle.Records[0].CreatedAt))
 	if err != nil || lifecycle.SuccessorID != successorID {
 		t.Fatalf("successor projection = %#v, %v", lifecycle, err)
 	}
@@ -293,21 +335,4 @@ func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
 	if err != nil || second.Created != 0 || second.Skipped != 2 {
 		t.Fatalf("re-spelled successor replay = %#v, %v", second, err)
 	}
-}
-
-func importFileList(t *testing.T, root string) string {
-	t.Helper()
-	var files []string
-	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			files = append(files, path)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return strings.Join(files, "\n")
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"reflect"
 	"regexp"
@@ -34,6 +35,7 @@ const (
 
 var (
 	ErrImportConflict   = errors.New("owner history import conflict")
+	errImportRoot       = errors.New("owner history import root is not ready")
 	ErrUnsupportedProof = errors.New("unsupported owner proof")
 	importSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
@@ -113,13 +115,12 @@ type ImportedLifecycle struct {
 	ImportedAt string `json:"imported_at"`
 }
 
-// ImportPlan contains immutable messages to write. Created and Skipped are
-// computed by reading existing suffix identities before any mutation.
+// ImportPlan summarizes source records and whether identical evidence is
+// already stored. Planning never mutates the root.
 type ImportPlan struct {
 	Created int
 	Skipped int
 	Records []ImportPlanRecord
-	records []plannedImportRecord
 }
 
 // ImportPlanRecord is the owner-visible part of one planned write.
@@ -130,19 +131,9 @@ type ImportPlanRecord struct {
 	State       string `json:"state"`
 	Words       string `json:"words,omitempty"`
 	Write       bool   `json:"write"`
-}
 
-type plannedImportRecord struct {
 	message format.Message
 	data    []byte
-	write   bool
-}
-
-// ReadImport decodes one bounded bundle and rejects duplicate and unknown
-// fields. Semantic checks run in PlanImport against the pinned root and time.
-func ReadImport(r io.Reader) (ImportBundle, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxImportBundleBytes+1))
-	return readImportBytes(data, err)
 }
 
 // ReadImportDigest authenticates the exact bundle selected by the owner
@@ -216,13 +207,19 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 		return ImportPlan{}, err
 	}
 	byNumber := make(map[uint64]ImportRecord, len(bundle.Records))
+	wanted := make(map[string]struct{}, len(bundle.Records))
 	for _, record := range bundle.Records {
 		number, _ := importOwnerNumber(record)
 		byNumber[number] = record
+		wanted[importSuffix(bundle.Source.System, record, importRoleRecord)] = struct{}{}
+	}
+	storedBySuffix, err := readImportIndex(root, wanted)
+	if err != nil {
+		return ImportPlan{}, err
 	}
 	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
 	for _, record := range bundle.Records {
-		message, data, err := newImportMessage(bundle.Source, record, time.Now().UTC())
+		message, err := newImportMessage(bundle.Source, record, time.Now().UTC())
 		if err != nil {
 			return ImportPlan{}, err
 		}
@@ -235,15 +232,8 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 			successorID := CanonicalImportID(bundle.Source.System, successor, importRoleRecord, successor.CreatedAt)
 			message.Header.Refs = []string{successorID}
 			message.Header.Context[ImportContext].(map[string]any)["successor_id"] = successorID
-			data, err = message.MarshalPreserveBody()
-			if err != nil {
-				return ImportPlan{}, err
-			}
 		}
-		stored, found, err := readImportBySuffix(root, bundle.Source.System, record, importRoleRecord)
-		if err != nil {
-			return ImportPlan{}, err
-		}
+		stored, found := storedBySuffix[importSuffix(bundle.Source.System, record, importRoleRecord)]
 		write := !found
 		if found && !sameImportFacts(stored, message) {
 			return ImportPlan{}, fmt.Errorf("%w: %s already has different stored facts", ErrImportConflict, record.LegacyID)
@@ -253,9 +243,12 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 		} else {
 			plan.Skipped++
 		}
-		plan.records = append(plan.records, plannedImportRecord{message: message, data: data, write: write})
+		data, err := message.MarshalPreserveBody()
+		if err != nil {
+			return ImportPlan{}, err
+		}
 		planRecord := ImportPlanRecord{LegacyID: record.LegacyID, CanonicalID: message.Header.ID,
-			RecordKind: record.RecordKind, State: record.State, Write: write}
+			RecordKind: record.RecordKind, State: record.State, Write: write, message: message, data: data}
 		if record.State == StateOpen {
 			planRecord.Words = record.Words
 		}
@@ -281,7 +274,7 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 	seen := map[uint64]bool{}
 	for _, record := range bundle.Records {
 		if record.Kind != ImportKindOwnerRecord {
-			return fmt.Errorf("import kind %q is not available in the OR writer", record.Kind)
+			return fmt.Errorf("import kind %q is not supported", record.Kind)
 		}
 		number, err := importOwnerNumber(record)
 		if err != nil {
@@ -421,20 +414,20 @@ func importTime(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-func newImportMessage(source ImportSource, record ImportRecord, importedAt time.Time) (format.Message, []byte, error) {
+func newImportMessage(source ImportSource, record ImportRecord, importedAt time.Time) (format.Message, error) {
 	evidence := ImportEvidence{Schema: importEvidenceSchema, Source: source.System, Snapshot: source.Snapshot,
 		ExportedAt: source.ExportedAt, Role: importRoleRecord, Record: record, ImportedAt: importedAt.UTC().Format(time.RFC3339Nano)}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
-		return format.Message{}, nil, err
+		return format.Message{}, err
 	}
 	var context map[string]any
 	if err := json.Unmarshal(raw, &context); err != nil {
-		return format.Message{}, nil, err
+		return format.Message{}, err
 	}
 	id := CanonicalImportID(source.System, record, importRoleRecord, record.CreatedAt)
 	if id == "" {
-		return format.Message{}, nil, fmt.Errorf("%s: invalid imported identity", record.LegacyID)
+		return format.Message{}, fmt.Errorf("%s: invalid imported identity", record.LegacyID)
 	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{thread.HumanHandle},
@@ -444,37 +437,50 @@ func newImportMessage(source ImportSource, record ImportRecord, importedAt time.
 	}, Body: record.Words}
 	data, err := message.MarshalPreserveBody()
 	if err != nil {
-		return format.Message{}, nil, err
+		return format.Message{}, err
 	}
 	if len(data) > format.MaxMessageSize {
-		return format.Message{}, nil, fmt.Errorf("%s: imported message exceeds %d bytes", record.LegacyID, format.MaxMessageSize)
+		return format.Message{}, fmt.Errorf("%s: imported message exceeds %d bytes", record.LegacyID, format.MaxMessageSize)
 	}
-	return message, data, nil
+	return message, nil
 }
 
-func readImportBySuffix(root *fsq.DeliveryRoot, system string, record ImportRecord, role string) (format.Message, bool, error) {
+func readImportIndex(root *fsq.DeliveryRoot, wanted map[string]struct{}) (map[string]format.Message, error) {
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if err != nil {
-		return format.Message{}, false, err
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s is missing", errImportRoot, dir)
+		}
+		return nil, fmt.Errorf("read owner outbox %s: %w", dir, err)
 	}
-	suffix := importSuffix(system, record, role) + ".md"
-	var found format.Message
-	matched := false
+	found := make(map[string]format.Message)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), suffix) {
+		if entry.IsDir() {
 			continue
 		}
-		if matched {
-			return format.Message{}, false, fmt.Errorf("%w: multiple messages share %s", ErrImportConflict, suffix)
+		name, isMessage := strings.CutSuffix(entry.Name(), ".md")
+		if !isMessage {
+			continue
+		}
+		marker := strings.LastIndex(name, "_import_")
+		if marker < 0 {
+			continue
+		}
+		suffix := name[marker:]
+		if _, ok := wanted[suffix]; !ok {
+			continue
+		}
+		if _, exists := found[suffix]; exists {
+			return nil, fmt.Errorf("%w: multiple messages share %s", ErrImportConflict, suffix)
 		}
 		message, err := format.ReadMessageFileRoot(root, dir+"/"+entry.Name())
 		if err != nil {
-			return format.Message{}, false, err
+			return nil, err
 		}
-		found, matched = message, true
+		found[suffix] = message
 	}
-	return found, matched, nil
+	return found, nil
 }
 
 func sameImportFacts(stored, expected format.Message) bool {

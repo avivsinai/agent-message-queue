@@ -84,16 +84,15 @@ func runInstructionImport(args []string) error {
 		resultSchema = "amq/owner-history-import-plan/v1"
 	}
 	result := struct {
-		Schema            string                         `json:"schema"`
-		DryRun            bool                           `json:"dry_run"`
-		Source            instruction.ImportSource       `json:"source"`
-		Counts            map[string]int                 `json:"counts"`
-		NativeSideEffects int                            `json:"native_side_effects"`
-		Records           []instruction.ImportPlanRecord `json:"records"`
+		Schema  string                         `json:"schema"`
+		DryRun  bool                           `json:"dry_run"`
+		Source  instruction.ImportSource       `json:"source"`
+		Counts  map[string]int                 `json:"counts"`
+		Records []instruction.ImportPlanRecord `json:"records"`
 	}{
 		Schema: resultSchema, DryRun: *dryRun, Source: bundle.Source,
-		Counts:            map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
-		NativeSideEffects: 0, Records: plan.Records,
+		Counts:  map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
+		Records: plan.Records,
 	}
 	return writeJSON(os.Stdout, result)
 }

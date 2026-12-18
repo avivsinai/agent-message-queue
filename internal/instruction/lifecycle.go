@@ -133,13 +133,13 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectAll(root)
 }
 
-// ProjectOpen projects explicitly promoted records whose lifecycle is open.
-// Only records with lifecycle actions need the per-record lookup.
+// ProjectOpen projects open promoted or imported records.
+// Candidate records use the per-record lookup.
 func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectRetained(root, false)
 }
 
-// ProjectRetained projects promoted records that remain on the owner board:
+// ProjectRetained projects promoted or imported records that remain on the owner board:
 // open instructions and deviations, including owner-accepted deviations.
 func ProjectRetained(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectRetained(root, true)
@@ -178,9 +178,14 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(history.recordIDs))
+	ids := make([]string, 0, len(history.recordIDs)+len(history.importIDs))
 	for id := range history.recordIDs {
 		ids = append(ids, id)
+	}
+	for id := range history.importIDs {
+		if !history.recordIDs[id] {
+			ids = append(ids, id)
+		}
 	}
 	slices.Sort(ids)
 	return projectHistoryRecords(root, history, ids, false, false)
@@ -193,11 +198,22 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		if errors.Is(err, ErrNotRecord) && !history.requiredIDs[id] {
 			continue
 		}
+		if errors.Is(err, ErrUnsupportedProof) && history.importIDs[id] {
+			continue
+		}
 		projection := Projection{Record: Record{MessageID: id, Namespace: root.Base(), ID: QualifiedID(root.Base(), id)}}
 		projection.ErrorCode = projectionErrorCode(err)
 		if err != nil {
 			if openOnly {
 				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotRecord) || errors.Is(err, ErrUnsupportedProof) {
+					continue
+				}
+				if (errors.Is(err, ErrInvalidProof) || errors.Is(err, ErrNotOwner)) && history.importIDs[id] {
+					projection.Err = fmt.Errorf("lookup %s: %w", id, err)
+					projection.Record.Kind = format.KindStatus
+					projection.Record.Type = "owner_import"
+					projection.Lifecycle.Type = "owner_import"
+					out = append(out, projection)
 					continue
 				}
 				return nil, fmt.Errorf("lookup %s: %w", id, err)
@@ -267,6 +283,10 @@ func projectionErrorCode(err error) string {
 		return "invalid_action"
 	case errors.Is(err, ErrNotRecord):
 		return "not_record"
+	case errors.Is(err, ErrNotOwner):
+		return "not_owner"
+	case errors.Is(err, ErrInvalidProof):
+		return "invalid_proof"
 	case errors.Is(err, ErrUnsupportedProof):
 		return "unsupported_proof"
 	default:

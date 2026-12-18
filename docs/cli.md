@@ -1694,7 +1694,7 @@ $ amq instruction list --help
 Usage:
   amq instruction list [--state open] [--include-deviations] --json [options]
 
-List owner records and their lifecycle. --state open selects explicitly promoted open records.
+List owner records and their lifecycle. --state open selects promoted or imported open records.
 --include-deviations retains deviated records for the owner board.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
 Display aliases come from the base-root index; canonical records remain visible without it.
@@ -1714,7 +1714,7 @@ Options:
   -session string
         Owner session under the resolved base root
   -state string
-        Set to open for explicitly promoted open records
+        Set to open for promoted or imported open records
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

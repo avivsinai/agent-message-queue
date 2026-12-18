@@ -68,9 +68,8 @@ func TestInstructionImportDryRunIsOwnerVisibleAndWritesNothing(t *testing.T) {
 		t.Fatalf("dry-run stderr = %q", stderr)
 	}
 	var result struct {
-		Counts            map[string]int `json:"counts"`
-		NativeSideEffects int            `json:"native_side_effects"`
-		Records           []struct {
+		Counts  map[string]int `json:"counts"`
+		Records []struct {
 			LegacyID    string `json:"legacy_id"`
 			CanonicalID string `json:"canonical_id"`
 			Words       string `json:"words"`
@@ -79,7 +78,7 @@ func TestInstructionImportDryRunIsOwnerVisibleAndWritesNothing(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		t.Fatalf("dry-run JSON = %q: %v", stdout, err)
 	}
-	if result.Counts["created"] != 1 || result.NativeSideEffects != 0 || len(result.Records) != 1 ||
+	if result.Counts["created"] != 1 || len(result.Records) != 1 ||
 		result.Records[0].LegacyID != cliImportLegacyID(9001) || result.Records[0].Words != "exact imported words" || !strings.Contains(result.Records[0].CanonicalID, "_import_") {
 		t.Fatalf("dry-run result = %#v", result)
 	}
@@ -107,6 +106,23 @@ func TestInstructionImportDryRunRequiresReservedOwner(t *testing.T) {
 	}
 	if after := cliImportFileList(t, root); after != before {
 		t.Fatalf("non-owner dry-run changed root:\nbefore %s\nafter %s", before, after)
+	}
+}
+
+func TestInstructionImportDigestAndOwnerGuardPrecedeRootRead(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	bundle, _ := writeCLIImportBundle(t)
+	missingRoot := filepath.Join(t.TempDir(), "missing")
+	err := runInstruction([]string{"import", "--root", missingRoot, "--from", bundle, "--expect-sha256", strings.Repeat("0", 64), "--dry-run", "--json"})
+	if err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("digest mismatch error = %v", err)
+	}
+
+	t.Setenv(envClaudeSession, "agent-owned")
+	err = runInstruction([]string{"import", "--root", missingRoot, "--from", filepath.Join(t.TempDir(), "missing.json"), "--expect-sha256", strings.Repeat("0", 64), "--dry-run", "--json"})
+	if err == nil || !strings.Contains(err.Error(), "outside an agent session") {
+		t.Fatalf("agent-session error = %v", err)
 	}
 }
 
@@ -173,14 +189,7 @@ func TestInstructionImportCleanupKeepsPinnedHistory(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
 	rootPath := newCLIImportRoot(t)
-	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := reopenCLIImportRoot(t, rootPath)
 	bundle := instruction.ImportBundle{
 		Schema: instruction.ImportSchemaV2,
 		Source: instruction.ImportSource{System: "example", Snapshot: "source-1", ExportedAt: "2026-01-02T03:04:05Z"},
@@ -210,23 +219,6 @@ func TestInstructionImportCleanupKeepsPinnedHistory(t *testing.T) {
 	id := instruction.CanonicalImportID(bundle.Source.System, bundle.Records[0], "record", bundle.Records[0].CreatedAt)
 	if _, err := instruction.Lookup(root, rootPath, id); err != nil {
 		t.Fatalf("cleanup removed imported history: %v", err)
-	}
-}
-
-func TestInstructionImportDigestAndOwnerGuardPrecedeRootRead(t *testing.T) {
-	setOptionalEnv(t, envMe, "", false)
-	clearInstructionAgentMarkers(t)
-	bundle, _ := writeCLIImportBundle(t)
-	missingRoot := filepath.Join(t.TempDir(), "missing")
-	err := runInstruction([]string{"import", "--root", missingRoot, "--from", bundle, "--expect-sha256", strings.Repeat("0", 64), "--dry-run", "--json"})
-	if err == nil || !strings.Contains(err.Error(), "does not match") {
-		t.Fatalf("digest mismatch error = %v", err)
-	}
-
-	t.Setenv(envClaudeSession, "agent-owned")
-	err = runInstruction([]string{"import", "--root", missingRoot, "--from", filepath.Join(t.TempDir(), "missing.json"), "--expect-sha256", strings.Repeat("0", 64), "--dry-run", "--json"})
-	if err == nil || !strings.Contains(err.Error(), "outside an agent session") {
-		t.Fatalf("agent-session error = %v", err)
 	}
 }
 

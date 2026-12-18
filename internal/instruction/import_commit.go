@@ -16,8 +16,8 @@ import (
 // ImportAssignments returns the aliases for every record in the bundle,
 // including records already committed by an earlier partial run.
 func ImportAssignments(plan ImportPlan) ([]displayid.Assignment, error) {
-	assignments := make([]displayid.Assignment, 0, len(plan.records))
-	for _, record := range plan.records {
+	assignments := make([]displayid.Assignment, 0, len(plan.Records))
+	for _, record := range plan.Records {
 		entry := thread.EntryFromHeader(record.message.Header)
 		entry.Body = record.message.Body
 		evidence, err := decodeImportEvidence(entry)
@@ -48,9 +48,9 @@ func CommitImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 	}
 	return withOwnerEvidenceImportLock(root, func() error {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-		suffixes := make(map[string]string, len(plan.records))
-		recordSuffixes := make([]string, len(plan.records))
-		for index, record := range plan.records {
+		suffixes := make(map[string]string, len(plan.Records))
+		recordSuffixes := make([]string, len(plan.Records))
+		for index, record := range plan.Records {
 			entry := thread.EntryFromHeader(record.message.Header)
 			entry.Body = record.message.Body
 			evidence, err := decodeImportEvidence(entry)
@@ -91,8 +91,8 @@ func CommitImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 			matches[suffix] = append(matches[suffix], message)
 		}
 
-		writes := make([]bool, len(plan.records))
-		for index, record := range plan.records {
+		writes := make([]bool, len(plan.Records))
+		for index, record := range plan.Records {
 			suffix := recordSuffixes[index]
 			stored := matches[suffix]
 			if len(stored) > 1 {
@@ -104,9 +104,9 @@ func CommitImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 				}
 				continue
 			}
-			writes[index] = record.write
+			writes[index] = record.Write
 		}
-		for index, record := range plan.records {
+		for index, record := range plan.Records {
 			if !writes[index] {
 				continue
 			}

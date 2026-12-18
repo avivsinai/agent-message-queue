@@ -371,12 +371,18 @@ highest imported number plus one. Rerun the same bundle after an interrupted
 import: committed messages and aliases are idempotent, and the numbers do not
 change.
 
-The OR reader accepts immutable imported records from the owner's
+The reader accepts immutable imported records from the owner's
 `outbox/sent`. They use native kind `status`, low priority, passive notice, the
 `pinned` label, and `context.owner_import`. The typed import evidence supplies
 the historical record kind and state. The canonical ID ends in `_import_<hash>`.
 An identical replay is a skip. Changed words, timestamps, or source facts are
 conflicts. Normal cleanup retains the pinned history.
+
+A stored row with invalid import evidence shows `invalid_proof`; a foreign
+sender shows `not_owner`. These bad rows do not hide other valid rows, and
+`ProjectAll` reports the same codes as open mode. A row with a future import
+evidence schema is skipped by design. A missing owner outbox fails the plan
+with a typed error instead of creating one.
 
 Imported evidence is not a native owner capture or promotion. It has no
 assignee, execution permission, owner approval, lifecycle clock, unread mail,
@@ -580,7 +586,7 @@ No lifecycle record grants approval or execution permission.
 Run `amq instruction list --json` from the owner terminal to read every record
 and its lifecycle in one command. It uses the same owner-routing and pinned-root
 checks as `instruction show`, does not claim messages, and returns `[]` when no
-records exist. Add `--state open` to read only explicitly promoted open records.
+records exist. Add `--state open` to read only promoted or imported open records.
 That mode reuses a header only when its settled device, inode and ctime
 identity is unchanged. A recent file is always read, so same-size,
 same-mtime replacement cannot hide a new promotion. Platforms without a
@@ -649,7 +655,7 @@ For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and
 `Lifecycle`. Per-record lookup/projection failures set that projection's `Err`
 and a typed `error_code` (`not_found`, `not_record`, `unauthorized`,
-`invalid_action`, or `conflict`), without a path or raw error text. Only a
+`invalid_action`, `invalid_proof`, `unsupported_proof`, or `conflict`), without a path or raw error text. Only a
 whole-history scan failure returns the function error. `ProjectAll` uses
 original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
 written through the instruction command.
