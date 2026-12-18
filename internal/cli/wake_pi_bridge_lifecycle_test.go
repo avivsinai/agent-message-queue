@@ -1442,3 +1442,58 @@ func TestWakePiBridgeBudgetAuthorizesOnlyTheDoorbellLine(t *testing.T) {
 		t.Fatalf("interrupt key typed at the failure budget: %q", got)
 	}
 }
+
+// TestWakePiBridgeBudgetLineTypesInPasteMode: a non-coop pi seat in paste
+// mode spends the failure budget; the full pasted doorbell line and its
+// submit must still type exactly once - the gate holds only non-doorbell
+// writes, never the delivery's own payload.
+func TestWakePiBridgeBudgetLineTypesInPasteMode(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "startup-generation", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	for i := 0; i < 40 && h.cfg.piBridgeFailures < 3; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		before := newestWakePiBridgeAttempt(h)
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		if a == "" || a == before {
+			continue
+		}
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("setup: failures = %d, want 3", got)
+	}
+	if h.cfg.piBridgeFailed {
+		t.Fatal("setup: the line is already spent")
+	}
+	h.cfg.wakeOwner = nil
+	h.typedChunks()
+	typed := 0
+	for i := 0; i < 10; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+		if got := h.typedChunks(); len(got) > 0 {
+			typed++
+		}
+	}
+	if typed != 1 {
+		t.Fatalf("doorbell delivery typed %d times at the failure budget, want exactly 1", typed)
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
+	}
+}

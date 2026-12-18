@@ -883,7 +883,21 @@ func (cfg *wakeConfig) piBridgeDoorbellFacts(sortedIDs []string, now time.Time) 
 
 var errWakePiBridgeWriteHeld = errors.New("pi bridge state holds terminal input")
 
-func (cfg *wakeConfig) checkPiBridgeTerminalWrite(chunk string) (string, error) {
+// wakeTerminalWriteKind classifies a terminal write so the failure-budget
+// gate can hold everything that is not part of one doorbell delivery.
+type wakeTerminalWriteKind uint8
+
+const (
+	// wakeTerminalWriteDoorbell is one write of a doorbell delivery: the
+	// line text, its submit prelude, its Enter key, or a partial-write
+	// retry of any of those.
+	wakeTerminalWriteDoorbell wakeTerminalWriteKind = iota
+	// wakeTerminalWriteInterrupt is an interrupt key sent ahead of urgent
+	// mail; it aborts the reader's current turn.
+	wakeTerminalWriteInterrupt
+)
+
+func (cfg *wakeConfig) checkPiBridgeTerminalWrite(kind wakeTerminalWriteKind) (string, error) {
 	if !cfg.piBridgeTerminalTransport() || cfg.root == "" || cfg.me == "" {
 		return "", nil
 	}
@@ -901,10 +915,9 @@ func (cfg *wakeConfig) checkPiBridgeTerminalWrite(chunk string) (string, error) 
 		return "", nil
 	case piBridgeActionTerminalAllowed:
 		// At the failure budget, before the line is spent, only the
-		// doorbell line itself and its Enter key may reach the terminal:
-		// an interrupt key here would abort the live pi's turn.
-		if decision.branch == "doorbell_turns_failed" &&
-			chunk != harness.Doorbell && chunk != "\r" {
+		// doorbell delivery's writes may reach the terminal: an interrupt
+		// key here would abort the live pi's turn.
+		if decision.branch == "doorbell_turns_failed" && kind != wakeTerminalWriteDoorbell {
 			return "", errWakePiBridgeWriteHeld
 		}
 		return formatPiBridgeReason(decision.branch, facts.Liveness, facts.ProcessDetail), nil

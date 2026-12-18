@@ -970,7 +970,7 @@ func injectWakeInterruptKey(
 				}
 			}
 		} else {
-			wrote, writeErr := writeTerminalChunk(cfg, cfg.interruptKey)
+			wrote, writeErr := writeTerminalChunk(cfg, cfg.interruptKey, wakeTerminalWriteInterrupt)
 			if writeErr != nil {
 				if isWakeDispatchRefusal(writeErr) {
 					return true, writeErr
@@ -2211,14 +2211,14 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 		// Unknown mode, fall back to raw
 		if ownerBound {
 			if notice.submitOnly {
-				inputAccepted, injectErr = writeTerminalChunk(cfg, "\r")
+				inputAccepted, injectErr = writeTerminalChunk(cfg, "\r", wakeTerminalWriteDoorbell)
 			} else {
-				wrote, err := writeTerminalChunk(cfg, inputText)
+				wrote, err := writeTerminalChunk(cfg, inputText, wakeTerminalWriteDoorbell)
 				inputAccepted = wrote
 				if err != nil {
 					injectErr = err
 				} else if wrote {
-					submitted, err := writeTerminalChunk(cfg, "\r")
+					submitted, err := writeTerminalChunk(cfg, "\r", wakeTerminalWriteDoorbell)
 					inputAccepted = inputAccepted || submitted
 					injectErr = err
 				}
@@ -2228,7 +2228,7 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 			if bell {
 				injectedText = "\a" + injectedText
 			}
-			inputAccepted, injectErr = writeTerminalChunk(cfg, injectedText)
+			inputAccepted, injectErr = writeTerminalChunk(cfg, injectedText, wakeTerminalWriteDoorbell)
 		}
 	}
 
@@ -2555,7 +2555,7 @@ func authorizeTerminalWrite(cfg *wakeConfig) (bool, error) {
 	return true, nil
 }
 
-func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
+func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKind) (bool, error) {
 	allowed, err := authorizeTerminalWrite(cfg)
 	if err != nil || !allowed {
 		return false, err
@@ -2572,7 +2572,7 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
 			return err
 		}
 		var err error
-		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(chunk); err != nil {
+		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(kind); err != nil {
 			return err
 		}
 		if cfg.inputGuard != nil {
@@ -2623,7 +2623,7 @@ func writePendingWakeInputChunk(
 		}
 	}
 	remaining := chunk[state.acceptedBytes:]
-	wrote, err := writeTerminalChunk(cfg, remaining)
+	wrote, err := writeTerminalChunk(cfg, remaining, wakeTerminalWriteDoorbell)
 	if err == nil {
 		if wrote {
 			state.acceptedBytes = 0
