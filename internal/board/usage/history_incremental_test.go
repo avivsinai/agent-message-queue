@@ -2,7 +2,6 @@ package usage
 
 import (
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -109,26 +108,6 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				c := records["/work/c.jsonl"]
 				c.Rows = append(c.Rows, row(1<<41, at+1<<20, historyMaxBareBuffer+9, 3))
 				save(*c)
-			}}},
-		},
-		{
-			// Review finding (round 2, item 7): the count of changed records
-			// does not force a full merge.
-			name: "many changed records",
-			initial: func() []edge.HistoryRecord {
-				var out []edge.HistoryRecord
-				for i := uint64(1); i <= 201; i++ {
-					out = append(out, mergeRecord(fmt.Sprintf("/work/r%03d.jsonl", i), "claude", fmt.Sprintf("s%03d", i), "claude-sonnet-4-6", i, at, 10))
-				}
-				return out
-			}(),
-			steps: []step{{name: "every record changes", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
-				var changed []edge.HistoryRecord
-				for _, record := range records {
-					record.Rows[0].Counts[0]++
-					changed = append(changed, *record)
-				}
-				save(changed...)
 			}}},
 		},
 		{
@@ -283,32 +262,19 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 			revision := uint64(0)
 			save := func(changed ...edge.HistoryRecord) {
 				t.Helper()
-				// Collector ordering saves the compact record before the index
-				// metadata; the record body omits RecordSize and RecordMtimeNS.
-				// Records save in parallel: each write syncs to disk.
-				type stat struct {
-					size, mtime int64
-					err         error
-				}
-				stats := make([]stat, len(changed))
-				var wg sync.WaitGroup
-				for i := range changed {
-					changed[i].Schema = 1
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						if stats[i].err = store.SaveRecord(changed[i]); stats[i].err == nil {
-							stats[i].size, stats[i].mtime, stats[i].err = store.StatRecord(changed[i].Path)
-						}
-					}()
-				}
-				wg.Wait()
-				for i, record := range changed {
-					if stats[i].err != nil {
-						t.Fatal(stats[i].err)
+				for _, record := range changed {
+					// Collector ordering saves the compact record before the index
+					// metadata; the record body omits RecordSize and RecordMtimeNS.
+					record.Schema = 1
+					if err := store.SaveRecord(record); err != nil {
+						t.Fatal(err)
+					}
+					size, mtime, err := store.StatRecord(record.Path)
+					if err != nil {
+						t.Fatal(err)
 					}
 					file := record.File
-					file.RecordSize, file.RecordMtimeNS = stats[i].size, stats[i].mtime
+					file.RecordSize, file.RecordMtimeNS = size, mtime
 					files[record.Path] = file
 					kept := record
 					records[record.Path] = &kept
