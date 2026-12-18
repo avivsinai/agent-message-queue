@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -168,5 +169,16 @@ func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
 	wantHash := sha256.Sum256(loaded)
 	if streamHash != wantHash || diskHash != wantHash || !reflect.DeepEqual(loaded, raw) {
 		t.Fatalf("hash/content mismatch: stream=%x disk=%x want=%x loaded=%s", streamHash, diskHash, wantHash, loaded)
+	}
+
+	// A #2739 review found that a read failure was mislabeled as corruption.
+	readFailure := errors.New("injected index read failure")
+	originalOpen := openHistoryIndex
+	openHistoryIndex = func(_, _ string) (io.ReadCloser, error) {
+		return io.NopCloser(iotest.ErrReader(readFailure)), nil
+	}
+	defer func() { openHistoryIndex = originalOpen }()
+	if _, err := store.LoadIndexMeta(); !errors.Is(err, readFailure) || errors.Is(err, edge.ErrCorrupt) {
+		t.Fatalf("LoadIndexMeta read failure = %v; want unwrapped error, not ErrCorrupt", err)
 	}
 }

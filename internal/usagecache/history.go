@@ -235,17 +235,13 @@ func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]b
 	}
 	var sum [32]byte
 	_, err := fsq.WriteStateFileStream(s.dir, historyViewFile, 0600, func(w io.Writer) error {
-		bw := bufio.NewWriterSize(w, 64<<10)
 		hw := &trimmedHashWriter{h: sha256.New()}
-		lw := &boundedStreamWriter{name: historyViewFile, limit: maxHistoryIndex, w: bw, h: hw}
+		lw := &boundedStreamWriter{name: historyViewFile, limit: maxHistoryIndex, w: w, h: hw}
 		if err := write(lw); err != nil {
 			return err
 		}
 		if !hw.started {
 			return fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
-		}
-		if err := bw.Flush(); err != nil {
-			return err
 		}
 		hw.h.Sum(sum[:0])
 		return nil
@@ -367,8 +363,10 @@ type historyIndexMeta struct {
 
 // LoadIndexMeta reads the durable index header and trailer without decoding
 // or buffering its file map: it streams the file and skips the map's bytes.
+// It validates only the header fields it returns. The next full LoadIndex
+// checks the skipped bytes; the collector runs that decoder on every pass.
 func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
-	f, err := os.Open(filepath.Join(s.dir, historyIndexFile))
+	f, err := openHistoryIndex(s.dir, historyIndexFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return HistoryIndex{}, nil
 	}
@@ -379,14 +377,14 @@ func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
 	counted := &countingReader{r: io.LimitReader(f, maxHistoryIndex+1)}
 	members, err := jsonObjectWithout(bufio.NewReaderSize(counted, 64<<10), "files")
 	if err == nil && counted.n > maxHistoryIndex {
-		err = fmt.Errorf("over %d bytes", maxHistoryIndex)
+		err = fmt.Errorf("%s: %w: over %d bytes", historyIndexFile, edge.ErrCorrupt, maxHistoryIndex)
 	}
 	var meta historyIndexMeta
 	if err == nil {
 		err = json.Unmarshal(members, &meta)
 	}
 	if err != nil {
-		return HistoryIndex{}, fmt.Errorf("%s: %w: %v", historyIndexFile, edge.ErrCorrupt, err)
+		return HistoryIndex{}, err
 	}
 	if meta.Schema != historySchema {
 		return HistoryIndex{}, fmt.Errorf("history index: %w: schema %d", edge.ErrCorrupt, meta.Schema)
@@ -586,6 +584,11 @@ func jsonCopyString(r *bufio.Reader, w *bytes.Buffer) error {
 func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
 	index.Schema = historySchema
 	return s.save(historyIndexFile, maxHistoryIndex, index)
+}
+
+// Test-only read seam; production always opens the index directly.
+var openHistoryIndex = func(dir, name string) (io.ReadCloser, error) {
+	return os.Open(filepath.Join(dir, name))
 }
 
 var historyIndexLink = os.Link
