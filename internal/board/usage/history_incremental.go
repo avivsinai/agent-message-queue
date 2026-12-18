@@ -127,11 +127,14 @@ func sortHistoryBuckets(buckets []HistoryBucket) {
 // of the last Commit. It arms only when the selection provably yields the same
 // view as a full merge: no row of the selection is in a record left out, and
 // no row left the store. It reports whether it armed.
-func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous HistoryMerge) (bool, error) {
+//
+// A declined preparation hands the index it read to the next merge, which
+// reuses it while the revision is unchanged. ReleaseBuckets drops it.
+func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous HistoryMerge) (armed bool, err error) {
 	if m == nil {
 		return false, nil
 	}
-	m.pendingIncremental = nil
+	m.pendingIncremental, m.preparedIndex = nil, nil
 	state := m.incremental
 	if !m.committed || state == nil || m.responseFilterHash != "" || previous.Stats.Pending || previous.Stats.Revision != state.revision {
 		return false, nil
@@ -143,6 +146,11 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 	if err != nil {
 		return false, err
 	}
+	defer func() {
+		if !armed && err == nil {
+			m.preparedIndex = &index
+		}
+	}()
 	priceHash, err := historyPriceHash(prices)
 	if err != nil {
 		return false, err

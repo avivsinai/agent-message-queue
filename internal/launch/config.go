@@ -93,6 +93,8 @@ func (cfg ProjectConfig) EffectiveAgentNamed(agent ProjectAgentConfig) bool {
 
 type LayoutIntent struct {
 	Type string `json:"type"`
+	// Target is a placement target. Empty keeps the backend's default.
+	Target string `json:"target,omitempty"`
 }
 
 // LocalConfig is deliberately preference-only. Execution authority, roster,
@@ -279,7 +281,13 @@ func (cfg ProjectConfig) Validate() error {
 		}
 		seen[handle] = struct{}{}
 	}
-	return ValidateLayoutIntent(cfg.Layout.Type)
+	if err := ValidateLayoutIntent(cfg.Layout.Type); err != nil {
+		return err
+	}
+	if cfg.Layout.Target == "" {
+		return nil
+	}
+	return Placement{Target: cfg.Layout.Target, Layout: cfg.Layout.Type}.Validate()
 }
 
 // validateExecution checks the fields that a seat entry or its role supplies.

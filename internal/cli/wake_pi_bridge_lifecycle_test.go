@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1120,5 +1121,382 @@ func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
 	}
 	if got := inspectWakePiBridgeDelivery(h.root, "pi", h.now); got != nil {
 		t.Fatalf("dropped follow-up kept positive indication: %+v", got)
+	}
+}
+
+// newestWakePiBridgeAttempt names the newest published ask.
+func newestWakePiBridgeAttempt(h *wakePiBridgeHarness) string {
+	var attempt string
+	for _, a := range h.publishedRequests() {
+		if id := strings.TrimSuffix(a, ".json"); newerPiBridgeAttempt(id, attempt) {
+			attempt = id
+		}
+	}
+	return attempt
+}
+
+// The budget terminal line goes through a parked plan: a parked cohort's
+// non-stacking offer never types on the pi path, so the spent signal would
+// be lost and the seat would go quiet with the mail still unread. One
+// presentation whose turn stays running does not count, so the cohort parks
+// before the failure budget is spent.
+func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	// The bridge heartbeats on every cycle so the hold reads a live bridge,
+	// not a stale one.
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	cycle := func(phase string) {
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, phase)
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	cycle("running")
+	for i := 0; i < 3; i++ {
+		h.advance(20 * time.Second)
+		heartbeat()
+		cycle("ended")
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("doorbell phase = %v, want parked before the budget line", h.cfg.doorbell.phase)
+	}
+	// The terminal signal pass: the full fixed line is typed exactly once
+	// through the parked plan.
+	typed := 0
+	for i := 0; i < 8; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+		if len(h.typedChunks()) > 0 {
+			typed++
+		}
+	}
+	if typed != 1 {
+		t.Fatalf("budget line typed %d times, want exactly 1", typed)
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
+	}
+	if got := h.publishedRequests(); len(got) != 0 {
+		t.Fatalf("the spent cohort was re-asked: %v", got)
+	}
+}
+
+// TestWakePiBridgeBudgetLineSurvivesRevivedCohort: real new-mail revives
+// spend the lifetime reminder-attempt cap (4 claimed presentations park the
+// cohort, then revives take attempts 5..8) before any doorbell turn fails;
+// the failure-budget line must still type through those attempts, exactly once.
+func TestWakePiBridgeBudgetLineSurvivesRevivedCohort(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.cfg.piBridgeLivenessRead = nil
+	h.bridgeDecision = "claimed"
+	inbox := t.TempDir()
+	var ids []string
+	addMail := func(id string) {
+		if err := os.WriteFile(filepath.Join(inbox, id+".md"), []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		cur := map[string]os.FileInfo{}
+		for _, x := range ids {
+			info, err := os.Stat(filepath.Join(inbox, x+".md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur[x+".md"] = info
+		}
+		h.pending = cur
+		h.cfg.cohortIDs = append([]string(nil), ids...)
+	}
+	newest := func() string {
+		var attempt string
+		for _, a := range h.publishedRequests() {
+			if id := strings.TrimSuffix(a, ".json"); newerPiBridgeAttempt(id, attempt) {
+				attempt = id
+			}
+		}
+		return attempt
+	}
+	cycle := func(phase string) bool {
+		before := newest()
+		heartbeat()
+		h.deliver()
+		a := newest()
+		if a == "" || a == before {
+			return false
+		}
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, phase)
+		h.advance(5 * time.Second)
+		h.deliver()
+		return true
+	}
+	addMail("m0")
+	h.deliverPending()
+	// Four claimed presentations park the cohort; turns stay running so
+	// the failure budget is intact.
+	for i := 0; i < 4; i++ {
+		h.advance(5 * time.Minute)
+		cycle("running")
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("setup: doorbell phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	if got := h.cfg.piBridgeFailures; got != 0 {
+		t.Fatalf("setup: failures = %d, want 0", got)
+	}
+	if h.cfg.piBridgeFailed {
+		t.Fatal("setup: the signal is already spent")
+	}
+	// Six new messages revive the parked cohort one at a time; each
+	// revive spends a lifetime reminder attempt (5..8).
+	for i := 1; i <= 6; i++ {
+		addMail("m" + string(rune('0'+i)))
+		for k := 0; k < 3; k++ {
+			h.advance(5 * time.Minute)
+			cycle("running")
+		}
+	}
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellLifetimeAttemptCap {
+		t.Fatalf("setup: reminderAttempts = %d, want %d", got, wakeDoorbellLifetimeAttemptCap)
+	}
+	// Three failed turns on the unread cohort.
+	for i := 0; i < 40 && h.cfg.piBridgeFailures < 3; i++ {
+		h.advance(5 * time.Minute)
+		cycle("ended")
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("doorbell phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	h.typedChunks()
+	// Exactly one line through the parked plan despite the spent cap.
+	typed := 0
+	for i := 0; i < 10; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+		if len(h.typedChunks()) > 0 {
+			typed++
+		}
+	}
+	if typed != 1 {
+		t.Fatalf("budget line typed %d times with attempts=%d, want exactly 1", typed, h.cfg.doorbell.reminderAttempts)
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
+	}
+}
+
+// TestWakePiBridgeCountsFailureWithFreshCountState: a fresh wake process can
+// meet failure evidence before any decision pass created the count state;
+// counting must not panic on the nil map and must still count.
+func TestWakePiBridgeCountsFailureWithFreshCountState(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	h.deliver()
+	a := newestWakePiBridgeAttempt(h)
+	h.respond()
+	h.writeBridgeResult(a, true)
+	h.writeBridgeTurn(a, "ended")
+	h.cfg.piBridgeFailureCounted = nil
+	h.cfg.piBridgeAttemptsProcessed = nil
+	h.advance(5 * time.Second)
+	h.deliver()
+	if got := h.cfg.piBridgeFailures; got != 1 {
+		t.Fatalf("failures = %d, want 1 from a fresh wake's first collector pass", got)
+	}
+}
+
+// TestWakePiBridgeSpentBudgetHoldsEveryTerminalWrite: once the one
+// doorbell_turns_failed line is spent, no later write - an interrupt key
+// for urgent mail included - may reach the terminal.
+func TestWakePiBridgeSpentBudgetHoldsEveryTerminalWrite(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	h.cfg.interruptKey = "\x03"
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	cycle := func(phase string) {
+		heartbeat()
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, phase)
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	cycle("running")
+	for i := 0; i < 3; i++ {
+		h.advance(20 * time.Second)
+		heartbeat()
+		cycle("ended")
+	}
+	for i := 0; i < 10 && !h.cfg.piBridgeFailed; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("setup: the budget line was never spent")
+	}
+	h.typedChunks() // drain the spent line
+	// A non-coop pi seat runs the interrupt path for the still-unread
+	// cohort on every cooldown window; the spent budget must hold every
+	// terminal write.
+	h.cfg.wakeOwner = nil
+	for i := 0; i < 3; i++ {
+		h.advance(90 * time.Second)
+		heartbeat()
+		h.cfg.lastInterrupt = time.Time{}
+		if _, err := injectWakeInterruptKey(h.cfg, []string{"urgent.md"}, h.pendingFiles()); err != nil {
+			t.Fatalf("interrupt pass %d: %v", i, err)
+		}
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("interrupt pass %d typed after the budget line: %q", i, got)
+		}
+	}
+}
+
+// TestWakePiBridgeBudgetAuthorizesOnlyTheDoorbellLine: at the failure
+// budget, before the line is spent, the terminal gate must hold every write
+// except the doorbell line and its Enter key.
+func TestWakePiBridgeBudgetAuthorizesOnlyTheDoorbellLine(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.interruptKey = "\x03"
+	h.bridgeDecision = "claimed"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "m0.md"), []byte("m0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "m0.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.pending = map[string]os.FileInfo{"m0.md": info}
+	h.cfg.cohortIDs = []string{"m0"}
+	h.deliverPending()
+	for i := 0; i < 40 && h.cfg.piBridgeFailures < 3; i++ {
+		h.advance(5 * time.Minute)
+		before := newestWakePiBridgeAttempt(h)
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		if a == "" || a == before {
+			continue
+		}
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("setup: failures = %d, want 3", got)
+	}
+	if h.cfg.piBridgeFailed {
+		t.Fatal("setup: the line is already spent")
+	}
+	h.typedChunks()
+	h.cfg.wakeOwner = nil
+	h.cfg.lastInterrupt = time.Time{}
+	if _, err := injectWakeInterruptKey(h.cfg, []string{"urgent.md"}, h.pendingFiles()); err != nil {
+		t.Fatalf("interrupt pass: %v", err)
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("interrupt key typed at the failure budget: %q", got)
+	}
+}
+
+// TestWakePiBridgeBudgetLineTypesInPasteMode: a non-coop pi seat in paste
+// mode spends the failure budget; the full pasted doorbell line and its
+// submit must still type exactly once - the gate holds only non-doorbell
+// writes, never the delivery's own payload.
+func TestWakePiBridgeBudgetLineTypesInPasteMode(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "startup-generation", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	for i := 0; i < 40 && h.cfg.piBridgeFailures < 3; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		before := newestWakePiBridgeAttempt(h)
+		h.deliver()
+		a := newestWakePiBridgeAttempt(h)
+		if a == "" || a == before {
+			continue
+		}
+		h.respond()
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("setup: failures = %d, want 3", got)
+	}
+	if h.cfg.piBridgeFailed {
+		t.Fatal("setup: the line is already spent")
+	}
+	h.cfg.wakeOwner = nil
+	h.typedChunks()
+	var delivered []string
+	for i := 0; i < 10; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+		delivered = append(delivered, h.typedChunks()...)
+	}
+	want := []string{
+		"\x1b[200~" + harness.Doorbell + "\x1b[201~",
+		"\r",
+	}
+	if !reflect.DeepEqual(delivered, want) {
+		t.Fatalf("doorbell delivery typed %q, want exactly the bracketed paste line then its submit", delivered)
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
 	}
 }

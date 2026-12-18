@@ -157,6 +157,49 @@ func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 	}
 }
 
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7828942991
+// reports that an explicit placement needs its own remedy, not one-seat advice.
+func TestGhosttyJoinExplicitPlacementRemedy(t *testing.T) {
+	_, request, _ := seedGhosttyJoinRequest(t)
+	request.Placement = &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutColumns}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason {
+		t.Fatalf("explicit-placement join = %+v, %v", result, err)
+	}
+	want := "remove --placement if you passed it"
+	if !strings.Contains(result.Remedy, want) || !strings.Contains(result.Remedy, "amq launch close --session "+request.Session) || strings.Contains(result.Remedy, "declare one new seat") {
+		t.Fatalf("explicit-placement remedy = %q", result.Remedy)
+	}
+}
+
+// Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7828942991
+// requires declaration placements to get a working remedy without losing the multi-seat rule.
+func TestGhosttyJoinDeclaredPlacementRemedy(t *testing.T) {
+	for _, extraSeat := range []bool{false, true} {
+		t.Run(map[bool]string{false: "one missing seat", true: "two missing seats"}[extraSeat], func(t *testing.T) {
+			_, request, _ := seedGhosttyJoinRequest(t)
+			if extraSeat {
+				request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "demo-3", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+			}
+			request.Placement = &Placement{Layout: PlacementLayoutMain}
+			result, err := Reconcile(request)
+			if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason {
+				t.Fatalf("declared-placement join = %+v, %v", result, err)
+			}
+			if strings.Contains(result.Remedy, "without --placement") {
+				t.Fatalf("declared-placement remedy loops on an unused flag: %q", result.Remedy)
+			}
+			if extraSeat {
+				if !strings.Contains(result.Remedy, "Ghostty adds one seat per launch") {
+					t.Fatalf("multi-seat remedy = %q", result.Remedy)
+				}
+			} else if !strings.Contains(result.Remedy, "amq launch close --session "+request.Session) {
+				t.Fatalf("declared-placement remedy = %q", result.Remedy)
+			}
+		})
+	}
+}
+
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
 // requires a recorded split to avoid a second dispatch on retry.
 func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
