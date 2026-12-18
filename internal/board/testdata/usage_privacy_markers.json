@@ -1266,5 +1266,30 @@
     "Choices": false,
     "Mission": false
   },
+  "team_defaults": {
+    "Seats": false,
+    "Launcher": false
+  },
+  "team_new_cli": {
+    "ActionID": true,
+    "Request": true,
+    "ProjectRoot": true,
+    "Launcher": true,
+    "PlanDigest": true,
+    "Outcome": true,
+    "Reason": true,
+    "Seats": true,
+    "Plan": false,
+    "Prepared": false,
+    "Seat.Type": true,
+    "Seat.Handle": true,
+    "Seat.Harness": true,
+    "Seat.Model": true,
+    "Seat.Executable": true,
+    "Seat.Argv": true,
+    "Seat.Cwd": true,
+    "Seat.Worktree": true,
+    "Seat.EnvOverlayKeys": true
+  },
   "version": 1
 }

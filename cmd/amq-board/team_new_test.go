@@ -127,6 +127,9 @@ func TestTeamNewPreviewUsesExistingPlanAndWritesNoAction(t *testing.T) {
 	if bytes.Contains(encoded, []byte("do-not-print")) || strings.Contains(human.String(), "do-not-print") {
 		t.Fatal("preview exposed an environment value")
 	}
+	if bytes.Contains(encoded, []byte(fixture.base)) || bytes.Contains(encoded, []byte("fleet_data")) {
+		t.Fatal("preview exposed the private saved plan")
+	}
 	if _, found, err := fixture.store.LookupOwnerAction(fixture.answer); err != nil || found {
 		t.Fatalf("preview reserved an action: found=%t err=%v", found, err)
 	}
