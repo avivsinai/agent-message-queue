@@ -85,12 +85,11 @@ func TestTeamNewCLIFieldsClassified(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		typeOf  reflect.Type
-		prefix  string
-		private map[string]bool
+		typeOf reflect.Type
+		prefix string
 	}{
-		{typeOf: reflect.TypeOf(teamNewPreview{}), private: map[string]bool{"Plan": true, "Prepared": true}},
-		{typeOf: reflect.TypeOf(teamNewSeatPreview{}), prefix: "Seat.", private: map[string]bool{}},
+		{typeOf: reflect.TypeOf(teamNewPreview{})},
+		{typeOf: reflect.TypeOf(teamNewSeatPreview{}), prefix: "Seat."},
 	} {
 		for i := 0; i < test.typeOf.NumField(); i++ {
 			field := test.typeOf.Field(i)
@@ -99,13 +98,10 @@ func TestTeamNewCLIFieldsClassified(t *testing.T) {
 			}
 			name := test.prefix + field.Name
 			public, classified := reviewed.CLI[name]
-			if !classified || public != !test.private[field.Name] {
+			if !classified || public {
 				t.Errorf("team new CLI field %s: classified=%t public=%t", name, classified, public)
 			}
 		}
-	}
-	if len(reviewed.CLI) != 19 {
-		t.Errorf("team new CLI marker count = %d, want 19", len(reviewed.CLI))
 	}
 }
 

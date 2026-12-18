@@ -219,6 +219,8 @@ that New team uses. It preserves existing values and other roots, refuses
 invalid JSON and duplicate names or roots, and atomically updates only the
 user file. With no roots, New team prints this command form.
 
+`amq team new` and `amq team defaults` are not supported on Windows.
+
 `amq team defaults` saves owner-only lead, coder, and launcher defaults in
 `~/.amq/team-defaults.json`. `amq team new --dry-run` resolves the current
 configured Git worktree and prints the schema-2 launch preview without

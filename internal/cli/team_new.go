@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,7 +21,8 @@ const teamNewHelp = `Usage:
                [--name NAME] [--mission TEXT] [--plan]
 
 Preview a schema-2 team from a configured Git worktree. No team action is
-reserved and no project files are changed. Use --plan for JSON.`
+reserved and no project files are changed. Use --plan for JSON.
+Not supported on Windows.`
 
 const teamDefaultsHelp = `Usage:
   amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER
@@ -43,6 +45,9 @@ func runTeamDefaults(args []string) error {
 }
 
 func runTeamBoardCompanion(command string, args []string) error {
+	if runtime.GOOS == "windows" {
+		return ActionRequiredError("amq team new and team defaults are not supported on Windows")
+	}
 	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil {
 		return ContextMismatchError("team %s: %v", command, err)
 	}

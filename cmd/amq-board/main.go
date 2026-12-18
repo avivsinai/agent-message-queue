@@ -49,6 +49,9 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
+       amq-board team new --dry-run [--repo NAME|PATH] [--plan]
+       amq-board team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER
+       amq-board team defaults --reset
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]

@@ -75,6 +75,12 @@ func validateTeamDefaults(defaults teamDefaults) error {
 	return err
 }
 
+const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER, or amq team defaults --reset"
+
+func invalidTeamDefaults(field string, err error) error {
+	return fmt.Errorf("invalid team defaults %s: %w; %s", field, err, teamDefaultsRepairHint)
+}
+
 func readTeamDefaults(path string) (teamDefaults, bool, error) {
 	original, _, found, err := readTeamDefaultsRaw(path)
 	if err != nil || !found {
@@ -82,23 +88,45 @@ func readTeamDefaults(path string) (teamDefaults, bool, error) {
 	}
 	var document map[string]json.RawMessage
 	if err := format.RejectDuplicateJSONKeysFold(original, "$"); err != nil {
-		return teamDefaults{}, true, fmt.Errorf("invalid team defaults: %w", err)
+		return teamDefaults{}, true, invalidTeamDefaults("document", err)
 	}
 	if err := json.Unmarshal(original, &document); err != nil || document == nil {
-		return teamDefaults{}, true, errors.New("team defaults must be a JSON object")
+		return teamDefaults{}, true, fmt.Errorf("team defaults must be a JSON object; %s", teamDefaultsRepairHint)
 	}
-	requestDocument := map[string]json.RawMessage{
-		"schema_version": json.RawMessage("2"), "name": json.RawMessage(`"defaults"`),
-		"repository": json.RawMessage(`"defaults"`), "mission": json.RawMessage(`"Validate defaults."`),
-		"seats": document["seats"], "launcher": document["launcher"],
+	decode := func(seats, launcher json.RawMessage) (board.TeamCreateRequest, error) {
+		requestJSON, err := json.Marshal(map[string]json.RawMessage{
+			"schema_version": json.RawMessage("2"), "name": json.RawMessage(`"defaults"`),
+			"repository": json.RawMessage(`"defaults"`), "mission": json.RawMessage(`"Validate defaults."`),
+			"seats": seats, "launcher": launcher,
+		})
+		if err != nil {
+			return board.TeamCreateRequest{}, err
+		}
+		return board.DecodeTeamCreatePayload(string(requestJSON))
 	}
-	requestJSON, err := json.Marshal(requestDocument)
+	validLead := json.RawMessage(`{"type":"lead","harness":"claude","model":"claude-opus-5-5"}`)
+	validLauncher := json.RawMessage(`"tmux"`)
+	var seatRows []json.RawMessage
+	if err := json.Unmarshal(document["seats"], &seatRows); err != nil {
+		return teamDefaults{}, true, invalidTeamDefaults("seats", err)
+	}
+	for i, seat := range seatRows {
+		rows := []json.RawMessage{seat}
+		if i > 0 {
+			rows = []json.RawMessage{validLead, seat}
+		}
+		seats, _ := json.Marshal(rows)
+		if _, err := decode(seats, validLauncher); err != nil {
+			return teamDefaults{}, true, invalidTeamDefaults(fmt.Sprintf("seats[%d]", i), err)
+		}
+	}
+	validSeats, _ := json.Marshal([]json.RawMessage{validLead})
+	if _, err := decode(validSeats, document["launcher"]); err != nil {
+		return teamDefaults{}, true, invalidTeamDefaults("launcher", err)
+	}
+	request, err := decode(document["seats"], document["launcher"])
 	if err != nil {
-		return teamDefaults{}, true, err
-	}
-	request, err := board.DecodeTeamCreatePayload(string(requestJSON))
-	if err != nil {
-		return teamDefaults{}, true, fmt.Errorf("invalid team defaults: %w", err)
+		return teamDefaults{}, true, invalidTeamDefaults("seats", err)
 	}
 	return teamDefaults{Seats: request.Seats, Launcher: request.Launcher}, true, nil
 }
@@ -118,7 +146,7 @@ func readTeamDefaultsRaw(path string) ([]byte, os.FileMode, bool, error) {
 		return nil, 0, true, errors.New("team-defaults.json must be a regular file")
 	}
 	if info.Mode().Perm() != 0o600 {
-		return nil, 0, true, fmt.Errorf("team-defaults.json mode is %04o, want 0600", info.Mode().Perm())
+		return nil, 0, true, fmt.Errorf("team-defaults.json mode is %04o, want 0600; run chmod 600 %s", info.Mode().Perm(), path)
 	}
 	if fsq.LinkCount(info) != 1 {
 		return nil, 0, true, errors.New("team-defaults.json must have exactly one link")

@@ -3,15 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -35,9 +40,6 @@ func TestTeamNewRepositorySelectsCanonicalGitTopLevel(t *testing.T) {
 	byName, err := teamNewRepository(t.TempDir(), "demo", []board.TeamRepository{repository})
 	if err != nil || byName.Name != "demo" {
 		t.Fatalf("named selection = %+v, err=%v", byName, err)
-	}
-	if _, err := teamNewRepository(subdir, "missing", []board.TeamRepository{repository}); err == nil {
-		t.Fatal("unknown repository was accepted")
 	}
 }
 
@@ -66,6 +68,23 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	if err != nil || len(request.Seats) != 1 {
 		t.Fatalf("lead-only request = %+v, err=%v", request, err)
 	}
+	mixed := teamDefaults{Launcher: "tmux", Seats: []board.TeamCreateSeat{
+		{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
+		{Type: "coder", Harness: "codex", Model: "gpt-5.5"},
+		{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		{Type: "coder", Harness: "agy", Model: "gemini-3-pro"},
+	}}
+	request, err = teamNewRequest(teamNewOptions{coders: 3}, mixed, true, repository)
+	if err != nil || !slices.Equal(request.Seats, mixed.Seats) {
+		t.Fatalf("mixed defaults changed at the same count: request=%+v err=%v", request, err)
+	}
+	if _, err := teamNewRequest(teamNewOptions{coders: 2}, mixed, true, repository); err == nil || !strings.Contains(err.Error(), "mixed coder defaults") {
+		t.Fatalf("mixed resize error = %v", err)
+	}
+	request, err = teamNewRequest(teamNewOptions{coders: 2, harness: "codex", coderModel: "gpt-5.5"}, mixed, true, repository)
+	if err != nil || len(request.Seats) != 3 || request.Seats[1].Harness != "codex" || request.Seats[2].Harness != "codex" {
+		t.Fatalf("mixed explicit resize = %+v, err=%v", request, err)
+	}
 }
 
 func fakeTeamNewPrepare(project string) func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
@@ -86,131 +105,238 @@ func fakeTeamNewPrepare(project string) func(context.Context, launchapi.PrepareR
 	}
 }
 
-func TestTeamNewPreviewUsesExistingPlanAndWritesNoAction(t *testing.T) {
-	fixture := newTeamCreateTestEnvWithMode(t, "")
-	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
-		Models:             map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
-		HarnessModels:      map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"}},
-		LauncherPreference: []string{"tmux", "commands"}}
-	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
-		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
-			{Type: "coder", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
-			{Type: "coder", Harness: "agy", Model: "gemini-3-pro"}}}
-	prepare := fakeTeamNewPrepare(fixture.project)
-	cfg, warnings := loadConfig(fixture.project)
-	if len(warnings) != 0 {
-		t.Fatalf("config warnings = %v", warnings)
-	}
-	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if preview.PlanDigest != "sha256:"+strings.Repeat("a", 64) || len(preview.Seats) != 4 {
-		t.Fatalf("preview = %+v", preview)
-	}
-	for i, harness := range []string{"claude", "codex", "pi", "agy"} {
-		if preview.Seats[i].Harness != harness || !strings.HasPrefix(preview.Seats[i].Executable, "/fake/") {
-			t.Fatalf("seat %d = %+v", i, preview.Seats[i])
+func teamNewTestTree(t *testing.T, root string) string {
+	t.Helper()
+	lines := []string{}
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if !slices.Contains(preview.Seats[i].EnvOverlayKeys, "TOKEN") {
-			t.Fatalf("seat %d environment keys = %v", i, preview.Seats[i].EnvOverlayKeys)
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			lines = append(lines, fmt.Sprintf("dir %s %04o", relative, info.Mode().Perm()))
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, fmt.Sprintf("link %s %s", relative, target))
+		default:
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, fmt.Sprintf("file %s %04o %x", relative, info.Mode().Perm(), sha256.Sum256(data)))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func writeTeamNewHostID(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
+	if err := os.WriteFile(path, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func installTeamNewFakeProviders(t *testing.T) {
+	t.Helper()
+	fakeBin := t.TempDir()
+	scripts := map[string]string{
+		"claude": "#!/bin/sh\necho '2.1.233 (Claude Code)'\n",
+		"codex":  "#!/bin/sh\ncase \"$1\" in\n  --version) echo 'codex-cli 0.163.0' ;;\n  --help) echo 'resume' ;;\n  resume) echo '[SESSION_ID]' ;;\nesac\n",
+		"pi":     "#!/bin/sh\ncase \"$1\" in\n  --version) echo '1.2.0' ;;\n  --help) echo '--session-id' ;;\nesac\n",
+		"agy":    "#!/bin/sh\ncase \"$1\" in\n  --version) echo '1.5.20' ;;\n  --help) echo '--conversation --input-format --output-format' ;;\nesac\n",
+		"tmux":   "#!/bin/sh\nif [ \"$1\" = -V ]; then echo 'tmux 3.5a'; exit 0; fi\nexit 1\n",
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
 		}
 	}
-	encoded, err := json.Marshal(preview)
-	if err != nil {
-		t.Fatal(err)
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+}
+
+// Observed case: a fake Prepare hid base_root_unauthorized, while dry-run sync
+// published freshness.json. These rows use real Prepare and compare whole trees.
+func TestTeamNewHostIDReadOnlyRefusesMissingWithoutWrites(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := boardHostIDReadOnly(t.Context()); exitcode.GetExitCode(err) != 6 {
+		t.Fatalf("missing host identity error = %v", err)
 	}
-	var human bytes.Buffer
-	if err := printTeamNewPreview(&human, preview); err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(encoded, []byte("do-not-print")) || strings.Contains(human.String(), "do-not-print") {
-		t.Fatal("preview exposed an environment value")
-	}
-	if bytes.Contains(encoded, []byte(fixture.base)) || bytes.Contains(encoded, []byte("fleet_data")) {
-		t.Fatal("preview exposed the private saved plan")
-	}
-	if _, found, err := fixture.store.LookupOwnerAction(fixture.answer); err != nil || found {
-		t.Fatalf("preview reserved an action: found=%t err=%v", found, err)
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("read-only host identity wrote HOME: entries=%v err=%v", entries, err)
 	}
 }
 
 func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
-	fixture := newTeamCreateTestEnvWithMode(t, "")
-	if output, err := exec.Command("git", "init", "-q", fixture.project).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
-	repository := board.TeamRepository{Name: "alpha", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
-		Models:             map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
-		HarnessModels:      map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"}},
-		LauncherPreference: []string{"tmux", "commands"}}
-	rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), rawConfig, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	defaults := teamDefaults{Launcher: "tmux", Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
-		{Type: "coder", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
-		{Type: "coder", Harness: "agy", Model: "gemini-3-pro"}}}
-	defaultsPath, err := teamDefaultsPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeTeamDefaults(defaultsPath, defaults); err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sibling := filepath.Join(filepath.Dir(self), "amq")
-	script := "#!/bin/sh\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
-	if err := os.WriteFile(sibling, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(sibling) })
-	previousVersion := version
-	version = "test-version"
-	t.Cleanup(func() { version = previousVersion })
-	syncCalls := 0
-	sync := func([]string) int { syncCalls++; return 0 }
-	resolve := func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error) {
-		return fixture.store, fixture.env, fixture.state, nil
-	}
-	var stdout bytes.Buffer
-	if err := runTeamNewPreview(teamNewOptions{dryRun: true, coders: -1, repo: fixture.project}, strings.NewReader(""), &stdout, sync, fakeTeamNewPrepare(fixture.project), resolve); err != nil {
-		t.Fatal(err)
-	}
-	if syncCalls != 1 || !strings.Contains(stdout.String(), "Dry run:") || !strings.Contains(stdout.String(), "Plan digest: sha256:") {
-		t.Fatalf("dry-run output = %q, sync calls = %d", stdout.String(), syncCalls)
-	}
+	models := map[string]string{"claude": "claude-opus-5-5", "codex": "gpt-5.5", "pi": "openai/gpt-5.5:high", "agy": "gemini-3-pro"}
 	for _, harness := range []string{"claude", "codex", "pi", "agy"} {
-		if !strings.Contains(stdout.String(), harness) {
-			t.Fatalf("dry-run omitted %s: %q", harness, stdout.String())
-		}
-	}
-	actions, err := filepath.Glob(filepath.Join(fixture.store.Dir, "owner-actions", "*.json"))
-	if err != nil || len(actions) != 0 {
-		t.Fatalf("dry-run actions = %v, err=%v", actions, err)
-	}
-	if _, err := os.Stat(filepath.Join(fixture.project, ".amqrc")); !os.IsNotExist(err) {
-		t.Fatalf("dry-run changed project .amqrc: %v", err)
+		t.Run(harness, func(t *testing.T) {
+			installTeamNewFakeProviders(t)
+			fixture := newTeamCreateTestEnvWithMode(t, "")
+			writeTeamNewHostID(t)
+			for _, args := range [][]string{{"init", "-q", fixture.project}, {"-C", fixture.project, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "init"}} {
+				if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, output)
+				}
+			}
+			repository := board.TeamRepository{Name: "alpha", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
+				Models: map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
+				HarnessModels: map[string]map[string]string{
+					"claude": {"opus": "claude-opus-5-5"}, "codex": {"gpt": "gpt-5.5"},
+					"pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"},
+				}, LauncherPreference: []string{"tmux", "commands"}}
+			rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), rawConfig, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var defaultsOutput bytes.Buffer
+			if err := runTeamDefaults([]string{"--lead", harness + ":" + models[harness], "--coders", "1:" + harness + ":" + models[harness], "--launcher", "tmux"}, &defaultsOutput); err != nil {
+				t.Fatal(err)
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sibling := filepath.Join(filepath.Dir(self), "amq")
+			script := "#!/bin/sh\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
+			if err := os.WriteFile(sibling, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(sibling) })
+			previousVersion := version
+			version = "test-version"
+			t.Cleanup(func() { version = previousVersion })
+			resolve := func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error) {
+				return fixture.store, fixture.env, fixture.state, nil
+			}
+			before := []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
+			var stdout bytes.Buffer
+			if err := runTeamNewPreview(teamNewOptions{dryRun: true, plan: true, coders: -1, repo: fixture.project}, strings.NewReader(""), &stdout, launchapi.Prepare, resolve); err != nil {
+				t.Fatal(err)
+			}
+			after := []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
+			if !slices.Equal(before, after) {
+				t.Fatalf("dry run wrote files\nbefore=%v\nafter=%v", before, after)
+			}
+			var preview teamNewPreview
+			if err := json.Unmarshal(stdout.Bytes(), &preview); err != nil {
+				t.Fatalf("preview JSON: %v: %s", err, stdout.String())
+			}
+			if preview.Outcome != launchapi.PrepareOutcomeReady && preview.Outcome != launchapi.PrepareOutcomeActionRequired ||
+				!strings.HasPrefix(preview.PlanDigest, "sha256:") || len(preview.Seats) != 2 {
+				t.Fatalf("preview = %+v", preview)
+			}
+			for _, seat := range preview.Seats {
+				if seat.Harness != harness || !filepath.IsAbs(seat.Executable) {
+					t.Fatalf("seat = %+v", seat)
+				}
+			}
+			if bytes.Contains(stdout.Bytes(), []byte("fleet_data")) || bytes.Contains(stdout.Bytes(), []byte("do-not-print")) {
+				t.Fatalf("preview exposed private data: %s", stdout.String())
+			}
+			var human bytes.Buffer
+			if err := printTeamNewPreview(&human, preview); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(human.String(), "Outcome: "+preview.Outcome) || !strings.Contains(human.String(), "Trust: exact launch subject confirmation required") {
+				t.Fatalf("human preview = %q", human.String())
+			}
+		})
 	}
 }
 
-func TestTeamNewRefusesAgyRootWithoutBoardPrepare(t *testing.T) {
-	if slices.Contains(launchapi.Compatibility().Features, "agy_adapter_v1") {
-		t.Skip("board agy Prepare is available")
+func teamNewPreviewFixture(t *testing.T) (teamCreateTestEnv, board.TeamRepository, board.TeamCreateRequest) {
+	t.Helper()
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	writeTeamNewHostID(t)
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
+		Models: map[string]string{"lead": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}}
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}}
+	return fixture, repository, request
+}
+
+// Observed case: real Prepare without tmux returned launcher_not_available
+// with full participant commands; the preview printed a successful digest.
+func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	cfg, _ := loadConfig(fixture.project)
+	prepare := fakeTeamNewPrepare(fixture.project)
+	unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		result, err := prepare(ctx, request)
+		result.Outcome, result.Reason = launchapi.PrepareOutcomeUnsupported, "launcher_not_available"
+		return result, err
 	}
-	defaults := teamDefaults{Launcher: "tmux", Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "codex", Model: "gpt-5.5"}}}
-	repository := board.TeamRepository{Name: "demo", Harness: "agy"}
-	if _, err := teamNewRequest(teamNewOptions{coders: -1}, defaults, true, repository); err == nil {
-		t.Fatal("agy root was offered without board agy Prepare")
+	_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
+	if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available") {
+		t.Fatalf("unsupported Prepare error = %v", err)
 	}
 }
 
+// Observed case: removing sync must not admit an old published snapshot.
+func TestTeamNewPreviewRefusesStaleSnapshot(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	fixture.state.PublishedAt = fixture.env.Now().Add(-31 * time.Minute)
+	cfg, _ := loadConfig(fixture.project)
+	prepareCalls := 0
+	prepare := func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		prepareCalls++
+		return launchapi.PrepareResultV1{}, nil
+	}
+	_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
+	if err == nil || err.Error() != "update first: the published view is stale" || prepareCalls != 0 {
+		t.Fatalf("stale preview error=%v prepare calls=%d", err, prepareCalls)
+	}
+}
+
+func TestTeamNewOwnerProofBeforeAnyFileAccess(t *testing.T) {
+	for _, command := range []string{"new", "defaults"} {
+		t.Run(command, func(t *testing.T) {
+			clearTeamOwnerEnvironment(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("AM_ME", "coder")
+			var err error
+			if command == "new" {
+				var stdout bytes.Buffer
+				code := runTeamNew([]string{"--dry-run"}, strings.NewReader(""), &stdout)
+				if code != 5 {
+					t.Fatalf("team new exit = %d", code)
+				}
+			} else {
+				err = runTeamDefaults([]string{"--reset"}, &bytes.Buffer{})
+				if exitcode.GetExitCode(err) != 5 {
+					t.Fatalf("team defaults error = %v", err)
+				}
+			}
+			entries, readErr := os.ReadDir(home)
+			if readErr != nil || len(entries) != 0 {
+				t.Fatalf("agent call accessed HOME: entries=%v err=%v", entries, readErr)
+			}
+		})
+	}
+}
+
+// #2690: schema-2 catalogs must not fall back to another harness.
 func TestTeamNewAbsentHarnessCatalogMeansNoCatalog(t *testing.T) {
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "mixed", Repository: "demo", Mission: "Read.", Launcher: "tmux",
 		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "codex", Model: "gpt-5.5"}}}

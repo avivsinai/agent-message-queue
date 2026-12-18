@@ -63,7 +63,7 @@ func (values *teamRootStrings) Set(value string) error {
 
 func runTeam(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) >= 1 && args[0] == "new" {
-		return runTeamNewWithSync(args[1:], stdin, stdout, runSync)
+		return runTeamNew(args[1:], stdin, stdout)
 	}
 	if len(args) >= 1 && args[0] == "defaults" {
 		if err := runTeamDefaults(args[1:], stdout); err != nil {
@@ -79,7 +79,7 @@ func runTeam(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
+	fmt.Fprintln(os.Stderr, "Usage: amq-board team new --dry-run [--repo NAME|PATH] [--plan]\n       amq-board team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER\n       amq-board team defaults --reset\n       amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
 	return exitUsage
 }
 

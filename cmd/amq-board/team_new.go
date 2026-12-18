@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -63,12 +62,11 @@ type teamNewSeatPreview struct {
 	EnvOverlayKeys []string `json:"env_overlay_keys,omitempty"`
 }
 
-func newTeamNewActionID(now time.Time) (string, error) {
-	random := make([]byte, 6)
-	if _, err := rand.Read(random); err != nil {
-		return "", fmt.Errorf("mint team action id: %w", err)
+func teamNewRootsAddHint(path string) string {
+	if path == "" {
+		path = "/absolute/path/to/repo"
 	}
-	return fmt.Sprintf("A-%08x-%s", uint64(now.Unix()/60), hex.EncodeToString(random)), nil
+	return fmt.Sprintf("amq-board team roots add %s --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus", path)
 }
 
 func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
@@ -89,14 +87,14 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	}
 	top, err := workspace.TopLevel(canonical)
 	if err != nil {
-		return board.TeamRepository{}, errors.New("team new requires a configured Git worktree; add one with amq-board team roots add")
+		return board.TeamRepository{}, errors.New("team new requires a configured Git worktree; add one with " + teamNewRootsAddHint(""))
 	}
 	for _, root := range roots {
 		if root.ProjectRoot == filepath.Clean(top) {
 			return root, nil
 		}
 	}
-	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with amq-board team roots add", top)
+	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))
 }
 
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
@@ -110,7 +108,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if lead == "" {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	leadHarness, leadModel, err := parseTeamHarnessModel(lead, repository.Harness)
+	leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
 	if err != nil {
 		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
 	}
@@ -119,16 +117,20 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if !haveDefaults {
 		coderSeats = nil
 	}
-	if options.coders >= 0 {
+	if options.coders >= 0 && options.coders != len(coderSeats) {
+		template := board.TeamCreateSeat{Type: "coder", Harness: repository.Harness}
 		if len(coderSeats) > 0 {
-			coderSeats = coderSeats[:1]
-		} else {
-			coderSeats = []board.TeamCreateSeat{{Type: "coder", Harness: repository.Harness}}
+			template = coderSeats[0]
+			for _, seat := range coderSeats[1:] {
+				if seat != template && (options.harness == "" || options.coderModel == "") {
+					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults")
+				}
+			}
 		}
-		for len(coderSeats) < options.coders {
-			coderSeats = append(coderSeats, coderSeats[0])
+		coderSeats = make([]board.TeamCreateSeat, options.coders)
+		for i := range coderSeats {
+			coderSeats[i] = template
 		}
-		coderSeats = coderSeats[:options.coders]
 	}
 	for i := range coderSeats {
 		if options.harness != "" {
@@ -167,7 +169,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	for _, seat := range request.Seats {
 		agyRequested = agyRequested || seat.Harness == launch.AgyProvider
 	}
-	if agyRequested && !slices.Contains(launchapi.Compatibility().Features, "agy_adapter_v1") {
+	if agyRequested && !slices.Contains(launchapi.Compatibility().Features, launchapi.FeatureAgyAdapter) {
 		return board.TeamCreateRequest{}, exitcode.UsageError("agy team creation needs board agy Prepare in this release")
 	}
 	return request, nil
@@ -187,7 +189,7 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 		return teamNewPreview{}, errors.New("published AMQ sources are unavailable or degraded")
 	}
 	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), store.Freshness()); err != nil {
-		return teamNewPreview{}, err
+		return teamNewPreview{}, errors.New("update first: the published view is stale")
 	}
 	plan, err := makeTeamCreatePlan(request, repository, store, env.Now())
 	if err != nil {
@@ -198,7 +200,9 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 		return teamNewPreview{}, errors.New("the published coordinator route is missing, ambiguous, or invalid")
 	}
 	plan.Coordinator = coordinator
-	pinned, err := teamBaseEnvironment(ctx, store, env)
+	pinned, err := teamBaseEnvironmentWithResolver(ctx, store, env, func(ctx context.Context, env board.Env, selection boardSelection) (board.Store, board.Env, error) {
+		return resolveBoardSelectionGuardedWithHost(ctx, env, selection, false, boardHostIDReadOnly)
+	})
 	if err != nil {
 		return teamNewPreview{}, err
 	}
@@ -225,9 +229,16 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	if prepared.ResultVersion != launchapi.ResultVersionV1 || prepared.SubjectSchema != launchapi.SubjectSchemaV2 ||
-		prepared.Preview.Backend != launcher || len(prepared.PlanDigest) != len("sha256:")+sha256.Size*2 ||
-		!strings.HasPrefix(prepared.PlanDigest, "sha256:") || len(prepared.Preview.Participants) != len(plan.Fleet.Agents) {
+	if prepared.ResultVersion != launchapi.ResultVersionV1 || prepared.SubjectSchema != launchapi.SubjectSchemaV2 {
+		return teamNewPreview{}, errors.New("launch preview does not match the team plan")
+	}
+	if prepared.Outcome == launchapi.PrepareOutcomeUnsupported {
+		return teamNewPreview{}, exitcode.ActionRequiredError("launch preparation refused: %s", prepared.Reason)
+	}
+	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired ||
+		prepared.Preview.Target != prepareRequest.Target || prepared.Preview.Backend != launcher ||
+		len(prepared.PlanDigest) != len("sha256:")+sha256.Size*2 || !strings.HasPrefix(prepared.PlanDigest, "sha256:") ||
+		len(prepared.Preview.Participants) != len(plan.Fleet.Agents) {
 		return teamNewPreview{}, errors.New("launch preview does not match the team plan")
 	}
 	if _, err := hex.DecodeString(strings.TrimPrefix(prepared.PlanDigest, "sha256:")); err != nil {
@@ -258,8 +269,8 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nPlan digest: %s\n",
-		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.PlanDigest); err != nil {
+	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nTrust: exact launch subject confirmation required\nPlan digest: %s\n",
+		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
 		return err
 	}
 	for _, seat := range preview.Seats {
@@ -285,7 +296,7 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	return nil
 }
 
-func runTeamNewWithSync(args []string, stdin io.Reader, stdout io.Writer, sync func([]string) int) int {
+func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	if err := ownerproof.GuardWrite(os.Getenv(sessionpin.EnvRoot), thread.HumanHandle); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
@@ -312,7 +323,7 @@ func runTeamNewWithSync(args []string, stdin io.Reader, stdout io.Writer, sync f
 		fmt.Fprintln(os.Stderr, "amq-board: team new accepts no positional arguments")
 		return exitUsage
 	}
-	if err := runTeamNewPreview(options, stdin, stdout, sync, launchapi.Prepare, resolveTeamNewPreviewContext); err != nil {
+	if err := runTeamNewPreview(options, stdin, stdout, launchapi.Prepare, resolveTeamNewPreviewContext); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
@@ -320,7 +331,6 @@ func runTeamNewWithSync(args []string, stdin io.Reader, stdout io.Writer, sync f
 }
 
 func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
-	sync func([]string) int,
 	prepare func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error),
 	resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error)) error {
 	if !options.dryRun {
@@ -330,10 +340,7 @@ func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
 	if err != nil {
 		return err
 	}
-	cfg, warnings := loadConfig(cwd)
-	if len(warnings) != 0 {
-		return errors.New("board configuration could not be read")
-	}
+	cfg, _ := loadConfig(cwd)
 	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
 	if err != nil {
 		return err
@@ -350,9 +357,6 @@ func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
 	if err != nil {
 		return err
 	}
-	if code := sync(nil); code != 0 {
-		return exitcode.ActionRequiredError("board sync failed; update the board before team new")
-	}
 	amqExecutable, err := teamNewSiblingExecutable("amq")
 	if err != nil {
 		return err
@@ -366,7 +370,7 @@ func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
 	if err != nil {
 		return err
 	}
-	actionID, err := newTeamNewActionID(env.Now())
+	actionID, err := newBoardActionID(env.Now())
 	if err != nil {
 		return err
 	}
@@ -387,7 +391,7 @@ func runTeamNewPreview(options teamNewOptions, _ io.Reader, stdout io.Writer,
 }
 
 func resolveTeamNewPreviewContext(ctx context.Context, cwd, amqExecutable string) (board.Store, board.Env, board.Snapshot, error) {
-	store, env, err := resolveOwnerBoardContext(ctx, newEnv(cwd, execRunner{amqExe: amqExecutable}))
+	store, env, err := resolveBoardSelectionGuardedWithHost(ctx, newEnv(cwd, execRunner{amqExe: amqExecutable}), boardSelection{}, true, boardHostIDReadOnly)
 	if err != nil {
 		return board.Store{}, env, board.Snapshot{}, err
 	}

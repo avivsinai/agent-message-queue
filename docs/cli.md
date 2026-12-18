@@ -1602,6 +1602,7 @@ Usage:
 
 Preview a schema-2 team from a configured Git worktree. No team action is
 reserved and no project files are changed. Use --plan for JSON.
+Not supported on Windows.
 ```
 
 ## amq team defaults

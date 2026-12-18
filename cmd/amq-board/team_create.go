@@ -381,7 +381,12 @@ func teamRepository(roots []board.TeamRepository, name string) (board.TeamReposi
 }
 
 func teamBaseEnvironment(ctx context.Context, store board.Store, env board.Env) (board.Env, error) {
-	selected, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: store.BaseRoot, me: thread.HumanHandle})
+	return teamBaseEnvironmentWithResolver(ctx, store, env, resolveBoardSelection)
+}
+
+func teamBaseEnvironmentWithResolver(ctx context.Context, store board.Store, env board.Env,
+	resolve func(context.Context, board.Env, boardSelection) (board.Store, board.Env, error)) (board.Env, error) {
+	selected, pinned, err := resolve(ctx, env, boardSelection{root: store.BaseRoot, me: thread.HumanHandle})
 	if err != nil {
 		return pinned, errors.New("the authenticated owner base is unavailable")
 	}

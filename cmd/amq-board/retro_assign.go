@@ -115,10 +115,18 @@ func openRetroFix(state board.Snapshot, now time.Time, metric, seat string) (str
 	return "", nil
 }
 
-func newRetroFixRequest(owner string, fix board.RetroFixBaseline, now time.Time) (board.AnswerRequest, error) {
+func newBoardActionID(now time.Time) (string, error) {
 	random := make([]byte, 6)
 	if _, err := rand.Read(random); err != nil {
-		return board.AnswerRequest{}, fmt.Errorf("mint owner action id: %w", err)
+		return "", fmt.Errorf("mint owner action id: %w", err)
+	}
+	return fmt.Sprintf("A-%08x-%s", uint64(now.Unix()/60), hex.EncodeToString(random)), nil
+}
+
+func newRetroFixRequest(owner string, fix board.RetroFixBaseline, now time.Time) (board.AnswerRequest, error) {
+	actionID, err := newBoardActionID(now)
+	if err != nil {
+		return board.AnswerRequest{}, err
 	}
 	context, err := json.Marshal(board.NewRetroFixContext(fix))
 	if err != nil {
@@ -131,7 +139,7 @@ func newRetroFixRequest(owner string, fix board.RetroFixBaseline, now time.Time)
 	body := fmt.Sprintf("Retro fix %s (%s): baseline %v; target %s. Use a complete window after this assignment.\n", fix.Metric, scope, fix.Baseline, board.FormatRetroFixTarget(fix))
 	return board.AnswerRequest{
 		Action:   board.ActionSendHandle,
-		ActionID: fmt.Sprintf("A-%08x-%s", uint64(now.Unix()/60), hex.EncodeToString(random)),
+		ActionID: actionID,
 		Handle:   owner, Kind: "todo", Text: body,
 		Context: context, Labels: []string{board.RetroFixEvent},
 	}, nil
