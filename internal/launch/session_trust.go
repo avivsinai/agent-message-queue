@@ -10,6 +10,26 @@ import (
 // exact is also the subject of public Apply decisions and legacy grants.
 type planTrust struct{ current, exact string }
 
+// ReconcileDeclarationTrustDigest returns the session-scoped declaration
+// subject used by ordinary launch trust. It covers fresh and resume carriers
+// without treating their conversation-selector difference as a config change.
+func ReconcileDeclarationTrustDigest(request ReconcileRequest, plan Plan) (string, error) {
+	if request.TrustDeclaration && request.AuthorizedAMQ == nil {
+		resolved, err := resolveLaunchAMQExecutable(request.AMQPath, request.ProjectRoot)
+		if err != nil {
+			return "", err
+		}
+		path, identity, err := canonicalFile(resolved)
+		if err != nil {
+			return "", err
+		}
+		request.AMQPath = resolved
+		request.AuthorizedAMQ = &PreparedExecutable{Path: path, Identity: identity}
+	}
+	trust, err := request.planTrust(plan)
+	return trust.current, err
+}
+
 func (r ReconcileRequest) planTrust(plan Plan) (planTrust, error) {
 	exact, err := ExecutionTrustDigestWithAuthority(plan, r.Session, r.Root, r.TrustAuthorityDigest)
 	if err != nil || !r.TrustDeclaration {

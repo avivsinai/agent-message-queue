@@ -190,6 +190,8 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, nil
 	}
 	if preview.AggregateCode != 0 && preview.Reason != "untrusted_config_digest" {
+		result.Detail = preview.Detail
+		result.Evidence = preview.Evidence
 		result.refuse(ExitActionRequired, preview.Reason, preview.Remedy)
 		return result, nil
 	}
@@ -269,6 +271,19 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.DeclarationWritten = written
 		result.CommitRequired = written
 	}
+	reloadedData, err := os.ReadFile(declarationPath)
+	if err != nil {
+		return result, err
+	}
+	if string(reloadedData) != string(updatedData) {
+		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
+		return result, nil
+	}
+	reloaded, err := launch.ParseProjectConfig(declarationPath, reloadedData)
+	if err != nil {
+		return result, err
+	}
+	request.Config = reloaded
 	result.RetryCommand = seatAddRetryCommand(options)
 	if err := fsq.EnsureAgentDirs(pinned.Base(), options.handle); err != nil {
 		return result, err
@@ -276,7 +291,29 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	request.DryRun = false
 	request.HeldLease = lease
 	request.ConfirmTrust = nil
-	request.Preflight = func() error { return guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), sessionName) }
+	request.ValidatePlan = func(plan launch.Plan) error {
+		digest, err := launch.ReconcileDeclarationTrustDigest(request, plan)
+		if err != nil {
+			return fmt.Errorf("seat add trust digest: %w", err)
+		}
+		if digest != preview.SemanticDigest {
+			return errors.New("launch plan changed after the declaration write")
+		}
+		return nil
+	}
+	request.Preflight = func() error {
+		if err := guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), sessionName); err != nil {
+			return err
+		}
+		currentData, err := os.ReadFile(declarationPath)
+		if err != nil {
+			return err
+		}
+		if string(currentData) != string(updatedData) {
+			return errors.New("declaration changed after the seat add preview")
+		}
+		return nil
+	}
 	launched, err := launch.Reconcile(request)
 	result.Backend = launched.Backend
 	if err != nil {
@@ -294,6 +331,8 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	result.Outcome = string(launched.Outcome)
 	result.Reason = launched.Reason
 	result.Remedy = launched.Remedy
+	result.Detail = launched.Detail
+	result.Evidence = launched.Evidence
 	result.ExitCode = launched.AggregateCode
 	result.ActionRequired = launched.AggregateCode == ExitActionRequired
 	return result, err

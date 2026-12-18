@@ -26,6 +26,8 @@ type launchSeatAddResult struct {
 	Outcome            string `json:"outcome"`
 	Reason             string `json:"reason,omitempty"`
 	Remedy             string `json:"remedy,omitempty"`
+	Detail             string `json:"detail,omitempty"`
+	Evidence           string `json:"evidence,omitempty"`
 	DryRun             bool   `json:"dry_run,omitempty"`
 	DeclarationPath    string `json:"declaration_path"`
 	DeclarationWritten bool   `json:"declaration_written"`

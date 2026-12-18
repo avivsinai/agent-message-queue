@@ -13,6 +13,22 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
+type seatAddPromptReader struct {
+	mutate func()
+	done   bool
+}
+
+func (r *seatAddPromptReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, os.ErrClosed
+	}
+	r.done = true
+	if r.mutate != nil {
+		r.mutate()
+	}
+	return copy(p, "y\n"), nil
+}
+
 func prepareSeatAddCLI(t *testing.T) (string, string) {
 	t.Helper()
 	project, _ := launchCLIFixture(t, "collab")
@@ -91,6 +107,43 @@ func TestLaunchSeatAddDryRunShowsDigestWithoutWriting(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(project, defaultCoopRoot, "collab", "agents", "worker")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run provisioned worker mailbox: %v", err)
+	}
+}
+
+func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+	prompt := &seatAddPromptReader{}
+	prompt.mutate = func() {
+		data, err := os.ReadFile(declaration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(declaration, append(data, ' '), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+	var result launchSeatAddResult
+	_, _, runErr := captureEnvOutput(t, func() error {
+		var err error
+		result, err = executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+		return err
+	})
+	if runErr != nil || result.Reason != "declaration_changed" || result.DeclarationWritten {
+		t.Fatalf("result = %+v, error=%v", result, runErr)
+	}
+	if backend.created != 0 {
+		t.Fatalf("changed declaration created %d layouts", backend.created)
+	}
+	data, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(data, []byte(" ")) || bytes.Contains(data, []byte(`"handle": "worker"`)) {
+		t.Fatalf("newer declaration was overwritten or added to:\n%s", data)
 	}
 }
 
