@@ -24,6 +24,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 )
 
@@ -1414,5 +1415,203 @@ func TestWakePiBridgeStaleLivenessReleasesTheClaim(t *testing.T) {
 	h.deliver()
 	if !h.fullLineTyped() {
 		t.Fatalf("exited pi did not fall back with full line: %q", h.typedChunks())
+	}
+}
+
+// TestWakePiBridgeStopsReaskingAfterRepeatedFailedDoorbells: doorbell turns
+// that start and then die without draining the mail re-arm the ask ladder
+// forever. The wake counts one failure per ended turn (and per dropped
+// accepted:false claim) over the still-unread cohort, keyed by the
+// attempt's own cohort record, and the collector counts it while the
+// evidence is still on disk. After three consecutive failures the wake
+// publishes nothing for that cohort and types the full fixed doorbell line
+// once as the operator signal, then holds quietly; a drain that empties the
+// cohort resets the count. The signal survives a parked plan and is spent
+// only by a confirmed terminal write.
+func TestWakePiBridgeStopsReaskingAfterRepeatedFailedDoorbells(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	h.deliver() // publish A
+	h.respond() // pi claims and accepts
+	attempt := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+	h.writeBridgeResult(attempt, true)
+	h.writeBridgeTurn(attempt, "ended")
+	h.advance(5 * time.Second)
+	h.deliver() // the collector records the row and counts the ended turn
+
+	// Two more failed turns: each re-ask is claimed, accepted, and ends
+	// without a drain. The collector counts each while the evidence lives.
+	for i := 0; i < 2; i++ {
+		h.bridgeDecision = "claimed"
+		h.advance(20 * time.Second)
+		h.deliver() // publish the re-ask past the cohort's retry backoff
+		h.respond()
+		a := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+		if got := h.cfg.piBridgeFailures; got != i+2 {
+			t.Fatalf("cycle %d: failures = %d, want %d", i+2, got, i+2)
+		}
+	}
+
+	// At the budget the next pass takes the terminal path once: the full
+	// fixed doorbell line is typed, and no new ask is published for the
+	// spent cohort.
+	h.advance(30 * time.Second)
+	h.deliver()
+	if asks := h.publishedRequests(); len(asks) != 0 {
+		t.Fatalf("asks after the budget = %v, want no new ask for the spent cohort", asks)
+	}
+	if !h.fullLineTyped() {
+		t.Fatalf("the terminal signal did not type the full fixed line: %q", h.typedChunks())
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("a confirmed terminal write did not spend the failure signal")
+	}
+
+	// Every later pass holds quietly: no typing, no new ask.
+	for i := 0; i < 5; i++ {
+		h.advance(30 * time.Second)
+		h.deliver()
+		if got := h.publishedRequests(); len(got) != 0 {
+			t.Fatalf("pass %d re-asked the spent cohort: %v", i+1, got)
+		}
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("pass %d typed after the one terminal signal: %q", i+1, got)
+		}
+	}
+
+	// Two failures then a drain: the count resets and the next cohort asks
+	// again from zero.
+	h2 := newWakePiBridgeHarness(t)
+	h2.capableBridge()
+	h2.bridgeDecision = "claimed"
+	h2.deliverPending()
+	h2.deliver()
+	h2.respond()
+	a := strings.TrimSuffix(h2.publishedRequests()[0], ".json")
+	h2.writeBridgeResult(a, true)
+	h2.writeBridgeTurn(a, "ended")
+	h2.advance(5 * time.Second)
+	h2.deliver()
+	h2.bridgeDecision = "claimed"
+	h2.advance(20 * time.Second)
+	h2.deliver()
+	h2.respond()
+	a = strings.TrimSuffix(h2.publishedRequests()[0], ".json")
+	h2.writeBridgeResult(a, true)
+	h2.writeBridgeTurn(a, "ended")
+	h2.advance(5 * time.Second)
+	h2.deliver()
+	if got := h2.cfg.piBridgeFailures; got != 2 {
+		t.Fatalf("failures after two ended turns = %d, want 2", got)
+	}
+	h2.pending = wakeDoorbellTestFiles(h2.t, "fresh.md")
+	h2.cfg.cohortIDs = []string{"fresh"}
+	h2.deliver()
+	if got := h2.cfg.piBridgeFailures; got != 0 {
+		t.Fatalf("failures after the drain = %d, want 0", got)
+	}
+	if got := len(h2.publishedRequests()); got != 1 {
+		t.Fatalf("asks after the drain = %v, want a fresh ask for the new cohort", h2.publishedRequests())
+	}
+}
+
+// TestWakePiBridgeCountsASlowEndedTurn: the accepted result is recorded,
+// maintenance ticks spend the attempt group while the turn attestation still
+// says running, and the turn ends later. The count reads the ended
+// attestation that outlives the group, so a turn longer than one collection
+// interval still counts against its cohort.
+func TestWakePiBridgeCountsASlowEndedTurn(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	h.deliver()
+	h.respond()
+	attempt := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+	h.writeBridgeResult(attempt, true)
+	h.writeBridgeTurn(attempt, "running")
+	h.advance(5 * time.Second)
+	h.deliver()
+	for i := 0; i < 7; i++ { // maintenance ticks: the group is spent, the turn goes stale
+		h.advance(5 * time.Second)
+		h.cfg.collectPiBridgeResults()
+	}
+	if got := h.publishedRequests(); len(got) != 0 {
+		t.Fatalf("slow turn kept its group past the cadence: %v", got)
+	}
+	h.writeBridgeTurn(attempt, "ended")
+	h.advance(5 * time.Second)
+	h.deliver()
+	if got := h.cfg.piBridgeFailures; got != 1 {
+		t.Fatalf("failures after the slow ended turn = %d, want 1", got)
+	}
+}
+
+// The budget terminal line goes through a parked plan: a parked cohort's
+// non-stacking offer never types on the pi path, so the spent signal would
+// be lost and the seat would go quiet with the mail still unread.
+func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.cfg.harness = harness.Pi
+	h.cfg.piBridgeLivenessRead = nil
+	// The bridge heartbeats on every cycle so the hold reads a live bridge,
+	// not a stale one.
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	h.deliver()
+	h.respond()
+	attempt := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+	h.writeBridgeResult(attempt, true)
+	h.writeBridgeTurn(attempt, "ended")
+	h.advance(5 * time.Second)
+	h.deliver()
+	for i := 0; i < 2; i++ {
+		h.bridgeDecision = "claimed"
+		h.advance(20 * time.Second)
+		heartbeat()
+		h.deliver()
+		h.respond()
+		a := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+	// Park the cohort: the ladder parks after enough quiet attempts without
+	// a drain. Refresh the heartbeat first so the hold reads a live bridge.
+	h.advance(30 * time.Second)
+	heartbeat()
+	h.deliver() // the terminal signal pass
+	if !h.fullLineTyped() {
+		t.Fatalf("the terminal signal did not type the full line: %q", h.typedChunks())
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("doorbell phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	// A later pass on the parked cohort must still hold quietly, not re-ask.
+	h.advance(30 * time.Second)
+	h.deliver()
+	if got := h.publishedRequests(); len(got) != 0 {
+		t.Fatalf("parked pass re-asked: %v", got)
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("parked pass typed: %q", got)
 	}
 }
