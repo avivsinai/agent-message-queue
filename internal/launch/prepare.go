@@ -295,8 +295,9 @@ type PrepareInitialInput struct {
 }
 
 type PrepareRequest struct {
-	Target   PrepareTarget
-	Launcher string
+	Target             PrepareTarget
+	Launcher           string
+	RecoverExitedSeats bool
 	// ApprovePi is an operator-only request for pi's per-process --approve flag.
 	ApprovePi     bool
 	IntentDigest  string
@@ -697,7 +698,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 	result.Placement = placement
 	placementUnsupported := request.Placement != nil && !placement.Supported
 
-	plan := Plan{Version: PlanVersion, Agents: []AgentPlan{}}
+	plan := Plan{Version: PlanVersion, RecoverExitedSeats: request.RecoverExitedSeats, Agents: []AgentPlan{}}
 	for _, participant := range request.Participants {
 		prepared, observation, agentPlan, actions, participantErr := prepareOneParticipant(ctx, participant, state, dependencies, mailboxStates[participant.Handle], subjectSchema, request.ApprovePi)
 		if participantErr != nil {

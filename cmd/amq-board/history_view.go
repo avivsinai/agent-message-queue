@@ -28,6 +28,7 @@ type historyPublisher struct {
 	lastStats     boardusage.HistoryMergeStats
 	lastPass      *edge.HistoryPass
 	lastCodes     []string
+	merger        *boardusage.HistoryMerger
 }
 
 func cloneHistoryPass(pass *edge.HistoryPass) *edge.HistoryPass {
@@ -49,6 +50,15 @@ func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boar
 	p.lastStats = snap.Merge.Stats
 	p.lastPass = cloneHistoryPass(snap.Pass)
 	p.lastCodes = append([]string(nil), snap.ErrorCodes...)
+}
+
+// commitMerger tells the kept merger that the view of revision is verified on
+// disk. A merger that holds no retained state for revision cannot start an
+// incremental merge, so the publisher drops it.
+func (p *historyPublisher) commitMerger(revision uint64) {
+	if p.merger != nil && !p.merger.Commit(revision) {
+		p.merger = nil
+	}
 }
 
 func (p *historyPublisher) indexMatchesLast(index edge.HistoryIndex, priceHash string) bool {
@@ -174,6 +184,13 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			release()
 		}
 	}()
+	// Every pass ends here: the published view holds the merged buckets, so a
+	// merger kept for the next pass never also holds them.
+	defer func() {
+		if p.merger != nil {
+			p.merger.ReleaseBuckets()
+		}
+	}()
 
 	at := fx.Clock().UTC()
 	var viewBytes []byte
@@ -213,6 +230,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
 		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
+			p.commitMerger(p.lastStats.Revision)
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
 	}
@@ -241,6 +259,9 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 				return
 			}
 			existingRawHash = sha256.Sum256(raw)
+			// The reloaded bytes are the ones decoded; they are verified only
+			// if they still match the last published view.
+			verifiedOnDisk = verifiedOnDisk && existingRawHash == p.lastRawHash
 		}
 		decoded, err := boardusage.DecodeHistoryView(raw)
 		if err != nil {
@@ -260,14 +281,29 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
 		}
 	} else {
-		// Defer decoding previous until after the streaming merge completes so
-		// previous buckets never overlap with HistoryIndex, Bloom filters, or
-		// merge accumulation maps.
-		merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+		// Only a hash-verified previous view can supply unchanged buckets. An
+		// armed merge keeps them; the publisher drops its copy before merging,
+		// so a pass that falls back to a full merge does not hold both.
+		var prepareErr error
+		if verifiedOnDisk && p.merger != nil {
+			decodePrevious(viewBytes)
+			if previous != nil && previousErr == nil && verifiedOnDisk {
+				_, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
+			}
+			previous, previousErr = nil, nil
+		}
+		if p.merger == nil {
+			p.merger = boardusage.NewHistoryMerger(store)
+		}
+		if prepareErr == nil {
+			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
+		} else {
+			mergeErr = prepareErr
+		}
 		// When the on-disk view is hash-verified against our last published
 		// view and the new merge succeeded at a different revision, the old
 		// view cannot be corrupt or unchanged, so skip decoding it.
-		if !verifiedOnDisk || mergeErr != nil || merge.Stats.Pending || p.lastStats.Revision == merge.Stats.Revision {
+		if previous == nil && (!verifiedOnDisk || mergeErr != nil || merge.Stats.Pending || p.lastStats.Revision == merge.Stats.Revision) {
 			decodePrevious(nil)
 		}
 	}
@@ -281,6 +317,8 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		pass = cloneHistoryPass(p.lastPass)
 	}
 	if mergeErr != nil {
+		// A failed merge has no verified result to carry into a later pass.
+		p.merger = nil
 		if previous != nil {
 			merge = previous.Merge
 		} else {
@@ -301,7 +339,10 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	}
 	if historyViewUnchanged(previous, next) {
 		if viewReadErr == nil && viewFound && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
+			// The decoded view equals this merge, and existingRawHash is the
+			// hash of the decoded bytes.
 			p.setLast(existingRawHash, priceHash, next)
+			p.commitMerger(next.Merge.Stats.Revision)
 		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
 		return errors.Join(previousErr, attemptErr)
@@ -330,6 +371,8 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		}
 	}
 	if writeErr != nil {
+		// The merge may have completed, but its bytes were not durably written.
+		p.merger = nil
 		writeErr = fmt.Errorf("history view write: %w", writeErr)
 	}
 	// Preserve the verified journal contents, including its last pass. A
@@ -337,6 +380,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, writeErr)
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 		p.setLast(writtenHash, priceHash, next)
+		p.commitMerger(next.Merge.Stats.Revision)
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)
 }

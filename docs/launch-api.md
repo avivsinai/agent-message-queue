@@ -790,11 +790,19 @@ and `rex`.
   the same two confirmation routes. An unreadable trust store instead keeps
   `trust_state_unreadable`; it never falls through to the confirmation prompt.
 
-In the project declaration (`.amq/launch.json`), the optional top-level boolean
-`recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
+In the project declaration (`.amq/launch.json`), new setup declarations and
+board-created teams write the optional top-level boolean `recover_exited_seats`
+as true. An existing declaration without the key keeps recovery off; add the
+key to opt in and confirm the changed trust subject once per session. The
+setting retains new tmux panes after exit. Set it to false for the old close-on-exit behavior. An explicit launch checks retained seats
 in declaration order and focuses the layout as usual when all seats are live
-and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+and no recovery is pending. Closing a pane does not retire its seat; remove
+the seat declaration and use `amq launch seat remove`, or opt out of recovery.
+Only Pi and Claude Code seats recover in place;
+other exited adapters refuse recovery with exit `6`. Existing layouts still
+need execution evidence: the new default cannot backfill a never-replaced
+seat. Codex resume proof and agy adoption proof are follow-up work; those
+providers refuse before respawn until then. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with a single-seat `amq launch seat replace` command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
@@ -939,6 +947,21 @@ program that embeds `launchapi` sets it, because its own binary is not `amq`.
 compatibility with launch API v1 and has no effect; the orchestrator adapter
 it was wired to is gone.
 
+`PrepareRequestV1.RecoverExitedSeats` carries the recovery choice through
+Prepare and Apply. It is optional and false when omitted, so an old request
+keeps its previous subject digest. Setting it true uses the existing recovery
+field in the prepared plan and execution evidence. Apply re-prepares the
+embedded request and refuses a changed value as `subject_changed`; it does not
+read the current project file as a second source of truth. The intent-only CLI
+`--plan` path does not read the declaration's recovery value; a caller sets the
+field explicitly in a `--request` document.
+
+Released `amq` binaries up to v0.280.0 refuse the new request field as unknown.
+Upgrade the `amq` that reads the request, or leave the field out (false) during
+a mixed-version rollout. Released plan and journal readers already
+accept the plan's recovery field, and explicit `recover_exited_seats` values in
+`.amq/launch.json` remain readable by those releases.
+
 ### Go example
 
 ```go
@@ -950,7 +973,8 @@ request := launchapi.PrepareRequestV1{
 		SessionRoot: "/workspace/project/.agent-mail/profile-a/collab",
 		Session:     "collab",
 	},
-	Launcher: "tmux",
+	Launcher:           "tmux",
+	RecoverExitedSeats: true,
 	Placement: &launchapi.PlacementV1{
 		Target: launchapi.PlacementCurrentWindow, Layout: launchapi.PlacementColumns, LauncherPane: "%17",
 	},
