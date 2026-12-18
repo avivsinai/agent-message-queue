@@ -1123,8 +1123,8 @@ func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
 	}
 }
 
-// probeNewestWakePiBridgeAttempt names the newest published ask.
-func probeNewestWakePiBridgeAttempt(h *wakePiBridgeHarness) string {
+// newestWakePiBridgeAttempt names the newest published ask.
+func newestWakePiBridgeAttempt(h *wakePiBridgeHarness) string {
 	var attempt string
 	for _, a := range h.publishedRequests() {
 		if id := strings.TrimSuffix(a, ".json"); newerPiBridgeAttempt(id, attempt) {
@@ -1154,7 +1154,7 @@ func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
 	h.deliverPending()
 	cycle := func(phase string) {
 		h.deliver()
-		a := probeNewestWakePiBridgeAttempt(h)
+		a := newestWakePiBridgeAttempt(h)
 		h.respond()
 		h.writeBridgeResult(a, true)
 		h.writeBridgeTurn(a, phase)
@@ -1207,7 +1207,7 @@ func TestWakePiBridgeCountsFailureWithFreshCountState(t *testing.T) {
 	h.bridgeDecision = "claimed"
 	h.deliverPending()
 	h.deliver()
-	a := probeNewestWakePiBridgeAttempt(h)
+	a := newestWakePiBridgeAttempt(h)
 	h.respond()
 	h.writeBridgeResult(a, true)
 	h.writeBridgeTurn(a, "ended")
