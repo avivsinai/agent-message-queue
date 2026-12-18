@@ -203,6 +203,21 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if org.Root == nil || org.Root.Handle != "hub" || org.Root.Target != stationPlateID("", "hub") {
 		t.Fatalf("shared root = %+v", org.Root)
 	}
+	m.TeamPage.Org = org
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
+		t.Fatal("server-rendered coordinator section is missing")
+	}
+	if at := strings.Index(html, "<script"); at >= 0 {
+		html = html[:at]
+	}
+	if strings.Contains(html, "data-team-org-open") {
+		t.Fatal("no-JavaScript markup contains a dead panel button")
+	}
 }
 
 func TestTeamOrgCoordinatorNotesRetainEverySeat(t *testing.T) {

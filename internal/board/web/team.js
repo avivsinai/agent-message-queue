@@ -74,6 +74,7 @@
     if (!view) { return; }
     var selected = selectTeam(view);
     if (window.amqRenderTeamOrg) { window.amqRenderTeamOrg(view, selected ? selected.dataset.teamSession : null); }
+    if (window.amqSyncTeamPanel) { window.amqSyncTeamPanel(view); }
     syncDisclosures(view);
     panes(view).forEach(function (pane) {
       if (pane.closest(".team-session").hidden) { return; }

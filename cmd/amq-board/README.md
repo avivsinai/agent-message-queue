@@ -203,6 +203,14 @@ fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Focus reveals an off-screen card, and page replacement
 restores its frame position. Phone, print, and no-script views retain the list.
 The chart adds no execution controls or another data read.
+On desktop Canvas, a card or the team index opens the existing team article in
+one detail panel. A coder selection highlights its Agents row without adding a
+new URL fragment. The coordinator has a server-rendered section with its
+recorded state, questions and Inbox link. JavaScript moves the original
+article, composer, forms and actions into the panel; it never clones them.
+Close, List and phone layout restore the article. Escape preserves a non-empty
+composer, otherwise it closes and returns focus to the card. No-script and
+print views retain every article and the coordinator section.
 
 ## New team
 

@@ -6,8 +6,8 @@
     if (text !== undefined) { node.textContent = text; }
     return node;
   }
-  function seat(face, teamName) {
-    var node = element(face.target ? "a" : "span", "team-org-node station-" + face.state);
+  function seat(face, teamName, coordinator) {
+    var node = element("span", "team-org-node station-" + face.state);
     node.id = "team-org-" + face.session + "-" + face.handle;
     node.draggable = false;
     node.setAttribute("data-team-org-node", "");
@@ -15,9 +15,17 @@
     node.setAttribute("data-session", face.session);
     node.setAttribute("data-state", face.state);
     node.setAttribute("data-waiting-count", String(face.waiting_count));
-    if (face.target) { node.setAttribute("href", "#" + face.target); }
     if (teamName) { node.append(element("span", "team-org-lead-team", teamName)); }
-    node.append(
+    var button = element("button", "team-org-card-open");
+    button.type = "button";
+    button.id = node.id + "-open";
+    button.setAttribute("data-team-org-open", "");
+    button.setAttribute("data-team-session", face.session);
+    button.setAttribute("data-team-handle", face.handle);
+    button.setAttribute("aria-expanded", "false");
+    if (teamName) { button.setAttribute("data-team-org-lead", ""); }
+    if (coordinator) { button.setAttribute("data-team-org-coordinator", ""); }
+    button.append(
       element("span", "team-org-handle", face.handle),
       document.createTextNode(" · "),
       element("span", "team-org-model", face.model || "model not recorded"),
@@ -28,6 +36,14 @@
       document.createTextNode(" — "),
       element("span", "team-org-prompt", face.prompt_note || "prompt state not reported")
     );
+    node.append(button);
+    if (face.target) {
+      var target = element("a", "team-org-target", waiting(face) ? "Inbox" : "Floor");
+      target.setAttribute("href", "#" + face.target);
+      target.setAttribute("data-handle", face.handle);
+      target.setAttribute("data-session", face.session);
+      node.append(target);
+    }
     return node;
   }
   function waiting(face) { return !!face && face.waiting_count > 0; }
@@ -58,7 +74,17 @@
     item.setAttribute("data-team-org-session", face.session);
     var members = (face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []);
     if (anyWaiting(members)) { item.setAttribute("data-team-org-waits", "true"); }
-    if ((face.leads || []).length !== 1 || face.lead_note) { item.append(element("span", "team-org-name", face.name)); }
+    if ((face.leads || []).length !== 1 || face.lead_note) {
+      var name = element("button", "team-org-name", face.name);
+      name.type = "button";
+      name.id = "team-org-" + face.session + "-team-open";
+      name.setAttribute("data-team-org-open", "");
+      name.setAttribute("data-team-session", face.session);
+      name.setAttribute("data-team-handle", "");
+      name.setAttribute("data-team-org-lead", "");
+      name.setAttribute("aria-expanded", "false");
+      item.append(name);
+    }
     if (face.record_read_error) {
       var error = element("p", "read-error", "record unreadable; hierarchy unavailable.");
       error.setAttribute("data-team-org-error", "");
@@ -129,6 +155,125 @@
       if (teamWaits) { legend.append(element("span", "team-org-legend-item team-org-legend-path", "path to who waits for you")); }
     }
   }
+  var teamPanel = {node:null, home:null, next:null, card:null, session:"", handle:"", route:"", coordinator:false, closed:false};
+  var boundTeamPanel = null;
+  function teamPanelParts(view) {
+    return {workspace:view.querySelector("[data-team-workspace]"), panel:view.querySelector("[data-team-detail]"), body:view.querySelector("[data-team-detail-body]")};
+  }
+  function restoreTeamPanelNode() {
+    if (teamPanel.node && teamPanel.home) {
+      var next = teamPanel.next && teamPanel.next.parentElement === teamPanel.home ? teamPanel.next : null;
+      teamPanel.home.insertBefore(teamPanel.node, next);
+      if (teamPanel.node.hasAttribute("data-team-coordinator")) {
+        teamPanel.node.hidden = true;
+        Array.prototype.forEach.call(teamPanel.home.querySelectorAll(".team-session"), function (article) { article.hidden = article.dataset.teamSession !== teamPanel.route; });
+      }
+    }
+    teamPanel.node = null;
+    teamPanel.home = null;
+    teamPanel.next = null;
+  }
+  function openTeamPanel(view, session, handle, card, reselect) {
+    var parts = teamPanelParts(view);
+    if (!parts.panel || !parts.body) { return; }
+    var node = session === "" ? document.getElementById("team-coordinator") : document.getElementById("team/" + session);
+    if (!node) { return; }
+    if (teamPanel.node !== node) {
+      restoreTeamPanelNode();
+      teamPanel.node = node;
+      teamPanel.home = node.parentElement;
+      teamPanel.next = node.nextSibling;
+    }
+    Array.prototype.forEach.call(view.querySelectorAll(".team-session"), function (article) { article.hidden = article !== node; });
+    node.hidden = false;
+    if (node.parentElement !== parts.body) { parts.body.appendChild(node); }
+    node.setAttribute("tabindex", "-1");
+    if (card && !reselect && node.focus) { node.focus({preventScroll:true}); }
+    parts.panel.hidden = false;
+    if (parts.workspace) { parts.workspace.classList.add("is-panel-open"); }
+    if (teamPanel.card) { teamPanel.card.setAttribute("aria-expanded", "false"); }
+    teamPanel.card = card || null;
+    if (teamPanel.card) {
+      teamPanel.card.setAttribute("aria-expanded", "true");
+      teamPanel.card.setAttribute("aria-controls", node.id);
+    }
+    Array.prototype.forEach.call(node.querySelectorAll("[data-team-agent]"), function (agent) {
+      var selected = !!handle && agent.getAttribute("data-team-agent") === handle;
+      agent.classList.toggle("is-selected", selected);
+      if (selected) { agent.setAttribute("aria-current", "true"); }
+      else { agent.removeAttribute("aria-current"); }
+    });
+    teamPanel.session = session;
+    teamPanel.handle = handle;
+    teamPanel.coordinator = session === "";
+    teamPanel.closed = false;
+  }
+  function closeTeamPanel(view, restoreFocus) {
+    var card = teamPanel.card;
+    if (card) { card.setAttribute("aria-expanded", "false"); }
+    restoreTeamPanelNode();
+    var parts = teamPanelParts(view);
+    if (parts.panel) { parts.panel.hidden = true; }
+    if (parts.workspace) { parts.workspace.classList.remove("is-panel-open"); }
+    teamPanel.closed = true;
+    teamPanel.session = "";
+    teamPanel.handle = "";
+    teamPanel.coordinator = false;
+    teamPanel.card = null;
+    if (restoreFocus && card) { card.focus(); }
+  }
+  function syncTeamPanel(view) {
+    var selected = Array.prototype.filter.call(view.querySelectorAll(".team-session"), function (article) { return !article.hidden; })[0];
+    var route = selected ? selected.dataset.teamSession : (teamPanel.coordinator ? teamPanel.route : "");
+    if (route !== teamPanel.route) {
+      teamPanel.route = route;
+      teamPanel.closed = false;
+      teamPanel.session = "";
+      teamPanel.handle = "";
+      teamPanel.coordinator = false;
+    }
+    var parts = teamPanelParts(view);
+    if (!canvasActive(canvasParts(view))) {
+      restoreTeamPanelNode();
+      if (parts.panel) { parts.panel.hidden = true; }
+      if (parts.workspace) { parts.workspace.classList.remove("is-panel-open"); }
+      return;
+    }
+    if (teamPanel.closed) { return; }
+    var cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]"));
+    if (teamPanel.session || teamPanel.coordinator) {
+      var card = cards.filter(function (entry) { return teamPanel.coordinator ? entry.hasAttribute("data-team-org-coordinator") : entry.getAttribute("data-team-session") === teamPanel.session && entry.getAttribute("data-team-handle") === teamPanel.handle; })[0];
+      openTeamPanel(view, teamPanel.session, teamPanel.handle, card, !!teamPanel.node);
+    } else if (route) {
+      var lead = cards.filter(function (entry) { return entry.getAttribute("data-team-session") === route && entry.hasAttribute("data-team-org-lead"); })[0];
+      openTeamPanel(view, route, "", lead, !!teamPanel.node);
+    }
+  }
+  function bindTeamPanel(view) {
+    var parts = teamPanelParts(view);
+    if (!parts.panel || boundTeamPanel === parts.panel) { return; }
+    boundTeamPanel = parts.panel;
+    var close = parts.panel.querySelector("[data-team-detail-close]");
+    if (!close) {
+      close = document.createElement("button");
+      close.type = "button";
+      close.className = "button button-subtle";
+      close.setAttribute("data-team-detail-close", "");
+      close.textContent = "Close";
+      parts.panel.querySelector(".team-detail-bar").appendChild(close);
+    }
+    parts.panel.addEventListener("click", function (event) {
+      if (event.target.closest("[data-team-detail-close]")) { closeTeamPanel(view, true); }
+    });
+    parts.panel.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") { return; }
+      var composer = event.target.closest("[data-owner-send-text]") || parts.panel.querySelector("[data-owner-send-text]");
+      if (composer && composer.value.trim()) { return; }
+      event.preventDefault();
+      closeTeamPanel(view, true);
+    });
+  }
+  window.amqSyncTeamPanel = syncTeamPanel;
   var canvasState = {k:1, anchor:null, dx:24, dy:24, mode:"canvas"};
   var canvasModeLoaded = false, canvasInitialized = false, canvasLayout = null, anchorFrame = null;
   var boundCanvasContainer = null, boundCanvasFrame = null, boundCanvasParts = null;
@@ -349,6 +494,7 @@
     });
     if (mode === "canvas") { layoutCanvas(parts); }
     else { clearCanvas(parts); }
+    syncTeamPanel(parts.container.closest(".view"));
   }
   function revealCanvasFocus(parts, node) {
     if (!canvasLayout || !canvasActive(parts)) { return; }
@@ -398,6 +544,20 @@
     if (boundCanvasContainer !== parts.container) {
       boundCanvasContainer = parts.container;
       parts.container.addEventListener("click", function (event) {
+        var open = event.target.closest("[data-team-org-open]");
+        if (open) {
+          event.preventDefault();
+          var session = open.hasAttribute("data-team-org-coordinator") ? "" : open.getAttribute("data-team-session"), handle = open.getAttribute("data-team-handle") || "";
+          if (open.hasAttribute("data-team-org-lead")) {
+            var hash = "#team/" + session;
+            if (window.location.hash !== hash) {
+              window.location.hash = hash;
+              if (window.amqRestoreTeamChat) { window.amqRestoreTeamChat(parts.container.closest(".view")); return; }
+            }
+          }
+          openTeamPanel(parts.container.closest(".view"), session, handle, open);
+          return;
+        }
         var mode = event.target.closest("[data-team-org-mode]");
         var zoom = event.target.closest("[data-team-org-zoom]");
         var fit = event.target.closest("[data-team-org-fit]");
@@ -523,7 +683,11 @@
       bindCanvas.resize = true;
       // A press released outside the frame before the drag threshold never reaches the frame.
       window.addEventListener("pointerup", function (event) { if (canvasDrag && !canvasDrag.moved && canvasDrag.id === event.pointerId) { cancelCanvasGesture(); } }, true);
-      window.addEventListener("resize", function () { if (boundCanvasParts && canvasActive(boundCanvasParts)) { if (canvasLayout) { applyCanvasTransform(boundCanvasParts, false); } else { layoutCanvas(boundCanvasParts); } } });
+      window.addEventListener("resize", function () {
+        if (!boundCanvasParts) { return; }
+        if (canvasActive(boundCanvasParts)) { if (canvasLayout) { applyCanvasTransform(boundCanvasParts, false); } else { layoutCanvas(boundCanvasParts); } }
+        syncTeamPanel(boundCanvasParts.container.closest(".view"));
+      });
     }
   }
   function readModel() {
@@ -553,8 +717,8 @@
     container.removeAttribute("data-team-org-waits");
     if (lastWaitTeam >= 0) { container.setAttribute("data-team-org-waits", "true"); }
     if (model.team_org.root) {
-      var root = element("li", "team-org-root");
-      root.append(element("span", "team-org-role", "Coordinator · Head of the org"), seat(model.team_org.root));
+      var root = element("li", "team-org-root"), rootSeat = seat(model.team_org.root, "", true);
+      root.append(element("span", "team-org-role", "Coordinator · Head of the org"), rootSeat);
       tree.append(root);
     } else {
       tree.append(element("li", "team-org-missing", model.team_org.coordinator_note || "no coordinator recorded"));
@@ -569,6 +733,7 @@
       loadCanvasMode(model);
       container.setAttribute("data-team-org-enhanced", "true");
       bindCanvas(parts, model);
+      bindTeamPanel(view);
       setCanvasMode(parts, model, canvasState.mode);
     }
   }

@@ -52,8 +52,12 @@ class FakeElement {
   get textContent() { return this._text + this.children.map(text).join(""); }
   setAttribute(name, value) { this.attrs[name] = String(value); if (name === "id") this.id = String(value); }
   getAttribute(name) { return this.attrs[name]; }
+  hasAttribute(name) { return this.attrs[name] !== undefined; }
   removeAttribute(name) { delete this.attrs[name]; }
   append(...nodes) { nodes.forEach(node => { if (node.tag) { node.parentElement = this; node.offsetParent = this; } this.children.push(node); }); }
+  appendChild(node) { if (node.parentElement) node.parentElement.children = node.parentElement.children.filter(child => child !== node); node.parentElement = this; node.offsetParent = this; this.children.push(node); return node; }
+  insertBefore(node, before) { if (node.parentElement) node.parentElement.children = node.parentElement.children.filter(child => child !== node); node.parentElement = this; node.offsetParent = this; const index = before ? this.children.indexOf(before) : -1; if (index < 0) this.children.push(node); else this.children.splice(index, 0, node); return node; }
+  get nextSibling() { if (!this.parentElement) return null; const siblings = this.parentElement.children, index = siblings.indexOf(this); return siblings[index + 1] || null; }
   contains(node) { for (let p = node; p; p = p.parentElement) if (p === this) return true; return false; }
   matches(selector) {
     if (selector.includes(",")) return selector.split(",").some(part => this.matches(part.trim()));
@@ -153,7 +157,7 @@ function text(node) { return node.nodeType === 3 ? node.value : node.textContent
 function element(tag) { return new FakeElement(tag); }
 function attr(name, value) { const node = element("div"); node.setAttribute(name, value); return node; }
 function makeView() {
-  const view = element("div"), container = element("section"); container.className = "team-org"; view.append(container);
+  const view = element("div"), container = element("section"); view.className = "view"; container.className = "team-org";
   const summary = element("p"); summary.setAttribute("data-team-org-summary", ""); container.append(summary);
   ["canvas", "list"].forEach(mode => { const button = element("button"); button.setAttribute("data-team-org-mode", mode); container.append(button); });
   ["out", "in"].forEach(zoom => { const button = element("button"); button.setAttribute("data-team-org-zoom", zoom); container.append(button); });
@@ -162,7 +166,17 @@ function makeView() {
   const frame = attr("data-team-org-frame", ""); frame.id = "team-org-canvas"; const stage = attr("data-team-org-stage", ""), edges = attr("data-team-org-edges", ""), tree = element("ul");
   tree.setAttribute("data-team-org-tree", ""); stage.append(edges, tree); frame.append(stage); container.append(frame);
   const legend = attr("data-team-org-legend", ""); container.append(legend);
-  return {view, container, frame, stage, edges, tree, percent};
+  const workspace = attr("data-team-workspace", ""); workspace.append(container);
+  const panel = attr("data-team-detail", ""); panel.hidden = true;
+  const panelBar = element("div"); panelBar.className = "team-detail-bar"; panel.append(panelBar);
+  const panelBody = attr("data-team-detail-body", ""); panel.append(panelBody);
+  const home = attr("data-team-article-home", ""), article = element("article"); article.className = "team-session"; article.id = "team/session-0"; article.dataset = {}; article.dataset.teamSession = "session-0"; article.dataset.teamName = "session-0"; article.hidden = false;
+  const agent = element("div"); agent.className = "team-agent"; agent.setAttribute("data-team-agent", "lead-a"); article.append(agent);
+  const coderAgent = element("div"); coderAgent.className = "team-agent"; coderAgent.setAttribute("data-team-agent", "coder-0"); article.append(coderAgent);
+  const composer = element("textarea"); composer.setAttribute("data-owner-send-text", ""); composer.value = ""; article.append(composer);
+  const coordinator = element("section"); coordinator.id = "team-coordinator"; coordinator.className = "team-coordinator-detail"; coordinator.setAttribute("data-team-coordinator", ""); coordinator.hidden = true;
+  home.append(article); view.append(workspace, panel, coordinator, home);
+  return {view, container, frame, stage, edges, tree, percent, workspace, panel, panelBody, get close() { return panel.querySelector("[data-team-detail-close]"); }, home, article, agent, coderAgent, composer, coordinator};
 }
 function seat(session, handle, waiting = 0) { return {session, handle, model:"fake-model", state:waiting ? "waits" : "working", state_word:waiting ? "waits for you" : "running", waiting_count:waiting}; }
 function makeModel() {
@@ -176,8 +190,8 @@ function makeModel() {
 let hiddenView = false, phone = false;
 const encoded = {textContent:""};
 const storage = {}, frames = [], windowListeners = {};
-const document = {activeElement:null, createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { if (id === "model") return encoded; return current ? current.view.querySelectorAll("[data-team-org-node]").find(node => node.id === id) || null : null; }};
-const window = {sessionStorage:{getItem(key) { return storage[key] || null; }, setItem(key, value) { storage[key] = String(value); }},
+const document = {activeElement:null, createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { if (id === "model") return encoded; if (current && current.coordinator && current.coordinator.id === id) return current.coordinator; if (current && current.article && current.article.id === id) return current.article; return current ? current.view.querySelectorAll("[data-team-org-node]").find(node => node.id === id) || null : null; }};
+const window = {location:{hash:""}, sessionStorage:{getItem(key) { return storage[key] || null; }, setItem(key, value) { storage[key] = String(value); }},
   getComputedStyle(node) { return {overflow:!phone && node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible"}; },
   requestAnimationFrame(callback) { frames.push(callback); return frames.length; }, cancelAnimationFrame(id) { frames[id - 1] = null; },
   addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); }};
@@ -210,6 +224,31 @@ assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-or
 assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
 assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelector(".team-org-name") && current.tree.querySelectorAll("[data-team-org-session]")[1].querySelector(".team-org-name"), "single-lead team kept a duplicate name header");
 const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
+// #2682 part 3 review: selection moves the original server-rendered article, never a clone.
+const leadOpen = leadCard.querySelector("[data-team-org-open]");
+assert(leadOpen && leadOpen.tag === "button", "JavaScript did not add a lead panel button");
+click(leadOpen);
+assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article) && current.article.id === "team/session-0", "lead selection did not move the original article");
+click(current.close);
+assert(current.home.children.includes(current.article) && current.panel.hidden && document.activeElement === leadOpen, "Close did not restore the article and focus");
+const coderOpen = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-open]"), beforeCoderHash = window.location.hash;
+click(coderOpen);
+assert(window.location.hash === beforeCoderHash && current.coderAgent.classList.contains("is-selected") && !current.agent.classList.contains("is-selected"), "coder selection changed the URL or missed its Agents row");
+// #2682 part 3 review: Escape must not destroy a non-empty composer draft.
+current.composer.value = "draft"; current.composer.focus(); current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
+assert(current.panelBody.children.includes(current.article) && current.composer.value === "draft", "Escape discarded a non-empty composer");
+current.close.focus(); current.close.dispatchEvent(event("keydown", {key:"Escape"}));
+assert(current.panelBody.children.includes(current.article), "Escape outside the composer ignored its non-empty draft");
+current.composer.value = ""; current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
+assert(current.home.children.includes(current.article) && document.activeElement === coderOpen, "empty-composer Escape did not close and restore focus");
+const coordinatorOpen = current.tree.querySelector(".team-org-root").querySelector("[data-team-org-open]"); click(coordinatorOpen);
+assert(current.panelBody.children.includes(current.coordinator) && current.article.hidden, "coordinator selection did not use its server-rendered section");
+(windowListeners.resize || []).forEach(listener => listener());
+assert(current.panelBody.children.includes(current.coordinator), "resize replaced the coordinator with the team lead");
+click(current.container.querySelector('[data-team-org-mode="list"]')); click(current.container.querySelector('[data-team-org-mode="canvas"]'));
+assert(current.panelBody.children.includes(current.coordinator), "List and Canvas lost the coordinator selection");
+click(current.close);
+assert(current.coordinator.hidden && !current.panelBody.children.includes(current.coordinator) && !current.article.hidden, "coordinator Close did not restore its section and the selected team article");
 assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includes("lead-a"), "lead card lost its team name or handle");
 assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
 const consultantCard = current.tree.querySelector(".team-org-consultants").querySelector("[data-team-org-node]"), leadCenter = worldPoint(leadCard), consultantCenter = worldPoint(consultantCard), waitY = (leadCenter.y + consultantCenter.y) / 2;
@@ -268,7 +307,7 @@ assert(!cardKey.defaultPrevented && current.stage.style.transform === beforeCard
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:1, clientX:300, clientY:200}));
 card.dispatchEvent(event("pointermove", {pointerId:1, buttons:1, clientX:303, clientY:200}));
 card.dispatchEvent(event("pointerup", {pointerId:1, clientX:303, clientY:200}));
-assert(!click(card).defaultPrevented, "3 px click was swallowed");
+const click3 = click(card); assert(!click3.defaultPrevented, "3 px click was swallowed: " + JSON.stringify(click3.target.attrs));
 assert(current.frame.captured === undefined, "T1 a click captured the pointer, so the browser sends its click to the frame, not the link");
 card.dispatchEvent(event("pointerdown", {button:0, pointerId:2, clientX:300, clientY:200}));
 card.dispatchEvent(event("pointermove", {pointerId:2, buttons:1, clientX:305, clientY:200}));
@@ -350,6 +389,20 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
   const teams = current.tree.querySelectorAll("[data-team-org-session]");
   assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
+model.team_org.teams[1].leads = [{session:"session-0",handle:"lead-a",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
+encoded.textContent = JSON.stringify(model); render();
+const ambiguousName = current.tree.querySelectorAll(".team-org-name").find(node => node.tag === "button" && node.textContent === "session-0"), ambiguousHash = window.location.hash;
+assert(ambiguousName && ambiguousName.textContent === "session-0", "two leads did not expose the team-name panel button");
+click(ambiguousName);
+assert(window.location.hash === ambiguousHash && current.panelBody.children.includes(current.article) && !current.agent.classList.contains("is-selected") && !current.coderAgent.classList.contains("is-selected"), "two-lead name did not open a neutral team panel without changing the URL");
+click(current.close);
+model.team_org.teams[1].leads = model.team_org.teams[1].leads.slice(0,1); encoded.textContent = JSON.stringify(model); render();
+// #2682 part 3 review and #2652: an applied update reselects the fresh article and card.
+const updateLead = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]"); click(updateLead);
+const oldPanelArticle = current.article, panelReplacement = makeView(); current = panelReplacement; render();
+const freshLead = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]");
+assert(current.article !== oldPanelArticle && current.panelBody.children.includes(current.article) && freshLead.id === updateLead.id && freshLead.getAttribute("aria-expanded") === "true", "update did not reselect the fresh panel article");
+click(current.close);
 // #2698 review coverage: a short chart retains its dynamic upper pan bound.
 model = makeModel(); model.team_org.teams = model.team_org.teams.slice(0, 1); model.team_org.teams[0].coders = model.team_org.teams[0].coders.slice(0, 3);
 encoded.textContent = JSON.stringify(model); current = makeView(); render(); click(current.container.querySelector("[data-team-org-fit]"));
