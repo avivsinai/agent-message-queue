@@ -900,7 +900,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					if err != nil && !errors.Is(err, os.ErrNotExist) {
 						return result, err
 					}
-					acknowledged = err == nil && ticket.LaunchNonce == agent.plan.LaunchNonce && (ticket.State == ExecutionAcknowledged || ticket.State == ExecutionSpawnAttempted || ticket.SeatExecHolder() != nil)
+					acknowledged = err == nil && ticket.LaunchNonce == agent.plan.LaunchNonce && (ticket.State != ExecutionPending || ticket.SeatExecHolder() != nil)
 				}
 				if !acknowledged {
 					ticketAgents = append(ticketAgents, agent)
@@ -930,7 +930,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				if reopened && backendName == LauncherGhostty {
 					for _, agent := range createAgents {
 						if agent.plan.Handle == delta.Handle {
-							if err := writeExecutionTickets(ticketRequest, lease, []plannedAgent{agent}, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
+							if err := rearmExecutionTickets(ticketRequest, lease, []plannedAgent{agent}, amqExecutable, backendName, detect.Profile.Identity()); err != nil {
 								return err
 							}
 						}
@@ -1466,9 +1466,18 @@ func plannedAgentResults(results []AgentReconcileResult, planned []plannedAgent)
 }
 
 func writeExecutionTickets(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string) error {
-	return writeTicketsForAttempt(request, lease, planned, amqPath, backend, profile, nil)
+	return writeTicketsForAttemptMode(request, lease, planned, amqPath, backend, profile, nil, false)
 }
+
+func rearmExecutionTickets(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string) error {
+	return writeTicketsForAttemptMode(request, lease, planned, amqPath, backend, profile, nil, true)
+}
+
 func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string, attempt *TmuxSeatAttempt) error {
+	return writeTicketsForAttemptMode(request, lease, planned, amqPath, backend, profile, attempt, false)
+}
+
+func writeTicketsForAttemptMode(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string, attempt *TmuxSeatAttempt, rearm bool) error {
 	written := make([]plannedAgent, 0, len(planned))
 	for _, agent := range planned {
 		_, priorErr := LoadExecutionTicket(request.Root, agent.plan.Handle)
@@ -1481,11 +1490,17 @@ func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []pl
 			return errors.Join(err, removeExecutionTickets(request.Root, lease, written))
 		}
 		ticket.RecoveryAttempt = attempt
-		if err := WriteExecutionTicket(request.Root, lease, ticket); err != nil {
+		var writeErr error
+		if rearm {
+			writeErr = writeExecutionTicketMode(request.Root, lease, ticket, true, true)
+		} else {
+			writeErr = WriteExecutionTicket(request.Root, lease, ticket)
+		}
+		if writeErr != nil {
 			if created {
 				written = append(written, agent)
 			}
-			return errors.Join(fmt.Errorf("write execution ticket for %s: %w", agent.plan.Handle, err), removeExecutionTickets(request.Root, lease, written))
+			return errors.Join(fmt.Errorf("write execution ticket for %s: %w", agent.plan.Handle, writeErr), removeExecutionTickets(request.Root, lease, written))
 		}
 		if created {
 			written = append(written, agent)
@@ -1513,7 +1528,8 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ticketRequest.DeclaredInputs = declaredConversationInputs(declared.InitialInput, declared.ResumeInput)
 	}
 	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
-		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
+		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) ||
+		(request.joinLayout != "" && backend == LauncherGhostty) {
 		ticketRequest.Backend, ticketRequest.Profile = backend, profile
 	}
 	ticket, err := NewExecutionTicket(ticketRequest)
@@ -1528,6 +1544,8 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ticket.SeatLayoutNonce = request.joinLayout
 	} else if request.joinLayout != "" && ticket.Backend == LauncherRex {
 		ticket.RexSeat = &rexExecution{Layout: request.joinLayout}
+	} else if request.joinLayout != "" && ticket.Backend == LauncherGhostty {
+		ticket.GhosttySeat = &ghosttyExecution{Layout: request.joinLayout}
 	}
 	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
 		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle)

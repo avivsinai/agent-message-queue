@@ -708,6 +708,10 @@ func WriteExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 }
 
 func writeExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, preserveProgress bool) error {
+	return writeExecutionTicketMode(root, lease, ticket, preserveProgress, false)
+}
+
+func writeExecutionTicketMode(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, preserveProgress, rearm bool) error {
 	if root == nil {
 		return fmt.Errorf("missing pinned session root")
 	}
@@ -744,7 +748,9 @@ func writeExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 			if !reflect.DeepEqual(template, ticket) {
 				return fmt.Errorf("codex daemon execution template changed during recovery")
 			}
-			return nil
+			if !rearm {
+				return nil
+			}
 		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
