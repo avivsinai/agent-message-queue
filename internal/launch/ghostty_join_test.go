@@ -125,40 +125,47 @@ func TestGhosttyJoinRetryRequiresAcknowledgementOrTerminalClose(t *testing.T) {
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
 // requires an acknowledged ticket without holder proof to refuse a reopen.
 func TestGhosttyJoinRetryRefusesClosedAcknowledgedTerminalWithoutHolder(t *testing.T) {
-	fake, request, _ := seedGhosttyJoinRequest(t)
-	request.CrashHook = func(stage string) error {
-		if stage == "backend_created" {
-			return errors.New("injected crash before binding commit")
-		}
-		return nil
-	}
-	if _, err := Reconcile(request); err == nil {
-		t.Fatal("join did not stop after backend creation")
-	}
-	request.CrashHook = nil
-	acknowledgeGhosttyJoinTicket(t, request.Root, "demo-2")
-	fake.mu.Lock()
-	fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
-	fake.mu.Unlock()
-	result, err := Reconcile(request)
-	if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "no holder proof") {
-		t.Fatalf("retry without holder proof = %+v, %v", result, err)
-	}
-	splits, inputs := 0, 0
-	for _, call := range fake.ops() {
-		if call[0] == "split" {
-			splits++
-		}
-		if call[0] == "input-text" && len(call) > 2 && strings.Contains(call[2], "demo-2") {
-			inputs++
-		}
-	}
-	if splits != 2 || inputs != 1 {
-		t.Fatalf("retry splits=%d new-seat inputs=%d, want 2 and 1", splits, inputs)
-	}
-	ticket, loadErr := LoadExecutionTicket(request.Root, "demo-2")
-	if loadErr != nil || ticket.State != ExecutionAcknowledged {
-		t.Fatalf("acknowledged ticket was rewritten: %+v, %v", ticket, loadErr)
+	for _, state := range []ExecutionState{ExecutionAcknowledged, ExecutionSpawnAttempted} {
+		t.Run(string(state), func(t *testing.T) {
+			fake, request, _ := seedGhosttyJoinRequest(t)
+			request.CrashHook = func(stage string) error {
+				if stage == "backend_created" {
+					return errors.New("injected crash before binding commit")
+				}
+				return nil
+			}
+			if _, err := Reconcile(request); err == nil {
+				t.Fatal("join did not stop after backend creation")
+			}
+			request.CrashHook = nil
+			acknowledgeGhosttyJoinTicket(t, request.Root, "demo-2")
+			if state == ExecutionSpawnAttempted {
+				setGhosttyJoinTicketState(t, request.Root, "demo-2", state)
+			}
+			fake.mu.Lock()
+			fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
+			fake.mu.Unlock()
+			result, err := Reconcile(request)
+			if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "no holder proof") || !strings.Contains(result.Reason, "close this window") {
+				t.Fatalf("retry without holder proof = %+v, %v", result, err)
+			}
+			splits, inputs := 0, 0
+			for _, call := range fake.ops() {
+				if call[0] == "split" {
+					splits++
+				}
+				if call[0] == "input-text" && len(call) > 2 && strings.Contains(call[2], "demo-2") {
+					inputs++
+				}
+			}
+			if splits != 2 || inputs != 1 {
+				t.Fatalf("retry splits=%d new-seat inputs=%d, want 2 and 1", splits, inputs)
+			}
+			ticket, loadErr := LoadExecutionTicket(request.Root, "demo-2")
+			if loadErr != nil || ticket.State != state {
+				t.Fatalf("ticket state was rewritten: %+v, %v", ticket, loadErr)
+			}
+		})
 	}
 }
 
@@ -219,6 +226,29 @@ func TestGhosttyJoinRetryRequiresStaleHolderBeforeReopening(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func setGhosttyJoinTicketState(t *testing.T, root *fsq.DeliveryRoot, handle string, state ExecutionState) {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.State = state
+	ticket.Reason = "spawn_attempted"
+	lease, err := AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
 	}
 }
 

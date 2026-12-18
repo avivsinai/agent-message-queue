@@ -103,7 +103,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 					return fail(fmt.Errorf("seat %s lost Ghostty terminal %s but process %d is not proven gone (%s); after it exits, run amq launch again", agent.Handle, journaled, holder.PID, detail))
 				}
 			} else if prior.State != ExecutionPending {
-				return fail(fmt.Errorf("seat %s lost Ghostty terminal %s with no holder proof for ticket state %s; verify the agent is stopped, inspect amq cleanup --launch-journal --root %s --dry-run, then launch again", agent.Handle, journaled, prior.State, shellQuote(req.Root.Base())))
+				return fail(fmt.Errorf("seat %s lost Ghostty terminal %s with no holder proof for ticket state %s; %s", agent.Handle, journaled, prior.State, ghosttyRecreateWindowRemedy(req.ProjectRoot, req.Session)))
 			}
 		}
 		opened = true
