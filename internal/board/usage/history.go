@@ -516,7 +516,10 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	responseOnly := responseFilter != nil
 	var groupIndex map[historyBucketKey]int
 	var buckets []HistoryBucket
-	var bucketCosts []float64
+	// Bucket costs add exactly, so rows that reach a bucket in a different
+	// order (duplicate resolution, Bloom candidates, an incremental subset)
+	// still give the same total.
+	var bucketCosts []historyCostSum
 	var bucketHasCost []bool
 	costCount := 0
 	if !responseOnly {
@@ -611,7 +614,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 			bucket := HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: sel.subagent, CostKind: counts.CostKind}
 			bucket.Counts.CostKind = counts.CostKind
 			buckets = append(buckets, bucket)
-			bucketCosts = append(bucketCosts, 0)
+			bucketCosts = append(bucketCosts, historyCostSum{})
 			bucketHasCost = append(bucketHasCost, false)
 		}
 		bucket := &buckets[idx]
@@ -627,7 +630,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 				bucketHasCost[idx] = true
 				costCount++
 			}
-			bucketCosts[idx] += *counts.Cost
+			bucketCosts[idx].add(*counts.Cost)
 		}
 	}
 
@@ -910,7 +913,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		nextCost := 0
 		for i := range buckets {
 			if bucketHasCost[i] {
-				costPool[nextCost] = bucketCosts[i]
+				costPool[nextCost] = bucketCosts[i].total()
 				buckets[i].Counts.Cost = &costPool[nextCost]
 				nextCost++
 			}

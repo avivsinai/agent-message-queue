@@ -25,7 +25,35 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		name    string
 		initial []edge.HistoryRecord
 		steps   []step
+		// fullRuns repeats the fresh full merge; every run must match.
+		fullRuns int
 	}{
+		{
+			// Lead ruling on #2685: a full merge added bucket costs in duplicate
+			// resolution order, which follows map iteration, so two full merges
+			// of one priced store could encode different bytes.
+			name: "priced rows resolved as duplicates",
+			initial: func() []edge.HistoryRecord {
+				var out []edge.HistoryRecord
+				for _, path := range []string{"/work/p1.jsonl", "/work/p2.jsonl"} {
+					rec := mergeRecord(path, "pi", "priced", "gpt-5.5", 1, at, 1)
+					rec.Rows = nil
+					for i := int64(1); i <= 40; i++ {
+						in := 1000 + i*7919%9973
+						rec.Rows = append(rec.Rows, edge.HistoryRow{Hash: uint64(i), At: at + i, Line: i, Refs: [3]uint32{0, 1, 2},
+							Prompt: in, Counts: [5]int64{in, i * 37, i * 101, 0, 0}})
+					}
+					out = append(out, rec)
+				}
+				return append(out, mergeRecord("/work/q.jsonl", "pi", "other", "gpt-5.5", 100, at, 1234))
+			}(),
+			fullRuns: 8,
+			steps: []step{{name: "unrelated priced record changes", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				q := records["/work/q.jsonl"]
+				q.Rows[0].Counts[0] = 4321
+				save(*q)
+			}}},
+		},
 		{
 			// Review finding (NO-GO blocker 1): a subagent record carries its
 			// parent's session, so a new record must recompute that session.
@@ -201,21 +229,24 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s merge: %v", st.name, err)
 				}
-				full, err := NewHistoryMerger(store).MergeListPrices(shipped)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got.Stats.Elapsed, full.Stats.Elapsed = 0, 0
+				got.Stats.Elapsed = 0
 				gotJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: got, SourceTime: time.Unix(1, 0)})
 				if err != nil {
 					t.Fatal(err)
 				}
-				fullJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: full, SourceTime: time.Unix(1, 0)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(gotJSON) != string(fullJSON) {
-					t.Fatalf("%s incremental view differs\n got=%.600s\nfull=%.600s", st.name, gotJSON, fullJSON)
+				for run := 0; run < max(tc.fullRuns, 1); run++ {
+					full, err := NewHistoryMerger(store).MergeListPrices(shipped)
+					if err != nil {
+						t.Fatal(err)
+					}
+					full.Stats.Elapsed = 0
+					fullJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: full, SourceTime: time.Unix(1, 0)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(gotJSON) != string(fullJSON) {
+						t.Fatalf("%s incremental view differs from full merge %d\n got=%.600s\nfull=%.600s", st.name, run, gotJSON, fullJSON)
+					}
 				}
 				// A merge whose duplicates exceed the retained limit keeps no
 				// state, so the next step's preparation refuses.
