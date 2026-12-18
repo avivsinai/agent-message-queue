@@ -245,15 +245,16 @@ already has owner records: import the existing numbers first. It also refuses
 a session root. Existing unaliased records wait for the import or backfill
 path.
 
-The reader requires only `schema` and `aliases`. It ignores other top-level
-fields inside schema 1, so a later writer can add allocation and import state
-without breaking this release. A native rewrite preserves every unrecognized
+This writer ships after a release that contains the display-alias reader.
+Hosts that run `amq-zap` on a numbered root need that reader release or newer.
+The reader requires only `schema` and `aliases` and ignores other top-level
+fields inside schema 1. A native rewrite preserves every unrecognized
 top-level value as raw JSON.
 
 The native writer allocates after the canonical owner-outbox or capture commit.
 It never changes an existing alias. The canonical record and alias index are
-separate commits, so a crash, lock timeout, or import reservation can leave an
-alias missing until a later backfill. This never rolls back the canonical
+separate commits, so a crash, lock timeout, staged capture, or import
+reservation can leave an alias missing until a later backfill. This never rolls back the canonical
 record.
 
 Writer fields have these meanings:
@@ -349,18 +350,26 @@ and argument syntax.
 
 ## Imported owner history
 
-Validate a generic owner-history bundle from an unpinned owner terminal:
+Validate or import a generic owner-history bundle from an unpinned owner
+terminal:
 
 ```sh
 amq instruction import --from bundle.json --expect-sha256 <digest> --dry-run --json
+amq instruction import --from bundle.json --expect-sha256 <digest> --json
 ```
 
 The command requires the base root and the SHA-256 of the exact bundle. The
 bundle schema is `amq/owner-history-import/v2`. Its `source_record` is opaque
 JSON text with a separate SHA-256; AMQ does not interpret source-specific
 fields. The dry run lists source-open words and canonical IDs without writing
-queue files, caches, locks, aliases, or reservations. This release validates
-bundles only. A write attempt returns action-required and writes nothing.
+queue files, caches, locks, aliases, or reservations.
+
+A real import reserves the exact digest and maxima, commits canonical records,
+then writes aliases and clears the reservation in one atomic sidecar write.
+This starts numbering on an existing root. The next native number is the
+highest imported number plus one. Rerun the same bundle after an interrupted
+import: committed messages and aliases are idempotent, and the numbers do not
+change.
 
 The OR reader accepts immutable imported records from the owner's
 `outbox/sent`. They use native kind `status`, low priority, passive notice, the

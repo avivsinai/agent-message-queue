@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -250,6 +251,11 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 		return out, err
 	}
 	err := withOwnerSendEvidenceLocks(m, send)
+	if err == nil && out.OutboxWritten {
+		if aliasErr := allocateOutgoingDisplayAlias(m, out.ID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+			_ = writeStderr("warning: display alias deferred for %s: %v\n", out.ID, aliasErr)
+		}
+	}
 	return out, err
 }
 

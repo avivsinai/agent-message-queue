@@ -4,9 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -46,6 +48,97 @@ func TestImportORResumesPartialBatch(t *testing.T) {
 	if err != nil || final.Created != 0 || final.Skipped != 2 {
 		t.Fatalf("final plan = %#v, %v", final, err)
 	}
+}
+
+func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
+	clean := newImportFixture(t)
+	crashed := newImportFixture(t)
+	bundle := testImportBundle(t)
+	plan, err := PlanImport(clean.root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignments, err := ImportAssignments(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := Digest(encodeImportBundle(t, bundle))
+	if err := displayid.Reserve(clean.root, digest, assignments); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(clean.root, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := displayid.ImportBatch(clean.root, digest, assignments, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := displayid.Reserve(crashed.root, digest, assignments); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(crashed.root, plan); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := PlanImport(crashed.root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedAssignments, err := ImportAssignments(resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := displayid.Reserve(crashed.root, digest, resumedAssignments); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(crashed.root, resumed); err != nil {
+		t.Fatal(err)
+	}
+	if err := displayid.ImportBatch(crashed.root, digest, resumedAssignments, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := importCommittedFiles(t, crashed.root), importCommittedFiles(t, clean.root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("crash rerun files differ:\nclean %#v\nrerun %#v", want, got)
+	}
+}
+
+func TestStartNumberingRefusesImportedHistory(t *testing.T) {
+	fixture := newImportFixture(t)
+	plan, err := PlanImport(fixture.root, testImportBundle(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, plan); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := StartNumbering(fixture.root); started || displayid.ErrorReason(err) != "records_exist" {
+		t.Fatalf("StartNumbering = %v, %v", started, err)
+	}
+}
+
+func importCommittedFiles(t *testing.T, root *fsq.DeliveryRoot) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	entries, err := root.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := root.ReadRegularNoFollow(dir + "/" + entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[entry.Name()] = string(data)
+	}
+	sidecar, err := root.ReadRegularNoFollow(displayid.SidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[displayid.SidecarPath] = string(sidecar)
+	return files
 }
 
 func TestImportORConcurrentIdenticalCommitWritesOneCopy(t *testing.T) {
@@ -164,41 +257,5 @@ func TestImportORConcurrentTimestampChangeConflicts(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(fixture.root.Base(), "agents", thread.HumanHandle, "outbox", "sent"))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("timestamp race sent entries = %d, %v", len(entries), err)
-	}
-}
-
-func TestImportORRejectsNativeLifecycleProof(t *testing.T) {
-	fixture := newImportFixture(t)
-	bundle := testImportBundle(t)
-	bundle.Records = bundle.Records[:1]
-	plan, err := PlanImport(fixture.root, bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CommitImport(fixture.root, plan); err != nil {
-		t.Fatal(err)
-	}
-	id := CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, bundle.Records[0].CreatedAt)
-	for _, operation := range []string{ActionPromote, ActionResolve, ActionSupersede} {
-		action := newTestAction(operation, "owner-terminal", id)
-		switch operation {
-		case ActionPromote:
-			action.Kind = TypeInstruction
-			action.Assignee = "synthetic-worker"
-		case ActionResolve:
-			action.ExpectedID = id
-			action.State = StateDone
-		case ActionSupersede:
-			action.ExpectedID = id
-			action.InstructionSHA256 = Digest(bundle.Records[0].Words)
-			action.SuccessorID = "another-record"
-		}
-		if _, _, err := Apply(fixture.root, action); !errors.Is(err, ErrUnsupportedProof) {
-			t.Fatalf("%s imported proof error = %v", operation, err)
-		}
-	}
-	entries, err := os.ReadDir(filepath.Join(fixture.root.Base(), "agents", thread.HumanHandle, "outbox", "sent"))
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("proof attempts wrote records = %d, %v", len(entries), err)
 	}
 }

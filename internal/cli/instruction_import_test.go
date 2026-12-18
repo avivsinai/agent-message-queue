@@ -2,12 +2,14 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -49,6 +51,7 @@ func newCLIImportRoot(t *testing.T) string {
 	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
 		t.Fatal(err)
 	}
+	configureSendTestRoot(t, root, "user")
 	return root
 }
 
@@ -107,18 +110,62 @@ func TestInstructionImportDryRunRequiresReservedOwner(t *testing.T) {
 	}
 }
 
-func TestInstructionImportWriterGateLeavesRootUntouched(t *testing.T) {
+func TestInstructionImportCommitsHistoryAndAliases(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
-	root := newCLIImportRoot(t)
+	rootPath := newCLIImportRoot(t)
 	bundle, digest := writeCLIImportBundle(t)
-	before := cliImportFileList(t, root)
-	err := runInstruction([]string{"import", "--root", root, "--from", bundle, "--expect-sha256", digest, "--json"})
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "nothing was written") {
-		t.Fatalf("writer gate error = %v", err)
+	var runErr error
+	stdout, stderr := captureOutput(t, func() error {
+		runErr = runInstruction([]string{"import", "--root", rootPath, "--from", bundle, "--expect-sha256", digest, "--json"})
+		return runErr
+	})
+	if runErr != nil {
+		t.Fatalf("import: %v, stderr = %q", runErr, stderr)
 	}
-	if after := cliImportFileList(t, root); after != before {
-		t.Fatalf("writer gate changed root:\nbefore %s\nafter %s", before, after)
+	var result struct {
+		DryRun  bool           `json:"dry_run"`
+		Counts  map[string]int `json:"counts"`
+		Records []struct {
+			CanonicalID string `json:"canonical_id"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.DryRun || result.Counts["created"] != 1 || len(result.Records) != 1 {
+		t.Fatalf("import result = %s, %v", stdout, err)
+	}
+	root := reopenCLIImportRoot(t, rootPath)
+	index, err := displayid.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := displayid.Target{Root: "base", ID: result.Records[0].CanonicalID}
+	if alias, found := index.Lookup(displayid.KindOwnerRecord, target); !found || alias != fmt.Sprintf("OR-%04d", 9001) {
+		t.Fatalf("import alias = %q, %v", alias, found)
+	}
+	before := cliImportFileList(t, rootPath)
+	_, stderr = captureOutput(t, func() error {
+		runErr = runInstruction([]string{"import", "--root", rootPath, "--from", bundle, "--expect-sha256", digest, "--json"})
+		return runErr
+	})
+	if runErr != nil {
+		t.Fatalf("idempotent import: %v, stderr = %q", runErr, stderr)
+	}
+	if after := cliImportFileList(t, rootPath); after != before {
+		t.Fatalf("idempotent import changed files:\nbefore %s\nafter %s", before, after)
+	}
+	sent := runSendJSONForTest(t, "--root", rootPath, "--me", "user", "--to", "user", "--allow-self",
+		"--kind", "todo", "--body", "native after import", "--json")
+	stdout, _, err = runDisplayInstruction(t, "show", fmt.Sprintf("OR-%04d", 9002), "--root", rootPath, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var show struct {
+		Record struct {
+			MessageID string `json:"message_id"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil || show.Record.MessageID != sent["id"] {
+		t.Fatalf("native after import = %s, %v", stdout, err)
 	}
 }
 

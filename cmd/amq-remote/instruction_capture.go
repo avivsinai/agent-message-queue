@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
@@ -186,6 +187,9 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 						err = errors.New("committed capture readback differs from the submitted evidence")
 					} else {
 						result = instruction.CaptureResult{Captured: true, ID: record.ID}
+						if _, aliasErr := displayid.AllocateRecord(deliveryRoot, displayid.KindOwnerRecord, input.EventID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+							warn(fmt.Errorf("display alias deferred: %w", aliasErr))
+						}
 					}
 				}
 			}

@@ -53,7 +53,7 @@ func TestAllocateKeepsExistingAliasesStable(t *testing.T) {
 
 func TestAllocatePreservesWriterAndUnknownFields(t *testing.T) {
 	root := writerRoot(t)
-	data := []byte(`{"schema":1,"import_pending":false,"last_import_abort":{"sha256":"abc","reason":"owner stop", "aborted_at":"2026-01-02T03:04:05Z"},"next":{"owner_record":8,"standing_order":4,"question":99},"aliases":{},"future": { "nested" : [ 1, 2 ] }}`)
+	data := []byte(`{"Schema":1,"import_pending":false,"last_import_abort":{"sha256":"abc","reason":"owner stop", "aborted_at":"2026-01-02T03:04:05Z"},"Next":{"owner_record":8,"standing_order":4,"question":99},"Aliases":{},"future": { "nested" : [ 1, 2 ] }}`)
 	writeWriterDocument(t, root, string(data))
 	if alias := allocateForTest(t, root, KindOwnerRecord, Target{Root: "base", ID: testMessageID}); alias != fmt.Sprintf("OR-%04d", 8) {
 		t.Fatalf("alias = %q", alias)
@@ -169,6 +169,36 @@ func TestStartNumberingRefusesRecordsBeforeLock(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(root.Base(), name)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("refusal created %s: %v", name, err)
 		}
+	}
+}
+
+func TestStartNumberingAllocatesRecordInLockedWindow(t *testing.T) {
+	root := writerRoot(t)
+	target := Target{Root: "base", ID: testMessageID}
+	calls := 0
+	done := make(chan error, 1)
+	started, err := StartNumbering(root, func() (bool, error) {
+		calls++
+		if calls == 2 {
+			go func() {
+				_, err := Allocate(root, KindOwnerRecord, target)
+				done <- err
+			}()
+		}
+		return false, nil
+	})
+	if err != nil || !started {
+		t.Fatalf("StartNumbering = %v, %v", started, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	index, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alias, found := index.Lookup(KindOwnerRecord, target); !found || alias != fmt.Sprintf("OR-%04d", 1) {
+		t.Fatalf("alias = %q, %v", alias, found)
 	}
 }
 

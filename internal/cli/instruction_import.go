@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
@@ -15,9 +16,9 @@ func runInstructionImport(args []string) error {
 	expectSHA256 := fs.String("expect-sha256", "", "SHA-256 of the exact bundle")
 	dryRun := fs.Bool("dry-run", false, "Validate and print the import plan without writing")
 	usage := usageWithFlags(fs, "amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]",
-		"Validate and later import inert owner history into the base root.",
+		"Validate or import inert owner history into the base root.",
 		"The owner terminal and exact bundle digest are required. Imported records remain unverified history.",
-		"The OR writer turns on after the shared display-id writer; this release validates with --dry-run.")
+		"Without --dry-run, canonical records commit before their aliases. Rerun the same bundle after an interrupted import.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil || handled {
 		return err
 	}
@@ -58,9 +59,29 @@ func runInstructionImport(args []string) error {
 	if err != nil {
 		return err
 	}
-	// SHORTCUT: dry-run only until displayid Reserve/ImportBatch/Abort is on main.
 	if !*dryRun {
-		return ActionRequiredError("owner-record import turns on after the shared display-id writer; nothing was written")
+		assignments, err := instruction.ImportAssignments(plan)
+		if err != nil {
+			return err
+		}
+		admission, err := admitZapGate(root.Base())
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
+		if err := displayid.Reserve(root, *expectSHA256, assignments); err != nil {
+			return ActionRequiredError("reserve owner-history import: %v", err)
+		}
+		if err := instruction.CommitImport(root, plan); err != nil {
+			return ActionRequiredError("commit owner-history records; rerun the same bundle to resume: %v", err)
+		}
+		if err := displayid.ImportBatch(root, *expectSHA256, assignments, true); err != nil {
+			return ActionRequiredError("commit owner-history aliases; rerun the same bundle to resume: %v", err)
+		}
+	}
+	resultSchema := "amq/owner-history-import-result/v1"
+	if *dryRun {
+		resultSchema = "amq/owner-history-import-plan/v1"
 	}
 	result := struct {
 		Schema            string                         `json:"schema"`
@@ -70,7 +91,7 @@ func runInstructionImport(args []string) error {
 		NativeSideEffects int                            `json:"native_side_effects"`
 		Records           []instruction.ImportPlanRecord `json:"records"`
 	}{
-		Schema: "amq/owner-history-import-plan/v1", DryRun: true, Source: bundle.Source,
+		Schema: resultSchema, DryRun: *dryRun, Source: bundle.Source,
 		Counts:            map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
 		NativeSideEffects: 0, Records: plan.Records,
 	}

@@ -725,11 +725,6 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
 	out, err := sendOutgoingAuthorized(m)
-	if err == nil && out.OutboxWritten {
-		if aliasErr := allocateOutgoingDisplayAlias(m, out.ID); aliasErr != nil && !displayid.Deferred(aliasErr) {
-			_ = writeStderr("warning: display alias deferred for %s: %v\n", out.ID, aliasErr)
-		}
-	}
 	release()
 	return reportOutgoing(m, out, err)
 }
@@ -743,6 +738,8 @@ func allocateOutgoingDisplayAlias(m outgoingMessage, id string) error {
 	case m.kind == format.KindTodo:
 	case m.kind == format.KindDecision && slices.Contains(m.labels, "standing-order") && !slices.Contains(m.labels, "standing-order-withdrawn"):
 		kind = displayid.KindStandingOrder
+	case m.kind == format.KindDecision:
+		kind = displayid.KindOwnerRecord
 	default:
 		return nil
 	}

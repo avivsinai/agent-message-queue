@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -54,10 +55,11 @@ type writerDocument struct {
 	Aliases       map[Kind]map[string]Target `json:"aliases"`
 	Next          map[string]uint64          `json:"next"`
 	ImportPending bool                       `json:"import_pending"`
+	ImportBatch   *importBatchState          `json:"import_batch,omitempty"`
 }
 
-// Allocate assigns a stable alias after the canonical record is durable. It
-// never nests the alias lock with an owner-evidence lock. Send and capture call
+// Allocate assigns a stable alias after the canonical record is durable. This
+// writer ships after a release containing the display-alias reader. It never nests the alias lock with an owner-evidence lock. Send and capture call
 // it only after releasing evidence locks. Zap admission remains outermost;
 // cleanup and zap archive scans do not take this alias lock. Failures defer the
 // alias; they never roll back or rewrite the canonical message.
@@ -71,7 +73,12 @@ func Allocate(base *fsq.DeliveryRoot, kind Kind, target Target) (alias string, e
 	// Avoid creating lock state on a root that has not started numbering.
 	// The locked reread below closes the race with import reservation.
 	if _, err := readSidecar(base); err != nil {
-		return "", err
+		if ErrorReason(err) != "not_initialized" {
+			return "", err
+		}
+		if _, statErr := base.Lstat(SidecarLockPath); statErr != nil {
+			return "", err
+		}
 	}
 	err = withAliasLock(base, func() error {
 		data, err := readSidecar(base)
@@ -235,9 +242,23 @@ func StartNumbering(base *fsq.DeliveryRoot, hasRecords func() (bool, error)) (bo
 // encodeWriterDocument replaces only allocation-owned top-level values. Every
 // other value, including later writer fields, keeps its exact raw JSON bytes.
 func encodeWriterDocument(raw map[string]json.RawMessage, doc writerDocument) ([]byte, error) {
-	for key, value := range map[string]any{
+	owned := map[string]any{
 		"schema": doc.Schema, "aliases": doc.Aliases, "next": doc.Next, "import_pending": doc.ImportPending,
-	} {
+	}
+	if doc.ImportBatch != nil {
+		owned["import_batch"] = doc.ImportBatch
+	}
+	for rawKey := range raw {
+		if strings.EqualFold(rawKey, "import_batch") {
+			delete(raw, rawKey)
+		}
+	}
+	for key, value := range owned {
+		for rawKey := range raw {
+			if rawKey != key && strings.EqualFold(rawKey, key) {
+				delete(raw, rawKey)
+			}
+		}
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			return nil, err

@@ -7,10 +7,37 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// ImportAssignments returns the aliases for every record in the bundle,
+// including records already committed by an earlier partial run.
+func ImportAssignments(plan ImportPlan) ([]displayid.Assignment, error) {
+	assignments := make([]displayid.Assignment, 0, len(plan.records))
+	for _, record := range plan.records {
+		entry := thread.EntryFromHeader(record.message.Header)
+		entry.Body = record.message.Body
+		evidence, err := decodeImportEvidence(entry)
+		if err != nil {
+			return nil, err
+		}
+		if evidence == nil {
+			return nil, fmt.Errorf("%w: import plan record has no owner_import evidence", ErrInvalidProof)
+		}
+		number, err := importOwnerNumber(evidence.Record)
+		if err != nil {
+			return nil, err
+		}
+		assignments = append(assignments, displayid.Assignment{
+			Kind: displayid.KindOwnerRecord, Number: number,
+			Target: displayid.Target{Root: "base", ID: record.message.Header.ID},
+		})
+	}
+	return assignments, nil
+}
 
 // CommitImport writes only immutable owner-outbox status records. The whole
 // batch is checked under the lock before the first write. A replay never
@@ -49,16 +76,19 @@ func CommitImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 			if entry.IsDir() {
 				continue
 			}
-			for suffix := range suffixes {
-				if !strings.HasSuffix(entry.Name(), suffix) {
-					continue
-				}
-				message, err := format.ReadMessageFileRoot(root, dir+"/"+entry.Name())
-				if err != nil {
-					return err
-				}
-				matches[suffix] = append(matches[suffix], message)
+			marker := strings.LastIndex(entry.Name(), "_import_")
+			if marker < 0 {
+				continue
 			}
+			suffix := entry.Name()[marker:]
+			if _, wanted := suffixes[suffix]; !wanted {
+				continue
+			}
+			message, err := format.ReadMessageFileRoot(root, dir+"/"+entry.Name())
+			if err != nil {
+				return err
+			}
+			matches[suffix] = append(matches[suffix], message)
 		}
 
 		writes := make([]bool, len(plan.records))

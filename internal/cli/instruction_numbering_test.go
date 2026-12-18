@@ -68,6 +68,9 @@ func TestInstructionStartNumbering(t *testing.T) {
 		standing := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
 			"--kind", "decision", "--labels", "standing-order", "--thread", "standing-orders", "--body", "first standing order", "--json")
 		assertShow("S1", standing["id"].(string))
+		decision := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
+			"--kind", "decision", "--body", "plain owner decision", "--json")
+		assertShow(fmt.Sprintf("OR-%04d", 2), decision["id"].(string))
 	})
 
 	t.Run("existing session record refuses before state", func(t *testing.T) {
@@ -99,4 +102,33 @@ func TestInstructionStartNumbering(t *testing.T) {
 			t.Fatalf("session start error = %v", err)
 		}
 	})
+}
+
+func TestOwnerDispatchAllocatesDisplayAlias(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "coordinator", "user", "seat")
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	t.Setenv("PATH", t.TempDir())
+	if _, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", root, "--json"); err != nil {
+		t.Fatalf("start: %v %s", err, stderr)
+	}
+	result := dispatchResult(t, root, dispatchTool, "assign", "item-1", "--me", "user", "--to", "seat", "--body", "Build the parser.")
+	stdout, _, err := runDisplayInstruction(t, "list", "--root", root, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Record struct {
+			MessageID     string `json:"message_id"`
+			DisplayNumber string `json:"display_number"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Record.MessageID == result.Opener && row.Record.DisplayNumber != fmt.Sprintf("OR-%04d", 1) {
+			t.Fatalf("owner dispatch display = %q", row.Record.DisplayNumber)
+		}
+	}
 }
