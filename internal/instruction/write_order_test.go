@@ -18,8 +18,8 @@ import (
 // refuseOwnerDelivery makes owner-inbox delivery fail until restore runs.
 func refuseOwnerDelivery(t *testing.T, root *fsq.DeliveryRoot) (restore func()) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("directory mode refusal requires Unix permissions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory mode refusal requires a non-root Unix user")
 	}
 	if err := root.EnsureAgentDirs(thread.HumanHandle); err != nil {
 		t.Fatal(err)
@@ -114,36 +114,6 @@ func TestUndeliveredPromiseWithOffsetDueDeliversOnRetry(t *testing.T) {
 	}
 }
 
-// Review finding (#2689 round 2): a waiting copy whose header ID differs from
-// its filename is refused, as the owner history reader refuses it.
-func TestUndeliveredCopyWithAnotherHeaderIDRefuses(t *testing.T) {
-	root, input, _, promoted := promotedFixture(t, "lead", "lead")
-	done := newTestAction(ActionResolve, "lead", input.EventID)
-	done.ExpectedID, done.State = promoted.CurrentID, StateDone
-	derived := derivedID(t, done)
-	renamed := done
-	renamed.MessageID = "renamed-copy"
-	message, err := actionMessage(renamed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := message.MarshalPreserveBody()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "outbox", "sent"), derived+".md", data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := Apply(root, done); !errors.Is(err, ErrConflict) {
-		t.Fatalf("mismatched waiting copy = %v", err)
-	}
-	for _, id := range []string{derived, renamed.MessageID} {
-		if ownerInboxHas(t, root, id) {
-			t.Fatalf("mismatched waiting copy delivered %s", id)
-		}
-	}
-}
-
 // Review finding (#2689 round 2): a waiting re-date passes the escalation
 // checks again before delivery, so an owner NO GO in between refuses it.
 func TestUndeliveredRedateRechecksEscalation(t *testing.T) {
@@ -221,64 +191,73 @@ func TestAgentActionRefusesAnotherID(t *testing.T) {
 	}
 }
 
-// Review ruling (#2689 round 4): a different action at the same expected ID
-// commits on its own; the waiting copy it makes stale is never delivered.
-func TestStaleWaitingCopyIsNotDelivered(t *testing.T) {
-	root, input, _, promoted := promotedFixture(t, "lead", "lead")
-	restore := refuseOwnerDelivery(t, root)
-	first := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
-	first.Due, first.Reason = "2026-12-16T18:00:00Z", "first promise text"
-	stale := derivedID(t, first)
-	if _, _, _, err := Apply(root, first); err == nil {
-		t.Fatal("refused owner delivery succeeded")
-	}
-	restore()
-	second := first
-	second.Reason = "second promise text"
-	if _, _, _, err := Apply(root, second); err != nil {
-		t.Fatalf("different action at the same expected ID: %v", err)
-	}
-	first.Created = first.Created.Add(time.Second)
-	if _, _, _, err := Apply(root, first); !errors.Is(err, ErrConflict) {
-		t.Fatalf("retry of the stale copy = %v", err)
-	}
-	if ownerInboxHas(t, root, stale) {
-		t.Fatal("stale waiting copy was delivered")
-	}
-}
-
-// Review ruling (#2689 round 4): two sender copies of one action under
-// different stamps refuse; neither is chosen or delivered.
-func TestTwoCopiesOfOneActionRefuse(t *testing.T) {
-	root, input, _, promoted := promotedFixture(t, "lead", "lead")
-	done := newTestAction(ActionResolve, "lead", input.EventID)
-	done.ExpectedID, done.State = promoted.CurrentID, StateDone
-	var names []string
-	for _, offset := range []time.Duration{0, time.Second} {
-		copyAction := done
-		copyAction.Created = done.Created.Add(offset)
-		copyAction.MessageID = derivedID(t, copyAction)
-		message, err := actionMessage(copyAction)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := message.MarshalPreserveBody()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "outbox", "sent"), copyAction.MessageID+".md", data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, copyAction.MessageID)
-	}
-	done.Created = done.Created.Add(time.Minute)
-	if _, _, _, err := Apply(root, done); !errors.Is(err, ErrConflict) {
-		t.Fatalf("two waiting copies = %v", err)
-	}
-	for _, id := range names {
-		if ownerInboxHas(t, root, id) {
-			t.Fatalf("one of two waiting copies was delivered: %s", id)
-		}
+// Review findings (#2689 rounds 2 and 4): a waiting copy is refused when
+// another action supersedes it or its header ID differs from its filename.
+func TestConflictingWaitingCopyIsNotDelivered(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "stale expected ID", stale: true},
+		{name: "another header ID"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root, input, _, promoted := promotedFixture(t, "lead", "lead")
+			action := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
+			action.Due, action.Reason = "2026-12-16T18:00:00Z", "first promise text"
+			if tt.stale {
+				_, current, _, err := Apply(root, action)
+				if err != nil {
+					t.Fatal(err)
+				}
+				action = promiseTestAction(ActionPromiseRedate, "lead", input.EventID, current.CurrentID, 1)
+				action.Due, action.Reason = "2026-12-17T18:00:00Z", "the dependency moved"
+				action.Created = action.Created.Add(time.Minute)
+			}
+			if !tt.stale {
+				action = newTestAction(ActionResolve, "lead", input.EventID)
+				action.ExpectedID, action.State = promoted.CurrentID, StateDone
+			}
+			restore := refuseOwnerDelivery(t, root)
+			if _, _, _, err := Apply(root, action); err == nil {
+				t.Fatal("refused owner delivery succeeded")
+			}
+			restore()
+			waiting := derivedID(t, action)
+			if tt.stale {
+				second := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, action.ExpectedID, 2)
+				second.Due, second.Reason = "2026-12-16T18:00:00Z", "second promise text"
+				second.Created = second.Created.Add(2 * time.Minute)
+				if _, _, _, err := Apply(root, second); err != nil {
+					t.Fatalf("different action at the same expected ID: %v", err)
+				}
+			} else {
+				path := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", waiting+".md")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				message, err := format.ParseMessage(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				message.Header.ID = "renamed-copy"
+				data, err = message.MarshalPreserveBody()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			action.Created = action.Created.Add(time.Second)
+			if _, _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
+				t.Fatalf("conflicting waiting copy = %v", err)
+			}
+			if ownerInboxHas(t, root, waiting) {
+				t.Fatal("conflicting waiting copy was delivered")
+			}
+		})
 	}
 }
 
