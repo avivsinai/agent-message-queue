@@ -24,7 +24,7 @@ func TestTeamPrepareAcceptsSetupSessionRoot(t *testing.T) {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	// Real Prepare refused fresh team creation with base_root_unauthorized
 	// when the board asked the session-root project file for parent authority.
-	// Observed case: see the PR description.
+	// Observed case: see the PR description in #2715.
 	for _, test := range []struct {
 		name  string
 		amqrc bool
