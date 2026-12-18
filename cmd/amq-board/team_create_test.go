@@ -58,16 +58,17 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rows []struct {
-		State   string          `json:"state"`
-		Payload json.RawMessage `json:"payload"`
-	}
+	var rows []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 13 {
 		t.Fatalf("legacy goldens = %d rows, %v", len(rows), err)
 	}
 	for _, row := range rows {
-		t.Run(row.State, func(t *testing.T) {
-			normalized := bytes.ReplaceAll(row.Payload, []byte("__BASE__"), []byte(f.base))
+		var state string
+		if err := json.Unmarshal(row["state"], &state); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(state, func(t *testing.T) {
+			normalized := bytes.ReplaceAll(row["payload"], []byte("__BASE__"), []byte(f.base))
 			normalized = bytes.ReplaceAll(normalized, []byte("__PROJECT__"), []byte(f.project))
 			var saved teamCreatePlan
 			if err := json.Unmarshal(normalized, &saved); err != nil {
@@ -77,9 +78,7 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 				if saved.DeclarationFiles[i].Path != ".amqrc" || saved.DeclarationFiles[i].Existing {
 					continue
 				}
-				amqrc, err := json.MarshalIndent(struct {
-					Root string `json:"root"`
-				}{Root: saved.SessionRoot}, "", "  ")
+				amqrc, err := json.MarshalIndent(map[string]string{"root": saved.SessionRoot}, "", "  ")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -91,7 +90,7 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 			}
 			plan, err := decodeTeamCreatePlan(normalized, f.request, f.store)
 			if err != nil {
-				t.Fatalf("decode v0.279.0 %s action: %v", row.State, err)
+				t.Fatalf("decode v0.279.0 %s action: %v", state, err)
 			}
 			if plan.Fleet.RecoverExitedSeats || !bytes.Equal(plan.FleetData, saved.FleetData) {
 				t.Fatalf("legacy recovery or fleet bytes changed: %+v", plan.Fleet)
@@ -99,7 +98,7 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 			if plan.SetupDigest != saved.SetupDigest || plan.SubjectDigest != saved.SubjectDigest {
 				t.Fatalf("legacy authorization digests changed: setup %q != %q, subject %q != %q", plan.SetupDigest, saved.SetupDigest, plan.SubjectDigest, saved.SubjectDigest)
 			}
-			if row.State == teamLaunchPrepared {
+			if state == teamLaunchPrepared {
 				for i := range saved.DeclarationFiles {
 					if saved.DeclarationFiles[i].Path == ".amq/launch.json" {
 						saved.DeclarationFiles[i].SHA256 = strings.Repeat("ab", 32)
