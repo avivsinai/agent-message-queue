@@ -506,7 +506,9 @@ launch again. A binding without a generation token, or a generation probe that
 fails, is unknown rather than absent; close the old Ghostty window before
 launching a new generation. Joined tickets with backend identity retain the
 binding's layout generation for close, seat operations, and recovery.
-Terminal-only and resume-only tickets have no join anchor, as on tmux and Rex. A recorded terminal is
+Terminal-only and resume-only tickets have no join anchor, as on tmux and Rex.
+Reboot resume keeps its conservative refusal for a joined seat whose process
+never spawned. A recorded terminal is
 reopened only while its ticket is pending or after its holder process is proven
 stale. Any post-pending ticket without holder proof refuses and names the
 close-window and relaunch remedy.
