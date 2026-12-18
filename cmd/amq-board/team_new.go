@@ -202,6 +202,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 				break
 			}
 		}
+		if launcher == "" {
+			return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no managed launcher in launcher_preference; add one to team.roots", repository.Name)
+		}
 	}
 	mission := options.mission
 	if mission == "" {

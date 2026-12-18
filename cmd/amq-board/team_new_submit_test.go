@@ -385,10 +385,15 @@ func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	}
 }
 
+// Review finding: a resume after launch commit sent Mission with Ctrl-C and SIGHUP live.
 func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	calls := 0
-	operations := teamCreateOperations{afterLaunchCommit: func() { calls++ }}
+	operations := teamCreateOperations{afterLaunchCommit: func() { calls++ }, beforeMission: func() {
+		if calls != 1 {
+			t.Error("Mission path ran before protection")
+		}
+	}}
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: teamApplied}, fixture.answer, fixture.plan, operations)
 	if calls != 1 || !result.Indeterminate {
 		t.Fatalf("post-commit resume calls=%d result=%+v", calls, result)
@@ -408,6 +413,7 @@ func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	for _, test := range []struct{ name, raw, want string }{
 		{name: "file", raw: "{", want: "using defaults"},
 		{name: "team section", raw: `{"team":7}`, want: "team configuration is invalid"},
+		{name: "root entry", raw: `{"team":{"roots":[{"name":"alpha","project_root":"relative"}]}}`, want: "team configuration is invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newTeamNewCommandFixture(t, "claude", "codex")
