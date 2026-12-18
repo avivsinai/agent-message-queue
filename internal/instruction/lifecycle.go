@@ -2,6 +2,8 @@ package instruction
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -287,10 +289,11 @@ func projectionErrorCode(err error) string {
 
 // Apply scans before taking the evidence lock. Under the lock it processes
 // only new filenames, validates the new message, and commits its references.
-// Replaying identical bytes is a no-op; reusing an ID for another action fails.
-// An agent sender copy whose owner delivery failed is delivered by a retry of
-// the same normalized action under any ID; while it waits, another action at
-// the same expected ID is refused. The returned ID names the committed action.
+// Replaying the same normalized action under its ID is a no-op; reusing an ID
+// for another action fails. A retry of an agent action delivers its sender
+// copy whose owner delivery failed. The copy is found by its derived ID (see
+// DerivedActionID) or by the caller's ID, never by a sender-folder scan. The
+// returned ID names the committed action.
 func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, string, error) {
 	if err := validateActionIdentity(action); err != nil {
 		return Record{}, Lifecycle{}, "", err
@@ -327,7 +330,10 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, string, er
 				continue
 			}
 			if !reflect.DeepEqual(stored.message, newMessage) {
-				return fmt.Errorf("%w: action ID %s has different content", ErrConflict, action.MessageID)
+				normalized, err := normalizeAction(action)
+				if err != nil || !sameStoredLifecycle(stored.message, normalized) {
+					return fmt.Errorf("%w: action ID %s has different content", ErrConflict, action.MessageID)
+				}
 			}
 			if !stored.senderOutbox {
 				return fmt.Errorf("%w: action %s has no committed sender outbox copy", ErrConflict, action.MessageID)
@@ -346,8 +352,23 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, string, er
 		}
 		commit, commitAction, pending := newMessage, action, false
 		if action.Actor != thread.HumanHandle {
-			message, stored, found, err := pendingLifecycleAction(root, action, newMessage, history)
+			message, stored, delivered, found, err := pendingLifecycleAction(root, action, history)
 			if err != nil {
+				return err
+			}
+			if delivered {
+				if !history.byID[message.Header.ID].senderOutbox {
+					return fmt.Errorf("%w: action %s has no committed sender outbox copy", ErrConflict, message.Header.ID)
+				}
+				record, err = Lookup(root, root.Base(), action.InstructionID)
+				if err != nil {
+					return err
+				}
+				if record.Import != nil {
+					return ErrUnsupportedProof
+				}
+				lifecycle, err = projectMessages(root, record, history.messages)
+				committedID = message.Header.ID
 				return err
 			}
 			if found {
@@ -425,89 +446,108 @@ func validateLifecycleCandidate(root *fsq.DeliveryRoot, history instructionHisto
 	return record, lifecycle, nil
 }
 
-// pendingLifecycleAction finds the actor's sender copy for the same
-// instruction and expected ID that never reached the owner mailbox. A copy
-// with the same normalized content is returned for delivery; a different one,
-// or another sender file under the new action's ID, is a conflict. The owner
-// mailbox remains the only lifecycle source.
-func pendingLifecycleAction(root *fsq.DeliveryRoot, action Action, newMessage format.Message, history instructionHistory) (format.Message, Action, bool, error) {
-	normalized, err := decodeAction(newMessage, newMessage.Header.Context[LifecycleContext])
+// DerivedActionID names an agent lifecycle action by its actor, instruction,
+// expected ID, operation and normalized content, without its creation time.
+// A retry of the same action derives the same ID, so the retry finds a sender
+// copy whose owner delivery failed with one lookup of its filename.
+func DerivedActionID(action Action) (string, error) {
+	// The ID and creation time are not part of the identity; placeholders
+	// let the shared envelope validation run before the ID exists.
+	if action.MessageID == "" {
+		action.MessageID = "derive"
+	}
+	if action.Created.IsZero() {
+		action.Created = time.Unix(0, 0)
+	}
+	normalized, err := normalizeAction(action)
 	if err != nil {
-		return format.Message{}, Action{}, false, err
+		return "", err
+	}
+	return derivedActionID(normalized)
+}
+
+// normalizeAction returns the action as a reader decodes it from its message.
+func normalizeAction(action Action) (Action, error) {
+	message, err := actionMessage(action)
+	if err != nil {
+		return Action{}, err
+	}
+	return decodeAction(message, message.Header.Context[LifecycleContext])
+}
+
+func derivedActionID(normalized Action) (string, error) {
+	fields, err := json.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	identity, err := json.Marshal([]string{"amq-instruction-lifecycle-v1", string(fields), normalized.Reason})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(identity)
+	return "lifecycle-" + hex.EncodeToString(digest[:16]), nil
+}
+
+// pendingLifecycleAction looks up the actor's sender copy of this action
+// under its derived ID and under the caller's ID; it never lists the sender
+// folder. delivered reports a copy the owner history already holds under
+// the derived ID. found reports a waiting copy to deliver. A sender file
+// under either name that holds another action is a conflict.
+func pendingLifecycleAction(root *fsq.DeliveryRoot, action Action, history instructionHistory) (format.Message, Action, bool, bool, error) {
+	normalized, err := normalizeAction(action)
+	if err != nil {
+		return format.Message{}, Action{}, false, false, err
+	}
+	derived, err := derivedActionID(normalized)
+	if err != nil {
+		return format.Message{}, Action{}, false, false, err
 	}
 	dir := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
-	entries, err := root.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return format.Message{}, Action{}, false, nil
-	}
-	if err != nil {
-		return format.Message{}, Action{}, false, err
-	}
-	versions, err := root.OpenVersionDir(dir)
-	if err != nil {
-		return format.Message{}, Action{}, false, err
-	}
-	defer func() { _ = versions.Close() }()
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" || strings.HasPrefix(entry.Name(), ".") {
-			continue
+	for _, id := range []string{derived, action.MessageID} {
+		if stored, ok := history.byID[id]; ok {
+			if id == action.MessageID {
+				continue
+			}
+			if !sameStoredLifecycle(stored.message, normalized) {
+				return format.Message{}, Action{}, false, false, fmt.Errorf("%w: derived action ID %s has different content", ErrConflict, id)
+			}
+			return stored.message, normalized, true, false, nil
 		}
-		id := strings.TrimSuffix(entry.Name(), ".md")
-		if history.byID[id].message.Header.ID != "" {
-			continue
-		}
-		reused := id == action.MessageID
-		file, _, err := versions.Open(entry.Name())
+		message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, id+".md"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return format.Message{}, Action{}, false, fmt.Errorf("read undelivered lifecycle action header %s: %w", entry.Name(), err)
+			return format.Message{}, Action{}, false, false, fmt.Errorf("read undelivered lifecycle action %s: %w", id, err)
 		}
-		header, err := format.ReadHeader(file)
-		_ = file.Close()
-		if err != nil {
-			return format.Message{}, Action{}, false, fmt.Errorf("read undelivered lifecycle action header %s: %w", entry.Name(), err)
-		}
-		if _, present := header.Context[LifecycleContext]; !present && !reused {
-			continue
-		}
-		message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, entry.Name()))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return format.Message{}, Action{}, false, fmt.Errorf("read undelivered lifecycle action %s: %w", entry.Name(), err)
+		if message.Header.ID != id {
+			return format.Message{}, Action{}, false, false, fmt.Errorf("%w: filename and message ID differ for %s.md", ErrConflict, id)
 		}
 		raw, present := message.Header.Context[LifecycleContext]
 		if !present {
-			if reused {
-				return format.Message{}, Action{}, false, fmt.Errorf("%w: action ID %s already names another sender message", ErrConflict, id)
-			}
-			continue
+			return format.Message{}, Action{}, false, false, fmt.Errorf("%w: action ID %s already names another sender message", ErrConflict, id)
 		}
 		stored, err := decodeAction(message, raw)
 		if err != nil {
-			if reused {
-				return format.Message{}, Action{}, false, fmt.Errorf("%w: action ID %s already names another sender message: %v", ErrConflict, id, err)
-			}
-			return format.Message{}, Action{}, false, fmt.Errorf("undelivered lifecycle action %s: %w", message.Header.ID, err)
-		}
-		if stored.InstructionID != normalized.InstructionID || stored.ExpectedID != normalized.ExpectedID {
-			if reused {
-				return format.Message{}, Action{}, false, fmt.Errorf("%w: action ID %s already names an undelivered action for another target", ErrConflict, id)
-			}
-			continue
-		}
-		if message.Header.ID != id {
-			return format.Message{}, Action{}, false, fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, entry.Name())
+			return format.Message{}, Action{}, false, false, fmt.Errorf("%w: action ID %s already names another sender message: %v", ErrConflict, id, err)
 		}
 		if !sameLifecycleContent(stored, normalized) {
-			return format.Message{}, Action{}, false, fmt.Errorf("%w: pending undelivered action %s has different content", ErrConflict, stored.MessageID)
+			return format.Message{}, Action{}, false, false, fmt.Errorf("%w: undelivered action %s has different content", ErrConflict, id)
 		}
-		return message, stored, true, nil
+		return message, stored, false, true, nil
 	}
-	return format.Message{}, Action{}, false, nil
+	return format.Message{}, Action{}, false, false, nil
+}
+
+// sameStoredLifecycle reports whether a stored lifecycle message holds the
+// normalized action want, apart from its ID and creation time.
+func sameStoredLifecycle(message format.Message, want Action) bool {
+	raw, present := message.Header.Context[LifecycleContext]
+	if !present {
+		return false
+	}
+	stored, err := decodeAction(message, raw)
+	return err == nil && sameLifecycleContent(stored, want)
 }
 
 func sameLifecycleContent(a, b Action) bool {

@@ -29,6 +29,7 @@ func TestUndeliveredLifecycleActionConvergesOnRetry(t *testing.T) {
 	promotion := newTestAction(ActionPromote, "lead", input.EventID)
 	promotion.Kind = TypeInstruction
 	promotion.Assignee = "lead"
+	promotion = withDerivedID(t, promotion)
 	inboxNew := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
 	if err := os.Chmod(inboxNew, 0o500); err != nil {
 		t.Fatal(err)
@@ -45,10 +46,11 @@ func TestUndeliveredLifecycleActionConvergesOnRetry(t *testing.T) {
 	if err := os.Chmod(inboxNew, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	waiting := promotion.MessageID
 	promotion.MessageID = "retry-with-a-new-id"
 	promotion.Created = promotion.Created.Add(time.Second)
 	_, lifecycle, _, err = Apply(root, promotion)
-	if err != nil || lifecycle.State != StateOpen || lifecycle.CurrentID != ActionPromote+"-"+input.EventID {
+	if err != nil || lifecycle.State != StateOpen || lifecycle.CurrentID != waiting {
 		t.Fatalf("retry = %#v, %v", lifecycle, err)
 	}
 	_, projected, err = Project(root, root.Base(), input.EventID)
@@ -61,7 +63,7 @@ func TestUndeliveredLifecycleActionConvergesOnRetry(t *testing.T) {
 	}
 	promotions := 0
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "promote-") || strings.HasPrefix(entry.Name(), "retry-") {
+		if strings.HasPrefix(entry.Name(), "lifecycle-") || strings.HasPrefix(entry.Name(), "retry-") {
 			promotions++
 		}
 	}
@@ -100,6 +102,17 @@ func ownerInboxHas(t *testing.T, root *fsq.DeliveryRoot, id string) bool {
 	return err == nil
 }
 
+// withDerivedID gives an agent action the ID the CLI writes it under.
+func withDerivedID(t *testing.T, action Action) Action {
+	t.Helper()
+	id, err := DerivedActionID(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action.MessageID = id
+	return action
+}
+
 // Review finding (#2689 round 2): a promise due with a UTC offset is stored
 // normalized, so an exact retry must compare normalized content.
 func TestUndeliveredPromiseWithOffsetDueDeliversOnRetry(t *testing.T) {
@@ -108,6 +121,7 @@ func TestUndeliveredPromiseWithOffsetDueDeliversOnRetry(t *testing.T) {
 	add := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
 	add.Due = "2026-12-16T20:00:00+02:00"
 	add.Reason = "deliver the exact result"
+	add = withDerivedID(t, add)
 	if _, _, _, err := Apply(root, add); err == nil {
 		t.Fatal("refused owner delivery succeeded")
 	}
@@ -129,6 +143,7 @@ func TestUndeliveredCopyWithAnotherHeaderIDRefuses(t *testing.T) {
 	root, input, _, promoted := promotedFixture(t, "lead", "lead")
 	done := newTestAction(ActionResolve, "lead", input.EventID)
 	done.ExpectedID, done.State = promoted.CurrentID, StateDone
+	derived := withDerivedID(t, done).MessageID
 	message, err := actionMessage(done)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +152,7 @@ func TestUndeliveredCopyWithAnotherHeaderIDRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "outbox", "sent"), "renamed-copy.md", data, 0o600); err != nil {
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "outbox", "sent"), derived+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	retry := done
@@ -145,7 +160,7 @@ func TestUndeliveredCopyWithAnotherHeaderIDRefuses(t *testing.T) {
 	if _, _, _, err := Apply(root, retry); !errors.Is(err, ErrConflict) {
 		t.Fatalf("mismatched waiting copy = %v", err)
 	}
-	for _, id := range []string{done.MessageID, "renamed-copy", retry.MessageID} {
+	for _, id := range []string{done.MessageID, derived, retry.MessageID} {
 		if ownerInboxHas(t, root, id) {
 			t.Fatalf("mismatched waiting copy delivered %s", id)
 		}
@@ -184,6 +199,7 @@ func TestUndeliveredRedateRechecksEscalation(t *testing.T) {
 	third.Due = "2026-12-18T18:00:00Z"
 	third.Reason = "the dependency moved again"
 	third.EscalationID = question.Header.ID
+	third = withDerivedID(t, third)
 	if _, _, _, err := Apply(root, third); err == nil {
 		t.Fatal("refused owner delivery succeeded")
 	}
@@ -227,6 +243,25 @@ func TestReusedIDKeepsUndeliveredCopy(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(after, before) {
 		t.Fatalf("reused ID changed the waiting copy: %v", err)
+	}
+}
+
+// Review finding (#2689 round 3): the retry lookup reads only the action's
+// own names, so an unreadable ordinary sent file blocks no lifecycle action.
+func TestLifecycleActionIgnoresOtherSentFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file mode refusal requires a non-root Unix user")
+	}
+	root, input, _, promoted := promotedFixture(t, "lead", "lead")
+	other := filepath.Join(root.Base(), "agents", "lead", "outbox", "sent", "ordinary-status.md")
+	if err := os.WriteFile(other, []byte("unreadable ordinary message\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	add := promiseTestAction(ActionPromiseAdd, "lead", input.EventID, promoted.CurrentID, 1)
+	add.Due, add.Reason = "2026-12-16T18:00:00Z", "deliver the exact result"
+	add = withDerivedID(t, add)
+	if _, lifecycle, _, err := Apply(root, add); err != nil || lifecycle.CurrentID != add.MessageID {
+		t.Fatalf("action beside an unreadable sent file = %#v, %v", lifecycle, err)
 	}
 }
 

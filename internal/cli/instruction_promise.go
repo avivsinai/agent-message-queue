@@ -225,6 +225,14 @@ func runInstructionPromiseAction(common *commonFlags, session string, ignorePin 
 	action := instruction.Action{Schema: instruction.LifecycleSchema, Operation: "promise_" + operation,
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected, Promise: number,
 		Due: strings.TrimSpace(due), Trigger: trigger, EscalationID: escalation, MessageID: actionID, Created: now, Reason: body}
+	// An agent action takes its derived ID, so a retry after a failed owner
+	// delivery lands on the waiting sender copy. An invalid action keeps the
+	// fresh ID and Apply reports why.
+	if action.Actor != thread.HumanHandle {
+		if derived, err := instruction.DerivedActionID(action); err == nil {
+			action.MessageID = derived
+		}
+	}
 	record, lifecycle, committedID, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)

@@ -255,6 +255,14 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected,
 		InstructionSHA256: digest, State: state, Kind: kind, Assignee: assignee, SuccessorID: successor,
 		MessageID: actionID, Created: now, Reason: reason}
+	// An agent action takes its derived ID, so a retry after a failed owner
+	// delivery lands on the waiting sender copy. An invalid action keeps the
+	// fresh ID and Apply reports why.
+	if action.Actor != thread.HumanHandle {
+		if derived, err := instruction.DerivedActionID(action); err == nil {
+			action.MessageID = derived
+		}
+	}
 	record, lifecycle, committedID, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)
