@@ -504,9 +504,10 @@ the refusal and run `amq launch --on-live keep` again. If the recorded layout
 is gone, inspect `amq cleanup --launch-journal --root ROOT --dry-run`, then
 launch again. A binding without a generation token, or a generation probe that
 fails, is unknown rather than absent; close the old Ghostty window before
-launching a new generation. A recorded terminal is reopened only while its
-ticket is pending or after its holder process is proven stale. An acknowledged
-or spawn-attempted ticket without holder proof refuses and names the
+launching a new generation. Joined tickets retain the binding's layout
+generation for close, seat operations, and recovery. A recorded terminal is
+reopened only while its ticket is pending or after its holder process is proven
+stale. Any post-pending ticket without holder proof refuses and names the
 close-window and relaunch remedy.
 
 In Rex, each new seat opens beside the last pane of the bound tab.
