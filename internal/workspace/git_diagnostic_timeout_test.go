@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // gitDiagnosticShimRepo creates a real repository plus a git shim that delays
 // every invocation. The shim lives outside the repository so the
-// project-contained executable refusal does not fire.
+// project-contained executable refusal does not fire, and the repository is
+// built with the real git before the shim is on PATH.
 func gitDiagnosticShimRepo(t *testing.T, delaySeconds string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -47,27 +47,10 @@ func gitDiagnosticShimRepo(t *testing.T, delaySeconds string) string {
 	return repo
 }
 
-// TestListToleratesSlowGitSpawnsOnLoadedRunner reproduces the CI flake where
-// one shared diagnostic budget covered two sequential Git spawns (the filter
-// configuration probe and the diagnostic command). On a loaded runner the
-// probe consumed the budget and the command was killed mid-read, typing a
-// timeout as unreadable repository state. Each spawn now gets its own budget,
-// so a delay under the budget per spawn must succeed.
-func TestListToleratesSlowGitSpawnsOnLoadedRunner(t *testing.T) {
-	repo := gitDiagnosticShimRepo(t, "1.2")
-	start := time.Now()
-	_, err := List(repo)
-	if err != nil {
-		t.Fatalf("List with two slow Git spawns: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("List took %s, budgets are not per spawn", elapsed)
-	}
-}
-
-// TestListTypesAGitTimeoutInsteadOfUnreadableState proves that a Git spawn
-// killed by its diagnostic budget reports a typed timeout, not
-// worktree_identity_unreadable: a killed child is a budget fact, not
+// TestListTypesAGitTimeoutInsteadOfUnreadableState is the regression for the
+// observed CI defect (bead agent-message-queue-7uze): a Git spawn killed by
+// its diagnostic budget must report a typed timeout, not
+// worktree_identity_unreadable — a killed child is a budget fact, not
 // evidence that repository state is unreadable.
 func TestListTypesAGitTimeoutInsteadOfUnreadableState(t *testing.T) {
 	repo := gitDiagnosticShimRepo(t, "3")

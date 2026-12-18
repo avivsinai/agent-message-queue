@@ -309,6 +309,9 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 		// repository-state refusal.
 		return nil, worktreeError("worktree_git_timeout", "git %s did not finish within its budget: %v", gitCommandName(argv), ctx.Err())
 	}
+	if stdout.overflow || stderr.overflow {
+		return nil, worktreeError("worktree_identity_unreadable", "git output exceeds 1 MiB")
+	}
 	if err != nil {
 		return nil, &worktreeGitCommandError{err: err, stderr: strings.TrimSpace(stderr.data.String())}
 	}
@@ -340,9 +343,15 @@ func gitNeedsFetch(err error) bool {
 
 // gitCommandName names the git subcommand for a typed diagnostic.
 func gitCommandName(argv []string) string {
+	skipNext := false
 	for _, arg := range argv {
+		if skipNext {
+			skipNext = false
+			continue
+		}
 		switch arg {
 		case "-C", "-c", "--git-dir", "--work-tree", "--git-path":
+			skipNext = true
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {

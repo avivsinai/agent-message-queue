@@ -63,11 +63,9 @@ func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args 
 	if !ok {
 		root = dir
 	}
-	// The filter-config probe and the diagnostic command are two Git
-	// spawns. One shared budget made the second spawn the load hostage of
-	// the first on a busy runner, killing it mid-read and typing a timeout
-	// as unreadable repository state. Each spawn gets its own budget; a
-	// caller's cancellation still bounds both.
+	// Each Git spawn gets its own budget: the filter-config probe and the
+	// diagnostic command are separate spawns and one shared budget starves
+	// the second. A caller's cancellation still bounds both.
 	probeCtx, probeCancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
 	overrides, err := worktreeFilterOverrides(probeCtx, root)
 	probeCancel()
