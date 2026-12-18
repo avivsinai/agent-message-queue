@@ -134,7 +134,7 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 		t.Fatal(err)
 	}
 	env := board.Env{Dir: baseParent, Now: time.Now, Run: execRunner{
-		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + os.Getenv("PATH"), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"},
+		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + boardTestPathWithoutProviders(t), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"},
 		amqValidate: func(context.Context) error { return nil },
 	}}
 	run := func(args ...string) []byte {
