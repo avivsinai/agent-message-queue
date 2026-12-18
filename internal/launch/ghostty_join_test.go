@@ -122,7 +122,7 @@ func joinGhosttyCoder(t *testing.T) *ghosttyRecoveryFixture {
 	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if ticket.Handle == "coder" && state != SeatExited {
 			if ticket.ConversationID != conversation.Identity.ID {
-				t.Log("coder runtime check used another conversation")
+				t.Errorf("coder runtime check used another conversation")
 			}
 			return "confirmed-runtime-report", nil
 		}
@@ -336,7 +336,7 @@ func TestGhosttyJoinRetryRearmsAcknowledgedCodexPreSpawn(t *testing.T) {
 }
 
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7829056340
-// requires template re-arm validation to refuse before creating another split.
+// requires changed-template re-arm to refuse before a split records a new terminal.
 func TestGhosttyJoinRetryChangedCodexTemplateRefusesBeforeSplit(t *testing.T) {
 	fake, request, ticket := seedGhosttyCodexReopen(t)
 	before := 0

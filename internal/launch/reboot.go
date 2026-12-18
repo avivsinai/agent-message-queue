@@ -133,7 +133,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 		if handle, reason := ghosttyAbsentLayoutRefusal(root, b, holder.BootID); reason != "" {
 			state := refuse(reason)
 			if reason == "current_boot_seat_closed" {
-				state.Remedy = "Seat " + handle + " ran on the current boot after recovering on it. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
+				state.Remedy = "Seat " + handle + " was closed on the current boot. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
 			} else {
 				state.Remedy = "Inspect the execution evidence for seat " + handle + " and repair it before resuming " + filepath.Base(root.Base()) + "."
 			}
