@@ -175,7 +175,6 @@ func clearRoutingEnv() {
 // The private home is also the walk ceiling. Fixtures that re-point HOME at a
 // sibling temp dir move the home stop off the walk's ancestor chain; the
 // ceiling still stops the walk. Production never sets walkCeilingForTests.
-
 func isolateHome(cleanup *testMainCleanup) string {
 	realHome, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(realHome) == "" {
