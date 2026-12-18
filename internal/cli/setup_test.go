@@ -209,70 +209,45 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	}
 }
 
-func TestSetupRewritePreservesExplicitRecoveryOptOut(t *testing.T) {
-	project := setupProjectFixture(t, "claude")
-	if _, err := captureEnvStdout(t, func() error {
-		return runSetup([]string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--json"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(project, setupConfigPath)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := launch.ParseProjectConfig(path, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.RecoverExitedSeats = false
-	raw, err = launch.MarshalProjectConfig(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := captureEnvStdout(t, func() error {
-		return runSetup([]string{"-y", "--agents", "claude", "--external", "observer", "--default-session", "collab", "--launcher-preference", "commands", "--json"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err = launch.ParseProjectConfig(path, raw)
-	if err != nil || config.RecoverExitedSeats || bytes.Contains(raw, []byte(`"recover_exited_seats"`)) {
-		t.Fatalf("rewritten recovery opt-out = %t, %s, %v", config.RecoverExitedSeats, raw, err)
-	}
-}
-
-func TestSetupRewriteDoesNotAddRecoveryToExistingDeclaration(t *testing.T) {
-	project := setupProjectFixture(t, "claude")
-	args := []string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--json"}
-	if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(project, setupConfigPath)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.Replace(raw, []byte("  \"recover_exited_seats\": true,\n"), nil, 1)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := launch.ParseProjectConfig(filepath.Join(project, setupConfigPath), raw)
-	if err != nil || config.RecoverExitedSeats || bytes.Contains(raw, []byte(`"recover_exited_seats"`)) {
-		t.Fatalf("existing declaration gained recovery: %t, %s, %v", config.RecoverExitedSeats, raw, err)
+func TestSetupRewritePreservesExistingRecoveryOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		external bool
+	}{{name: "no-op rewrite"}, {name: "real rewrite", external: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude")
+			args := []string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--json"}
+			if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(project, setupConfigPath)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.Replace(raw, []byte("  \"recover_exited_seats\": true,\n"), nil, 1)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := slices.Clone(raw)
+			if tc.external {
+				args = append(args, "--external", "observer")
+			}
+			if _, err := captureEnvStdout(t, func() error { return runSetup(args) }); err != nil {
+				t.Fatal(err)
+			}
+			raw, err = os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, err := launch.ParseProjectConfig(path, raw)
+			if err != nil || config.RecoverExitedSeats || bytes.Contains(raw, []byte(`"recover_exited_seats"`)) {
+				t.Fatalf("existing declaration gained recovery: %t, %s, %v", config.RecoverExitedSeats, raw, err)
+			}
+			if !tc.external && !bytes.Equal(raw, before) {
+				t.Fatalf("no-op rewrite changed the declaration: before %s, after %s", before, raw)
+			}
+		})
 	}
 }
 

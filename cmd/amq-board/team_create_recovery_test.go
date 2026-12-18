@@ -50,7 +50,6 @@ func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
 		legacy bool
 	}{
 		{name: "owner adds false to released omitted declaration", legacy: true},
-		{name: "owner removes true from new declaration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
@@ -60,7 +59,7 @@ func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				plan.Fleet, plan.FleetData, plan.LegacyRecovery = fleet, data, true
+				plan.Fleet, plan.FleetData = fleet, data
 			}
 			expected, err := teamDeclarationBytes(plan)
 			if err != nil {
@@ -75,7 +74,7 @@ func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
 			recorded := canonical
 			var actual []byte
 			if tc.legacy {
-				recorded = bytes.Replace(canonical, []byte("  \"recover_exited_seats\": false,\n"), nil, 1)
+				recorded = canonical
 				actual = bytes.Replace(recorded, []byte("  \"schema\":"), []byte("  \"recover_exited_seats\": false,\n  \"schema\":"), 1)
 			} else {
 				actual = bytes.Replace(canonical, []byte("  \"recover_exited_seats\": true,\n"), nil, 1)

@@ -942,11 +942,13 @@ Prepare and Apply. It is optional and false when omitted, so an old request
 keeps its previous subject digest. Setting it true uses the existing recovery
 field in the prepared plan and execution evidence. Apply re-prepares the
 embedded request and refuses a changed value as `subject_changed`; it does not
-read the current project file as a second source of truth.
+read the current project file as a second source of truth. The intent-only CLI
+`--plan` path does not read the declaration's recovery value; a caller sets the
+field explicitly in a `--request` document.
 
-Released strict `--request` decoders, including v0.278.1, refuse the new
-request field as unknown. Upgrade the writer or use the intent-only `--plan`
-path during a mixed-version rollout. Released plan and journal readers already
+Released `amq` binaries up to v0.280.0 refuse the new request field as unknown.
+Upgrade the `amq` that reads the request, or leave the field out (false) during
+a mixed-version rollout. Released plan and journal readers already
 accept the plan's recovery field, and explicit `recover_exited_seats` values in
 `.amq/launch.json` remain readable by those releases.
 

@@ -93,7 +93,7 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decode v0.279.0 %s action: %v", row.State, err)
 			}
-			if !plan.LegacyRecovery || plan.Fleet.RecoverExitedSeats || !bytes.Equal(plan.FleetData, saved.FleetData) {
+			if plan.Fleet.RecoverExitedSeats || !bytes.Equal(plan.FleetData, saved.FleetData) {
 				t.Fatalf("legacy recovery or fleet bytes changed: %+v", plan.Fleet)
 			}
 			if plan.SetupDigest != saved.SetupDigest || plan.SubjectDigest != saved.SubjectDigest {
@@ -123,7 +123,7 @@ func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.plan.Fleet, f.plan.FleetData, f.plan.LegacyRecovery = fleet, data, true
+	f.plan.Fleet, f.plan.FleetData = fleet, data
 	f.plan.Launcher = "tmux"
 	plan, _, err := createTeamSession(t.Context(), f.store, f.env, f.plan, teamCreateOperations{})
 	if err != nil {
@@ -151,7 +151,7 @@ func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !continued.LegacyRecovery || continued.Fleet.RecoverExitedSeats || !bytes.Equal(continued.FleetData, data) ||
+	if continued.Fleet.RecoverExitedSeats || !bytes.Equal(continued.FleetData, data) ||
 		continued.SetupDigest != plan.SetupDigest || continued.SubjectDigest != plan.SubjectDigest {
 		t.Fatalf("legacy resumed plan = %+v", continued)
 	}
@@ -163,13 +163,11 @@ func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 
 func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		option    launchapi.DecisionChoiceV1
-		ownerEdit bool
+		name   string
+		option launchapi.DecisionChoiceV1
 	}{
 		{name: "resume", option: launchapi.DecisionAcceptDegraded},
 		{name: "abort removes canonical declaration", option: launchapi.DecisionAbort},
-		{name: "abort keeps owner-edited declaration", option: launchapi.DecisionAbort, ownerEdit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
@@ -190,15 +188,14 @@ func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan.Fleet, plan.FleetData, plan.LegacyRecovery = fleet, data, true
+			plan.Fleet, plan.FleetData = fleet, data
 			currentDeclaration, err := internallaunch.MarshalProjectConfig(plan.Fleet)
 			if err != nil {
 				t.Fatal(err)
 			}
-			legacyDeclaration := bytes.Replace(currentDeclaration, []byte("  \"recover_exited_seats\": false,\n"), nil, 1)
 			for i := range plan.DeclarationFiles {
 				if plan.DeclarationFiles[i].Path == ".amq/launch.json" && !plan.DeclarationFiles[i].Existing {
-					plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(legacyDeclaration))
+					plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(currentDeclaration))
 				}
 			}
 			payload, err := json.Marshal(plan)
@@ -211,18 +208,11 @@ func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
 			if err := os.WriteFile(plan.FleetPath, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), legacyDeclaration, 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			diskDeclaration := currentDeclaration
-			if tc.ownerEdit {
-				diskDeclaration = bytes.Replace(diskDeclaration, []byte(`"default_session": "alpha"`), []byte(`"default_session": "owner-edit"`), 1)
-				if bytes.Equal(diskDeclaration, currentDeclaration) {
-					t.Fatal("owner edit did not change the declaration")
-				}
-			}
 			if tc.option == launchapi.DecisionAbort {
-				if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), diskDeclaration, 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), currentDeclaration, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -230,16 +220,6 @@ func TestTeamCreateLegacyLaunchChoiceResumeAndAbort(t *testing.T) {
 			answer.Item, answer.Option = first.Choices[0].ActionID, string(tc.option)
 			ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, false)
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
-			if tc.ownerEdit {
-				if !strings.Contains(result.Reason, "Kept: .amq/launch.json") {
-					t.Fatalf("owner-edited rollback did not report its preserved file: %+v", result)
-				}
-				after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json"))
-				if err != nil || !bytes.Equal(after, diskDeclaration) {
-					t.Fatalf("owner-edited declaration changed: %v", err)
-				}
-				return
-			}
 			if result.Indeterminate {
 				t.Fatalf("legacy %s = %+v", tc.option, result)
 			}

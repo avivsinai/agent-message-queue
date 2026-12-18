@@ -168,8 +168,9 @@ func TestProjectConfigWithoutResumeInputKeepsRosterDigest(t *testing.T) {
 		t.Fatalf("roster digest = %s, want pre-resume-input digest %s", digest, beforeResumeInput)
 	}
 	cfg.RecoverExitedSeats = true
-	if changed, err := projectConfigDigest(cfg); err != nil || changed != digest {
-		t.Fatalf("recovery policy changed roster digest: %s, %v", changed, err)
+	const releasedRecovery = "840b95ab49b15d979709064c7437e98c1e336366e934d2611727d3ae36aedc73"
+	if got, err := projectConfigDigest(cfg); err != nil || got != releasedRecovery {
+		t.Fatalf("explicit recovery roster digest = %s, %v; want released %s", got, err, releasedRecovery)
 	}
 }
 

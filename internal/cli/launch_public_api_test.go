@@ -127,69 +127,64 @@ func TestPublicLaunchPlanAppliesWithEmptyDecisionsWhenReady(t *testing.T) {
 	}
 }
 
-func TestPublicLaunchPlanCarriesDeclarationRecovery(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		value bool
-	}{{name: "enabled", value: true}, {name: "explicit opt-out", value: false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			project, _ := launchCLIFixture(t, "collab")
-			path := filepath.Join(project, setupConfigPath)
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var declaration map[string]any
-			if err := json.Unmarshal(raw, &declaration); err != nil {
-				t.Fatal(err)
-			}
-			declaration["recover_exited_seats"] = tc.value
-			raw, err = json.Marshal(declaration)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			intent := launchapi.LaunchIntentV1{
-				IntentVersion: launchapi.IntentVersionV1,
-				Participants:  []launchapi.ParticipantV1{{Handle: "operator", Runnable: false}},
-			}
-			data, err := launchapi.MarshalLaunchIntentV1(intent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			intentPath := filepath.Join(t.TempDir(), "intent.json")
-			if err := os.WriteFile(intentPath, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			stdout, _, cliErr := captureEnvOutput(t, func() error {
-				return runLaunch([]string{"--plan", intentPath, "--prepare", "--json"})
-			})
-			if cliErr != nil {
-				t.Fatalf("plain --plan --prepare: %v\n%s", cliErr, stdout)
-			}
-			var result launchapi.PrepareResultV1
-			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-				t.Fatal(err)
-			}
-			request := launchapi.PrepareRequestV1{
-				RequestVersion: launchapi.RequestVersionV1, Target: result.Preview.Target,
-				Launcher: result.Preview.Backend, Intent: intent, RecoverExitedSeats: tc.value,
-			}
-			expected, err := launchapi.Prepare(context.Background(), request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			request.RecoverExitedSeats = !tc.value
-			opposite, err := launchapi.Prepare(context.Background(), request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.SubjectDigest != expected.SubjectDigest || result.SubjectDigest == opposite.SubjectDigest {
-				t.Fatalf("CLI digest=%s, declaration value %t=%s, opposite=%s", result.SubjectDigest, tc.value, expected.SubjectDigest, opposite.SubjectDigest)
-			}
-		})
+func TestPublicLaunchTwoStepApplyIgnoresDeclarationRecovery(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	path := filepath.Join(project, setupConfigPath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declaration map[string]any
+	if err := json.Unmarshal(raw, &declaration); err != nil {
+		t.Fatal(err)
+	}
+	declaration["recover_exited_seats"] = true
+	raw, err = json.Marshal(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intent := launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1,
+		Participants: []launchapi.ParticipantV1{{Handle: "operator", Runnable: false}}}
+	data, err := launchapi.MarshalLaunchIntentV1(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentPath := filepath.Join(t.TempDir(), "intent.json")
+	if err := os.WriteFile(intentPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, cliErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--plan", intentPath, "--prepare", "--json"})
+	})
+	if cliErr != nil {
+		t.Fatalf("plain --plan --prepare: %v\n%s", cliErr, stdout)
+	}
+	var prepared launchapi.PrepareResultV1
+	if err := json.Unmarshal([]byte(stdout), &prepared); err != nil {
+		t.Fatal(err)
+	}
+	prepareRequest := launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
+		Target: prepared.Preview.Target, Launcher: prepared.Preview.Backend, Intent: intent}
+	apply := launchapi.ApplyRequestV1{RequestVersion: launchapi.RequestVersionV1, Prepare: prepareRequest,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []launchapi.DecisionV1{}}
+	data, err = json.Marshal(apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyPath := filepath.Join(t.TempDir(), "apply.json")
+	if err := os.WriteFile(applyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, cliErr = captureEnvOutput(t, func() error { return runLaunch([]string{"--apply", applyPath, "--json"}) })
+	if cliErr != nil {
+		t.Fatalf("two-step Apply: %v\n%s", cliErr, stdout)
+	}
+	var result launchapi.ApplyResultV1
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "provisioned_no_runnable" {
+		t.Fatalf("two-step Apply result = %#v, %v", result, err)
 	}
 }
 

@@ -26,8 +26,7 @@ legacy exact-plan grant. New confirmations write only the session record.
 Changing `recover_exited_seats` changes the declaration digest and requires
 this one-time confirmation in each session. `resume --all` cannot confirm a new
 subject and returns `untrusted_config_digest` until that session's plan is
-trusted through the normal launch flow. Roster hashes exclude recovery policy;
-plan and trust digests bind it.
+trusted through the normal launch flow.
 
 
 A session qualifies when its binding records a different boot UUID on this

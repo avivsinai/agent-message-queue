@@ -155,7 +155,6 @@ func TestProjectConfigConsultantRoleKeepsMainDigest(t *testing.T) {
 		mainShape.Agents[i].Role = ""
 		mainShape.Agents[i].LaunchRole = ""
 	}
-	mainShape.RecoverExitedSeats = false
 	encoded, err := json.Marshal(mainShape)
 	if err != nil {
 		t.Fatal(err)

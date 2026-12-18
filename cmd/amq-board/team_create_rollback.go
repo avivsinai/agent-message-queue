@@ -186,17 +186,6 @@ func rollbackTeamDeclaration(plan teamCreatePlan) teamRollbackResult {
 	}
 	defer func() { _ = root.Close() }()
 	var result teamRollbackResult
-	_, expectedErr := teamDeclarationHashes(plan)
-	if expectedErr != nil {
-		for _, file := range plan.DeclarationFiles {
-			if file.Existing {
-				result.Kept = append(result.Kept, file.Path)
-			} else {
-				result.keep(root, file.Path, expectedErr, false)
-			}
-		}
-		return result
-	}
 	for _, file := range plan.DeclarationFiles {
 		if file.Existing {
 			result.Kept = append(result.Kept, file.Path)
