@@ -555,6 +555,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err := lease.LockHandles(handles...); err != nil {
 		return result, err
 	}
+	// The lock starts before the first source recheck and backend choice. Moving
+	// it after chooseReconcileBackend would leave that proof outside exclusion.
 	releaseNativeAdoption, err := acquireNativeAdoptionBaseLock(&request, planned)
 	if err != nil {
 		return result, err
@@ -1752,7 +1754,6 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi, logDecisions: !request.DryRun,
 			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
-			nativeAdoptionBase: request.nativeAdoptionBase,
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
 		hasConversation := loadErr == nil
