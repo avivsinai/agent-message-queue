@@ -1122,3 +1122,66 @@ func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
 		t.Fatalf("dropped follow-up kept positive indication: %+v", got)
 	}
 }
+
+// The budget terminal line goes through a parked plan: a parked cohort's
+// non-stacking offer never types on the pi path, so the spent signal would
+// be lost and the seat would go quiet with the mail still unread.
+func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.cfg.harness = harness.Pi
+	h.cfg.piBridgeLivenessRead = nil
+	// The bridge heartbeats on every cycle so the hold reads a live bridge,
+	// not a stale one.
+	heartbeat := func() {
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	}
+	heartbeat()
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	h.deliver()
+	h.respond()
+	attempt := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+	h.writeBridgeResult(attempt, true)
+	h.writeBridgeTurn(attempt, "ended")
+	h.advance(5 * time.Second)
+	h.deliver()
+	for i := 0; i < 2; i++ {
+		h.bridgeDecision = "claimed"
+		h.advance(20 * time.Second)
+		heartbeat()
+		h.deliver()
+		h.respond()
+		a := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+		h.writeBridgeResult(a, true)
+		h.writeBridgeTurn(a, "ended")
+		h.advance(5 * time.Second)
+		h.deliver()
+	}
+	if got := h.cfg.piBridgeFailures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+	// Park the cohort: the ladder parks after enough quiet attempts without
+	// a drain. Refresh the heartbeat first so the hold reads a live bridge.
+	h.advance(30 * time.Second)
+	heartbeat()
+	h.deliver() // the terminal signal pass
+	if !h.fullLineTyped() {
+		t.Fatalf("the terminal signal did not type the full line: %q", h.typedChunks())
+	}
+	if !h.cfg.piBridgeFailed {
+		t.Fatal("the signal was not spent by its confirmed write")
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("doorbell phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	// A later pass on the parked cohort must still hold quietly, not re-ask.
+	h.advance(30 * time.Second)
+	h.deliver()
+	if got := h.publishedRequests(); len(got) != 0 {
+		t.Fatalf("parked pass re-asked: %v", got)
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("parked pass typed: %q", got)
+	}
+}
