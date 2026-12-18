@@ -232,7 +232,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			closed: closed, rosterOnly: !hasRecord && !launched[group.Session], launchUnreadable: launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
+			Closed: closed, rosterOnly: !hasRecord && !launched[group.Session], launchUnreadable: launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote
@@ -402,7 +402,7 @@ func teamRepoLabel(project, root string) string {
 func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
 	open := make([]TeamSessionPage, 0, len(sessions))
 	for _, session := range sessions {
-		if !session.closed {
+		if !session.Closed {
 			open = append(open, session)
 		}
 	}

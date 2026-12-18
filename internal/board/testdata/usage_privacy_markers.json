@@ -5,7 +5,8 @@
     "Snapshot.Input.Config.OwnerQuestionReminder",
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
-    "Snapshot.AwayPeriods"
+    "Snapshot.AwayPeriods",
+    "TeamSessionPage.Closed"
   ],
   "paths": {
     "InboxTriage.Label": true,

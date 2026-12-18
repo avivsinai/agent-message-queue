@@ -117,7 +117,7 @@ func TestRecordlessRosterWithoutLaunchTicketStaysOffTeam(t *testing.T) {
 				t.Fatalf("ineligible session became a chart team: %+v", org)
 			}
 			if test.closeState != nil {
-				if len(model.TeamPage.Sessions) != 1 || !model.TeamPage.Sessions[0].closed {
+				if len(model.TeamPage.Sessions) != 1 || !model.TeamPage.Sessions[0].Closed {
 					t.Fatalf("closed launch was not retained as closed: %+v", model.TeamPage)
 				}
 				return

@@ -185,6 +185,19 @@ func TestPiProcessScanDoesNotTreatDataArgumentAsEntrypoint(t *testing.T) {
 	}
 }
 
+func TestPiProcessScanIgnoresKnownCodexInterpreter(t *testing.T) {
+	inspect := piProcessInspection{
+		executable: func(int) (string, error) { return "/opt/homebrew/bin/node", nil },
+		args:       func(int) ([]string, error) { return []string{"node", "/opt/homebrew/bin/codex"}, nil },
+		gone:       func(int) bool { return false },
+		kernel:     func(int) (bool, error) { return false, nil },
+	}
+	processes, err := scanPiProcesses("42\n", 7, inspect)
+	if err != nil || len(processes) != 0 {
+		t.Fatalf("Node-hosted Codex blocked Pi inspection: processes=%v, err=%v", processes, err)
+	}
+}
+
 func TestInterpreterEntrypointRequiresUnambiguousAbsolutePath(t *testing.T) {
 	if got, ok := interpreterEntrypoint("node", []string{"node", "--import", "x", "/tmp/pi"}); ok || got != "" {
 		t.Fatalf("ambiguous entrypoint=%q ok=%v", got, ok)

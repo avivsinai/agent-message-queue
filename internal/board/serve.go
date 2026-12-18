@@ -286,7 +286,7 @@ func (l *Live) teamRecordsReady() bool {
 	}
 	listedClosed := make(map[string]bool)
 	for _, session := range page.Sessions {
-		if session.closed {
+		if session.Closed {
 			listedClosed[session.Session] = true
 		}
 	}
@@ -319,7 +319,7 @@ func (l *Live) teamRecordsReady() bool {
 		if launch, ok := launchBySession[session.Session]; ok {
 			applyLaunchState(&launchView, launch, conversations)
 		}
-		if session.closed != teamSessionClosed(record, recorded, launchView) {
+		if session.Closed != teamSessionClosed(record, recorded, launchView) {
 			return false
 		}
 		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.launchUnreadable != (unreadable[session.Session] && !recorded) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
