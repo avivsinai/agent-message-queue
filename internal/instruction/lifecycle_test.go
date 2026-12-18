@@ -1001,7 +1001,7 @@ func TestSupersessionRejectsCyclesAndSupersededSuccessorsBeforeWriting(t *testin
 	}{
 		{name: "cycle", from: second.EventID, successor: first.EventID, want: ErrConflict},
 		{name: "already superseded successor", from: third.EventID, successor: first.EventID, want: ErrConflict},
-		// C41: observed on main after #2703; this linked native history to inert evidence.
+		// Observed on main after #2703: a supersede linked native history to an imported record.
 		{name: "imported successor", from: third.EventID, successor: imported.Header.ID, want: ErrUnsupportedProof},
 	} {
 		t.Run(attempt.name, func(t *testing.T) {
