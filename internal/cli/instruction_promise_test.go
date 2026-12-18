@@ -151,27 +151,27 @@ func TestInstructionPromiseWrites(t *testing.T) {
 // Review finding (#2689 round 2): a retry that delivers the waiting sender
 // copy prints that copy's ID, which the next --expected must name.
 func TestInstructionPromiseRetryPrintsDeliveredActionID(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("directory mode refusal requires Unix permissions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory mode refusal requires a non-root Unix user")
 	}
 	root, id, current := seedInstructionPromiseCLI(t)
 	redate := []string{"promise", "redate", "--root", root, "--me", "lead", "--expected", current, "--json", id, "1",
 		"--due", "2026-12-17T20:00:00+02:00", "--reason", "the dependency moved"}
 	sent := filepath.Join(root, "agents", "lead", "outbox", "sent")
-	lifecycleCopies := func() int {
+	senderCopies := func() int {
 		entries, err := os.ReadDir(sent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		count := 0
 		for _, entry := range entries {
-			if strings.Contains(entry.Name(), "_lifecycle_") {
+			if filepath.Ext(entry.Name()) == ".md" {
 				count++
 			}
 		}
 		return count
 	}
-	before := lifecycleCopies()
+	before := senderCopies()
 	inboxNew := filepath.Join(root, "agents", thread.HumanHandle, "inbox", "new")
 	if err := os.Chmod(inboxNew, 0o500); err != nil {
 		t.Fatal(err)
@@ -197,7 +197,7 @@ func TestInstructionPromiseRetryPrintsDeliveredActionID(t *testing.T) {
 	}
 	// The offset due is normalized before the ID is derived, so the retry
 	// delivers the waiting copy instead of writing a second one.
-	if got := lifecycleCopies() - before; got != 1 {
+	if got := senderCopies() - before; got != 1 {
 		t.Fatalf("retry left %d new sender copies, want 1", got)
 	}
 	closeArgs := []string{"promise", "close", "--root", root, "--me", "lead", "--expected", result.ActionID, "--json", id, "1"}

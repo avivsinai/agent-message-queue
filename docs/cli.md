@@ -54,6 +54,7 @@ options not repeated here.
 - [amq instruction list](#amq-instruction-list)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
+- [amq instruction start-numbering](#amq-instruction-start-numbering)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
@@ -492,16 +493,17 @@ $ amq instruction --help
 amq instruction - Project exact owner words and channel provenance without granting execution permission
 
 Subcommands:
-  list       List all owner records and their lifecycle as JSON
-  show       Show one immutable owner record and its lifecycle as JSON
-  configure  Configure capture on an exact owner terminal
-  answer     Verify an original owner answer delivered to this seat
-  promote    Classify captured owner evidence and record its assignee
-  resolve    Record an assignee or owner done/deviated/withdrawn resolution
-  accept     Accept the exact current deviation through the unpinned owner terminal
-  supersede  Link an instruction successor through the unpinned owner terminal
-  promise    List promises and record doer due-time changes
-  import     Validate inert owner-history bundles from the unpinned owner terminal
+  list             List all owner records and their lifecycle as JSON
+  show             Show one immutable owner record and its lifecycle as JSON
+  configure        Configure capture on an exact owner terminal
+  start-numbering  Start display aliases on an empty base root
+  answer           Verify an original owner answer delivered to this seat
+  promote          Classify captured owner evidence and record its assignee
+  resolve          Record an assignee or owner done/deviated/withdrawn resolution
+  accept           Accept the exact current deviation through the unpinned owner terminal
+  supersede        Link an instruction successor through the unpinned owner terminal
+  promise          List promises and record doer due-time changes
+  import           Validate or import inert owner history from the unpinned owner terminal
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -1812,6 +1814,28 @@ Options:
         Exact bound attachment target
 ```
 
+## amq instruction start-numbering
+
+```text
+$ amq instruction start-numbering --help
+Usage:
+  amq instruction start-numbering --me user --json
+
+Start OR and S numbering on an empty base root. Existing owner records require import first.
+
+Options:
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION source pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
 ## amq instruction answer
 
 ```text
@@ -1982,10 +2006,11 @@ From the third re-date, --escalation must name the doer's unanswered, unsettled 
 ```text
 $ amq instruction import --help
 Usage:
-  amq instruction import --from FILE --expect-sha256 <digest> --dry-run --json [options]
+  amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]
 
-Validate and print an inert owner-history import plan for the base root.
-The owner terminal, exact bundle digest and --dry-run are required. Imported records remain unverified history.
+Validate or import inert owner history into the base root.
+The owner terminal and exact bundle digest are required. Imported records remain unverified history.
+Without --dry-run, canonical records commit before their aliases. Rerun the same bundle after an interrupted import.
 
 Options:
   -dry-run

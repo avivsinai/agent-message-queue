@@ -12,8 +12,10 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -725,6 +727,24 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 	out, err := sendOutgoingAuthorized(m)
 	release()
 	return reportOutgoing(m, out, err)
+}
+
+func allocateOutgoingDisplayAlias(m outgoingMessage, id string) error {
+	kind, ok := instruction.DisplayKind(thread.EntryFromHeader(format.Header{
+		From: m.me, FromProject: outgoingFromProject(m), Kind: m.kind, Labels: m.labels,
+	}))
+	if !ok {
+		return nil
+	}
+	_, err := displayid.AllocateRecord(m.sourceFS, kind, id)
+	return err
+}
+
+func outgoingFromProject(m outgoingMessage) string {
+	if m.targetProject != "" {
+		return m.sourceProject
+	}
+	return ""
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

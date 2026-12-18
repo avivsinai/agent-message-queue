@@ -179,25 +179,33 @@ type document struct {
 // Load reads one sidecar through an anchored delivery root and creates no
 // file, lock, or directory.
 func Load(root *fsq.DeliveryRoot) (Index, error) {
+	data, err := readSidecar(root)
+	if err != nil {
+		return Index{}, err
+	}
+	return Decode(data)
+}
+
+func readSidecar(root *fsq.DeliveryRoot) ([]byte, error) {
 	file, info, err := root.OpenRegularNoFollow(SidecarPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Index{}, errorf("unavailable", "not_initialized", "%s", SidecarPath)
+		return nil, errorf("unavailable", "not_initialized", "%s", SidecarPath)
 	}
 	if err != nil {
-		return Index{}, errorf("unavailable", "unreadable", "%v", err)
+		return nil, errorf("unavailable", "unreadable", "%v", err)
 	}
 	defer func() { _ = file.Close() }()
 	if info.Size() > MaxSidecarSize {
-		return Index{}, errorf("unavailable", "too_large", "%s", SidecarPath)
+		return nil, errorf("unavailable", "too_large", "%s", SidecarPath)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, MaxSidecarSize+1))
 	if err != nil {
-		return Index{}, errorf("unavailable", "unreadable", "%v", err)
+		return nil, errorf("unavailable", "unreadable", "%v", err)
 	}
 	if len(data) > MaxSidecarSize {
-		return Index{}, errorf("unavailable", "too_large", "%s", SidecarPath)
+		return nil, errorf("unavailable", "too_large", "%s", SidecarPath)
 	}
-	return Decode(data)
+	return data, nil
 }
 
 // Decode requires only schema and aliases. Unknown schema-1 fields are writer

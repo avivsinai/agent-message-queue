@@ -781,7 +781,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
-				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend)
+				refusedSeats := 0
+				for _, seat := range seats {
+					if seat.Decision == SeatRefused {
+						refusedSeats++
+					}
+				}
+				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend, request.Placement, refusedSeats)
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
 				return result, nil
