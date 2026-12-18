@@ -284,6 +284,45 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 	}
 }
 
+func TestTeamNewOneEnterCreatesEveryProvider(t *testing.T) {
+	for _, provider := range []string{"claude", "codex", "pi", "agy"} {
+		t.Run(provider, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, provider, provider)
+			t.Chdir(fixture.project)
+			if err := fixture.store.Commit(t.Context(), board.Acquisition{ProjectID: fixture.state.ProjectID, Input: fixture.state.Input}); err != nil {
+				t.Fatal(err)
+			}
+			hooks := quietTeamNewHooks(t)
+			confirms, applyCalls := 0, 0
+			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { confirms++; return true, nil }
+			var submitted board.AnswerRequest
+			hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+				submitted = q
+				apply := fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
+				return submitTeamNewActionWithApply(ctx, store, env, preview, q, func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+					for _, participant := range request.Prepare.Intent.Participants {
+						if participant.Runnable && filepath.Base(participant.Executable) != provider {
+							t.Fatalf("participant %s executable = %q, want %s", participant.Handle, participant.Executable, provider)
+						}
+					}
+					return apply(ctx, request)
+				})
+			}
+			var stdout bytes.Buffer
+			if err := runTeamNewWithHooks(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &stdout, fixture.resolve, hooks); err != nil {
+				t.Fatal(err)
+			}
+			if confirms != 1 || applyCalls != 1 || !strings.Contains(stdout.String(), "Team alpha launched") {
+				t.Fatalf("confirms=%d applies=%d output=%q", confirms, applyCalls, stdout.String())
+			}
+			record, found, err := fixture.store.LookupOwnerAction(submitted)
+			if err != nil || !found || record.State != teamComplete || !record.Terminal {
+				t.Fatalf("completed action: found=%t state=%q terminal=%t err=%v", found, record.State, record.Terminal, err)
+			}
+		})
+	}
+}
+
 func TestTeamNewLaunchChoiceReachesSubmit(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)

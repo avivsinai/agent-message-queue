@@ -167,27 +167,6 @@ func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {
 	}
 }
 
-func TestTeamCreateSchemaTwoWriterGateRefusesBeforeReserve(t *testing.T) {
-	fixture := newTeamCreateTestEnvWithMode(t, "")
-	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
-		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "model-coder"}}}
-	payload, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := fixture.answer
-	query.Payload = string(payload)
-	applyCalls := 0
-	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
-	result := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, operations, nil)
-	if result.Reason != "schema-2 team creation is not enabled in this release" {
-		t.Fatalf("writer-gate result = %+v", result)
-	}
-	if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
-		t.Fatalf("schema-2 action reserved while gated: found=%t err=%v", found, err)
-	}
-}
-
 func TestTeamCreateSchemaOnePlanMatchesReleasedGoldenExceptRecovery(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	raw, err := os.ReadFile(filepath.Join("testdata", "team_create_schema1_plan_v279.json"))

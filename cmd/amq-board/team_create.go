@@ -48,10 +48,6 @@ const (
 	// Existing declarations are bounded before parsing; no browser field
 	// controls their path or size.
 	teamDeclarationMaxBytes = 1 << 20
-
-	// Reader-first rollout: schema-2 saved actions replay, but new schema-2
-	// actions cannot reserve until the writer release enables this constant.
-	teamCreateSchema2Writer = false
 )
 
 // teamCreatePlan is private owner state. It never travels in a browser
@@ -653,10 +649,6 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	}
 	if q.Item != "" || q.Option != "" {
 		result.Reason = "a launch choice requires an existing team action"
-		return result
-	}
-	if request.SchemaVersion == 2 && !teamCreateSchema2Writer {
-		result.Reason = "schema-2 team creation is not enabled in this release"
 		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {

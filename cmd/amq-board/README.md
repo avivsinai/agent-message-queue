@@ -229,8 +229,8 @@ worktree, prints one schema-2 launch preview, and asks for Enter once before
 creation. `--dry-run` stops without writes and `--plan` prints the preview as
 JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`. The token
 covers the plan and the executable, wrapper, reviewer, and terminal-only trust
-facts. `--mission -` requires that form because interactive confirmation owns stdin. After
-confirmation, Ctrl-C and SIGHUP are ignored until the stated deadline.
+facts. `--mission -` requires that form because interactive confirmation owns
+stdin. After confirmation, Ctrl-C and SIGHUP are ignored until the stated deadline.
 `--action-id` resumes a saved action and `--choice ITEM=OPTION` answers a launch
 choice. Resume fills the default mission; a custom mission must be given again
 with `--mission` before any write. Both commands use the matching `amq-board`
@@ -243,9 +243,9 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `default_coders`, optional `harness_models`, and `launcher_preference`.
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
-dropping the root. Agy roots are available only to schema-2 planning, whose
-writer is gated off this release; the legacy roots helper and schema-1 browser
-creation refuse agy, and schema-1 New team views omit those roots. Saved-action
+dropping the root. Agy roots are available to schema-2 planning and creation.
+The legacy roots helper and schema-1 browser creation refuse agy, and schema-1
+New team views omit those roots. Saved-action
 recovery reads its own plan, not the current
 roots. A schema-2 launcher choice must already be in the root's
 `launcher_preference`; the choice moves first and the remaining configured
