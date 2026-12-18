@@ -10,7 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-// Maintainer review: a counter at its top value must not move an existing alias.
+// An existing alias stays fixed when its kind counter is exhausted.
 func TestBackfillRefusesCounterAtExistingMaximum(t *testing.T) {
 	root := writerRoot(t)
 	firstAlias := fmt.Sprintf("OR-%04d", 1)
@@ -54,7 +54,7 @@ func TestBackfillDryRunChecksSidecarSize(t *testing.T) {
 	}
 }
 
-// PR review: changed history must never force a full snapshot under the alias lock.
+// Changed history retries outside the alias lock without a locked full scan.
 func TestBackfillChangedHistoryRefusesWithoutLockedRescan(t *testing.T) {
 	root := writerRoot(t)
 	writeWriterDocument(t, root, `{"schema":1,"aliases":{}}`)

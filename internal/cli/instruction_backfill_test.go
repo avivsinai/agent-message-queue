@@ -74,7 +74,7 @@ func assertBackfillShow(t *testing.T, root, alias, wantID string) {
 	}
 }
 
-// PR review: a root with native records could not start numbering.
+// A root with native records starts numbering through backfill.
 func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -178,7 +178,7 @@ func TestInstructionBackfillRejectsMalformedConfirm(t *testing.T) {
 	}
 }
 
-// PR review: the confirmation digest must cover the assignment list itself.
+// The confirmation digest binds the exact assignment list.
 func TestInstructionBackfillConfirmRejectsAddedRecord(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -198,7 +198,7 @@ func TestInstructionBackfillConfirmRejectsAddedRecord(t *testing.T) {
 	}
 }
 
-// PR review: imported and native records needed an explicit mixed-root order.
+// Imported aliases stay fixed while native records append in mixed roots.
 func TestInstructionBackfillAppendsAfterImportedHistory(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -227,7 +227,7 @@ func TestInstructionBackfillAppendsAfterImportedHistory(t *testing.T) {
 	}
 }
 
-// PR review: a promoted capture had to retain its original OR kind.
+// A promoted capture retains its original owner-record alias.
 func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -258,7 +258,7 @@ func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), input.EventID)
 }
 
-// PR review: damaged evidence must be visible without blocking valid records.
+// Damaged evidence is reported without blocking valid records.
 func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
