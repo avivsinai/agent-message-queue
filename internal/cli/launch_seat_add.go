@@ -14,6 +14,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
+// seatAddCrashHook is a named crash-point seam. It is nil in production.
+var seatAddCrashHook func(string, *fsq.DeliveryRoot, *launch.Lease, *string)
+
+func seatAddCrashPoint(point string, root *fsq.DeliveryRoot, lease *launch.Lease, digest *string) {
+	if seatAddCrashHook != nil {
+		seatAddCrashHook(point, root, lease, digest)
+	}
+}
+
 func runLaunchSeatAdd(args []string) error {
 	fs := flag.NewFlagSet("amq launch seat add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -30,8 +39,9 @@ func runLaunchSeatAdd(args []string) error {
 	fs.BoolVar(&options.dry, "dry-run", false, "Preview the declaration and launch without writing state")
 	fs.BoolVar(&options.json, "json", false, "Emit JSON")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add --session SESSION --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]\n")
+		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add --session SESSION --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--approve-pi] [--if-generation TOKEN] [--dry-run] [--json]\n")
 		_, _ = fmt.Fprintln(fs.Output(), "Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.")
+		_, _ = fmt.Fprintln(fs.Output(), "Use amq launch --root ROOT seat add ... to address a session root directly.")
 		_, _ = fmt.Fprintln(fs.Output(), "A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.")
 		fs.PrintDefaults()
 	}
@@ -59,10 +69,36 @@ func runLaunchSeatAdd(args []string) error {
 	if options.role != "" && options.model != "" {
 		return UsageError("--model requires --adapter; role models belong in the role file")
 	}
+	if options.role != "" && options.approvePi {
+		return UsageError("--approve-pi requires --adapter pi; role provider options belong in the role file")
+	}
 	if flagWasVisited(fs, "if-generation") && strings.TrimSpace(options.generation) == "" {
 		return UsageError("--if-generation requires a nonblank token")
 	}
 	result, err := executeLaunchSeatAdd(options)
+	if err != nil {
+		result.Outcome = "error"
+		result.ExitCode = GetExitCode(err)
+		if result.ExitCode == 0 {
+			result.ExitCode = ExitError
+		}
+		result.ActionRequired = result.ExitCode == ExitActionRequired
+		if result.Reason == "" {
+			switch result.ExitCode {
+			case ExitUsage:
+				result.Reason = "invalid_invocation"
+			case ExitNotFound:
+				result.Reason = "not_found"
+			case ExitActionRequired:
+				result.Reason = "action_required"
+			default:
+				result.Reason = "command_failed"
+			}
+		}
+		if result.Remedy == "" {
+			result.Remedy = err.Error()
+		}
+	}
 	if options.json {
 		if writeErr := writeJSON(os.Stdout, result); writeErr != nil {
 			return writeErr
@@ -86,6 +122,10 @@ func runLaunchSeatAdd(args []string) error {
 }
 
 func writeLaunchSeatAddText(result launchSeatAddResult) error {
+	written := "no"
+	if result.DeclarationWritten {
+		written = "yes"
+	}
 	readerNote := ""
 	if result.MinimumReader != "" {
 		readerNote = " Minimum reader: " + result.MinimumReader + "."
@@ -94,15 +134,19 @@ func writeLaunchSeatAddText(result launchSeatAddResult) error {
 		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s.%s\n", result.Handle, result.Session, result.DeclarationDigest, readerNote)
 	}
 	if result.ExitCode != 0 {
-		if result.RetryCommand == "" {
-			return writeStdout("Declaration written: %t. %s: %s.%s\n", result.DeclarationWritten, result.Reason, result.Remedy, readerNote)
+		commitNote := ""
+		if result.DeclarationWritten {
+			commitNote = " Commit .amq/launch.json before retrying."
 		}
-		return writeStdout("Declaration written: %t. %s: %s.%s\nRetry: %s\n", result.DeclarationWritten, result.Reason, result.Remedy, readerNote, result.RetryCommand)
+		if result.RetryCommand == "" {
+			return writeStdout("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, readerNote)
+		}
+		return writeStdout("Declaration written: %s.%s %s: %s.%s\nRetry: %s\n", written, commitNote, result.Reason, result.Remedy, readerNote, result.RetryCommand)
 	}
 	if result.Outcome == string(launch.OutcomeNoAction) {
 		return writeStdout("%s is already declared and launched in %s. Declaration written: no.%s\n", result.Handle, result.Session, readerNote)
 	}
-	return writeStdout("Added %s to %s. Declaration written: %t. Commit .amq/launch.json if changed.%s\n", result.Handle, result.Session, result.DeclarationWritten, readerNote)
+	return writeStdout("Added %s to %s. Declaration written: %s. Commit .amq/launch.json if changed.%s\n", result.Handle, result.Session, written, readerNote)
 }
 
 func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, error) {
@@ -110,6 +154,9 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		options.session = filepath.Base(filepath.Clean(options.explicitRoot))
 	}
 	result := newLaunchSeatAddResult(options)
+	if options.role != "" && options.approvePi {
+		return result, UsageError("--approve-pi requires --adapter pi; role provider options belong in the role file")
+	}
 	pinned, err := openLaunchCloseSession(options.session, options.explicitRoot)
 	if err != nil {
 		return result, err
@@ -135,6 +182,14 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, NotFoundError("launch declaration .amq/launch.json not found")
 	}
 	projectRoot := filepath.Dir(filepath.Dir(declarationPath))
+	declarationInfo, err := os.Lstat(declarationPath)
+	if err != nil {
+		return result, err
+	}
+	if !declarationInfo.Mode().IsRegular() {
+		return result, UsageError("launch declaration must be a regular file, not a symlink or directory")
+	}
+	declarationMode := declarationInfo.Mode().Perm()
 	original, err := os.ReadFile(declarationPath)
 	if err != nil {
 		return result, err
@@ -144,11 +199,17 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	updatedData, updated, alreadyPresent, err := buildSeatAddDeclaration(declarationPath, original, current, options)
-	if err != nil {
+	if errors.Is(err, errSeatAddDeclarationConflict) {
 		result.refuse(ExitActionRequired, "declaration_conflict", err.Error())
 		return result, nil
 	}
+	if err != nil {
+		return result, UsageError("%v", err)
+	}
 	binding, err := launch.LoadBinding(pinned)
+	if errors.Is(err, os.ErrNotExist) {
+		return result, NotFoundError("session is not launched")
+	}
 	if err != nil {
 		return result, err
 	}
@@ -192,22 +253,20 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		request.OnLive[agent.Handle] = launch.OnLiveKeep
 	}
 	request.DryRun = true
+	request.AdmitUntrustedDryRun = true
 	preview, err := launch.Reconcile(request)
 	if err != nil {
 		return result, err
 	}
 	result.DeclarationDigest = preview.SemanticDigest
-	if options.dry {
-		result.Outcome = "preview"
-		if preview.AggregateCode != 0 && preview.Reason != "untrusted_config_digest" {
-			result.refuse(ExitActionRequired, preview.Reason, preview.Remedy)
-		}
-		return result, nil
-	}
-	if preview.AggregateCode != 0 && preview.Reason != "untrusted_config_digest" {
+	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
 		result.Detail = preview.Detail
 		result.Evidence = preview.Evidence
-		result.refuse(ExitActionRequired, preview.Reason, preview.Remedy)
+		result.refuse(ExitActionRequired, reason, preview.Remedy)
+		return result, nil
+	}
+	if options.dry {
+		result.Outcome = "preview"
 		return result, nil
 	}
 	admission, err := admitZapGate(pinned.Base())
@@ -215,6 +274,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	defer func() { admission.Release() }()
+	trustPending := false
 	if request.TrustStore != nil {
 		_, trusted, loadErr := request.TrustStore.LoadForDigest(preview.SemanticDigest)
 		if loadErr != nil {
@@ -250,10 +310,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 				result.refuse(ExitActionRequired, "untrusted_config_digest", "a person must approve the changed declaration from a terminal; scripted adds use the launch API")
 				return result, nil
 			}
-			if err := request.TrustStore.Replace(launch.TrustRecord{SemanticDigest: preview.SemanticDigest}); err != nil {
-				result.refuse(ExitActionRequired, "trust_state_unreadable", err.Error())
-				return result, nil
-			}
+			trustPending = true
 		}
 	}
 
@@ -262,6 +319,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	defer func() { _ = lease.Release() }()
+	seatAddCrashPoint("after_lease", pinned, lease, nil)
 	latest, err := os.ReadFile(declarationPath)
 	if err != nil {
 		return result, err
@@ -278,14 +336,36 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.refuse(ExitActionRequired, "generation_mismatch", "inspect the running generation and retry with its token")
 		return result, nil
 	}
+	request.HeldLease = lease
+	preview, err = launch.Reconcile(request)
+	if err != nil {
+		return result, err
+	}
+	if preview.SemanticDigest != result.DeclarationDigest {
+		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
+		return result, nil
+	}
+	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
+		result.Detail = preview.Detail
+		result.Evidence = preview.Evidence
+		result.refuse(ExitActionRequired, reason, preview.Remedy)
+		return result, nil
+	}
+	if trustPending {
+		if err := request.TrustStore.Replace(launch.TrustRecord{SemanticDigest: preview.SemanticDigest}); err != nil {
+			result.refuse(ExitActionRequired, "trust_state_unreadable", err.Error())
+			return result, nil
+		}
+	}
 	if !alreadyPresent {
-		written, writeErr := setupWriteAtomicIfChanged(projectRoot, setupConfigPath, updatedData, 0o644)
+		written, writeErr := setupWriteAtomicIfChanged(projectRoot, setupConfigPath, updatedData, declarationMode)
 		if writeErr != nil {
 			return result, writeErr
 		}
 		result.DeclarationWritten = written
 		result.CommitRequired = written
 	}
+	seatAddCrashPoint("after_write", pinned, lease, &preview.SemanticDigest)
 	reloadedData, err := os.ReadFile(declarationPath)
 	if err != nil {
 		return result, err
@@ -317,6 +397,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return nil
 	}
 	request.Preflight = func() error {
+		seatAddCrashPoint("before_preflight", pinned, lease, nil)
 		if err := guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), sessionName); err != nil {
 			return err
 		}
@@ -342,15 +423,57 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.ActionRequired = result.ExitCode == ExitActionRequired
 		return result, err
 	}
+	result.applyLaunchOutcome(launched)
+	return result, err
+}
+
+func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileResult) {
 	result.Backend = launched.Backend
 	result.Outcome = string(launched.Outcome)
 	result.Reason = launched.Reason
 	result.Remedy = launched.Remedy
 	result.Detail = launched.Detail
 	result.Evidence = launched.Evidence
+	if result.Reason == "" {
+		for _, agent := range launched.Agents {
+			if agent.Code != 0 && agent.Reason != "" {
+				result.Reason = agent.Reason
+				result.Detail = agent.DebugDetail
+				break
+			}
+		}
+	}
+	if result.Reason == "" && launched.AggregateCode != 0 {
+		result.Reason = "launch_failed"
+	}
+	if result.Remedy == "" && launched.AggregateCode != 0 {
+		result.Remedy = "inspect the per-seat evidence and retry the exact declaration command"
+		if result.Reason == "untrusted_config_digest" {
+			result.Remedy = "run amq launch from a terminal and confirm the plan, or use the launch API trust_exact_subject decision"
+		}
+	}
 	result.ExitCode = launched.AggregateCode
 	result.ActionRequired = launched.AggregateCode == ExitActionRequired
-	return result, err
+}
+
+func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string {
+	if preview.AggregateCode != 0 && preview.Reason != "untrusted_config_digest" {
+		return preview.Reason
+	}
+	for _, agent := range preview.Agents {
+		if agent.Handle == handle && agent.Code != 0 && agent.Reason != "untrusted_config_digest" {
+			return agent.Reason
+		}
+	}
+	if preview.Plan == nil {
+		return "seat_plan_missing"
+	}
+	for _, agent := range preview.Plan.Agents {
+		if agent.Handle == handle {
+			return ""
+		}
+	}
+	return "seat_plan_missing"
 }
 
 func seatAddBackendSupported(backend string) bool {

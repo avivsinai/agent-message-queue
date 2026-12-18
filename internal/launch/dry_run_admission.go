@@ -58,22 +58,24 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("launch_lease_unavailable")
 		return
 	}
-	inspection, err := inspectLeaseLocked(request.Root)
-	if err != nil {
-		refuse(err.Error())
-		return
-	}
-	if inspection.State == LeaseValid {
-		refuse((&LeaseHeldError{Nonce: inspection.Nonce, Evidence: inspection.Evidence, Holder: inspection.Holder}).Error())
-		return
-	}
-	if inspection.State == LeaseUnverified {
-		refuse((&LeaseUnverifiedError{Evidence: inspection.Evidence}).Error())
-		return
-	}
-	if inspection.State != LeaseStale && inspection.State != LeaseMissing {
-		refuse("launch_lease_unavailable")
-		return
+	if request.HeldLease == nil {
+		inspection, err := inspectLeaseLocked(request.Root)
+		if err != nil {
+			refuse(err.Error())
+			return
+		}
+		if inspection.State == LeaseValid {
+			refuse((&LeaseHeldError{Nonce: inspection.Nonce, Evidence: inspection.Evidence, Holder: inspection.Holder}).Error())
+			return
+		}
+		if inspection.State == LeaseUnverified {
+			refuse((&LeaseUnverifiedError{Evidence: inspection.Evidence}).Error())
+			return
+		}
+		if inspection.State != LeaseStale && inspection.State != LeaseMissing {
+			refuse("launch_lease_unavailable")
+			return
+		}
 	}
 	if request.RebootGeneration != "" && (!hasBinding || request.RebootGeneration != binding.EffectiveGeneration()) {
 		refuse("binding_changed")

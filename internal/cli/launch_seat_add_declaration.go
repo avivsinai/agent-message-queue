@@ -2,12 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
+
+var errSeatAddDeclarationConflict = errors.New("declaration_conflict")
 
 type launchSeatAddOptions struct {
 	session, explicitRoot        string
@@ -55,11 +58,20 @@ func seatAddMinimumReader(options launchSeatAddOptions) string {
 	if options.role != "" {
 		return "v0.209.0"
 	}
-	switch options.adapter {
+	if options.adapter == launch.ACPProvider {
+		return "v0.105.0"
+	}
+	provider, err := launch.ManagedProvider(options.adapter)
+	if err != nil {
+		return ""
+	}
+	switch provider {
+	case launch.CursorProvider:
+		return "v0.63.0"
 	case launch.GrokProvider:
 		return "v0.66.0"
-	case launch.ACPProvider:
-		return "v0.105.0"
+	case launch.AgyProvider:
+		return "v0.188.0"
 	case launch.PiProvider:
 		return "v0.108.0"
 	default:
@@ -117,6 +129,9 @@ func buildSeatAddDeclaration(path string, original []byte, current launch.Projec
 	} else {
 		agent.Adapter = options.adapter
 		agent.Command = []string{options.adapter}
+		if options.adapter == launch.ACPProvider && options.model != "" {
+			return nil, current, false, errors.New("--model is not supported for acp declarations")
+		}
 		if options.adapter == launch.ACPProvider {
 			agent.ResumePolicy = launch.ResumeFresh
 			entry["resume_policy"] = launch.ResumeFresh
@@ -141,6 +156,7 @@ func buildSeatAddDeclaration(path string, original []byte, current launch.Projec
 		}
 	}
 	found := -1
+	lastHandle := ""
 	for i, raw := range rawAgents {
 		var declared struct {
 			Handle string `json:"handle"`
@@ -148,6 +164,7 @@ func buildSeatAddDeclaration(path string, original []byte, current launch.Projec
 		if err := json.Unmarshal(raw, &declared); err != nil {
 			return nil, current, false, err
 		}
+		lastHandle = declared.Handle
 		if declared.Handle == options.handle {
 			found = i
 			break
@@ -162,25 +179,44 @@ func buildSeatAddDeclaration(path string, original []byte, current launch.Projec
 	} else {
 		rawAgents = append(rawAgents, entryData)
 	}
-	agentsData, err := json.Marshal(rawAgents)
-	if err != nil {
-		return nil, current, false, err
+	var data []byte
+	if found >= 0 {
+		agentsData, marshalErr := json.Marshal(rawAgents)
+		if marshalErr != nil {
+			return nil, current, false, marshalErr
+		}
+		document["agents"] = agentsData
+		data, err = json.MarshalIndent(document, "", "  ")
+		if err != nil {
+			return nil, current, false, err
+		}
+		data = append(data, '\n')
+	} else {
+		data, err = launch.AppendProjectAgentDeclaration(original, lastHandle, entryData)
+		if err != nil {
+			return nil, current, false, err
+		}
 	}
-	document["agents"] = agentsData
-	data, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return nil, current, false, err
-	}
-	data = append(data, '\n')
 	updated, err := launch.ParseProjectConfig(path, data)
 	if err != nil {
 		return nil, current, false, err
 	}
 	if found >= 0 {
-		if !reflect.DeepEqual(current.Agents[found], updated.Agents[found]) {
-			return nil, current, false, fmt.Errorf("handle %s already has a different declaration", options.handle)
+		beforeSeat, beforeOK := seatAddAgentByHandle(current, options.handle)
+		updatedSeat, updatedOK := seatAddAgentByHandle(updated, options.handle)
+		if !beforeOK || !updatedOK || !reflect.DeepEqual(beforeSeat, updatedSeat) {
+			return nil, current, false, fmt.Errorf("%w: handle %s already has a different declaration", errSeatAddDeclarationConflict, options.handle)
 		}
 		return original, current, true, nil
 	}
 	return data, updated, false, nil
+}
+
+func seatAddAgentByHandle(config launch.ProjectConfig, handle string) (launch.ProjectAgentConfig, bool) {
+	for _, agent := range config.Agents {
+		if agent.Handle == handle {
+			return agent, true
+		}
+	}
+	return launch.ProjectAgentConfig{}, false
 }

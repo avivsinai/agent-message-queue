@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -41,8 +42,44 @@ func prepareSeatAddCLI(t *testing.T) (string, string) {
 	return project, filepath.Join(project, setupConfigPath)
 }
 
+func TestSeatAddLaunchOutcomeFallsBackToPerSeatReason(t *testing.T) {
+	result := newLaunchSeatAddResult(launchSeatAddOptions{})
+	result.applyLaunchOutcome(launch.ReconcileResult{
+		AggregateCode: ExitActionRequired,
+		Agents: []launch.AgentReconcileResult{{
+			Handle: "worker", Code: ExitActionRequired, Reason: "seat_join_refused", DebugDetail: "backend detail",
+		}},
+	})
+	if result.Reason != "seat_join_refused" || result.Remedy == "" || result.Detail != "backend detail" || result.ExitCode != ExitActionRequired || !result.ActionRequired {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestLaunchSeatAddUnsafeModelRefusedBeforePrompt(t *testing.T) {
+	for _, tc := range []struct{ adapter, model string }{{"claude", "--dangerously-skip-permissions"}, {"pi", "-a"}} {
+		t.Run(tc.adapter, func(t *testing.T) {
+			_, declaration := prepareSeatAddCLI(t)
+			before, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			promptReads := 0
+			prompt := &seatAddPromptReader{}
+			prompt.mutate = func() { promptReads++ }
+			launchIsTerminal = func() bool { return true }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+			result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: tc.adapter, model: tc.model, approvePi: tc.adapter == "pi"})
+			after, readErr := os.ReadFile(declaration)
+			if GetExitCode(runErr) != ExitUsage || result.DeclarationWritten || promptReads != 0 || readErr != nil || string(after) != string(before) {
+				t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, runErr, promptReads)
+			}
+		})
+	}
+}
+
 func TestLaunchSeatAddNonInteractiveTrustWritesNothing(t *testing.T) {
 	project, declaration := prepareSeatAddCLI(t)
+	launchIsTerminal = func() bool { return true }
 	before, err := os.ReadFile(declaration)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +110,46 @@ func TestLaunchSeatAddNonInteractiveTrustWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(project, defaultCoopRoot, "collab", "agents", "worker")); !os.IsNotExist(err) {
 		t.Fatalf("trust refusal provisioned worker mailbox: %v", err)
+	}
+}
+
+func TestLaunchSeatAddNonTerminalAndDeclinedPromptWriteNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		terminal bool
+		answer   string
+	}{
+		{name: "non terminal", answer: "y\n"},
+		{name: "declined", terminal: true, answer: "n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, declaration := prepareSeatAddCLI(t)
+			launchIsTerminal = func() bool { return tc.terminal }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(bytes.NewBufferString(tc.answer)) }
+			before, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+			if err != nil || result.Reason != "untrusted_config_digest" || result.DeclarationWritten {
+				t.Fatalf("result = %+v, error=%v", result, err)
+			}
+			after, err := os.ReadFile(declaration)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("declaration changed: %s, %v", after, err)
+			}
+			stateDir, err := launchStateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := launch.OpenSessionTrustStore(stateDir, project, "", filepath.Join(project, defaultCoopRoot, "collab"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, trusted, err := store.LoadForDigest(result.DeclarationDigest); err != nil || trusted {
+				t.Fatalf("unconfirmed digest was trusted: %t, %v", trusted, err)
+			}
+		})
 	}
 }
 
@@ -194,6 +271,66 @@ func TestLaunchSeatAddRefusalsLeaveDeclarationUntouched(t *testing.T) {
 	}
 }
 
+func TestLaunchSeatAddExternalAndNumberedConsultantsRefuseBeforePrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, handle string
+		edit         func(map[string]any)
+	}{
+		{name: "external", handle: "external", edit: func(document map[string]any) { document["external"] = []string{"external"} }},
+		{name: "numbered consultant", handle: "collab-consultant-1", edit: func(document map[string]any) {
+			document["consultants"] = []any{map[string]any{"n": 1, "program": "claude"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, declaration := prepareSeatAddCLI(t)
+			original, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]any
+			if err := json.Unmarshal(original, &document); err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(document)
+			data, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(declaration, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			promptReads := 0
+			prompt := &seatAddPromptReader{}
+			prompt.mutate = func() { promptReads++ }
+			launchIsTerminal = func() bool { return true }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+			result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: tc.handle, adapter: "claude"})
+			if runErr == nil || result.DeclarationWritten || promptReads != 0 {
+				t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, runErr, promptReads)
+			}
+		})
+	}
+}
+
+func TestLaunchSeatAddRoleRejectsModelAndPiApproval(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runErr := runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--role", "reviewer", "--model", "x"}); GetExitCode(runErr) != ExitUsage {
+		t.Fatalf("role model error = %v (%d)", runErr, GetExitCode(runErr))
+	}
+	result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", role: "reviewer", approvePi: true})
+	if GetExitCode(runErr) != ExitUsage || !strings.Contains(runErr.Error(), "--approve-pi requires --adapter pi") || result.DeclarationWritten {
+		t.Fatalf("role approval result = %+v, error=%v", result, runErr)
+	}
+	after, err := os.ReadFile(declaration)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("declaration changed: %s, %v", after, err)
+	}
+}
+
 func TestLaunchSeatAddIdenticalLiveSeatIsContinuation(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	before, err := os.ReadFile(declaration)
@@ -240,6 +377,193 @@ func TestLaunchSeatAddRootDryRunResolvesSession(t *testing.T) {
 	}
 }
 
+func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	target := declaration + ".target"
+	if err := os.Rename(declaration, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, declaration); err != nil {
+		t.Fatal(err)
+	}
+	promptReads := 0
+	prompt := &seatAddPromptReader{}
+	prompt.mutate = func() { promptReads++ }
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err == nil || result.DeclarationWritten || promptReads != 0 {
+		t.Fatalf("symlink result = %+v, error=%v, prompt reads=%d", result, err, promptReads)
+	}
+}
+
+func TestLaunchSeatAddPreviewRefusalPrecedesWrite(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{} }
+	dryResult, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", dry: true})
+	if err != nil || dryResult.Reason != "launcher_not_available" || dryResult.ExitCode == 0 {
+		t.Fatalf("dry-run result = %+v, error=%v", dryResult, err)
+	}
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(bytes.NewBufferString("y\n")) }
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.Reason != "launcher_not_available" || result.DeclarationWritten {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+	after, err := os.ReadFile(declaration)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("declaration changed: %s, %v", after, err)
+	}
+}
+
+func TestLaunchSeatAddPerAgentRefusalPrecedesTrust(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend).inspect = launch.InspectUnknown
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dry, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", dry: true})
+	if err != nil || dry.ExitCode == 0 || dry.Reason == "" || dry.Reason == "untrusted_config_digest" {
+		t.Fatalf("dry-run result = %+v, error=%v", dry, err)
+	}
+	promptReads := 0
+	prompt := &seatAddPromptReader{}
+	prompt.mutate = func() { promptReads++ }
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	after, readErr := os.ReadFile(declaration)
+	if err != nil || result.Reason != dry.Reason || result.DeclarationWritten || promptReads != 0 || readErr != nil || string(after) != string(before) {
+		t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, err, promptReads)
+	}
+}
+
+func TestLaunchSeatAddMissingBindingReturnsErrorResult(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	_ = project
+	for _, jsonMode := range []bool{false, true} {
+		args := []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude"}
+		if jsonMode {
+			args = append(args, "--json")
+		}
+		stdout, _, runErr := captureEnvOutput(t, func() error { return runLaunch(args) })
+		if runErr == nil {
+			t.Fatalf("missing binding succeeded: %s", stdout)
+		}
+		if jsonMode {
+			var result struct {
+				Outcome  string `json:"outcome"`
+				Reason   string `json:"reason"`
+				ExitCode int    `json:"exit_code"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "error" || result.Reason == "" || result.ExitCode == 0 {
+				t.Fatalf("JSON result = %+v, decode=%v; output=%s", result, err, stdout)
+			}
+		} else if strings.Contains(stdout, "Added worker") {
+			t.Fatalf("error printed success: %s", stdout)
+		}
+	}
+}
+
+func TestLaunchSeatAddLeaseAndWriteRaceChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		written      bool
+		hook         func(*testing.T, *fsq.DeliveryRoot, string, *launch.Lease, *string)
+	}{
+		{name: "generation under lease", reason: "generation_mismatch", hook: func(t *testing.T, root *fsq.DeliveryRoot, _ string, lease *launch.Lease, _ *string) {
+			binding, err := launch.LoadBinding(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding.Revision = "11111111-1111-4111-8111-111111111111"
+			if err := launch.WriteBinding(root, lease, binding); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "post write reload", reason: "declaration_changed", written: true, hook: func(t *testing.T, _ *fsq.DeliveryRoot, declaration string, _ *launch.Lease, _ *string) {
+			data, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(declaration, append(data, ' '), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "join preflight", reason: "launch_error", written: true, hook: func(t *testing.T, _ *fsq.DeliveryRoot, declaration string, _ *launch.Lease, _ *string) {
+			data, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(declaration, append(data, ' '), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "plan digest", reason: "launch_error", written: true, hook: func(t *testing.T, _ *fsq.DeliveryRoot, _ string, _ *launch.Lease, digest *string) {
+			*digest = "sha256:changed"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, declaration := prepareSeatAddCLI(t)
+			backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
+			backend.created = 0
+			launchIsTerminal = func() bool { return true }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(bytes.NewBufferString("y\n")) }
+			var restore []byte
+			seatAddCrashHook = func(point string, root *fsq.DeliveryRoot, lease *launch.Lease, digest *string) {
+				if tc.name == "post write reload" && point == "before_preflight" {
+					if err := os.WriteFile(declaration, restore, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if tc.name == "post write reload" && point == "after_write" {
+					var err error
+					restore, err = os.ReadFile(declaration)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if (tc.name == "generation under lease" && point == "after_lease") ||
+					(tc.name == "post write reload" && point == "after_write") ||
+					(tc.name == "join preflight" && point == "before_preflight") ||
+					(tc.name == "plan digest" && point == "after_write") {
+					tc.hook(t, root, declaration, lease, digest)
+				}
+			}
+			t.Cleanup(func() { seatAddCrashHook = nil })
+			result, _ := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+			if result.Reason != tc.reason || result.DeclarationWritten != tc.written || backend.created != 0 {
+				t.Fatalf("result = %+v, backend creates=%d", result, backend.created)
+			}
+		})
+	}
+}
+
+func TestLaunchSeatAddCallerInsideTargetSessionRefused(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	t.Setenv(envBaseRoot, filepath.Join(project, defaultCoopRoot))
+	t.Setenv(envRoot, filepath.Join(project, defaultCoopRoot, "collab"))
+	t.Setenv(envSession, "collab")
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.Reason != "caller_in_target_session" || result.DeclarationWritten {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+	after, err := os.ReadFile(declaration)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("declaration changed: %s, %v", after, err)
+	}
+}
+
 func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
@@ -272,7 +596,7 @@ func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasSuffix(data, []byte(" ")) || bytes.Contains(data, []byte(`"handle": "worker"`)) {
+	if !bytes.HasSuffix(data, []byte(" ")) || bytes.Contains(data, []byte(`"handle":"worker"`)) {
 		t.Fatalf("newer declaration was overwritten or added to:\n%s", data)
 	}
 }
@@ -282,6 +606,10 @@ func TestLaunchSeatAddRetryKeepsOneDeclarationAfterLaunchFailure(t *testing.T) {
 	launchIsTerminal = func() bool { return true }
 	launchInput = func() *bufio.Reader { return bufio.NewReader(bytes.NewBufferString("y\n")) }
 	options := launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"}
+	beforeInfo, err := os.Stat(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var first launchSeatAddResult
 	_, _, runErr := captureEnvOutput(t, func() error {
 		var err error
@@ -301,7 +629,14 @@ func TestLaunchSeatAddRetryKeepsOneDeclarationAfterLaunchFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Count(written, []byte(`"handle": "worker"`)) != 1 {
+	afterInfo, err := os.Stat(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Mode().Perm() != 0o600 || os.SameFile(beforeInfo, afterInfo) {
+		t.Fatalf("atomic write changed mode or retained inode: before=%v after=%v", beforeInfo, afterInfo)
+	}
+	if bytes.Count(written, []byte(`"handle":"worker"`)) != 1 {
 		t.Fatalf("worker declaration count is not one:\n%s", written)
 	}
 	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
@@ -330,20 +665,50 @@ func TestLaunchSeatAddRetryKeepsOneDeclarationAfterLaunchFailure(t *testing.T) {
 	if _, trusted, err := cloneStore.LoadForDigest(first.DeclarationDigest); err != nil || trusted {
 		t.Fatalf("declaration clone inherited trust: %t, %v", trusted, err)
 	}
+	failureText, _, err := captureEnvOutput(t, func() error { return writeLaunchSeatAddText(first) })
+	if err != nil || !strings.Contains(failureText, "Commit .amq/launch.json before retrying") || !strings.Contains(failureText, "Retry:") {
+		t.Fatalf("failure text = %q, error=%v", failureText, err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Resources.Resources = append(binding.Resources.Resources, launch.ResourceIdentity{Agent: "worker", OpaqueID: "tmux:v1:pane:%99"})
+	lease, err := launch.AcquireLease(root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
 	var second launchSeatAddResult
 	_, _, _ = captureEnvOutput(t, func() error {
 		var err error
 		second, err = executeLaunchSeatAdd(options)
 		return err
 	})
-	if second.DeclarationWritten {
-		t.Fatal("retry rewrote the existing declaration")
+	if second.ExitCode != 0 || second.Outcome != string(launch.OutcomeNoAction) || second.DeclarationWritten {
+		t.Fatalf("retry result = %+v, want successful no_action", second)
 	}
 	after, err := os.ReadFile(declaration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Count(after, []byte(`"handle": "worker"`)) != 1 || string(after) != string(written) {
+	if bytes.Count(after, []byte(`"handle":"worker"`)) != 1 || string(after) != string(written) {
 		t.Fatalf("retry duplicated or changed declaration:\n%s", after)
 	}
 }

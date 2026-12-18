@@ -32,7 +32,7 @@ func seatAddDeclarationFixture(t *testing.T) (string, []byte, launch.ProjectConf
 }
 
 func TestBuildSeatAddDeclarationUsesReleasedEntryShapes(t *testing.T) {
-	for _, adapter := range []string{"claude", "codex", "cursor", "agy", "pi", "grok", "acp"} {
+	for _, adapter := range []string{"claude", "codex", "cursor-agent", "agy", "pi", "grok", "acp"} {
 		t.Run("direct_"+adapter, func(t *testing.T) {
 			path, original, current := seatAddDeclarationFixture(t)
 			data, updated, already, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: adapter})
@@ -119,11 +119,121 @@ func TestSeatAddMinimumReader(t *testing.T) {
 		{options: launchSeatAddOptions{adapter: "grok"}, want: "v0.66.0"},
 		{options: launchSeatAddOptions{adapter: "acp"}, want: "v0.105.0"},
 		{options: launchSeatAddOptions{adapter: "pi"}, want: "v0.108.0"},
+		{options: launchSeatAddOptions{adapter: "agy"}, want: "v0.188.0"},
+		{options: launchSeatAddOptions{adapter: "cursor-agent"}, want: "v0.63.0"},
 		{options: launchSeatAddOptions{adapter: "claude"}},
 	} {
 		if got := seatAddMinimumReader(tc.options); got != tc.want {
 			t.Fatalf("minimum reader for %+v = %q, want %q", tc.options, got, tc.want)
 		}
+	}
+}
+
+func TestBuildSeatAddDeclarationPreservesExistingBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".amq", "launch.json")
+	original := []byte("{\"schema\":1,\"agents\":[{\"handle\":\"existing\",\"adapter\":\"claude\",\"command\":[\"claude\"],\"env\":{\"X\":\"x<y>&z\"},\"resume_policy\":\"resume\"}],\"default_session\":\"collab\"}\n")
+	current, err := launch.ParseProjectConfig(path, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\"schema\":1,\"agents\":[{\"handle\":\"existing\",\"adapter\":\"claude\",\"command\":[\"claude\"],\"env\":{\"X\":\"x<y>&z\"},\"resume_policy\":\"resume\"},{\"adapter\":\"claude\",\"command\":[\"claude\"],\"handle\":\"worker\",\"resume_policy\":\"resume\"}],\"default_session\":\"collab\"}\n"
+	if string(data) != want {
+		t.Fatalf("declaration bytes changed outside the append:\n got %s\nwant %s", data, want)
+	}
+}
+
+func TestBuildSeatAddDeclarationAppendsToEmptyArray(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".amq", "launch.json")
+	original := []byte("{\"schema\":1,\"agents\":[ ],\"default_session\":\"collab\"}\n")
+	data, err := launch.AppendProjectAgentDeclaration(original, "", json.RawMessage(`{"adapter":"claude","command":["claude"],"handle":"worker","resume_policy":"resume"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launch.ParseProjectConfig(path, data); err != nil {
+		t.Fatal(err)
+	}
+	want := "{\"schema\":1,\"agents\":[ {\"adapter\":\"claude\",\"command\":[\"claude\"],\"handle\":\"worker\",\"resume_policy\":\"resume\"}],\"default_session\":\"collab\"}\n"
+	if string(data) != want {
+		t.Fatalf("empty-array append = %s, want %s", data, want)
+	}
+}
+
+func TestBuildSeatAddDeclarationRefusesFlagLikeModels(t *testing.T) {
+	for _, tc := range []struct{ adapter, model string }{
+		{adapter: "claude", model: "--dangerously-skip-permissions"},
+		{adapter: "codex", model: "--yolo"},
+		{adapter: "cursor-agent", model: "--dangerously-skip-permissions"},
+		{adapter: "agy", model: "--dangerously-skip-permissions"},
+		{adapter: "pi", model: "-a"},
+		{adapter: "grok", model: "--dangerously-skip-permissions"},
+	} {
+		t.Run(tc.adapter, func(t *testing.T) {
+			path, original, current := seatAddDeclarationFixture(t)
+			if _, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: tc.adapter, model: tc.model}); err == nil {
+				t.Fatalf("model %q was accepted for %s", tc.model, tc.adapter)
+			}
+		})
+	}
+}
+
+func TestBuildSeatAddDeclarationPiApprovalStaysOutOfFile(t *testing.T) {
+	path, original, current := seatAddDeclarationFixture(t)
+	data, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "pi", approvePi: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Agents []struct {
+			Command []string `json:"command"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	command := document.Agents[len(document.Agents)-1].Command
+	if slices.Contains(command, "--approve") || slices.Contains(command, "-a") {
+		t.Fatalf("operator approval entered declaration: %v", command)
+	}
+}
+
+func TestBuildSeatAddDeclarationRejectsACPModel(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	_ = project
+	original, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := launch.ParseProjectConfig(declaration, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := buildSeatAddDeclaration(declaration, original, current, launchSeatAddOptions{handle: "worker", adapter: "acp", model: "hosted-model"}); err == nil {
+		t.Fatal("ACP accepted --model")
+	}
+}
+
+func TestBuildSeatAddDeclarationConsultantConflictUsesHandle(t *testing.T) {
+	path, original, _ := seatAddDeclarationFixture(t)
+	var document map[string]any
+	if err := json.Unmarshal(original, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["agents"] = append([]any{map[string]any{"handle": "collab-lead", "adapter": "claude", "command": []string{"claude"}, "resume_policy": "resume"}}, document["agents"].([]any)...)
+	document["consultants"] = []any{map[string]any{"n": 1, "program": "claude", "model": "model-x"}}
+	original, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := launch.ParseProjectConfig(path, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, already, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "existing", adapter: "codex"}); err == nil || already {
+		t.Fatalf("consultant hid conflicting definition: already=%t error=%v", already, err)
 	}
 }
 

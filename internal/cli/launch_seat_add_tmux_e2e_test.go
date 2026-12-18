@@ -237,7 +237,7 @@ exec /bin/sleep 60
 					t.Fatalf("identical retry = %s, decode=%v", retryOutput, err)
 				}
 				declaration, err := os.ReadFile(filepath.Join(project, setupConfigPath))
-				if err != nil || strings.Count(string(declaration), `"handle": "worker"`) != 1 {
+				if err != nil || strings.Count(string(declaration), `"handle":"worker"`) != 1 {
 					t.Fatalf("retry declaration = %s, %v", declaration, err)
 				}
 			}
