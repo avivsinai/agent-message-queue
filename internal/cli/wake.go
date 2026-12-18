@@ -93,6 +93,11 @@ type wakeConfig struct {
 	piBridgeAttemptsProcessed map[string]bool                                  // doorbell attempts whose decision this wake already acted on
 	piBridgeParkedAttempts    map[string]bool                                  // attempt ids published as non-stacking offers, retained until their groups retire
 	piBridgeCadenceDone       map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
+	piBridgeFailures          int                                              // consecutive failed doorbell turns for the current unread cohort
+	piBridgeFailureCohort     string                                           // id-set key the failure count belongs to; a drain or new mail resets it
+	piBridgeFailureCounted    map[string]bool                                  // doorbell attempts already counted as failures
+	piBridgeAttemptCohort     map[string]string                                // attempt id -> its publish-time cohort key, until the attempt is counted
+	piBridgeFailed            bool                                             // this cohort's one terminal doorbell_turns_failed line already fired
 	piBridgeHold              wakePiBridgeHoldLog                              // the last logged hold and its unread cohort
 	piBridgeHoldActive        bool                                             // the uncertain bridge owns the held-notice ladder
 	lastPiBridgeBypassDetail  string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write
@@ -965,7 +970,7 @@ func injectWakeInterruptKey(
 				}
 			}
 		} else {
-			wrote, writeErr := writeTerminalChunk(cfg, cfg.interruptKey)
+			wrote, writeErr := writeTerminalChunk(cfg, cfg.interruptKey, wakeTerminalWriteInterrupt)
 			if writeErr != nil {
 				if isWakeDispatchRefusal(writeErr) {
 					return true, writeErr
@@ -1441,6 +1446,15 @@ func deliverNewMessageNotification(
 	// An unpromoted parked offer skips the attended, native, held-hook and
 	// terminal delivery paths. Only the one-queued-ask bridge can take it.
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
+	if bridge.holdCause == "doorbell_turns_failed" && bridge.outcome == wakePiBridgeBusyHold {
+		// The cohort's failure budget spent: log once like a hold transition,
+		// hold the notice ladder, and never re-ask until the mail drains.
+		cfg.notePiBridgeHold(bridge, pending)
+		cfg.endPiBridgeHoldNotice()
+		cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
+		persistWakeDoorbellStatusBestEffort(cfg)
+		return nil
+	}
 	cfg.notePiBridgeHold(bridge, pending)
 	cfg.maybePublishPiUrgentSteer(bridge, now)
 	cfg.notePiBridgeUrgentSteerResult(cfg.piBridgeInspectLiveness(now))
@@ -1509,6 +1523,12 @@ func deliverNewMessageNotification(
 		if bridge.outcome == wakePiBridgeTerminalAllowed {
 			if wakeInputAttemptConfirmed(cfg, deliveryErr) {
 				cfg.endPiBridgeHold("delivered through the terminal")
+				// The one doorbell_turns_failed line is spent only once the
+				// terminal accepted it: a write hold or a deferral leaves
+				// the signal armed for a later pass.
+				if bridge.branch == "doorbell_turns_failed" {
+					cfg.piBridgeFailed = true
+				}
 			} else {
 				cfg.endPiBridgeHold("cause changed (terminal path available)")
 			}
@@ -1988,14 +2008,28 @@ func shouldInterruptNow(cfg *wakeConfig, now time.Time) bool {
 // behavior. A live Pi bridge derives its non-stacking offer from parked phase.
 func promoteParkedTerminalOffer(cfg *wakeConfig, plan wakeDoorbellPlan) wakeDoorbellPlan {
 	mode := effectiveInjectMode(cfg)
-	if !plan.nonStackingOnly || cfg.doorbell.promotedOffer || cfg.settings.attended ||
-		cfg.injectVia != "" || isPiNamedSeat(cfg) ||
-		cfg.doorbell.reminderAttempts >= wakeDoorbellLifetimeAttemptCap ||
+	// The one doorbell_turns_failed terminal line is the operator signal a
+	// parked cohort still owes: promote the parked plan so the line is typed
+	// even though a live Pi bridge derives its own non-stacking offer. The
+	// line promotes without the promotedOffer or lifetime-attempt caps, but
+	// only once per cohort and only while it is unspent: after it fires,
+	// every parked offer stays quiet.
+	budgetLine := !cfg.piBridgeFailed && cfg.piBridgeFailures >= wakePiBridgeDoorbellFailureBudget
+	if !plan.nonStackingOnly {
+		return plan
+	}
+	if cfg.settings.attended || cfg.injectVia != "" ||
 		mode != wakeInjectModeRaw && mode != wakeInjectModePaste {
 		return plan
 	}
-	plan.nonStackingOnly = false
-	plan.promotedParkedOffer = true
+	if budgetLine || !isPiNamedSeat(cfg) && !cfg.doorbell.promotedOffer &&
+		cfg.doorbell.reminderAttempts < wakeDoorbellLifetimeAttemptCap {
+		plan.nonStackingOnly = false
+		if !budgetLine {
+			plan.promotedParkedOffer = true
+		}
+		return plan
+	}
 	return plan
 }
 
@@ -2177,14 +2211,14 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 		// Unknown mode, fall back to raw
 		if ownerBound {
 			if notice.submitOnly {
-				inputAccepted, injectErr = writeTerminalChunk(cfg, "\r")
+				inputAccepted, injectErr = writeTerminalChunk(cfg, "\r", wakeTerminalWriteDoorbell)
 			} else {
-				wrote, err := writeTerminalChunk(cfg, inputText)
+				wrote, err := writeTerminalChunk(cfg, inputText, wakeTerminalWriteDoorbell)
 				inputAccepted = wrote
 				if err != nil {
 					injectErr = err
 				} else if wrote {
-					submitted, err := writeTerminalChunk(cfg, "\r")
+					submitted, err := writeTerminalChunk(cfg, "\r", wakeTerminalWriteDoorbell)
 					inputAccepted = inputAccepted || submitted
 					injectErr = err
 				}
@@ -2194,7 +2228,7 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 			if bell {
 				injectedText = "\a" + injectedText
 			}
-			inputAccepted, injectErr = writeTerminalChunk(cfg, injectedText)
+			inputAccepted, injectErr = writeTerminalChunk(cfg, injectedText, wakeTerminalWriteDoorbell)
 		}
 	}
 
@@ -2521,7 +2555,7 @@ func authorizeTerminalWrite(cfg *wakeConfig) (bool, error) {
 	return true, nil
 }
 
-func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
+func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKind) (bool, error) {
 	allowed, err := authorizeTerminalWrite(cfg)
 	if err != nil || !allowed {
 		return false, err
@@ -2538,7 +2572,7 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
 			return err
 		}
 		var err error
-		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(); err != nil {
+		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(kind); err != nil {
 			return err
 		}
 		if cfg.inputGuard != nil {
@@ -2589,7 +2623,7 @@ func writePendingWakeInputChunk(
 		}
 	}
 	remaining := chunk[state.acceptedBytes:]
-	wrote, err := writeTerminalChunk(cfg, remaining)
+	wrote, err := writeTerminalChunk(cfg, remaining, wakeTerminalWriteDoorbell)
 	if err == nil {
 		if wrote {
 			state.acceptedBytes = 0
