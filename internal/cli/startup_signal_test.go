@@ -146,6 +146,54 @@ func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 	}
 }
 
+// #2713 integration: non-held launches drop the pair without moving input.
+func TestDropStartupSignalSlotsKeepsInitialInputLast(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("AppData", t.TempDir())
+	project := t.TempDir()
+	session := filepath.Join(project, "session")
+	cwd := filepath.Join(project, "work")
+	if err := os.MkdirAll(filepath.Join(session, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	provider := filepath.Join(binDir, "claude")
+	amq := filepath.Join(binDir, "amq")
+	for _, path := range []string{provider, amq} {
+		if err := os.WriteFile(path, []byte("executable"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const digest = "sha256:333c04dd151a2a6831c039cb9a651df29198be8a04e16ce861d4b6a34a11c954"
+	nonce := "72727272-7272-4272-8272-727272727272"
+	plan, err := launch.NewClaudeAdapter(provider).PlanFresh(launch.PlanRequest{Handle: "claude", LaunchNonce: nonce,
+		ProjectRoot: project, SessionRoot: session, Cwd: cwd, AMQExecutable: amq, ResumePolicy: launch.ResumeEnabled,
+		InitialInput: &launch.InitialInputRequest{Kind: launch.InitialInputArgument, Value: "bootstrap", SHA256: digest}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{Handle: "claude", LaunchNonce: nonce,
+		Mode: plan.AdapterMode, Provider: launch.ClaudeProvider, ConversationID: plan.ConversationID,
+		ProjectRoot: project, SessionRoot: session, Cwd: cwd, ProviderExecutable: provider, AMQExecutable: amq,
+		TargetArgv: plan.Argv, DynamicArgv: plan.DynamicArgv, InitialInput: plan.InitialInput, TargetEnv: map[string]string{"LANG": "C"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket = dropStartupSignalSlots(ticket)
+	resolved, err := launch.ResolveExecutionArgv(ticket, []string{"LANG=C"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{provider, "--session-id", plan.ConversationID, "bootstrap"}
+	if strings.Join(resolved, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("non-held argv = %v, want %v", resolved, want)
+	}
+}
+
 // #2713 merge review: the reader resolved argv before the writer created
 // the signal file, so every held launch lost its automatic release.
 func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
