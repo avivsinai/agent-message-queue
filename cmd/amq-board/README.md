@@ -257,7 +257,8 @@ and creates no child session. The server then creates the session, previews and
 applies its own fleet through
 `amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
 prepared request both enable `recover_exited_seats`, so new board seats record
-holder and conversation evidence for later in-place recovery. A saved team
+holder and conversation evidence for later in-place recovery on tmux, Ghostty
+and Rex. Cmux seats use `amq launch seat replace`. A saved team
 action keeps its original recovery choice when it resumes. An existing
 declaration without the key keeps recovery off; adding the key opts in with one
 trust confirmation per session. An existing declaration for another team is

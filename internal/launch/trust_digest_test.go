@@ -9,7 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// #2699 B1 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// #2699 blocker 1 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
 // explicit-false and no-key declarations keep their released trust subject after upgrade.
 func TestRecoveryDeclarationKeepsReleasedTrustSubject(t *testing.T) {
 	const released = "sha256:1a7ab088464319f1612634619da6cd02ca5e9fd3840734978a27127c76df4e3e"

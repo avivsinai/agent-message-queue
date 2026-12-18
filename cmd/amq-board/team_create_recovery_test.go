@@ -44,7 +44,7 @@ func realTeamRecoveryFixture(t *testing.T) (teamRealCLIFixture, board.AnswerRequ
 	return f, q, request, operations
 }
 
-// #2699 B2 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// #2699 blocker 2 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
 // adding false to a recorded no-key declaration is an owner edit that Abort preserves.
 func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
