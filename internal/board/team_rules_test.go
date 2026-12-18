@@ -3,6 +3,7 @@ package board
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTeamFactsExcludeNonCodersAndDoNotInferLeadFromHandles(t *testing.T) {
@@ -12,7 +13,7 @@ func TestTeamFactsExcludeNonCodersAndDoNotInferLeadFromHandles(t *testing.T) {
 		{Handle: "advisor", Role: "consultant"},
 		{Handle: "unpaired", Role: ""},
 		{Handle: "helper-lead", Role: "builder"},
-	})
+	}, time.Now(), time.Hour)
 	if teamCoderCount(faces) != 1 {
 		t.Fatalf("lead, coordinator and missing-role seats changed coder count: %+v", faces)
 	}
@@ -46,7 +47,7 @@ func TestTeamFactsExcludeNonCodersAndDoNotInferLeadFromHandles(t *testing.T) {
 }
 
 func TestTeamDisplayLabelsKeepSourceStates(t *testing.T) {
-	if got := teamAgentFaces([]TeamSeat{{State: StationQuiet}, {State: StationWorking}, {State: StationUnknown}}); got[0].StateWord != "idle" || got[1].StateWord != "running" || got[2].StateWord != "unknown" {
+	if got := teamAgentFaces([]TeamSeat{{State: StationQuiet}, {State: StationWorking}, {State: StationUnknown}}, time.Now(), time.Hour); got[0].StateWord != "idle" || got[1].StateWord != "running" || got[2].StateWord != "unknown" {
 		t.Fatalf("display changed the state meaning: %+v", got)
 	}
 }

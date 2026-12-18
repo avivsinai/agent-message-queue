@@ -7,6 +7,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
+// Regression: PR #2695 review (comment 7822772216), only capable releases may report a pending refresh.
+func TestBoardSelfRefreshCapabilityUsesRunningRelease(t *testing.T) {
+	if boardSelfRefreshCapable("0.226.0") || !boardSelfRefreshCapable("0.227.0") {
+		t.Fatal("running release capability does not match the self-refresh boundary")
+	}
+}
+
 func TestOlderPublisherNoticesAllCapabilityStates(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(selfupgrade.EnvNoSelfUpgrade, "")
@@ -18,12 +25,12 @@ func TestOlderPublisherNoticesAllCapabilityStates(t *testing.T) {
 		{
 			name:      "evidence absent means publisher predates self refresh",
 			publisher: "0.200.0", reader: "0.201.0", capable: false,
-			want: "published by amq-board 0.200.0, which predates self-refresh; run amq-board service install once to move to 0.201.0",
+			want: "published by amq-board 0.200.0, which predates self-refresh; run amq-board service restart once to move to 0.201.0",
 		},
 		{
 			name:      "capable switch off names source and restart command",
 			publisher: "0.200.0", reader: "0.201.0", capable: true, switchOff: true,
-			want: "published by amq-board 0.200.0; installed is 0.201.0; self-refresh is off (AMQ_NO_SELF_UPGRADE); run amq-board service install to move to 0.201.0",
+			want: "published by amq-board 0.200.0; installed is 0.201.0; self-refresh is off (AMQ_NO_SELF_UPGRADE); run amq-board service restart to move to 0.201.0",
 		},
 		{
 			name:      "capable switch on takes newer release next pass",

@@ -47,6 +47,10 @@ const (
 	// Existing declarations are bounded before parsing; no browser field
 	// controls their path or size.
 	teamDeclarationMaxBytes = 1 << 20
+
+	// Reader-first rollout: schema-2 saved actions replay, but new schema-2
+	// actions cannot reserve until the writer release enables this constant.
+	teamCreateSchema2Writer = false
 )
 
 // teamCreatePlan is private owner state. It never travels in a browser
@@ -124,6 +128,9 @@ func (e teamDeclarationConflict) Error() string {
 }
 
 func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	if request.SchemaVersion == 2 {
+		return teamFleetSchema2(request, repository)
+	}
 	leadModel := repository.LeadModel()
 	if leadModel == "" {
 		return internallaunch.ProjectConfig{}, nil, errors.New("a lead model is required by the repository configuration")
@@ -176,9 +183,50 @@ func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet in
 	return nil
 }
 
+func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	named := true
+	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named,
+		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: make([]internallaunch.ProjectAgentConfig, 0, len(request.Seats))}
+	for i, seat := range request.Seats {
+		catalog := repository.HarnessModels[seat.Harness]
+		if seat.Harness == repository.Harness {
+			catalog = repository.Models
+		}
+		configured := false
+		for _, model := range catalog {
+			configured = configured || model == seat.Model
+		}
+		if !configured {
+			return internallaunch.ProjectConfig{}, nil, fmt.Errorf("%s model is not configured for harness %s", seat.Type, seat.Harness)
+		}
+		handle := fmt.Sprintf("%s-%d", request.Name, i)
+		if i == 0 {
+			handle = request.Name + "-lead"
+		}
+		agent := internallaunch.ProjectAgentConfig{Handle: handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
+		if i > 0 {
+			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Name+"-coder-"+strconv.Itoa(i))), Base: repository.Base}
+		}
+		fleet.Agents = append(fleet.Agents, agent)
+	}
+	encoded, err := json.MarshalIndent(fleet, "", "  ")
+	if err != nil {
+		return fleet, nil, err
+	}
+	fleet, err = internallaunch.ParseProjectConfig(filepath.Join(repository.ProjectRoot, ".amq", "launch.json"), encoded)
+	if err != nil {
+		return internallaunch.ProjectConfig{}, nil, errors.New("the resolved harness or worktree declaration is invalid")
+	}
+	return fleet, append(encoded, '\n'), nil
+}
+
 func teamActionRepository(request board.TeamCreateRequest, repository board.TeamRepository) board.TeamRepository {
+	if request.SchemaVersion == 2 {
+		return teamSchema2ActionRepository(request, repository)
+	}
 	resolved := repository
 	resolved.DefaultCoders = nil
+	resolved.HarnessModels = nil
 	resolved.Models = map[string]string{}
 	leadModel := repository.LeadModel()
 	aliases := make([]string, 0, len(repository.Models))
@@ -200,7 +248,53 @@ func teamActionRepository(request board.TeamCreateRequest, repository board.Team
 	return resolved
 }
 
+func teamSchema2ActionRepository(request board.TeamCreateRequest, repository board.TeamRepository) board.TeamRepository {
+	resolved := repository
+	resolved.DefaultCoders = nil
+	resolved.Models = map[string]string{}
+	resolved.HarnessModels = map[string]map[string]string{}
+	resolved.LauncherPreference = []string{request.Launcher}
+	for _, launcher := range repository.LauncherPreference {
+		if launcher != request.Launcher {
+			resolved.LauncherPreference = append(resolved.LauncherPreference, launcher)
+		}
+	}
+	for _, seat := range request.Seats {
+		source := repository.HarnessModels[seat.Harness]
+		destination := resolved.Models
+		if seat.Harness == repository.Harness {
+			source = repository.Models
+		} else if destination = resolved.HarnessModels[seat.Harness]; destination == nil {
+			destination = map[string]string{}
+			resolved.HarnessModels[seat.Harness] = destination
+		}
+		aliases := make([]string, 0, len(source))
+		for alias := range source {
+			aliases = append(aliases, alias)
+		}
+		slices.Sort(aliases)
+		for _, alias := range aliases {
+			if source[alias] == seat.Model {
+				destination[alias] = seat.Model
+				break
+			}
+		}
+	}
+	return resolved
+}
+
 func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRepository, store board.Store, now time.Time) (teamCreatePlan, error) {
+	validate := board.ValidateTeamRepository
+	if request.SchemaVersion == 2 {
+		if !slices.Contains(repository.LauncherPreference, request.Launcher) {
+			return teamCreatePlan{}, errors.New("launcher is not in repository launcher_preference")
+		}
+		validate = board.ValidateSchema2TeamRepository
+	}
+	repository, err := validate(repository)
+	if err != nil {
+		return teamCreatePlan{}, err
+	}
 	repository = teamActionRepository(request, repository)
 	fleet, data, err := teamFleet(request, repository)
 	if err != nil {
@@ -244,7 +338,7 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	sum := sha256.Sum256(configBytes)
 	request.Mission = ""
 	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
-	return teamCreatePlan{Version: 1, Request: request, Repository: repository, SessionRoot: sessionRoot,
+	return teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
 		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
 		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}, nil
 }
@@ -258,9 +352,13 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	}
 	expected := request
 	expected.Mission = ""
-	if plan.Version != 1 || !reflect.DeepEqual(plan.Request, expected) || plan.SessionRoot != filepath.Join(store.BaseRoot, request.Name) || plan.Repository.Name != request.Repository ||
+	if plan.Version != request.SchemaVersion || !reflect.DeepEqual(plan.Request, expected) || plan.SessionRoot != filepath.Join(store.BaseRoot, request.Name) || plan.Repository.Name != request.Repository ||
 		len(plan.HubConfigSHA256) != sha256.Size*2 || plan.FleetPath != filepath.Join(plan.SessionRoot, "extensions", "teams", "fleet.json") {
 		return plan, errors.New("team progress record does not match its request")
+	}
+	validated, err := board.ValidateSavedTeamRepository(plan.Repository, request.SchemaVersion)
+	if err != nil || !reflect.DeepEqual(validated, plan.Repository) {
+		return plan, errors.New("team progress repository is invalid")
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
 	if err != nil || !bytes.Equal(data, plan.FleetData) {
@@ -474,6 +572,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	}
 	if q.Item != "" || q.Option != "" {
 		result.Reason = "a launch choice requires an existing team action"
+		return result
+	}
+	if request.SchemaVersion == 2 && !teamCreateSchema2Writer {
+		result.Reason = "schema-2 team creation is not enabled in this release"
 		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
@@ -812,7 +914,7 @@ func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (
 		participants = append(participants, participant)
 	}
 	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
-		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, BaseRoot: store.BaseRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
+		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
 		Launcher: plan.Launcher, AMQExecutable: amqExecutable,
 		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
 		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil

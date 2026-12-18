@@ -70,9 +70,13 @@ func inspectReviewRoutes(dir string, st serviceState, session string, sessionKno
 		default:
 			row.State, row.Detail = "notifying", "The managed watch is running with notices enabled in the configured session."
 		}
-		switch row.State {
-		case "missing", "stopped", "stale", "publish_only", "wrong_session", "observer_is_reviewer", "other_store":
-			row.Fix = "amq-board service install --session " + target + " --notify LEAD --as OBSERVER"
+		if row.State == "stale" && st.Reason != "" {
+			row.Detail, row.Fix = st.Reason, st.Fix
+		} else {
+			switch row.State {
+			case "missing", "stopped", "stale", "publish_only", "wrong_session", "observer_is_reviewer", "other_store":
+				row.Fix = "amq-board service install --session " + target + " --notify LEAD --as OBSERVER"
+			}
 		}
 		routes = append(routes, row)
 	}

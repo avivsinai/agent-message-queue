@@ -5,7 +5,8 @@
     "Snapshot.Input.Config.OwnerQuestionReminder",
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
-    "Snapshot.AwayPeriods"
+    "Snapshot.AwayPeriods",
+    "TeamSessionPage.Closed"
   ],
   "paths": {
     "InboxTriage.Label": true,
@@ -317,6 +318,8 @@
     "Snapshot.Input.Results[0].Result.Instructions[0].CurrentID": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ErrorCode": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ID": true,
+    "Snapshot.Input.Results[0].Result.Instructions[0].Imported.ImportedAt": true,
+    "Snapshot.Input.Results[0].Result.Instructions[0].Imported.Source": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].PromotedAt": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].PromotedBy": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ProgressAt": true,
@@ -940,6 +943,7 @@
     "Snapshot.TeamPage.Org.QuestionNote": false,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Handle": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Model": true,
+    "Snapshot.TeamPage.Org.Teams[0].Coders[0].PromptNote": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Session": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].State": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].StateWord": true,
@@ -947,6 +951,7 @@
     "Snapshot.TeamPage.Org.Teams[0].LeadNote": false,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].Handle": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].Model": true,
+    "Snapshot.TeamPage.Org.Teams[0].Leads[0].PromptNote": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].Session": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].State": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].StateWord": true,
@@ -1243,8 +1248,11 @@
   "team_create_plan": {
     "Version": false,
     "Request": false,
+    "Request.Seats": false,
+    "Request.Launcher": false,
     "Repository": false,
     "Repository.ProjectRoot": false,
+    "Repository.HarnessModels": false,
     "Coordinator": false,
     "SessionRoot": false,
     "SessionRootID": false,

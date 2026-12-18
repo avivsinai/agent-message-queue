@@ -89,7 +89,8 @@ if not result then return {instance_id = st.instance_id, error = a.method .. ": 
 return {instance_id = st.instance_id, result = result}
 `
 
-// RexBackend manages one Rex tab per AMQ project/session generation.
+// RexBackend manages one Rex layout per AMQ project/session generation: a tab
+// of its own, or panes beside the launching pane.
 type RexBackend struct {
 	backendTiming
 	binary   string
@@ -190,7 +191,7 @@ func rexUnsupported(result *DetectResult, reason string) {
 // pane starts its program from its argv, so nothing is typed into a shell.
 func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	if req.JoinBinding != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}
+		return b.joinBoundTab(req, *req.JoinBinding)
 	}
 	preview, err := resolveCreatePlacement(LauncherRex, req)
 	if err != nil {
@@ -252,6 +253,9 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	case PlacementLayoutMain:
 		layout = rexMainLayout(blocks)
 	}
+	if preview.Effective.Target == PlacementTargetCurrentWindow {
+		return b.createBesideLauncher(req, p, before, detect, preview, layout)
+	}
 	params := map[string]any{"session_id": "session:" + session, "window_label": name, "focus": false,
 		"layout": layout}
 	createCtx, createCancel := b.createCallContext()
@@ -272,6 +276,12 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	if len(panes) != len(req.Plan.Agents) {
 		return CreateResult{}, fmt.Errorf("rex tab %s (%q) has panes %v for %d agents; journal recovery must classify it", windowID, name, panes, len(req.Plan.Agents))
 	}
+	return b.bindCreated(req, before, detect, preview, instance, windowID, panes)
+}
+
+// bindCreated builds and persists the binding of the panes Rex opened.
+func (b *RexBackend) bindCreated(req CreateRequest, before rexInventory, detect DetectResult, preview PlacementPreview, instance, windowID string, panes []string) (CreateResult, error) {
+	nonce := req.Plan.Agents[0].LaunchNonce
 	// The host id belongs to the server whose generation the guarded call
 	// checked only when the inventory read that same generation.
 	host := ""
@@ -485,7 +495,7 @@ func (b *RexBackend) inspectInventoryForClose(ctx context.Context, binding Bindi
 			return InspectResult{Status: InspectAbsent}, inv, nil
 		}
 	}
-	if window, ok := inv.window(windowID); ok {
+	if window, ok := inv.layoutWindow(windowID, binding); ok {
 		if window.holdsExactly(want) {
 			return InspectResult{Status: InspectPresent, Evidence: "rex window and pane inventory match"}, inv, nil
 		}
@@ -577,7 +587,8 @@ func (b *RexBackend) Focus(req FocusRequest) (FocusResult, error) {
 }
 
 // Reclaim recovers a journaled create by its recorded window, pane, nonce,
-// profile, host, and server generation, never by tab label alone. Absence
+// profile, host, and server generation, never by tab label alone. A layout
+// beside the launching pane has no label, so its recorded panes decide. Absence
 // requires recorded identities, and the recorded window, every recorded pane,
 // and any tab with the deterministic label to be gone. A journal without
 // recorded identities proves nothing.
@@ -644,8 +655,8 @@ func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	if nonce != req.Journal.LaunchNonce || recorded.LaunchNonce != req.Journal.LaunchNonce || len(panes) == 0 {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: "recorded rex window does not carry the journal launch nonce", Resources: resources}, nil
 	}
-	if window, ok := inv.window(windowID); ok {
-		if window.Label != name {
+	if window, ok := inv.layoutWindow(windowID, *recorded); ok {
+		if window.Label != name && !rexSharesTab(*recorded) {
 			return ReclaimResult{Status: ReclaimUnknown, Evidence: "recorded rex tab label no longer carries the launch nonce", Resources: resources}, nil
 		}
 		if !window.holdsExactly(panes) {
