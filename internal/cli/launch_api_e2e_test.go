@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -27,6 +28,9 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		t.Skip("builds and executes the real amq binary")
 	}
 	binDir := t.TempDir()
+	// The real binary stands in for an installed image. Keep it outside the
+	// temp-build root used for the rest of the test so inline hooks activate.
+	t.Setenv("TMPDIR", t.TempDir())
 	amqBinary := resolveRealAMQBinary(t)
 	if filepath.Dir(amqBinary) != binDir {
 		if err := os.Symlink(amqBinary, filepath.Join(binDir, "amq")); err != nil {
@@ -569,6 +573,7 @@ exec "$@"
 		{
 			Handle: "claude", Runnable: true, Executable: claudeProvider,
 			Args:         []string{"--allowedTools", "Read"},
+			EnvOverlay:   map[string]string{"AMQ_SEAT_STATUS": "1"},
 			Wrapper:      &launchapi.WrapperV1{Executable: wrapperPath, Args: []string{"--profile", "lead"}},
 			Cwd:          &launchapi.WorkingDirectoryV1{Kind: launchapi.WorkingDirectoryAbsolute, Path: canonicalRepo},
 			ResumePolicy: launchapi.ResumePolicyFresh, Execution: disabledWake(),
@@ -650,8 +655,12 @@ exec "$@"
 	if sessionID == "" || sessionID == claudeNonce {
 		t.Fatalf("emitted Claude session ID %q, launch nonce %q", sessionID, claudeNonce)
 	}
-	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--session-id", sessionID}
 	gotWrapperArgv := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
+	settings := commandArgValue(gotWrapperArgv, "--settings")
+	if err := seatstatus.ValidateClaudeSettingsJSON(settings); err != nil {
+		t.Fatalf("real wrapper settings are not AMQ hooks: %v", err)
+	}
+	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--settings", settings, "--session-id", sessionID}
 	if !slices.Equal(gotWrapperArgv, wantWrapperArgv) {
 		t.Fatalf("real wrapper argv = %#v, want %#v", gotWrapperArgv, wantWrapperArgv)
 	}

@@ -22,6 +22,14 @@ func commonCommittedEnvRules() map[string]valueRule {
 	}
 }
 
+// seatStatusEnvRules admits the common off switch for every harness whose
+// automatic turn reporting is part of the seat-status rollout.
+func seatStatusEnvRules() map[string]valueRule {
+	rules := commonCommittedEnvRules()
+	rules["AMQ_SEAT_STATUS"] = oneOf("0", "1")
+	return rules
+}
+
 func validateCommittedEnv(overlay map[string]string, rules map[string]valueRule) error {
 	for key, value := range overlay {
 		rule, ok := rules[key]

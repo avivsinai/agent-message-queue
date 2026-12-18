@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 type ClaudeAdapter struct {
@@ -61,6 +62,8 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
+	var statusWarning string
+	argv, statusWarning = appendClaudeSeatStatus(request, argv)
 	if request.Named && !ArgsHaveNameFlag(request.CommittedArgs) {
 		name := request.Handle
 		if request.Session != "" {
@@ -77,7 +80,7 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
 		return AgentPlan{}, err
@@ -104,6 +107,8 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
+	var statusWarning string
+	argv, statusWarning = appendClaudeSeatStatus(request.PlanRequest, argv)
 	selector := "--resume"
 	if !adapter.claudeSaved(request.Conversation.ID) {
 		// --resume rejects an ID with no first-turn transcript. Start
@@ -115,7 +120,7 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	input := request.ResumeInput
 	if selector == "--session-id" {
@@ -142,7 +147,26 @@ func (adapter *ClaudeAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
 }
 
-func claudeEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func appendClaudeSeatStatus(request PlanRequest, argv []string) ([]string, string) {
+	if request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" {
+		return argv, ""
+	}
+	hookBinary, err := HookAMQExecutable(request.AMQExecutable, request.ProjectRoot)
+	if err != nil {
+		return argv, fmt.Sprintf("seat status disabled: %v", err)
+	}
+	settings, err := seatstatus.ClaudeSettingsJSONForRelease(hookBinary, request.ProviderVersion)
+	if err != nil {
+		return argv, fmt.Sprintf("seat status disabled: %v", err)
+	}
+	return append(argv, "--settings", settings), ""
+}
+
+func validateClaudeSettingsArg(raw string) error {
+	return seatstatus.ValidateClaudeSettingsJSON(raw)
+}
+
+func claudeEnvRules() map[string]valueRule { return seatStatusEnvRules() }
 
 func claudeArgRules() map[string]argumentRule {
 	return map[string]argumentRule{

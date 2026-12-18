@@ -142,7 +142,7 @@ func runLaunchSeatReplace(args []string) error {
 			return wErr
 		}
 	} else if result.ExitCode == ExitSuccess {
-		return writeStdoutLine(result.Outcome)
+		return writeLaunchSeatReplaceSuccess(result)
 	}
 	if result.ExitCode != ExitSuccess {
 		why := result.Reason
@@ -152,6 +152,15 @@ func runLaunchSeatReplace(args []string) error {
 		return WithExitCode(result.ExitCode, errors.New(why))
 	}
 	return nil
+}
+
+func writeLaunchSeatReplaceSuccess(result launch.SeatReplaceResult) error {
+	if result.Warning != "" {
+		if err := writeStdout("  %s: %s\n", result.Handle, sanitizeForTTY(result.Warning)); err != nil {
+			return err
+		}
+	}
+	return writeStdoutLine(result.Outcome)
 }
 
 func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool) (launch.SeatReplaceResult, error) {

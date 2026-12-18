@@ -112,6 +112,9 @@ type ReconcileRequest struct {
 	// ExecutionOptions carries normalized wrapper policy into the plan, journal,
 	// and ticket. The exact-root/options boundary owns later consumption.
 	ExecutionOptions map[string]PrepareExecutionOptions
+	// seatStatusProviderVersions pins the hook template chosen during Prepare.
+	// An empty version selects the base events without executing the provider.
+	seatStatusProviderVersions map[string]string
 	// AuthorizedIdentities carries the physical provider, wrapper, and cwd
 	// identities captured by Apply's authorization Prepare. Reconcile checks
 	// these before any adapter capability probe or ticket creation.
@@ -158,6 +161,7 @@ type AgentReconcileResult struct {
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
 	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
+	Warning                 string                  `json:"warning,omitempty"`
 	// Terminal is set only on a returned result, never on a journaled row.
 	Terminal *AgentTerminal `json:"terminal,omitempty"`
 }
@@ -1748,9 +1752,13 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			continue
 		}
 		named := request.Config.EffectiveAgentNamed(cfg) && supportsManagedPlanNaming(adapter.Name())
+		providerVersion := capabilities.ProviderVersion
+		if version, pinned := request.seatStatusProviderVersions[cfg.Handle]; pinned {
+			providerVersion = version
+		}
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
-			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
+			AMQExecutable: request.AMQPath, ProviderVersion: providerVersion, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
 			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi, logDecisions: !request.DryRun,
 			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
@@ -1931,6 +1939,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		agentPlan.Worktree = cloneWorktreePlan(plannedWorktree)
 		item.ConversationDisposition, item.Reason = disposition, planReason
 		item.TerminalOnlyReason, item.ApprovalReviewer = agentPlan.TerminalOnlyReason, agentPlan.ApprovalReviewer
+		item.Warning = agentPlan.SeatStatusWarning
 		result.Agents = append(result.Agents, item)
 		launch := launchFactsForDeclaration(cfg)
 		record := ConversationRecord{

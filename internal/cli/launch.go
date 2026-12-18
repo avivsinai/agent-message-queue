@@ -438,6 +438,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 				return err
 			}
 		}
+		if agent.Warning != "" {
+			if err := writeStdout("  %s: %s\n", agent.Handle, sanitizeForTTY(agent.Warning)); err != nil {
+				return err
+			}
+		}
 		if agent.ApprovalReviewer != "" {
 			if err := writeStdout("  %s: %s\n", agent.Handle, launch.CodexReviewerLine(agent.ApprovalReviewer)); err != nil {
 				return err

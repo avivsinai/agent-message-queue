@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -70,6 +71,33 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLaunchJournalOmitsSeatStatusWarnings(t *testing.T) {
+	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	nonce := "019c8a2f-2b13-7000-8000-000000000012"
+	plan, agents, conversations := journalFixturePlan(nonce)
+	plan.Agents[0].SeatStatusWarning = "hook path unavailable"
+	agents[0].Warning = "hook path unavailable"
+	digest, err := plan.SemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := NewLaunchJournal(request, backend.name, backend.Detect(), plan, digest, nonce, agents, conversations, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Plan.Agents[0].SeatStatusWarning != "" || record.Agents[0].Warning != "" {
+		t.Fatalf("journal retained diagnostics: %#v", record)
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"warning"`) {
+		t.Fatalf("journal JSON contains a warning field: %s", raw)
 	}
 }
 

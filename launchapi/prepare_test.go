@@ -122,6 +122,63 @@ func TestPrepareRefusesDeclaredReservationWithoutChildRecord(t *testing.T) {
 	}
 }
 
+func TestSeatStatusWarningRequiresNegotiatedFeature(t *testing.T) {
+	if !slices.Contains(Compatibility().Features, FeatureSeatStatusWarning) {
+		t.Skip("seat status warnings are unavailable on this platform")
+	}
+	fixture := newPublicPrepareFixture(t, true)
+	current, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.request.AMQExecutable = filepath.Join(fixture.root, "amq")
+	if err := os.WriteFile(fixture.request.AMQExecutable, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture.request.Intent.Participants[0].EnvOverlay["AMQ_SEAT_STATUS"] = "1"
+	plain, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Observations) != 1 || plain.Observations[0].Warning != "" {
+		t.Fatalf("unnegotiated observations = %#v", plain.Observations)
+	}
+	encoded, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(`"warning"`)) {
+		t.Fatalf("unnegotiated result contains warning: %s", encoded)
+	}
+	validateLaunchAPISchema(t, "PrepareResultV1", plain)
+
+	fixture.request.Features = []string{FeatureSeatStatusWarning}
+	negotiated, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(negotiated.Observations) != 1 || !strings.Contains(negotiated.Observations[0].Warning, "seat status disabled") {
+		t.Fatalf("negotiated observations = %#v", negotiated.Observations)
+	}
+	validateLaunchAPISchema(t, "PrepareResultV1", negotiated)
+	applied, err := Apply(context.Background(), ApplyRequestV1{
+		RequestVersion: RequestVersionV1, Prepare: fixture.request,
+		SubjectSchema: negotiated.SubjectSchema, SubjectDigest: negotiated.SubjectDigest,
+		Decisions: decisionsForPreparedActions(negotiated),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied.Observations) != 1 || !strings.Contains(applied.Observations[0].Warning, "seat status disabled") {
+		t.Fatalf("applied observations = %#v", applied.Observations)
+	}
+	validateApplyResultSchema(t, applied)
+}
+
 func TestPrepareWrapperComposesVerbatimArgvAndChangesAllDigests(t *testing.T) {
 	fixture := newPublicPrepareFixture(t, true)
 	baseline, err := Prepare(context.Background(), fixture.request)

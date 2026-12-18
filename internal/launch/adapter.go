@@ -198,7 +198,11 @@ type PlanRequest struct {
 	ProjectRoot   string
 	SessionRoot   string
 	AMQExecutable string
-	Cwd           string
+	// ProviderVersion is the admitted provider release for a new plan, or
+	// the journal release during replay. Adapters render version-gated args
+	// from this value, never from a call-order-dependent probe cache.
+	ProviderVersion string
+	Cwd             string
 	// AllowExternalCwd is reserved for the public intent compiler. Public
 	// intents can name an absolute sibling worktree after that path is
 	// canonicalized and physically identified. Committed project config keeps

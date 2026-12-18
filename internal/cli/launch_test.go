@@ -150,6 +150,13 @@ func TestOutputLaunchResult(t *testing.T) {
 		checkJSON bool
 	}{
 		{
+			name: "seat status warning reaches text output",
+			result: launch.ReconcileResult{
+				Agents: []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionFresh, Warning: "seat status disabled: test"}},
+			},
+			want: "  claude: fresh\n  claude: seat status disabled: test\n",
+		},
+		{
 			name:      "declared pi seat names the tagged package remedy for a release",
 			version:   "0.260.1",
 			checkJSON: true,

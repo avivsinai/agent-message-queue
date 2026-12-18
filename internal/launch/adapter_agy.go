@@ -121,7 +121,7 @@ func agyArgRules() map[string]argumentRule {
 	}
 }
 
-func agyEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func agyEnvRules() map[string]valueRule { return seatStatusEnvRules() }
 
 // Bypass flags are explicit owner-trusted input. Adapter grammar owns protocol.
 func agyBypassArgs() map[string]struct{} {

@@ -67,6 +67,18 @@ func TestLaunchSeatReplaceFlagsHelpAndCallerGuard(t *testing.T) {
 	}
 }
 
+func TestLaunchSeatReplacePrintsSeatStatusWarning(t *testing.T) {
+	out, _, err := captureEnvOutput(t, func() error {
+		return writeLaunchSeatReplaceSuccess(launch.SeatReplaceResult{Handle: "coder", Outcome: "replaced", Warning: "seat status disabled: test"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "  coder: seat status disabled: test\nreplaced\n" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
 func TestLaunchSeatRemoveFlagsHelpAndCallerGuard(t *testing.T) {
 	// --help carries the required declaration-first contract line.
 	out, _, err := captureEnvOutput(t, func() error {

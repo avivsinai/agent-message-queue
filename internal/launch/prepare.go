@@ -309,6 +309,9 @@ type PrepareRequest struct {
 	// uses PrepareDependencies.AMQPath. When set, its resolved path and
 	// identity enter the subject digest.
 	AMQExecutable string
+	// SeatStatusWarning includes activation failures in observations only
+	// when the caller negotiated that result field.
+	SeatStatusWarning bool
 }
 
 type AdapterFactory func(provider, executable string) HarnessAdapter
@@ -373,6 +376,7 @@ type PrepareObservation struct {
 	ReasonCode                 string `json:"reason_code,omitempty"`
 	Disposition                string `json:"disposition,omitempty"`
 	StartMode                  string `json:"start_mode,omitempty"`
+	Warning                    string `json:"warning,omitempty"`
 }
 
 type PrepareResult struct {
@@ -708,6 +712,9 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			prepared.PlannedOutcome = "unsupported"
 		}
 		result.Participants = append(result.Participants, prepared)
+		if !request.SeatStatusWarning {
+			observation.Warning = ""
+		}
 		result.Observations = append(result.Observations, observation)
 		if !placementUnsupported {
 			result.RequiredActions = append(result.RequiredActions, actions...)
@@ -1278,6 +1285,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		if !capabilities.Available || !capabilities.Fresh || !ClaudeNativeVersionSupported(capabilities.ProviderVersion) {
 			return prepared, observation, nil, nil, fmt.Errorf("claude-native requires Claude Code %s or later; this is %s", ClaudeNativeMinimumVersion, capabilities.ProviderVersion)
 		}
+		base.ProviderVersion = capabilities.ProviderVersion
 	}
 	if useResume {
 		if err := checkLegacyClaudeConversation(state.sessionRoot, conversation); err != nil {
@@ -1330,6 +1338,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	}
 	plan.Execution = clonePrepareExecutionOptions(&execution)
 	plan.Worktree = cloneWorktreePlan(worktree)
+	observation.Warning = plan.SeatStatusWarning
 	prepared.Command = previewStaticCommand(plan)
 	prepared.preSpawnAcquire = plan.PreSpawnAcquire
 	return prepared, observation, &plan, actions, nil

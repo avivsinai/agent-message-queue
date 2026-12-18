@@ -684,10 +684,19 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			authorizedIdentities[participant.Handle] = identity
 		}
 	}
+	var seatStatusVersions map[string]string
 	for _, participant := range runnable {
 		adapter := dependencies.AdapterFor(participant.Provider, participant.Executable)
 		if adapter == nil {
 			return ReconcileRequest{}, fmt.Errorf("provider %q has no adapter", participant.Provider)
+		}
+		if participant.Provider == ClaudeProvider && participant.Execution.InjectorMode != "claude-native" {
+			if seatStatusVersions == nil {
+				seatStatusVersions = map[string]string{}
+			}
+			// Prepare uses the unknown-version base template rather than
+			// executing a provider before its authorization is checked.
+			seatStatusVersions[participant.Handle] = ""
 		}
 		key := participant.Executable
 		command := append([]string{participant.Executable}, participant.Args...)
@@ -718,13 +727,14 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		GateWarningOutput:    dependencies.GateWarningOutput,
 		TrustAuthorityDigest: snapshot.BaseAuthorityDigest,
 		HostIdentity:         dependencies.HostIdentity, AllowExternalCwd: true,
-		ExecutionOptions:     executionOptions,
-		AuthorizedIdentities: authorizedIdentities,
-		AuthorizedAMQ:        authorizedAMQ,
-		AllowFreshFallback:   decisions[ActionStaleConversation] == "fresh_once",
-		Placement:            prepared.Placement,
-		OnLive:               onLivePolicies(runnable),
-		CallerContext:        cloneCallerContext(prepared.CallerContext),
+		ExecutionOptions:           executionOptions,
+		seatStatusProviderVersions: seatStatusVersions,
+		AuthorizedIdentities:       authorizedIdentities,
+		AuthorizedAMQ:              authorizedAMQ,
+		AllowFreshFallback:         decisions[ActionStaleConversation] == "fresh_once",
+		Placement:                  prepared.Placement,
+		OnLive:                     onLivePolicies(runnable),
+		CallerContext:              cloneCallerContext(prepared.CallerContext),
 	}
 	request.ValidatePlan = func(plan Plan) error {
 		digest, err := plan.SemanticDigest()

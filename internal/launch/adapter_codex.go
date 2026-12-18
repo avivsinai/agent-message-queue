@@ -249,7 +249,7 @@ func (adapter *CodexAdapter) CaptureIdentity(request CaptureRequest) CaptureResu
 	return captureCodexIdentity(request)
 }
 
-func codexEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func codexEnvRules() map[string]valueRule { return seatStatusEnvRules() }
 
 func codexArgRules() map[string]argumentRule {
 	return map[string]argumentRule{

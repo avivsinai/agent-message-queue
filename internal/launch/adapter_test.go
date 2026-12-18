@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -174,6 +175,99 @@ func TestCodexCaptureVersionFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestClaudePlansRenderSeatStatusFromAdmittedVersion(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	project, executable := testExecutable(t, ClaudeProvider)
+	adapter := NewClaudeAdapter(executable)
+	request := planRequest(project, ClaudeProvider)
+	request.EnvOverlay["AMQ_SEAT_STATUS"] = "1"
+	amq := filepath.Join(t.TempDir(), "amq bin", "amq")
+	if err := os.MkdirAll(filepath.Dir(amq), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(amq, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	request.AMQExecutable = amq
+	request.ProviderVersion = "2.1.78"
+
+	fresh, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := claudePlanSettings(t, fresh)
+	resume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest: request, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := claudePlanSettings(t, resume); got != settings {
+		t.Fatalf("fresh/resume settings differ:\n%s\n%s", settings, got)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settings), &top); err != nil || len(top) != 1 || top["hooks"] == nil {
+		t.Fatalf("inline settings = %s, err=%v", settings, err)
+	}
+	var hooks map[string][]json.RawMessage
+	if err := json.Unmarshal(top["hooks"], &hooks); err != nil || len(hooks) != 5 {
+		t.Fatalf("supported settings events = %v, err=%v", hooks, err)
+	}
+
+	for _, version := range []string{"2.1.77", ""} {
+		older := request
+		older.ProviderVersion = version
+		plan, err := adapter.PlanFresh(older)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings struct {
+			Hooks map[string][]json.RawMessage `json:"hooks"`
+		}
+		if err := json.Unmarshal([]byte(claudePlanSettings(t, plan)), &settings); err != nil || len(settings.Hooks) != 3 {
+			t.Fatalf("version %q settings = %+v, err=%v", version, settings, err)
+		}
+	}
+
+	off := request
+	off.EnvOverlay["AMQ_SEAT_STATUS"] = "0"
+	plan, err := adapter.PlanFresh(off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, arg := range plan.Argv {
+		if arg == "--settings" || i > 0 && plan.Argv[i-1] == "--settings" {
+			t.Fatalf("opt-out retained inline settings: %q", plan.Argv)
+		}
+	}
+}
+
+func TestSeatStatusSwitchIsAcceptedByTargetProviders(t *testing.T) {
+	for name, rules := range map[string]map[string]valueRule{
+		ClaudeProvider: claudeEnvRules(),
+		CodexProvider:  codexEnvRules(),
+		PiProvider:     piEnvRules(),
+		AgyProvider:    agyEnvRules(),
+	} {
+		for _, value := range []string{"0", "1"} {
+			if err := validateCommittedEnv(map[string]string{"AMQ_SEAT_STATUS": value}, rules); err != nil {
+				t.Errorf("%s rejected AMQ_SEAT_STATUS=%s: %v", name, value, err)
+			}
+		}
+	}
+}
+
+func claudePlanSettings(t *testing.T, plan AgentPlan) string {
+	t.Helper()
+	for i, arg := range plan.Argv {
+		if arg == "--settings" && i+1 < len(plan.Argv) {
+			return plan.Argv[i+1]
+		}
+	}
+	t.Fatalf("plan has no inline settings: %q", plan.Argv)
+	return ""
 }
 
 func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {

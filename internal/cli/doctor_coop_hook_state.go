@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
@@ -75,7 +76,7 @@ func doctorCoopSeat(root, ambientRoot string) agentidentity.Record {
 func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 	seat := doctorCoopSeat(root, ambientRoot)
 	home, homeErr := os.UserHomeDir()
-	bin, binErr := os.Executable()
+	bin, binErr := launch.HookAMQExecutable("", "")
 	var checks []doctorCheck
 	for _, name := range []string{harness.Claude, harness.Codex} {
 		label, remedy := "Claude co-op hooks", "amq coop install-hooks"

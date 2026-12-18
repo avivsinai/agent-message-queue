@@ -492,6 +492,11 @@ func (record LaunchJournal) Validate() error {
 }
 
 func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectResult, plan Plan, planDigest, nonce string, agents []AgentReconcileResult, conversations []ConversationRecord, now time.Time) (LaunchJournal, error) {
+	// Diagnostics belong in the returned result, not in crash-recovery input.
+	plan.Agents = slices.Clone(plan.Agents)
+	for i := range plan.Agents {
+		plan.Agents[i].SeatStatusWarning = ""
+	}
 	projectIdentity, err := canonicalIdentity(request.ProjectRoot)
 	if err != nil {
 		return LaunchJournal{}, fmt.Errorf("resolve project identity: %w", err)
@@ -519,6 +524,9 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 		ConsultantHighWater: request.consultantHighWater,
 		CallerContext:       cloneCallerContext(request.CallerContext),
 		ApprovePi:           request.ApprovePi,
+	}
+	for i := range record.Agents {
+		record.Agents[i].Warning = ""
 	}
 	record.ProjectPhysical, err = stableTreeIdentity(projectIdentity)
 	if err != nil {
