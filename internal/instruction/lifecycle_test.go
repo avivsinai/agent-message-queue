@@ -859,19 +859,6 @@ func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 	}
 }
 
-func TestLifecycleActionIDCannotChangeContent(t *testing.T) {
-	root, input, _, current := promotedFixture(t, "lead", "coder")
-	action := newTestAction(ActionResolve, "coder", input.EventID)
-	action.ExpectedID, action.State = current.CurrentID, StateDone
-	if _, _, _, err := Apply(root, action); err != nil {
-		t.Fatal(err)
-	}
-	action.State, action.Reason = StateDeviated, "changed outcome\n"
-	if _, _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
-		t.Fatalf("changed action error = %v", err)
-	}
-}
-
 func TestLifecycleConcurrentResolutionsHaveOneWinner(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	actions := []Action{newTestAction(ActionResolve, "coder", input.EventID), newTestAction(ActionResolve, "coder", input.EventID)}

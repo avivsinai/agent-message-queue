@@ -490,28 +490,25 @@ func lifecycleSuffix(action Action) (string, error) {
 // the one copy of the action with this suffix. It opens no file. Two
 // matching names are a conflict; neither is chosen.
 func agentActionName(root *fsq.DeliveryRoot, actor, suffix string) (string, error) {
-	entries, err := root.ReadDir(fsq.MailboxRootRelativePath(actor, fsq.MailboxOutboxSent))
+	found := ""
+	err := root.ScanDirNames(fsq.MailboxRootRelativePath(actor, fsq.MailboxOutboxSent), func(name string) error {
+		stamp, ok := strings.CutSuffix(name, suffix+".md")
+		if !ok || len(stamp) != len(fsq.IDStampLayout) {
+			return nil
+		}
+		if _, ok := fsq.IDTime(stamp + suffix); !ok {
+			return nil
+		}
+		if found != "" {
+			return fmt.Errorf("%w: sender copies %s and %s name one lifecycle action", ErrConflict, found, stamp+suffix)
+		}
+		found = stamp + suffix
+		return nil
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
-	if err != nil {
-		return "", err
-	}
-	found := ""
-	for _, entry := range entries {
-		id, ok := strings.CutSuffix(entry.Name(), suffix+".md")
-		if !ok {
-			continue
-		}
-		if _, ok := fsq.IDTime(id + suffix); !ok || len(id) != len(fsq.IDStampLayout) {
-			continue
-		}
-		if found != "" {
-			return "", fmt.Errorf("%w: sender copies %s and %s name one lifecycle action", ErrConflict, found, id+suffix)
-		}
-		found = id + suffix
-	}
-	return found, nil
+	return found, err
 }
 
 // normalizeAction returns the action as a reader decodes it from its message.
