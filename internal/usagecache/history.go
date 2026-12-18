@@ -214,7 +214,7 @@ func hashHistoryViewStream(hw *edge.TrimmedJSONHashWriter, r io.Reader) error {
 	for {
 		n, readErr := r.Read(buf)
 		if n > 0 {
-			if hw.Total > maxHistoryIndex {
+			if hw.Total+int64(n) > maxHistoryIndex {
 				return fmt.Errorf("%s: %w: over %d bytes", historyViewFile, edge.ErrCorrupt, maxHistoryIndex)
 			}
 			_, _ = hw.Write(buf[:n])

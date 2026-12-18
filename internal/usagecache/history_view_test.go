@@ -170,6 +170,33 @@ func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
 		t.Fatalf("hash/content mismatch: stream=%x disk=%x want=%x loaded=%s", streamHash, diskHash, wantHash, loaded)
 	}
 
+	// PR #2750 review: moving the byte counter into TrimmedJSONHashWriter
+	// let the last oversized chunk pass HashHistoryView without ErrCorrupt.
+	oversize := filepath.Join(t.TempDir(), historyViewFile)
+	f, err := os.OpenFile(oversize, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte{'{'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(edge.HistoryIndexLimit + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	oversizeStore, err := newHistoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oversize, filepath.Join(oversizeStore.dir, historyViewFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := oversizeStore.HashHistoryView(); !errors.Is(err, edge.ErrCorrupt) {
+		t.Fatalf("oversized view hash = %v; want edge.ErrCorrupt", err)
+	}
+
 	// A #2739 review found that a read failure was mislabeled as corruption.
 	// A directory opens successfully on Unix but cannot supply JSON bytes.
 	if err := os.Remove(filepath.Join(store.dir, historyIndexFile)); err != nil {
