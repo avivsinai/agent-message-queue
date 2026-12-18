@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,8 +34,8 @@ func agyCaptureFixture(t *testing.T) (*verifiedPromptFixture, agyOwnerBinding) {
 func agyHookInput(t *testing.T, words string) []byte {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
-		"conversationId": agyTestConversation, "lastUserInput": words,
-		"hookEventName": "UserPromptSubmit", "cwd": "/untrusted/worktree",
+		"session_id": agyTestConversation, "prompt": words,
+		"hook_event_name": "UserPromptSubmit", "cwd": "/untrusted/worktree",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +54,7 @@ func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
 		return owner, nil
 	}
 	var output bytes.Buffer
-	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, words)), &output, fixedAgyEventID, resolve); code != 0 || output.String() != "{}\n" {
+	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, words)), &output, fixedAgyEventID, resolve); code != 0 || output.Len() != 0 {
 		t.Fatalf("hook code = %d, output = %q", code, output.String())
 	}
 	eventID, _ := fixedAgyEventID(time.Time{})
@@ -78,7 +79,7 @@ func TestAgyPromptHookRefusesDifferentConfigSeat(t *testing.T) {
 	}
 	var output bytes.Buffer
 	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, "must stay with the resolved seat")), &output, fixedAgyEventID,
-		func(string) (agyOwnerBinding, error) { return owner, nil }); code != 0 || output.String() != "{}\n" {
+		func(string) (agyOwnerBinding, error) { return owner, nil }); code != 0 || output.Len() != 0 {
 		t.Fatalf("hook code = %d, output = %q", code, output.String())
 	}
 	eventID, _ := fixedAgyEventID(time.Time{})
@@ -119,5 +120,13 @@ func TestAgyIdentityRequiresParentOwnerAndCurrentConversation(t *testing.T) {
 	}
 	if owner, err := newResolver().resolve(parent, child, agyTestConversation); err != nil || owner.root != record.Root || owner.seat != record.Me {
 		t.Fatalf("valid agy identity = %+v, %v", owner, err)
+	}
+	relay := newResolver()
+	relay.lookupProcess = func(launch.HolderIdentity) (execidentity.Entry, bool, error) {
+		return execidentity.Entry{}, false, nil
+	}
+	relay.relayMode = func() bool { return true }
+	if _, err := relay.resolve(parent, child, agyTestConversation); err == nil || !strings.Contains(err.Error(), "OSC relay mode") {
+		t.Fatalf("OSC relay refusal = %v", err)
 	}
 }

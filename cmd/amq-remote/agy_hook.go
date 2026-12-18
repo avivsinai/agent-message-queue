@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
@@ -31,6 +32,7 @@ type agyIdentityResolver struct {
 	readOwner      func(string, string) (launch.HolderIdentity, bool)
 	inspectHolder  func(launch.HolderIdentity) (launch.LeaseState, string)
 	directChild    func(launch.HolderIdentity, launch.HolderIdentity) bool
+	relayMode      func() bool
 }
 
 var liveAgyIdentity = agyIdentityResolver{
@@ -39,6 +41,7 @@ var liveAgyIdentity = agyIdentityResolver{
 	readOwner:      wakelock.ReadOwner,
 	inspectHolder:  launch.InspectHolder,
 	directChild:    launch.DirectChild,
+	relayMode:      func() bool { return os.Getenv("AGY_CLI_OSC7501") == "on" },
 }
 
 func sameAgyProcess(a, b launch.HolderIdentity) bool {
@@ -51,6 +54,9 @@ func (r agyIdentityResolver) resolve(parent, child launch.HolderIdentity, conver
 	}
 	entry, current, err := r.lookupProcess(parent)
 	if err != nil || !current || entry.Record.Harness != "agy" {
+		if r.relayMode != nil && r.relayMode() {
+			return agyOwnerBinding{}, errors.New("agy OSC relay mode is unsupported for owner capture; unset AGY_CLI_OSC7501 or use a direct launch")
+		}
 		return agyOwnerBinding{}, errors.New("agy prompt parent has no current AMQ exec identity")
 	}
 	record := entry.Record
@@ -80,7 +86,7 @@ func resolveLiveAgyOwner(conversation string) (agyOwnerBinding, error) {
 	return liveAgyIdentity.resolve(parent, child, conversation)
 }
 
-// agyPromptHook is fail-open: every path emits an empty result and exit 0.
+// agyPromptHook emits no opinion and exits 0 on every local path.
 // Only the metadata parser runs in a goroutine, bounded by promptHookBudget.
 func agyPromptHook(stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error)) int {
 	return agyPromptHookWithResolver(stdin, stdout, newMessageID, resolveLiveAgyOwner)
@@ -89,7 +95,6 @@ func agyPromptHook(stdin io.Reader, stdout io.Writer, newMessageID func(time.Tim
 func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error), resolve func(string) (agyOwnerBinding, error)) (code int) {
 	defer func() {
 		if recover() != nil {
-			_, _ = io.WriteString(stdout, "{}\n")
 			code = 0
 		}
 	}()
@@ -112,18 +117,14 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 		if !got.ok {
 			if os.Getenv(hookProbeEnv) == "1" {
 				_, _ = fmt.Fprintf(stdout, "amq-remote %s\n", version)
-			} else {
-				_, _ = io.WriteString(stdout, "{}\n")
 			}
 			return 0
 		}
 		in = got.in
 	case <-timer.C:
-		_, _ = io.WriteString(stdout, "{}\n")
 		return 0
 	}
 	if in.Words == "" || time.Until(deadline) <= 0 {
-		_, _ = io.WriteString(stdout, "{}\n")
 		return 0
 	}
 	done := make(chan struct{})
@@ -132,11 +133,13 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 		defer func() { _ = recover() }()
 		owner, err := resolve(in.ConversationID)
 		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "agy owner-input capture refused: %v\n", err)
 			return
 		}
 		at := time.Now().UTC()
 		eventID, err := newMessageID(at)
 		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "agy owner-input capture refused: cannot allocate an event ID\n")
 			return
 		}
 		verify := func(core.PromptReport) bool {
@@ -159,7 +162,6 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 	case <-done:
 	case <-timer.C:
 	}
-	_, _ = io.WriteString(stdout, "{}\n")
 	return 0
 }
 
@@ -181,15 +183,21 @@ func agySubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		if args[0] == "prompt-hook" {
-			_, _ = io.WriteString(stdout, "{}\n")
 			return 0
 		}
 		return 1
 	}
 	switch args[0] {
 	case "prompt-hook":
+		if runtime.GOOS != "darwin" {
+			return 0
+		}
 		return agyPromptHook(stdin, stdout, format.NewMessageID)
 	case "install-prompt-hook":
+		if runtime.GOOS != "darwin" {
+			say(os.Stderr, "install-prompt-hook: agy owner-input capture requires macOS\n")
+			return 1
+		}
 		bin, err := hookExecutable()
 		changed := false
 		if err == nil {

@@ -8,12 +8,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	remoteagy "github.com/avivsinai/agent-message-queue/internal/remote/agy"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -272,7 +276,38 @@ func doctorHooks(files []string, all []binding.Binding, native bool, machine age
 	return rows
 }
 
+func agyCaptureOptedIn() bool {
+	bindings, err := agyidentity.Bindings()
+	if err != nil {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, candidate := range bindings {
+		if !candidate.Revoked.IsZero() || candidate.Uncertain || seen[candidate.Root+"\x00"+candidate.Me] {
+			continue
+		}
+		seen[candidate.Root+"\x00"+candidate.Me] = true
+		identity, err := fsq.SnapshotDeliveryRoot(candidate.Root)
+		if err != nil {
+			continue
+		}
+		root, err := fsq.OpenDeliveryRoot(candidate.Root, identity)
+		if err != nil {
+			continue
+		}
+		cfg, readErr := instruction.ReadCaptureConfig(root, candidate.Me)
+		_ = root.Close()
+		if readErr == nil && cfg.Enabled && cfg.Harness == "agy" {
+			return true
+		}
+	}
+	return false
+}
+
 func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
 	plugin, err := remoteagy.InspectPromptPlugin(home)
 	if err != nil {
 		note("agy_prompt_hook", home, "cannot inspect the AMQ agy plugin: "+err.Error(), "run `amq-remote agy install-prompt-hook` after resolving the plugin path")
@@ -280,7 +315,7 @@ func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
 	}
 	row := map[string]any{"state": plugin.State, "plugin": plugin.Dir}
 	if plugin.State == remoteagy.PluginMissing {
-		if _, err := exec.LookPath("agy"); err != nil {
+		if !agyCaptureOptedIn() {
 			return nil
 		}
 		note("agy_prompt_hook", plugin.Dir, "agy owner-input capture has no installed plugin", "run `amq-remote agy install-prompt-hook` to enable the native receiver")

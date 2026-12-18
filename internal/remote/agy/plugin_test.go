@@ -12,7 +12,7 @@ import (
 
 func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	home := t.TempDir()
-	other := filepath.Join(home, ".agents", "plugins", "other", "keep.txt")
+	other := filepath.Join(home, ".gemini", "config", "plugins", "other", "keep.txt")
 	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +38,8 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `"command": "exec ` + shellQuote(plugin.Command) + `"`; !strings.Contains(string(hooks), want) {
-		t.Fatalf("hooks command does not exec the absolute wrapper: %s", hooks)
+	if want := `"command": "./amq-owner-hook"`; !strings.Contains(string(hooks), want) {
+		t.Fatalf("hooks command does not name the portable wrapper: %s", hooks)
 	}
 	changed, err = InstallPromptPlugin(home, "/stable/amq-remote")
 	if err != nil || changed {
@@ -48,7 +48,7 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	if err := UninstallPromptPlugin(home); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".agents", "plugins", pluginDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)); !os.IsNotExist(err) {
 		t.Fatalf("AMQ plugin remains: %v", err)
 	}
 	if raw, err := os.ReadFile(other); err != nil || string(raw) != "keep" {
@@ -58,7 +58,7 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 
 func TestPromptPluginRefusesForeignDirectory(t *testing.T) {
 	home := t.TempDir()
-	dir := filepath.Join(home, ".agents", "plugins", pluginDirName)
+	dir := filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -84,9 +84,9 @@ func TestPromptPluginMissingBinaryFailsOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(plugin.Command)
-	cmd.Stdin = strings.NewReader(`{"conversationId":"01a165af-5f6d-7270-bb60-671490b46ea1","lastUserInput":"private words","hookEventName":"UserPromptSubmit"}`)
+	cmd.Stdin = strings.NewReader(`{"session_id":"01a165af-5f6d-7270-bb60-671490b46ea1","prompt":"private words","hook_event_name":"UserPromptSubmit"}`)
 	output, err := cmd.CombinedOutput()
-	if err != nil || string(output) != "{}\n" || strings.Contains(string(output), "private words") {
+	if err != nil || len(output) != 0 || strings.Contains(string(output), "private words") {
 		t.Fatalf("missing-binary hook output = %q, %v", output, err)
 	}
 }

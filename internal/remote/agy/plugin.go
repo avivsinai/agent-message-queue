@@ -22,6 +22,8 @@ const (
 	PluginCurrent  = "current"
 	PluginStale    = "stale"
 	pluginMarkerV1 = "1\n"
+	pluginSchema   = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json"
+	hooksSchema    = "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json"
 )
 
 type pluginFile struct {
@@ -40,28 +42,27 @@ func pluginDir(home string) (string, error) {
 	if home == "" || !filepath.IsAbs(home) || filepath.Clean(home) != home {
 		return "", errors.New("a clean absolute home is required")
 	}
-	return filepath.Join(home, ".agents", "plugins", pluginDirName), nil
+	return filepath.Join(home, ".gemini", "config", "plugins", pluginDirName), nil
 }
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func promptPluginFiles(dir, executable string) map[string]pluginFile {
+func promptPluginFiles(executable string) map[string]pluginFile {
 	manifest, _ := json.MarshalIndent(map[string]any{
+		"$schema":     pluginSchema,
 		"name":        pluginDirName,
+		"version":     "1.0.0",
 		"description": "AMQ owner-input evidence capture",
 	}, "", "  ")
-	// agy's embedded hooks.md defines timeout in seconds. An absolute
-	// executable path does not depend on the hook working directory.
 	hooks, _ := json.MarshalIndent(map[string]any{
-		pluginDirName: map[string]any{
-			"UserPromptSubmit": []any{map[string]any{
-				"type": "command", "command": "exec " + shellQuote(filepath.Join(dir, pluginCommand)), "timeout": 5,
-			}},
+		"$schema": hooksSchema,
+		"hooks": map[string]any{
+			"UserPromptSubmit": []any{map[string]any{"command": "./" + pluginCommand}},
 		},
 	}, "", "  ")
-	wrapper := "#!/bin/sh\nif [ ! -x " + shellQuote(executable) + " ]; then\n  printf '{}\\n'\n  exit 0\nfi\nexec " + shellQuote(executable) + " agy prompt-hook \"$@\"\n"
+	wrapper := "#!/bin/sh\nif [ ! -x " + shellQuote(executable) + " ]; then\n  exit 0\nfi\nexec " + shellQuote(executable) + " agy prompt-hook \"$@\"\n"
 	return map[string]pluginFile{
 		"plugin.json": {data: append(manifest, '\n'), mode: 0o600},
 		"hooks.json":  {data: append(hooks, '\n'), mode: 0o600},
@@ -126,13 +127,13 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 			return false, err
 		}
 	} else {
-		rel := filepath.Join(".agents", "plugins", pluginDirName, pluginMarker)
+		rel := filepath.Join(".gemini", "config", "plugins", pluginDirName, pluginMarker)
 		if _, err := fsq.WriteStateFile(home, rel, []byte(pluginMarkerV1), 0o600); err != nil {
 			return false, err
 		}
 	}
 	changed := !exists
-	for name, want := range promptPluginFiles(dir, executable) {
+	for name, want := range promptPluginFiles(executable) {
 		path := filepath.Join(dir, name)
 		current, info, err := readPluginFile(path)
 		if err == nil {
@@ -142,7 +143,7 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return changed, err
 		}
-		rel := filepath.Join(".agents", "plugins", pluginDirName, name)
+		rel := filepath.Join(".gemini", "config", "plugins", pluginDirName, name)
 		if _, err := fsq.WriteStateFile(home, rel, want.data, want.mode); err != nil {
 			return changed, err
 		}
@@ -162,7 +163,7 @@ func UninstallPromptPlugin(home string) error {
 		return err
 	}
 	names := []string{pluginMarker}
-	for name := range promptPluginFiles(dir, "/unused") {
+	for name := range promptPluginFiles("/unused") {
 		names = append(names, name)
 	}
 	allowed := make(map[string]bool, len(names))
@@ -206,27 +207,27 @@ func InspectPromptPlugin(home string) (PromptPlugin, error) {
 	}
 	out.State = PluginStale
 	var manifest struct {
-		Name string `json:"name"`
+		Schema string `json:"$schema"`
+		Name   string `json:"name"`
 	}
 	manifestData, _, err := readPluginFile(filepath.Join(dir, "plugin.json"))
-	if err != nil || json.Unmarshal(manifestData, &manifest) != nil || manifest.Name != pluginDirName {
+	if err != nil || json.Unmarshal(manifestData, &manifest) != nil || manifest.Schema != pluginSchema || manifest.Name != pluginDirName {
 		return out, nil
 	}
-	var hooks map[string]struct {
-		UserPromptSubmit []struct {
-			Type    string `json:"type"`
-			Command string `json:"command"`
-			Timeout int    `json:"timeout"`
-		} `json:"UserPromptSubmit"`
+	var hooks struct {
+		Schema string `json:"$schema"`
+		Hooks  struct {
+			UserPromptSubmit []struct {
+				Command string `json:"command"`
+			} `json:"UserPromptSubmit"`
+		} `json:"hooks"`
 	}
 	hookData, _, err := readPluginFile(filepath.Join(dir, "hooks.json"))
 	if err != nil || json.Unmarshal(hookData, &hooks) != nil {
 		return out, nil
 	}
-	named, ok := hooks[pluginDirName]
-	handlers := named.UserPromptSubmit
-	if !ok || len(handlers) != 1 || handlers[0].Type != "command" ||
-		handlers[0].Command != "exec "+shellQuote(out.Command) || handlers[0].Timeout != 5 {
+	handlers := hooks.Hooks.UserPromptSubmit
+	if hooks.Schema != hooksSchema || len(handlers) != 1 || handlers[0].Command != "./"+pluginCommand {
 		return out, nil
 	}
 	info, err := os.Lstat(out.Command)

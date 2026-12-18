@@ -20,9 +20,13 @@ Keep these facts separate:
   JSON always returns `permission_to_execute: "not_granted"`.
 
 A reserved `user` sender, an agent quotation, a receipt, or a status reply is
-not native owner-channel proof. Native provenance is channel evidence, not a
-per-approval signature. It uses the same trust model as local AMQ hooks and
-queue files; a hostile process with the same OS-user access is out of scope.
+not native owner-channel proof. Native provenance is channel evidence against
+accidental mislabeling: AMQ-injected text, agent quotations, harness-generated
+submits, the wrong seat or conversation, and stale bindings. It is not proof
+against the agent itself. The Claude Code, Pi, and agy writers all run inside
+the agent's process tree, so a tool or another process with the same OS-user
+access can invoke the same receiver or modify queue files. That actor is
+outside the provenance boundary, and capture never grants execution permission.
 A legacy owner `todo` or `decision` may be a meaningful record while its
 provenance remains `missing_provenance`.
 
@@ -117,11 +121,13 @@ asserting the reserved `user` identity.
 
 Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
-Agy capture currently supports macOS only. Agy runs plugin commands through
-its native tool shell; AMQ's wrapper requires POSIX `/bin/sh` and uses an
-absolute path, so the hook working directory does not matter. The plugin uses
-an explicitly installed user-level directory, never a repository plugin.
-Install it and enable the exact conversation binding:
+Agy capture supports macOS only; installation refuses other platforms. The
+explicit install command writes `~/.gemini/config/plugins/amq-owner` inside
+agy's configuration folder. It uses the Agent Plugins 1.1.0 manifest and
+`hooks.json` form, never a repository plugin. Its `UserPromptSubmit` handler
+runs `./amq-owner-hook` from the plugin root. The wrapper requires POSIX
+`/bin/sh` and executes the stable `amq-remote` by absolute path. Install it and
+enable the exact conversation binding:
 
 ```sh
 amq-remote agy install-prompt-hook
@@ -134,12 +140,13 @@ The receiver accepts only a `UserPromptSubmit` whose direct parent is the
 seat's live AMQ wake owner and whose conversation is that seat's current,
 certain agy binding. It checks both again before capture. A child `agy-stream`,
 a stale conversation, an unmanaged process, or another seat records nothing.
-The five-second plugin timeout and four-second receiver budget bound each
-attempt. Every receiver failure returns `{}` and leaves the prompt unchanged.
-Remove only AMQ's plugin with `amq-remote agy uninstall-prompt-hook`. Run that
-uninstall step **before** downgrading to an older `amq-remote`: an older release
-without the `agy` subcommand exits 2 with usage text instead of the fail-open
-`{}` response.
+OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported: the receiver refuses it
+with a reason. Use a direct launch without that setting for owner capture.
+The receiver has a four-second local capture budget and emits no output on a
+local refusal. Portable hooks treat empty stdout as no opinion; `{}` is not a
+valid no-op response. Remove only AMQ's plugin with
+`amq-remote agy uninstall-prompt-hook`. Run that uninstall step **before**
+downgrading to an older `amq-remote` without the `agy` subcommand.
 
 AMQ reads Codex evidence and capture settings for rollback compatibility but
 captures no Codex input. The future Codex writer has a

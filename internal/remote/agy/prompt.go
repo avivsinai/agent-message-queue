@@ -12,13 +12,13 @@ const maxPromptHookBytes = 6 << 20
 
 // PromptInput is the agy UserPromptSubmit payload used for owner evidence.
 type PromptInput struct {
-	ConversationID string `json:"conversationId"`
-	Words          string `json:"lastUserInput"`
-	HookEventName  string `json:"hookEventName"`
+	ConversationID string `json:"session_id"`
+	Words          string `json:"prompt"`
+	HookEventName  string `json:"hook_event_name"`
 }
 
 // ParsePromptInput reads one bounded agy hook payload. Other agy metadata is
-// deliberately ignored; the conversation, exact words, and event are enough.
+// deliberately ignored; the portable conversation, exact words, and event are enough.
 func ParsePromptInput(r io.Reader) (PromptInput, bool) {
 	var in PromptInput
 	raw, err := io.ReadAll(io.LimitReader(r, maxPromptHookBytes+1))

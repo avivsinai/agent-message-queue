@@ -1361,27 +1361,29 @@ only for such a file.
 ### agy owner-input plugin
 
 ```text
-amq-remote agy install-prompt-hook     # installs ~/.agents/plugins/amq-owner
+amq-remote agy install-prompt-hook     # installs ~/.gemini/config/plugins/amq-owner
 amq-remote agy uninstall-prompt-hook   # removes only that AMQ plugin
 amq-remote agy prompt-hook             # the receiver the plugin runs
 ```
 
-Capture currently supports macOS only. Agy runs the command through its
-native tool shell; the wrapper requires POSIX `/bin/sh` and is named by an
-absolute path. The plugin handles `UserPromptSubmit` with a five-second
-timeout (the native field's unit is seconds). Its wrapper runs the stable
-installed `amq-remote`, prints `{}` if that binary is absent, and never adds
-context or blocks a prompt. The receiver has a four-second budget for the
-whole capture attempt. It records owner evidence only when the direct parent is
-the seat's live wake owner and the payload's conversation is that seat's
-current, certain agy binding. Capture remains subject to the explicit
+Capture supports macOS only; installation refuses other platforms. The
+explicit command writes the Agent Plugins 1.1.0 manifest and `hooks.json`
+under `~/.gemini/config/plugins/amq-owner` in agy's configuration folder.
+The portable `UserPromptSubmit` handler runs `./amq-owner-hook` from the
+plugin root. The wrapper requires POSIX `/bin/sh` and executes the stable
+installed `amq-remote` by absolute path. A missing stable binary exits 0 with
+no output. Empty stdout is no opinion; `{}` is not a valid no-op response.
+The receiver has a four-second budget for the whole local capture attempt.
+It records owner evidence only when the direct parent is the seat's live wake
+owner and the payload's conversation is that seat's current, certain agy
+binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is refused with a reason; use a
+direct launch without that setting. Capture remains subject to the explicit
 `amq instruction configure` consent and exact binding described in
 `docs/owner-instructions.md`. Installation never changes repository plugins,
-launch declarations, or setup digests. Doctor probes the installed receiver
-and names the install command as the remedy for a missing or stale path.
-Before downgrading to an `amq-remote` without the `agy` subcommand, run the
-uninstall command while the newer binary is still installed. Otherwise the
-old binary exits 2 with usage text instead of returning `{}`.
+launch declarations, or setup digests. Doctor probes an installed receiver;
+a missing-plugin note appears only when an enabled agy capture binding opts
+in. Before downgrading to an `amq-remote` without the `agy` subcommand, run
+the uninstall command while the newer binary is still installed.
 
 ### Approvals from the Buzz channel
 
