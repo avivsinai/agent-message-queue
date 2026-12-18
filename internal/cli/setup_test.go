@@ -143,8 +143,8 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 }
 
 func TestSetupPlainSessionFolderIsNotExisting(t *testing.T) {
-	// C41: the reported nested-folder setup case must not make an empty
-	// same-named directory look like an existing AMQ session.
+	// Reported nested-folder case: a plain same-named folder is not an
+	// existing AMQ session.
 	setupProjectFixture(t, "claude")
 	base := filepath.Join(t.TempDir(), ".agent-mail")
 	if err := fsq.EnsureRootDirs(base); err != nil {
