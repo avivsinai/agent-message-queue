@@ -211,10 +211,12 @@ original article, composer, forms and actions into the panel; it never clones
 them or resets the chat reading position. Close, List and phone layout restore
 the article. List and phone hide the panel buttons and keep only card text.
 The first fit measures the frame after the panel opens. A newly opened chat
-starts at its newest message. Hash navigation preserves
-explicit panel focus. Escape inside a non-empty composer does not close;
-elsewhere it closes, retains the draft, and returns focus to the live card. No-script views retain every article and the coordinator
-section. Print retains the selected team and the coordinator section.
+starts at its newest message. Hash navigation preserves explicit panel focus.
+Escape inside a non-empty composer does not close; elsewhere it closes,
+retains the draft, and returns focus to the live card. No-script views retain
+every article and the coordinator section. List and phone also keep the
+coordinator section available. Print retains every team article and the
+coordinator section.
 
 ## New team
 

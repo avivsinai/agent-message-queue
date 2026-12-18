@@ -212,11 +212,11 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
 		t.Fatal("server-rendered coordinator section is missing")
 	}
-	// #2682 review: the coordinator starts hidden and names its real target.
+	// #2682 review: the server keeps the coordinator reachable without Canvas.
 	floorLink := `<a href="#` + org.Root.Target + `">Open Floor</a>`
 	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
-	if !strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
-		t.Fatal("coordinator initial visibility or Floor target is wrong")
+	if strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
+		t.Fatal("coordinator server visibility or Floor target is wrong")
 	}
 	if at := strings.Index(html, "<script"); at >= 0 {
 		html = html[:at]
@@ -717,35 +717,6 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 		if len(team.Coders) != 20 {
 			t.Fatalf("large fleet team %s has %d coders", team.Session, len(team.Coders))
 		}
-	}
-}
-
-func TestTeamPanelFitsAfterOpening(t *testing.T) {
-	// #2682 review: the first fit must measure the frame after the panel narrows it.
-	start := strings.Index(teamOrgJS, "function setCanvasMode")
-	end := strings.Index(teamOrgJS, "function revealCanvasFocus")
-	if start < 0 || end < start {
-		t.Fatal("canvas mode function is missing")
-	}
-	mode := teamOrgJS[start:end]
-	sync := strings.Index(mode, "syncTeamPanel")
-	layout := strings.Index(mode, "layoutCanvas(parts)")
-	if sync < 0 || layout < 0 || sync > layout {
-		t.Fatal("canvas layout runs before panel synchronization")
-	}
-}
-
-func TestTeamPanelPrintKeepsCardText(t *testing.T) {
-	// #2682 part 3 review: the global print button rule must not erase card text.
-	if !strings.Contains(teamOrgJS, `element("span", "team-org-card-text")`) || !strings.Contains(teamOrgJS, `nameWrap.append(element("span", "team-org-name", face.name))`) {
-		t.Fatal("card text is not kept outside the JavaScript-only buttons")
-	}
-	// #2682 review: JavaScript printing keeps the selected team only.
-	if strings.Contains(teamOrgCSS, ".team-session[hidden], .team-coordinator-detail[hidden]") {
-		t.Fatal("print CSS reveals every hidden team article")
-	}
-	if !strings.Contains(teamOrgCSS, "@media (scripting: none)") || !strings.Contains(teamOrgCSS, ".team-coordinator-detail[hidden]") {
-		t.Fatal("no-JavaScript coordinator fallback is missing")
 	}
 }
 

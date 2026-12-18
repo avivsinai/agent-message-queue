@@ -108,9 +108,6 @@
   .team-org.is-canvas .team-org-coders > ul, .team-org.is-canvas .team-org-others > ul { display: grid; grid-template-columns: 1fr; gap: 10px; }
   .team-org.is-canvas .team-org-consultants > ul { display: flex; flex-direction: column; flex-wrap: nowrap; }
 }
-@media (scripting: none) {
-  .team-coordinator-detail[hidden] { display: block !important; }
-}
 @media screen and (max-width: 600px) {
   .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
 }
@@ -119,5 +116,5 @@
   .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
   .team-org-workspace, .team-detail:not([hidden]) { display: block !important; }
   .team-detail-bar { display: none; }
-  .team-coordinator-detail[hidden] { display: block !important; }
+  .team-session[hidden], .team-coordinator-detail[hidden] { display: block !important; }
 }
