@@ -191,6 +191,7 @@ func TestClaudePlansRenderSeatStatusFromAdmittedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.AMQExecutable = amq
+	t.Setenv("PATH", filepath.Dir(amq)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	request.ProviderVersion = "2.1.78"
 
 	fresh, err := adapter.PlanFresh(request)
@@ -226,6 +227,42 @@ func TestClaudePlansRenderSeatStatusFromAdmittedVersion(t *testing.T) {
 		if arg == "--settings" || i > 0 && plan.Argv[i-1] == "--settings" {
 			t.Fatalf("opt-out retained inline settings: %q", plan.Argv)
 		}
+	}
+}
+
+func TestClaudePlanWarnsAndOmitsDevelopmentHookPath(t *testing.T) {
+	developmentDir := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	if pathWithin(developmentDir, os.TempDir()) {
+		t.Fatalf("development image %q is inside TMPDIR %q", developmentDir, os.TempDir())
+	}
+	current, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	developmentAMQ := filepath.Join(developmentDir, "amq")
+	if err := os.WriteFile(developmentAMQ, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	project, executable := testExecutable(t, ClaudeProvider)
+	request := planRequest(project, ClaudeProvider)
+	request.AMQExecutable = developmentAMQ
+	request.ProviderVersion = "2.1.78"
+	request.EnvOverlay["AMQ_SEAT_STATUS"] = "1"
+	plan, err := NewClaudeAdapter(executable).PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.SeatStatusWarning, "no amq is on PATH") {
+		t.Fatalf("seat status warning = %q", plan.SeatStatusWarning)
+	}
+	if slices.Contains(plan.Argv, "--settings") || slices.Contains(plan.Argv, developmentAMQ) {
+		t.Fatalf("plan kept development hooks: %q", plan.Argv)
 	}
 }
 

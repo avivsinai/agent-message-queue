@@ -18,7 +18,7 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 		amq       func(*testing.T) string
 		wantHooks bool
 	}{
-		{name: "admitted template", wantHooks: true, amq: func(*testing.T) string { return "/usr/bin/true" }},
+		{name: "admitted template", wantHooks: true, amq: fakeHomebrewAMQ},
 		{name: "hook path failure still applies", amq: func(t *testing.T) string {
 			dir, err := os.MkdirTemp(os.TempDir(), "amq-seat-status-")
 			if err != nil {

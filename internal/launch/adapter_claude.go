@@ -151,9 +151,12 @@ func appendClaudeSeatStatus(request PlanRequest, argv []string) ([]string, strin
 	if request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" {
 		return argv, ""
 	}
-	hookBinary, err := HookAMQExecutable(request.AMQExecutable, request.ProjectRoot)
+	hookBinary, warning, err := HookAMQExecutable(request.AMQExecutable, request.ProjectRoot)
 	if err != nil {
 		return argv, fmt.Sprintf("seat status disabled: %v", err)
+	}
+	if warning != "" {
+		return argv, "seat status disabled: " + warning
 	}
 	settings, err := seatstatus.ClaudeSettingsJSONForRelease(hookBinary, request.ProviderVersion)
 	if err != nil {

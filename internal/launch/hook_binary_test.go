@@ -43,9 +43,12 @@ func TestHookAMQExecutableKeepsStableHomebrewLink(t *testing.T) {
 	}
 	for _, input := range []string{link, resolved} {
 		for _, root := range []string{project, ""} {
-			got, err := HookAMQExecutable(input, root)
+			got, warning, err := HookAMQExecutable(input, root)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if warning != "" {
+				t.Fatalf("stable link warning = %q", warning)
 			}
 			if got != link {
 				t.Fatalf("hook path for %q = %q, want stable link %q", input, got, link)

@@ -171,7 +171,7 @@ func TestKeepConversationRefusesForgedClaudeSettings(t *testing.T) {
 	_, provider := testExecutable(t, ClaudeProvider)
 	base := PlanRequest{
 		Handle: "worker", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
-		AMQExecutable: "/usr/bin/true", LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled,
+		AMQExecutable: fakeHomebrewAMQ(t), LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled,
 		EnvOverlay: map[string]string{"AMQ_SEAT_STATUS": "1"},
 	}
 	fresh, err := NewClaudeAdapter(provider).PlanFresh(base)

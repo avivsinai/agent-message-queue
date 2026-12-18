@@ -1206,15 +1206,7 @@ func twoClaudeSeats(t *testing.T) ReconcileRequest {
 // Two Claude seats used the shared launch nonce as their session ID (agent-message-queue-3x9b).
 func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
 	req := twoClaudeSeats(t)
-	amqPath, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	amqPath, err = filepath.EvalSymlinks(amqPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.AMQPath = amqPath
+	req.AMQPath = fakeHomebrewAMQ(t)
 	result, err := Reconcile(req)
 	if err != nil || result.Plan == nil || len(result.Plan.Agents) != 2 {
 		t.Fatalf("fresh plan: %+v, %v", result, err)

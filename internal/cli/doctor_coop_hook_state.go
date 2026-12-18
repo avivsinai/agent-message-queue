@@ -76,7 +76,9 @@ func doctorCoopSeat(root, ambientRoot string) agentidentity.Record {
 func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 	seat := doctorCoopSeat(root, ambientRoot)
 	home, homeErr := os.UserHomeDir()
-	bin, binErr := launch.HookAMQExecutable("", "")
+	// Doctor compares installed command identity. PATH durability is a launch
+	// and install warning, not a change to the installed command's identity.
+	bin, _, binErr := launch.HookAMQExecutable("", "")
 	var checks []doctorCheck
 	for _, name := range []string{harness.Claude, harness.Codex} {
 		label, remedy := "Claude co-op hooks", "amq coop install-hooks"
