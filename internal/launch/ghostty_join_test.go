@@ -56,18 +56,17 @@ func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
 // Review: https://github.com/avivsinai/agent-message-queue/pull/2642#issuecomment-7826187029
 // requires one new Ghostty seat per launch and refusal rows for every extra seat.
 func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
-	_, request, binding := seedGhosttyJoinRequest(t)
+	_, request, _ := seedGhosttyJoinRequest(t)
 	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{Handle: "demo-3", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
-	participants := make([]PrepareParticipant, 0, len(request.Config.Agents))
-	for _, agent := range request.Config.Agents {
-		participants = append(participants, PrepareParticipant{Handle: agent.Handle, Runnable: true, OnLive: OnLiveKeep})
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason {
+		t.Fatalf("multi-seat join = %+v, %v", result, err)
 	}
-	seats, join, reason := decideLiveSeats(participants, binding, InspectPresent, binding.Profile, false, nil, nil)
-	if join || reason != PlacementUnsupportedReason {
-		t.Fatalf("multi-seat join = %t, %q", join, reason)
+	if !strings.Contains(result.Remedy, "Ghostty adds one seat per launch") {
+		t.Fatalf("multi-seat remedy = %q", result.Remedy)
 	}
 	refused := 0
-	for _, seat := range seats {
+	for _, seat := range result.Seats {
 		if seat.Handle == "demo-2" || seat.Handle == "demo-3" {
 			if seat.Decision != SeatRefused || seat.ReasonCode != PlacementUnsupportedReason {
 				t.Fatalf("created seat was not marked refused: %+v", seat)
@@ -76,7 +75,7 @@ func TestGhosttyJoinPreviewRefusesEveryExtraSeat(t *testing.T) {
 		}
 	}
 	if refused != 2 {
-		t.Fatalf("refused created seats = %d, want 2: %+v", refused, seats)
+		t.Fatalf("refused created seats = %d, want 2: %+v", refused, result.Seats)
 	}
 }
 
