@@ -104,7 +104,8 @@ func TestParkedCohortOffersNonStackingDeliveryAtBound(t *testing.T) {
 	}
 
 	// A busy draft defers delivery without spending the promotion or moving
-	// the parked offer onto the two-minute retry ladder (R2, 2026-12-18).
+	// the parked offer onto the two-minute retry ladder
+	// (agent-message-queue-pnes).
 	busyAt := firstOffer.Add(wakeDoorbellAttentionRetryMax)
 	wantOffer := busyAt.Add(wakeDoorbellAttentionRetryMax)
 	beforePromotion := state.reminderAttempts
