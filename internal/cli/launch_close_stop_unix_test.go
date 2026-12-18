@@ -376,6 +376,47 @@ func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 	}
 }
 
+func TestLaunchCloseStopReportsLiveSeatWhenBackendRefusesClose(t *testing.T) {
+	// Regression: #2665 acceptance reported a live Pi pane as already_exited
+	// when the tmux vacancy preview refused close before execidentity publication.
+	backend := &fakeCloseStopBackend{rejectPlan: true}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.PiProvider, self)
+	// The accepted fake-Pi launch had a joined-seat ticket, without the older
+	// TmuxPane process anchor synthesized by writeCloseStopTicket.
+	lease, err := launch.AcquireLease(pinned, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.LoadExecutionTicket(pinned, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TmuxPane = nil
+	ticket.SeatLayoutNonce = binding.LaunchNonce
+	if err := launch.WriteExecutionTicket(pinned, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
+	})
+	var got launch.LayoutCloseResult
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "ownership_unverified" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != "still_running" || got.Targets[0].Outcome != "refused" || backend.closed != 0 {
+		t.Fatalf("live Pi seat refused by backend: err=%v out=%q closed=%d", err, out, backend.closed)
+	}
+}
+
 func TestLaunchCloseStopRefusesWakeDriftDuringBackendPreview(t *testing.T) {
 	// Regression: preflight wake plan must remain immutable across backend preview
 	// so a new wake or replacement generation appearing before apply is refused.
