@@ -212,7 +212,7 @@ func (cfg *wakeConfig) reminderHold(now time.Time) (time.Duration, bool) {
 	if !cfg.guardedInputEnabled() || cfg.inputGuard.lastOwnRead.IsZero() {
 		return 0, false
 	}
-	stale := cfg.settings.inputStaleFor
+	stale := cfg.staleReleaseFor()
 	if stale <= 0 {
 		return wakeDoorbellRetryMax, true
 	}

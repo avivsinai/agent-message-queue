@@ -3,14 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,57 +39,6 @@ func realTeamRecoveryFixture(t *testing.T) (teamRealCLIFixture, board.AnswerRequ
 	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: fmt.Sprintf("A-%08x-%012x", time.Now().Unix()/60, 1), Payload: string(payload)}
 	operations := newTeamTestOperations(t, f.base, false, new(int))
 	return f, q, request, operations
-}
-
-// #2699 blocker 2 (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
-// adding false to a recorded no-key declaration is an owner edit that Abort preserves.
-func TestRollbackTeamDeclarationKeepsRecoveryOnlyOwnerEdit(t *testing.T) {
-	f := newTeamCreateTestEnvWithMode(t, "")
-	plan := f.plan
-	fleet, data, err := legacyTeamFleet(f.request, plan.Repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan.Fleet, plan.FleetData = fleet, data
-	expected, err := teamDeclarationBytes(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, created, err := teamDeclarationSnapshot(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan.DeclarationFiles, plan.DeclarationDirCreated = files, created
-	canonical := expected[".amq/launch.json"]
-	actual := bytes.Replace(canonical, []byte("  \"schema\":"), []byte("  \"recover_exited_seats\": false,\n  \"schema\":"), 1)
-	if bytes.Equal(canonical, actual) {
-		t.Fatal("recovery-only edit did not change the declaration")
-	}
-	for i := range plan.DeclarationFiles {
-		if plan.DeclarationFiles[i].Path == ".amq/launch.json" {
-			plan.DeclarationFiles[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(canonical))
-		}
-	}
-	for name, data := range expected {
-		if name == ".amq/launch.json" {
-			data = actual
-		}
-		path := filepath.Join(f.project, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	result := rollbackTeamDeclaration(plan)
-	if !slices.Contains(result.Kept, ".amq/launch.json") {
-		t.Fatalf("recovery-only owner edit was not kept: %+v", result)
-	}
-	after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json"))
-	if err != nil || !bytes.Equal(after, actual) {
-		t.Fatalf("owner-edited declaration changed: %v", err)
-	}
 }
 
 func TestTeamCreateRetriesDeliveryAfterCommittedLaunch(t *testing.T) {

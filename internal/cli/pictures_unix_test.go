@@ -262,34 +262,36 @@ func TestPicturePublishFailureReturnsCommittedAndFinishesSteps(t *testing.T) {
 			if jsonOutput {
 				args = append(args, "--json")
 			}
-			stdout, _, err := captureEnvOutput(t, func() error {
-				done := make(chan error, 1)
-				go func() { done <- runSend(args) }()
-				remote := fsq.AgentRemoteFiles(root, reservedHumanHandle)
-				deadline := time.Now().Add(5 * time.Second)
-				for {
-					entries, _ := os.ReadDir(remote)
-					staged := ""
-					for _, entry := range entries {
-						if strings.HasPrefix(entry.Name(), ".incoming-") {
-							staged = entry.Name()
-							break
-						}
-					}
-					if staged != "" {
-						final := strings.TrimPrefix(staged, ".incoming-")
-						if err := os.WriteFile(filepath.Join(remote, final), []byte("collision"), 0o600); err != nil {
-							t.Fatal(err)
-						}
-						break
-					}
-					if time.Now().After(deadline) {
-						t.Fatal("did not observe staged picture")
-					}
-					time.Sleep(100 * time.Microsecond)
+			remote := fsq.AgentRemoteFiles(root, reservedHumanHandle)
+			collisionCreated := false
+			// The staged name is durable when Store syncs its directory. Create
+			// the racing final name at that exact point instead of polling for a
+			// staging window that can close before this test is scheduled.
+			t.Cleanup(fsq.SetPackageSyncDirFaultForTest(func(dir string) error {
+				if collisionCreated || filepath.Clean(dir) != filepath.Clean(remote) {
+					return nil
 				}
-				return <-done
-			})
+				entries, err := os.ReadDir(remote)
+				if err != nil {
+					return fmt.Errorf("read staged picture: %w", err)
+				}
+				for _, entry := range entries {
+					if !strings.HasPrefix(entry.Name(), ".incoming-") {
+						continue
+					}
+					final := strings.TrimPrefix(entry.Name(), ".incoming-")
+					if err := os.WriteFile(filepath.Join(remote, final), []byte("collision"), 0o600); err != nil {
+						return fmt.Errorf("create publish collision: %w", err)
+					}
+					collisionCreated = true
+					break
+				}
+				return nil
+			}))
+			stdout, _, err := captureEnvOutput(t, func() error { return runSend(args) })
+			if !collisionCreated {
+				t.Fatalf("picture store did not reach its staging sync; send error = %v", err)
+			}
 			var committed *fsq.CommittedDurabilityError
 			if !errors.As(err, &committed) || !strings.Contains(err.Error(), "committed delivery") {
 				t.Fatalf("publish failure = %v, want committed delivery error", err)

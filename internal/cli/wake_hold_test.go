@@ -445,8 +445,8 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 		t.Fatalf("drive reached %d attempts, want the cap %d", got, wakeDoorbellLifetimeAttemptCap)
 	}
 
-	// Review deferral case (https://github.com/avivsinai/agent-message-queue/pull/2714#issuecomment-7830285862):
-	// a deferred promotion must not become immediately due on every scan.
+	// Review deferral case (https://github.com/avivsinai/agent-message-queue/pull/2714#issuecomment-7833460724):
+	// an input-guard deferral must not become immediately due on every scan.
 	t.Run("deferred promoted attempt", func(t *testing.T) {
 		current := wakeDoorbellTestFiles(t, "pending.md")
 		now := time.Unix(1_800_000_000, 0)
@@ -461,7 +461,8 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 		if !plan.promotedParkedOffer {
 			t.Fatal("first parked offer was not promoted")
 		}
-		recordWakeAttempt(&cfg, offer, current, deferredInjectorErrorForTest())
+		cfg.lastAttemptTransientAttention = true
+		recordWakeAttempt(&cfg, offer, current, nil)
 		if cfg.doorbell.promotedOffer {
 			t.Fatal("deferred outcome spent the promotion")
 		}
@@ -471,8 +472,9 @@ func TestParkedOfferWithoutBridgeTypesOnce(t *testing.T) {
 		}
 		attempts := cfg.doorbell.attempts
 		for range 5 {
-			if plan := promoteParkedTerminalOffer(&cfg, cfg.doorbell.planHeld(offer, current, nil)); plan.attempt {
-				t.Fatalf("immediate reattempt: plan = %+v", plan)
+			plan := promoteParkedTerminalOffer(&cfg, cfg.doorbell.planHeld(offer, current, nil))
+			if plan.attempt {
+				recordWakeAttempt(&cfg, offer, current, nil)
 			}
 		}
 		if cfg.doorbell.attempts != attempts {
