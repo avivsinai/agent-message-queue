@@ -1483,7 +1483,7 @@ func TestWakePiBridgeBudgetLineTypesInPasteMode(t *testing.T) {
 	h.cfg.wakeOwner = nil
 	h.typedChunks()
 	var delivered []string
-	for i := 0; i < 10 && len(delivered) == 0; i++ {
+	for i := 0; i < 10; i++ {
 		h.advance(5 * time.Minute)
 		heartbeat()
 		h.deliver()
