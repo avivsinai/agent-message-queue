@@ -35,8 +35,12 @@ type TeamOrgNode struct {
 	State        string `json:"state"`
 	StateWord    string `json:"state_word"`
 	WaitingCount int    `json:"waiting_count"`
+	PromptNote   string `json:"prompt_note"`
 	Target       string `json:"target,omitempty"`
+	teamName     string
 }
+
+func (node TeamOrgNode) TeamName() string { return node.teamName }
 
 type teamOrgSeatKey struct {
 	session string
@@ -134,6 +138,9 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		case len(team.Leads) == 0:
 			team.LeadNote = "no lead recorded"
 		}
+		if len(team.Leads) == 1 && team.LeadNote == "" {
+			team.Leads[0].teamName = team.Name
+		}
 		if len(session.Agents) == 0 {
 			team.SeatNote = "no seats"
 		}
@@ -213,7 +220,16 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	node := TeamOrgNode{
 		Session: session, Handle: clean(face.Handle), Model: clean(face.Model),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
-		WaitingCount: len(face.Waiting),
+		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported",
+	}
+	station, hasStation := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
+	if station.Dialog != nil {
+		switch station.Dialog.State {
+		case "open":
+			node.PromptNote = "waits on a prompt"
+		case "unconfirmed":
+			node.PromptNote = "prompt state not confirmed"
+		}
 	}
 	if len(face.Waiting) > 0 {
 		node.State = "waits"
@@ -230,10 +246,8 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 			}
 		}
 	}
-	if len(face.Waiting) == 0 && index.floor {
-		if _, ok := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]; ok {
-			node.Target = stationPlateID(session, face.Handle)
-		}
+	if len(face.Waiting) == 0 && index.floor && hasStation {
+		node.Target = stationPlateID(session, face.Handle)
 	}
 	return node
 }

@@ -33,6 +33,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"cleanup",
 			"instruction accept",
 			"instruction configure",
+			"instruction import",
 			"instruction promote",
 			"instruction resolve",
 			"instruction supersede",
