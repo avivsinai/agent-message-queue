@@ -61,7 +61,17 @@ func (values *teamRootStrings) Set(value string) error {
 	return nil
 }
 
-func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
+func runTeam(args []string, stdin io.Reader, stdout io.Writer) int {
+	if len(args) >= 1 && args[0] == "new" {
+		return runTeamNewWithSync(args[1:], stdin, stdout, runSync)
+	}
+	if len(args) >= 1 && args[0] == "defaults" {
+		if err := runTeamDefaults(args[1:], stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitcode.GetExitCode(err)
+		}
+		return 0
+	}
 	if len(args) >= 2 && args[0] == "roots" && args[1] == "add" {
 		if err := runTeamRootsAdd(args[2:], stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
