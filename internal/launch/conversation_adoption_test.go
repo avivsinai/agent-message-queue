@@ -17,12 +17,14 @@ import (
 
 type recordingNativeInspector struct {
 	calls      int
+	versions   []string
 	inspection NativeConversationInspection
 	err        error
 }
 
 func (i *recordingNativeInspector) InspectNativeConversation(_ context.Context, inspection NativeConversationInspection) error {
 	i.calls++
+	i.versions = append(i.versions, inspection.ProviderVersion)
 	i.inspection = inspection
 	return i.err
 }
@@ -91,7 +93,9 @@ func TestAgyNativeConversationAdoptionReachesPendingClaim(t *testing.T) {
 	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
 		t.Fatalf("agy adoption reconcile = %#v, %v", result, err)
 	}
-	if inspector.calls != 2 || inspector.inspection.ProviderVersion != AgyAdoptionVerifiedVersion || inspector.inspection.Conversation.Provider != AgyProvider {
+	if inspector.calls != 2 || len(inspector.versions) != 2 ||
+		inspector.versions[0] != AgyAdoptionVerifiedVersion || inspector.versions[1] != AgyAdoptionVerifiedVersion ||
+		inspector.inspection.Conversation.Provider != AgyProvider {
 		t.Fatalf("agy inspection = %#v, calls = %d", inspector.inspection, inspector.calls)
 	}
 	ticket, err := LoadExecutionTicket(request.Root, "claude")

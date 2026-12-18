@@ -576,8 +576,7 @@ completed `MODEL / PLANNER_RESPONSE / DONE` or `MODEL / GENERIC / DONE` turn.
 Missing or corrupt metadata,
 legacy transcripts without the per-conversation DB, multiple workspaces,
 subagent or parent-linked conversations, incomplete turns, rollback journals,
-and live or same-boot sources refuse with a typed adoption reason and a
-fresh-seat or single-workspace remedy.
+and live or same-boot sources refuse with a typed adoption reason.
 
 Cwd proof binds a path and its current directory identity, not the directory's
 creation history. Removing and recreating a worktree at the same path is the

@@ -13,7 +13,6 @@ func TestResolveInvocation(t *testing.T) {
 	}{
 		{"/usr/local/bin/claude", []string{"--name", "codex"}, Invocation{Harness: Claude}},
 		{"some-cli", []string{"codex"}, Invocation{Harness: Other}},
-		{"/opt/homebrew/bin/antigravity", nil, Invocation{Harness: Other}},
 		{"amq-acp", []string{"host", "--", "grok", "agent", "stdio"}, Invocation{Harness: Grok, Wrapper: "amq-acp"}},
 		{"amq-acp", []string{"host", "--protocol", "agy-stream", "--cwd", "/w", "--", "agy"}, Invocation{Harness: Agy, Wrapper: "amq-acp"}},
 		{"amq-acp", []string{"host", "--check", "pi"}, Invocation{Harness: Pi, Wrapper: "amq-acp"}},

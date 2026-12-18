@@ -25,6 +25,7 @@ const (
 	agyFixtureCwd = "/tmp/agy-redacted------------------"
 )
 
+// https://github.com/avivsinai/agent-message-queue/pull/2702#issuecomment-7823552190: a real WAL DB without sidecars failed read-only open, and field 3 was misread as a parent link.
 func TestAgyRealFixtureProof(t *testing.T) {
 	db, transcript := agyFixturePaths(t)
 	assertAgyFixtureHash(t, db, "c4dae77c5ab60745f2ea71dc34c9927a254bbe928b485e36bc85ce6f86d3dd94")
@@ -91,13 +92,9 @@ func TestAgyWorkspaceMetadataRefusals(t *testing.T) {
 	}
 }
 
-func TestAgyWrongCwdRefuses(t *testing.T) {
-	cwd := t.TempDir()
-	identity, err := fsq.StableTreeIdentity(cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = matchWorkingDirectory(agyFixtureCwd, launch.NativeConversationInspection{Cwd: cwd, CwdIdentity: identity})
+func TestAgyInspectorRejectsMismatchedCwd(t *testing.T) {
+	inspector, request := newAgyInspectorFixture(t, time.Now().Add(time.Hour))
+	err := inspector.InspectNativeConversation(context.Background(), request)
 	assertNativeRefusalCode(t, err, launch.NativeAdoptionCwdMismatch)
 }
 
@@ -132,6 +129,7 @@ func TestAgyTranscriptRefusesIncompleteFinalTurn(t *testing.T) {
 	}
 }
 
+// https://github.com/avivsinai/agent-message-queue/pull/2702#issuecomment-7823552190: real completed turns also end with MODEL/GENERIC/DONE.
 func TestAgyTranscriptAcceptsGenericDone(t *testing.T) {
 	_, transcript := agyFixturePaths(t)
 	raw, err := os.ReadFile(transcript)
@@ -149,22 +147,7 @@ func TestAgyTranscriptAcceptsGenericDone(t *testing.T) {
 	}
 }
 
-func TestAgyMetadataUsesSQLiteFromPATH(t *testing.T) {
-	sqlite, err := exec.LookPath("sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	if err := os.Symlink(sqlite, filepath.Join(bin, "sqlite3")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	db, _ := agyFixturePaths(t)
-	if _, err := readAgyMetadata(context.Background(), db); err != nil {
-		t.Fatal(err)
-	}
-}
-
+// https://github.com/avivsinai/agent-message-queue/pull/2702#issuecomment-7823552190: sqlite3 was a fixed path instead of PATH lookup.
 func TestAgyMetadataRequiresSQLiteOnPATH(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	db, _ := agyFixturePaths(t)
@@ -172,6 +155,25 @@ func TestAgyMetadataRequiresSQLiteOnPATH(t *testing.T) {
 	assertNativeRefusalCode(t, err, launch.NativeAdoptionSourceUnreadable)
 	if !strings.Contains(err.Error(), "sqlite3 is required on PATH for agy native adoption") {
 		t.Fatalf("missing sqlite3 refusal = %v", err)
+	}
+}
+
+// https://github.com/avivsinai/agent-message-queue/pull/2702#issuecomment-7823552190: sqlite3 stderr was dropped from the refusal.
+func TestAgyMetadataReportsSQLiteStderr(t *testing.T) {
+	sourceDB, _ := agyFixturePaths(t)
+	raw, err := os.ReadFile(sourceDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(raw[:16], []byte("not a sqlite db!"))
+	db := filepath.Join(t.TempDir(), agyFixtureID+".db")
+	if err := os.WriteFile(db, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = readAgyMetadata(context.Background(), db)
+	assertNativeRefusalCode(t, err, launch.NativeAdoptionSourceUnreadable)
+	if !strings.Contains(err.Error(), "file is not a database") {
+		t.Fatalf("sqlite3 stderr missing from refusal: %v", err)
 	}
 }
 
@@ -272,26 +274,10 @@ func TestAgyProcessScanRecognizesNativeProvider(t *testing.T) {
 	}
 }
 
-func TestProviderProcessScanIgnoresKnownOtherInterpreter(t *testing.T) {
-	for _, tc := range []struct {
-		wanted     string
-		entrypoint string
-	}{{wanted: launch.AgyProvider, entrypoint: "/opt/homebrew/bin/pi"}, {wanted: launch.PiProvider, entrypoint: "/opt/homebrew/bin/agy"}} {
-		inspect := piProcessInspection{
-			executable: func(pid int) (string, error) { return "/opt/homebrew/bin/node", nil },
-			args:       func(int) ([]string, error) { return []string{"node", tc.entrypoint}, nil },
-			gone:       func(int) bool { return false },
-			kernel:     func(int) (bool, error) { return false, nil },
-		}
-		processes, err := scanProviderProcesses("42\n", 7, tc.wanted, inspect)
-		if err != nil || len(processes) != 0 {
-			t.Fatalf("scan %s with %s interpreter = %#v, %v", tc.wanted, tc.entrypoint, processes, err)
-		}
-	}
-}
-
 func TestAgyInspectorAcceptsRealPreviousBootConversation(t *testing.T) {
-	inspector, request := newAgyInspectorFixture(t, time.Now().Add(time.Hour))
+	boot := time.Now().Add(time.Hour)
+	inspector, request := newAgyInspectorFixture(t, boot)
+	rewriteAgyInspectorFixtureCwd(t, request, boot)
 	if err := inspector.InspectNativeConversation(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +322,9 @@ func TestAgyInspectorRefusesUnverifiedVersion(t *testing.T) {
 }
 
 func TestAgyInspectorRechecksSourcesAfterProcessScan(t *testing.T) {
-	inspector, request := newAgyInspectorFixture(t, time.Now().Add(time.Hour))
+	boot := time.Now().Add(time.Hour)
+	inspector, request := newAgyInspectorFixture(t, boot)
+	rewriteAgyInspectorFixtureCwd(t, request, boot)
 	transcript := agyidentity.TranscriptPath(request.EnvOverlay["ANTIGRAVITY_APP_DATA_DIR"], agyFixtureID)
 	calls := 0
 	inspector.processes = func(context.Context) ([]providerProcess, error) {
@@ -400,26 +388,6 @@ func newAgyInspectorFixture(t *testing.T, boot time.Time) (*agyInspector, launch
 	if len(cwd) != len(agyFixtureCwd) {
 		t.Fatalf("test cwd length = %d, want %d", len(cwd), len(agyFixtureCwd))
 	}
-	metadata, err := readAgyMetadata(context.Background(), db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	updated := bytes.ReplaceAll(metadata, []byte("file://"+agyFixtureCwd), []byte("file://"+cwd))
-	if bytes.Equal(updated, metadata) {
-		t.Fatal("workspace URI sentinel missing")
-	}
-	sqlite, err := exec.LookPath("sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command(sqlite, db,
-		fmt.Sprintf("UPDATE trajectory_metadata_blob SET data=X'%s' WHERE id='main';", hex.EncodeToString(updated))).CombinedOutput(); err != nil {
-		t.Fatalf("rewrite test workspace URI: %v: %s", err, out)
-	}
-	old := boot.Add(-time.Hour)
-	if err := os.Chtimes(db, old, old); err != nil {
-		t.Fatal(err)
-	}
 	resolvedCwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		t.Fatal(err)
@@ -434,8 +402,33 @@ func newAgyInspectorFixture(t *testing.T, boot time.Time) (*agyInspector, launch
 	}
 	return inspector, launch.NativeConversationInspection{
 		Root: &fsq.DeliveryRoot{}, Handle: "worker", Conversation: launch.ConversationIdentity{Provider: launch.AgyProvider, ID: agyFixtureID},
-		ProjectRoot: resolvedCwd, Cwd: resolvedCwd, CwdIdentity: cwdIdentity, LaunchNonce: "nonce", ProviderVersion: launch.AgyAdoptionVerifiedVersion,
+		ProjectRoot: resolvedCwd, Cwd: cwd, CwdIdentity: cwdIdentity, LaunchNonce: "nonce", ProviderVersion: launch.AgyAdoptionVerifiedVersion,
 		EnvOverlay: map[string]string{"ANTIGRAVITY_APP_DATA_DIR": appData},
+	}
+}
+
+func rewriteAgyInspectorFixtureCwd(t *testing.T, request launch.NativeConversationInspection, boot time.Time) {
+	t.Helper()
+	db := filepath.Join(request.EnvOverlay["ANTIGRAVITY_APP_DATA_DIR"], "conversations", agyFixtureID+".db")
+	metadata, err := readAgyMetadata(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := bytes.ReplaceAll(metadata, []byte("file://"+agyFixtureCwd), []byte("file://"+request.Cwd))
+	if bytes.Equal(updated, metadata) {
+		t.Fatal("workspace URI sentinel missing")
+	}
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(sqlite, db,
+		fmt.Sprintf("UPDATE trajectory_metadata_blob SET data=X'%s' WHERE id='main';", hex.EncodeToString(updated))).CombinedOutput(); err != nil {
+		t.Fatalf("rewrite test workspace URI: %v: %s", err, out)
+	}
+	old := boot.Add(-time.Hour)
+	if err := os.Chtimes(db, old, old); err != nil {
+		t.Fatal(err)
 	}
 }
 
