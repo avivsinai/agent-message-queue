@@ -212,11 +212,25 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
 		t.Fatal("server-rendered coordinator section is missing")
 	}
+	// #2682 review: the coordinator starts hidden and names its real target.
+	floorLink := `<a href="#` + org.Root.Target + `">Open Floor</a>`
+	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
+	if !strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
+		t.Fatal("coordinator initial visibility or Floor target is wrong")
+	}
 	if at := strings.Index(html, "<script"); at >= 0 {
 		html = html[:at]
 	}
 	if strings.Contains(html, "data-team-org-open") {
 		t.Fatal("no-JavaScript markup contains a dead panel button")
+	}
+	org.Root.WaitingCount = 1
+	page.Reset()
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), floorLink) {
+		t.Fatal("coordinator waiting target is labelled Floor")
 	}
 }
 
@@ -710,6 +724,13 @@ func TestTeamPanelPrintKeepsCardText(t *testing.T) {
 	// #2682 part 3 review: the global print button rule must not erase card text.
 	if !strings.Contains(teamOrgCSS, ".team-org-card-open, button.team-org-name { display: block !important; }") {
 		t.Fatal("print CSS does not restore JavaScript-created card text")
+	}
+	// #2682 review: JavaScript printing keeps the selected team only.
+	if strings.Contains(teamOrgCSS, ".team-session[hidden], .team-coordinator-detail[hidden]") {
+		t.Fatal("print CSS reveals every hidden team article")
+	}
+	if !strings.Contains(teamOrgCSS, "@media (scripting: none)") || !strings.Contains(teamOrgCSS, ".team-coordinator-detail[hidden]") {
+		t.Fatal("no-JavaScript coordinator fallback is missing")
 	}
 }
 

@@ -47,6 +47,7 @@
       selected = articles.filter(function (article) { return !article.hidden; })[0] || articles[0] || null;
     }
     articles.forEach(function (article) { article.hidden = article !== selected; });
+    view.dataset.teamSelected = selected ? selected.id : "";
     var title = view.querySelector("[data-team-title]");
     if (title) { title.textContent = selected ? selected.dataset.teamName : requested && valid ? name : "Team"; }
     Array.prototype.forEach.call(view.querySelectorAll("[data-team-state]"), function (chip) {
@@ -83,6 +84,17 @@
       remember(pane);
     });
   }
+  function move(node, parent, next) {
+    var saved = panes(node).map(function (pane) {
+      return {pane:pane, top:pane.scrollTop, atBottom:pane.scrollHeight - pane.scrollTop - pane.clientHeight < 24};
+    });
+    parent.insertBefore(node, next);
+    saved.forEach(function (entry) {
+      entry.pane.scrollTop = entry.atBottom ? entry.pane.scrollHeight : Math.min(entry.top, entry.pane.scrollHeight);
+      remember(entry.pane);
+    });
+  }
+  window.amqMoveTeamChat = move;
   window.amqRestoreTeamChat = restore;
   function initialize() {
     // Preserve the reading position before native disclosure activation can

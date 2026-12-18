@@ -123,7 +123,7 @@ func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	}
 	harness := `
 const vm = require("vm");
-const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; return [];}};
+const view = {dataset:{}, hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; return [];}};
 const articles = [];
 const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
 const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
@@ -165,6 +165,12 @@ articles.length = 0;
 context.window.location.hash = "";
 context.window.amqRestoreTeamChat(view);
 assert.strictEqual(empty.textContent, "No teams are available.", "an empty Team page claims the route is not a team name");
+// #2682 review: a browser move can reset scrollTop to zero.
+const pane = {scrollTop:37, scrollHeight:1000, clientHeight:100, dataset:{teamChat:"alpha"}, closest(){return {hidden:false};}, addEventListener(){}};
+const moving = {querySelectorAll(s){return s === "[data-team-chat]" ? [pane] : [];}};
+const parent = {insertBefore(){pane.scrollTop = 0;}};
+context.window.amqMoveTeamChat(moving, parent, null);
+assert.strictEqual(pane.scrollTop, 37, "moving the original article reset the chat reading position");
 `
 	runPageScript(t, harness, string(data))
 }

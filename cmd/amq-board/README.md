@@ -206,11 +206,13 @@ The chart adds no execution controls or another data read.
 On desktop Canvas, a card or the team index opens the existing team article in
 one detail panel. A coder selection highlights its Agents row without adding a
 new URL fragment. The coordinator has a server-rendered section with its
-recorded state, questions and Inbox link. JavaScript moves the original
-article, composer, forms and actions into the panel; it never clones them.
-Close, List and phone layout restore the article. Escape preserves a non-empty
-composer, otherwise it closes and returns focus to the card. No-script and
-print views retain every article and the coordinator section.
+recorded state, questions and Inbox or Floor link. JavaScript moves the
+original article, composer, forms and actions into the panel; it never clones
+them or resets the chat reading position. Close, List and phone layout restore
+the article. List disables the panel buttons and clears their expanded state.
+Escape preserves a non-empty composer, otherwise it closes and returns focus
+to the live card. No-script views retain every article and the coordinator
+section. Print retains the selected team and the coordinator section.
 
 ## New team
 
