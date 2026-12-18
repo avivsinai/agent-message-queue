@@ -133,6 +133,39 @@ func TestSetupRootBaseAndExistingSession(t *testing.T) {
 	}
 }
 
+func TestSetupPlainSessionFolderIsNotExisting(t *testing.T) {
+	// C41: the reported nested-folder setup case must not make an empty
+	// same-named directory look like an existing AMQ session.
+	setupProjectFixture(t, "claude")
+	base := filepath.Join(t.TempDir(), ".agent-mail")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "team")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	output, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--root", root, "--agents", "worker=claude", "--default-session", "team", "--launcher-preference", "commands", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result setupResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatal(err)
+	}
+	wantSession := filepath.Join(root, "team")
+	for _, change := range result.Preview.Changes {
+		if change.Action == "ensure queue and roster mailboxes" && change.Path != wantSession {
+			t.Fatalf("plain folder provision path = %q, want %q", change.Path, wantSession)
+		}
+	}
+	if err := validateSetupMailbox(wantSession, "worker"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	project := setupProjectFixture(t, "claude", "codex", "grok", launch.CursorProvider)
 	const gitignoreBefore = "# user-owned bytes\ncustom/cache\n"
