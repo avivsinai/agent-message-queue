@@ -17,7 +17,7 @@ import (
 // Zap Z7: a moved root plans from its local declaration. The old host's
 // journal and terminal identities are history, never a plan or a recovery source.
 func foreignJournalFixture(t *testing.T) (ReconcileRequest, *reconcileBackend) {
-	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
 	req := reconcileFixture(t, backend)
 	req.Placement = &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, StaggerMS: 250, ConsultantNs: []int{1, 2}}
 	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())

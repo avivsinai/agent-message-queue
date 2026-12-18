@@ -815,6 +815,36 @@ and `rex`.
   the same two confirmation routes. An unreadable trust store instead keeps
   `trust_state_unreadable`; it never falls through to the confirmation prompt.
 
+In the project declaration (`.amq/launch.json`), the optional `layout.target`
+is a placement target: `current_window`, `new_window`, or `session`. A plain
+`amq launch` reads it. `--plan` does not read the declaration: its placement
+is the `--placement` it is given, or the backend's default. Without the field,
+each backend keeps its default target. `amq setup` keeps the field, from a
+fleet file or from the declaration it rewrites.
+
+```json
+{"layout": {"type": "columns", "target": "current_window"}}
+```
+
+- With `current_window`, tmux and Rex open the seats beside the pane that runs
+  `amq launch`: tmux reads `TMUX_PANE`, and Rex reads the pane of `REX_BLOCK`.
+  Outside a tmux pane the launch refuses with `placement_unsupported` and
+  names the missing value. Rex is not an available launcher outside a Rex
+  pane.
+- A backend that cannot place the target refuses with `placement_unsupported`
+  and exit `6` before it writes or creates anything, and `--dry-run` reports
+  the same refusal. It does not use another target in its place. With
+  `layout.type` `main`, only cmux places `current_window`, in its ordinary
+  columns layout.
+- A retry after an interrupted launch stays in the recorded window whichever
+  pane runs it. A journal that moved from another host names no pane of this
+  host, so that launch finds its own pane.
+- A Rex join with `--on-live keep` stays in the bound tab. A tmux or Ghostty
+  join refuses any declared target with `placement_unsupported`.
+- `amq launch resume` does not choose a pane. For a `current_window` team on
+  tmux or Rex it refuses with `placement_unsupported`; run `amq launch` in
+  the pane to open the team beside.
+
 In the project declaration (`.amq/launch.json`), new setup declarations and
 board-created teams write the optional top-level boolean `recover_exited_seats`
 as true. An existing declaration without the key keeps recovery off; add the
