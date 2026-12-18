@@ -26,7 +26,7 @@ func (adapter *CursorAdapter) ValidateCommittedConfig(request CommittedConfigReq
 	if err := validateCursorBypassArgs(request.Args, true); err != nil {
 		return err
 	}
-	return validateCommittedConfig(request, cursorEnvRules(), cursorArgRules())
+	return validateCommittedConfig(request, cursorEnvRules(), cursorArgRules(), cursorBypassArgs())
 }
 
 func (adapter *CursorAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
