@@ -1096,6 +1096,17 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, fmt.Errorf("identify provider process: %w", err)
 		}
 		if ticket.State == ExecutionSpawnAttempted && ticket.Provider == AgyProvider && ticket.ConversationID != "" {
+			// A future agy seat backend must refresh its seat holder in this same write.
+			// Rebind only this process or a holder proven dead after a crash.
+			prior := ticket.ProviderProcess
+			if prior == nil {
+				return ticket, fmt.Errorf("agy resume replay has no recorded provider process; start a new launch")
+			}
+			if !sameProcessHolder(*prior, provider) {
+				if state, detail := InspectHolder(*prior); state != LeaseStale {
+					return ticket, fmt.Errorf("agy resume is still owned by process %d (%s); stop it, then retry", prior.PID, detail)
+				}
+			}
 			ticket.ProviderProcess = &provider
 			return acknowledgeAgyResume(root, lease, ticket)
 		}
@@ -1647,7 +1658,11 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 			_, err = CompareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionIdentityAcquired, "spawn_failed")
 			return err
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
+		from := ExecutionSpawnAttempted
+		if ticket.Provider == AgyProvider && ticket.State == ExecutionAcknowledged {
+			from = ExecutionAcknowledged
+		}
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = nil
 		})
 		return err

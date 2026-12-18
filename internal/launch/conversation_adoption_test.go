@@ -589,10 +589,15 @@ func TestNativeConversationRejectsDuplicateAcrossAdapterAliases(t *testing.T) {
 	}
 }
 
+// #2711 maintainer review: sibling ready, ticket, and pending owners were invisible to the selected session.
 func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 	const nativeID = "11111111-1111-4111-8111-111111111111"
 	for _, provider := range []string{ClaudeProvider, PiProvider, AgyProvider} {
-		for _, ownerKind := range []string{"ready", "ticket"} {
+		ownerKinds := []string{"ready", "ticket"}
+		if provider == PiProvider {
+			ownerKinds = append(ownerKinds, "pending")
+		}
+		for _, ownerKind := range ownerKinds {
 			t.Run(provider+"/"+ownerKind, func(t *testing.T) {
 				request := reconcileFixture(t, &reconcileBackend{name: "adoption-sibling", inspect: InspectAbsent})
 				sibling := openAdoptionSiblingRoot(t, request, "other")
@@ -604,7 +609,8 @@ func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 				if err := lease.LockHandles(handle); err != nil {
 					t.Fatal(err)
 				}
-				if ownerKind == "ready" {
+				switch ownerKind {
+				case "ready":
 					record := ConversationRecord{
 						Version: ConversationVersion, Handle: handle, State: CaptureReady, LaunchNonce: testLaunchNonce,
 						Identity: ConversationIdentity{Provider: provider, ID: nativeID},
@@ -615,7 +621,14 @@ func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 					if err := WriteConversation(sibling, lease, record); err != nil {
 						t.Fatal(err)
 					}
-				} else {
+				case "pending":
+					if err := WriteConversation(sibling, lease, ConversationRecord{
+						Version: ConversationVersion, Handle: handle, State: CapturePending, LaunchNonce: testLaunchNonce,
+						PiSession: &PiSessionConfirmation{Requested: nativeID, DispatchedAt: time.Now()},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				default:
 					ticket := adoptionSiblingTicket(t, request, sibling, handle, provider, nativeID)
 					if err := WriteExecutionTicket(sibling, lease, ticket); err != nil {
 						t.Fatal(err)
@@ -642,33 +655,56 @@ func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 	}
 }
 
-func TestNativeConversationSiblingPendingPiRequestRefuses(t *testing.T) {
+// #2711 maintainer review: a symlinked selected session was skipped by the base directory scan.
+func TestNativeConversationScansSymlinkedSelectedRoot(t *testing.T) {
 	const nativeID = "11111111-1111-4111-8111-111111111111"
-	request := reconcileFixture(t, &reconcileBackend{name: "adoption-sibling-pi", inspect: InspectAbsent})
-	sibling := openAdoptionSiblingRoot(t, request, "other")
-	handle := request.Config.Agents[0].Handle
-	lease, err := AcquireLease(sibling, testLaunchNonce)
+	request := reconcileFixture(t, &reconcileBackend{name: "adoption-symlink", inspect: InspectAbsent})
+	base := filepath.Dir(request.Root.Base())
+	target := filepath.Join(t.TempDir(), "selected")
+	if err := os.MkdirAll(filepath.Join(target, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "linked")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(link)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.LockHandles(handle); err != nil {
+	root, err := fsq.OpenDeliveryRoot(link, identity)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteConversation(sibling, lease, ConversationRecord{
-		Version: ConversationVersion, Handle: handle, State: CapturePending, LaunchNonce: testLaunchNonce,
-		PiSession: &PiSessionConfirmation{Requested: nativeID, DispatchedAt: time.Now()},
+	t.Cleanup(func() { _ = root.Close() })
+	request.Root = root
+	request.Session = "linked"
+	lease, err := AcquireLease(root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "other", State: CaptureReady, LaunchNonce: testLaunchNonce,
+		Identity: ConversationIdentity{Provider: ClaudeProvider, ID: nativeID},
+		ExecutionEvidence: &ConversationExecutionEvidence{
+			Backend: "test", Profile: "test", Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: nativeID,
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+	inspector := &recordingNativeInspector{}
 	err = verifyAdoptedNativeConversation(context.Background(), request.Root,
-		reconcileAdapter{name: PiProvider, mode: AdapterModeMint},
-		PlanRequest{Handle: handle, Session: request.Session, ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
-		nativeID, "test", map[string]NativeConversationInspector{PiProvider: &recordingNativeInspector{}})
-	if nativeAdoptionReason(err) != NativeAdoptionOtherOwner {
-		t.Fatalf("sibling pending Pi refusal = %v", err)
+		reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint},
+		PlanRequest{Handle: "claude", Session: request.Session, ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
+		nativeID, "test", map[string]NativeConversationInspector{ClaudeProvider: inspector})
+	if nativeAdoptionReason(err) != NativeAdoptionOtherOwner || inspector.calls != 0 {
+		t.Fatalf("symlinked selected-root owner refusal = %v, inspections = %d", err, inspector.calls)
 	}
 }
 
@@ -687,6 +723,7 @@ func (i *gatedNativeInspector) InspectNativeConversation(context.Context, Native
 	return nil
 }
 
+// #2711 maintainer review: two direct session roots could both claim one native conversation.
 func TestNativeConversationConcurrentRootsHaveOneOwner(t *testing.T) {
 	const nativeID = "11111111-1111-4111-8111-111111111111"
 	backendA := &reconcileBackend{name: "adoption-race-a", inspect: InspectAbsent}
@@ -836,7 +873,7 @@ func TestNativeConversationRejectsAnotherSeatPendingTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = checkNativeConversationOwners(fixture.root, "", nil, "claude", ConversationIdentity{Provider: ClaudeProvider, ID: nativeID})
+	err = checkNativeConversationOwnersAcrossSessions(fixture.root, "", nil, "claude", ConversationIdentity{Provider: ClaudeProvider, ID: nativeID})
 	var refusal *NativeConversationRefusalError
 	if !errors.As(err, &refusal) || refusal.Code != NativeAdoptionOtherOwner {
 		t.Fatalf("pending owner check = %v", err)

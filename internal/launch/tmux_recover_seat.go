@@ -206,7 +206,22 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	if t.ConversationID != "" {
 		return t.ConversationID == r.Identity.ID
 	}
-	return t.Mode == AdapterModeCapture && !t.PreSpawnAcquire && t.State == ExecutionSpawnAttempted && t.LaunchNonce == r.LaunchNonce && t.TmuxPane != nil && t.ProviderProcess != nil && sameProcessHolder(t.TmuxPane.Exec, *t.ProviderProcess)
+	if t.Mode != AdapterModeCapture || t.PreSpawnAcquire || t.State != ExecutionSpawnAttempted ||
+		t.LaunchNonce != r.LaunchNonce || t.ProviderProcess == nil {
+		return false
+	}
+	// Older tickets can omit Backend; their populated backend anchor is the
+	// same evidence the previous tmux-only matcher used.
+	if (t.Backend == "" || t.Backend == LauncherTMux) && t.TmuxPane != nil {
+		return sameProcessHolder(t.TmuxPane.Exec, *t.ProviderProcess)
+	}
+	if t.Provider != CodexProvider {
+		return false
+	}
+	if (t.Backend == "" || t.Backend == LauncherRex) && t.RexSeat != nil && t.RexSeat.Holder != nil {
+		return sameProcessHolder(*t.RexSeat.Holder, *t.ProviderProcess)
+	}
+	return false
 }
 
 // TmuxRecoveryIssue records why confirmation ended with an operator-visible refusal.

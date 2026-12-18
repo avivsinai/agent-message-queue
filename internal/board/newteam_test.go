@@ -2,6 +2,9 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -12,6 +15,53 @@ func newTeamTestRepositories() []TeamRepository {
 		Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-example", "haiku": "claude-haiku-example"},
 		DefaultCoders: []string{"sonnet"}, LauncherPreference: []string{"ghostty", "commands"},
 	}}
+}
+
+func TestTeamRepositoryCatalogCannotInvalidateLegacyRoot(t *testing.T) {
+	tests := []struct {
+		name      string
+		catalog   string
+		wantValid bool
+	}{
+		{name: "malformed", catalog: `{"codex":7}`},
+		{name: "unknown_harness", catalog: `{"unknown":{"opus":"model"}}`},
+		{name: "invalid_alias", catalog: `{"codex":{" bad ":"model"}}`},
+		{name: "invalid_model", catalog: `{"codex":{"opus":" bad "}}`},
+		{name: "valid", catalog: `{"codex":{"opus":"gpt-5.5"}}`, wantValid: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			raw := []byte(fmt.Sprintf(`{"team":{"roots":[{"name":"example","project_root":"/srv/example","harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":%s}]}}`, test.catalog))
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(path, "")
+			if len(cfg.Board.TeamRoots) != 1 {
+				t.Fatalf("legacy root was dropped: %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
+			}
+			valid := cfg.Board.TeamRoots[0].HarnessModels != nil
+			if valid != test.wantValid || (!test.wantValid && len(warnings) != 1) || (test.wantValid && len(warnings) != 0) {
+				t.Fatalf("catalog valid = %t, want %t; warnings = %v", valid, test.wantValid, warnings)
+			}
+		})
+	}
+}
+
+func TestTeamRepositoryAgyRootLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	raw := []byte(`{"team":{"roots":[{"name":"agy-root","project_root":"/srv/agy","harness":"agy","models":{"pro":"gemini-3-pro"},"launcher_preference":["tmux","commands"]}]}}`)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(path, "")
+	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Harness != "agy" {
+		t.Fatalf("agy root = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
+	}
+	view := newTeam(cfg.Board.TeamRoots, nil)
+	if view.Available || len(view.Repositories) != 0 {
+		t.Fatalf("schema-1 view offers agy root: %+v", view)
+	}
 }
 
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {

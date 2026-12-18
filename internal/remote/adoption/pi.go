@@ -234,6 +234,9 @@ func scanProviderProcesses(output string, collectorPID int, wantedProvider strin
 		if provider != "" {
 			continue
 		}
+		if provider != "" {
+			continue
+		}
 		uncertain(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
 	}
 	if uncertainty != nil {

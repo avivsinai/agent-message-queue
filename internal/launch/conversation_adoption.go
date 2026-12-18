@@ -137,7 +137,7 @@ func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.Deli
 	} else if ticketErr != nil && !errors.Is(ticketErr, os.ErrNotExist) {
 		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("inspect seat %s execution ticket: %w", base.Handle, ticketErr))
 	}
-	if err := checkNativeConversationOwners(root, base.Session, base.nativeAdoptionBase, base.Handle, identity); err != nil {
+	if err := checkNativeConversationOwnersAcrossSessions(root, base.Session, base.nativeAdoptionBase, base.Handle, identity); err != nil {
 		return err
 	}
 	cwd := base.Cwd
@@ -229,14 +229,22 @@ func freshNativeDeclarationRemedy(handle string, record ConversationRecord, want
 	return fmt.Sprintf("remove adopt_conversation for %s from .amq/launch.json before an intentional fresh start", handle)
 }
 
-func checkNativeConversationOwners(root *fsq.DeliveryRoot, session string, base *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
+func checkNativeConversationOwnersAcrossSessions(root *fsq.DeliveryRoot, session string, base *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
 	baseRoot, closeBase, err := openNativeAdoptionBase(root, session, base)
 	if err != nil {
 		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, err)
 	}
 	defer func() { _ = closeBase() }()
-	if err := checkNativeConversationOwnersInRoot(baseRoot, handle, identity, os.SameFile(baseRoot.FileInfo(), root.FileInfo())); err != nil {
+	selectedIsBase := os.SameFile(baseRoot.FileInfo(), root.FileInfo())
+	if err := checkNativeConversationOwnersInRoot(baseRoot, handle, identity, selectedIsBase); err != nil {
 		return err
+	}
+	// The selected root may be a symlink, which ReadDir does not report as a
+	// directory. Always scan it directly with its same-handle exemption.
+	if !selectedIsBase {
+		if err := checkNativeConversationOwnersInRoot(root, handle, identity, true); err != nil {
+			return err
+		}
 	}
 	entries, err := baseRoot.ReadDir(".")
 	if err != nil {
@@ -264,11 +272,13 @@ func checkNativeConversationOwners(root *fsq.DeliveryRoot, session string, base 
 			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("sibling root %s agents is not a directory", child.Base()))
 		}
 		selected := os.SameFile(child.FileInfo(), root.FileInfo())
-		scanRoot := child
 		if selected {
-			scanRoot = root
+			if err := child.Close(); err != nil {
+				return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("close selected root %s: %w", child.Base(), err))
+			}
+			continue
 		}
-		checkErr := checkNativeConversationOwnersInRoot(scanRoot, handle, identity, selected)
+		checkErr := checkNativeConversationOwnersInRoot(child, handle, identity, false)
 		closeErr := child.Close()
 		if checkErr != nil {
 			return checkErr
@@ -348,7 +358,7 @@ func checkNativeConversationOwnersInRoot(root *fsq.DeliveryRoot, handle string, 
 			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("read conversation owner %s: %w", otherHandle, err))
 		}
 		if record.State == CaptureReady && record.Identity == identity {
-			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("seat %s already owns native conversation %s", otherHandle, identity.ID))
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("seat %s already owns native conversation %s in root %s", otherHandle, identity.ID, root.Base()))
 		}
 		if record.State == CapturePending && record.PiSession != nil &&
 			identity.Provider == PiProvider && record.PiSession.Requested == identity.ID {
