@@ -12,7 +12,16 @@ import (
 
 func TestBackfillDryRunChecksSidecarSize(t *testing.T) {
 	root := writerRoot(t)
-	writeWriterDocument(t, root, `{"schema":1,"aliases":{},"future":"`+strings.Repeat("x", MaxSidecarSize)+`"}`)
+	prefix, suffix := `{"schema":1,"aliases":{},"future":"`, `"}`
+	padding := MaxSidecarSize - 1 - len(prefix) - len(suffix)
+	data := prefix + strings.Repeat("x", padding) + suffix
+	if len(data) != MaxSidecarSize-1 {
+		t.Fatalf("fixture size = %d", len(data))
+	}
+	writeWriterDocument(t, root, data)
+	if _, err := Load(root); err != nil {
+		t.Fatalf("fixture is not reader-valid: %v", err)
+	}
 	snapshot := func() ([]BackfillRecord, error) {
 		return []BackfillRecord{{Kind: KindOwnerRecord, Target: Target{Root: "base", ID: testMessageID}, Created: time.Now().UTC()}}, nil
 	}
