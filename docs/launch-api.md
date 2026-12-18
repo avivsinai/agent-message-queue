@@ -36,11 +36,15 @@ implementation that the build can call:
 
 | Build platform | Advertised launch features |
 | --- | --- |
-| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, and `amq_executable`. |
+| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, and `agy_adapter_v1`. |
 | Native Windows | `launch_intent_v1` and `plan_only_commands_v1` only. Negotiation rejects `prepare_apply_v1` and `managed_tmux_v1`. |
 
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
-a feature that is not in the current build's advertised set.
+a feature that is not in the current build's advertised set. A server without
+`agy_adapter_v1` refuses an agy participant with `provider "agy" has no adapter`.
+Agy previews
+use `${conversation_id}`; commands emitted by Apply use
+`__AMQ_CONVERSATION_ID__` for the managed wrapper to fill before spawn.
 
 ## Decoding
 
