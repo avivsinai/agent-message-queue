@@ -108,8 +108,10 @@ func historyResponseFilterHash(filter *HistoryResponseFilter) string {
 type HistoryMergeDelta struct {
 	Replaced map[SessionRef]struct{}
 	Buckets  []HistoryBucket
-	// PreviousBuckets is supplied by the publisher from its last full write.
-	PreviousBuckets int
+	// PreviousRawHash is the publisher's last verified digest of the exact
+	// source bytes. SpliceHistoryView re-hashes the reopened source and
+	// refuses to splice a different file.
+	PreviousRawHash [32]byte
 	// WrittenBuckets optionally receives the actual output count for the next
 	// publisher pass. Neither count is part of the persisted JSON.
 	WrittenBuckets *int

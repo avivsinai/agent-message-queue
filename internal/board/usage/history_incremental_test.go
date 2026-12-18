@@ -329,7 +329,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 						t.Fatalf("%s delta merge returned full buckets", st.name)
 					}
 					delta := *got.Delta
-					delta.PreviousBuckets = previous.Stats.BucketCount
+					delta.PreviousRawHash = sha256.Sum256(previousJSON)
 					var spliced int
 					delta.WrittenBuckets = &spliced
 					head := got

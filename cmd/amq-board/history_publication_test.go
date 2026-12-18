@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -98,6 +99,40 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 	if err != nil || journal.HistoryPublish == nil || !journal.HistoryPublish.At.Equal(at) || journal.HistoryPublish.ErrorCode != "" {
 		t.Fatalf("healthy publication did not clear the prior failed write: %+v, %v", journal.HistoryPublish, err)
 	}
+}
+
+type historySpliceCountStore struct {
+	*usagecache.HistoryStore
+	spliceWrites int
+	opened       int
+	recordLoads  int
+}
+
+func (s *historySpliceCountStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.recordLoads++
+	return s.HistoryStore.LoadRecord(path)
+}
+
+func (s *historySpliceCountStore) OpenHistoryView() (io.ReadCloser, error) {
+	s.opened++
+	return s.HistoryStore.OpenHistoryView()
+}
+
+func (s *historySpliceCountStore) HashHistoryView() ([32]byte, bool, error) {
+	return s.HistoryStore.HashHistoryView()
+}
+
+func (s *historySpliceCountStore) LoadIndexMeta() (edge.HistoryIndex, error) {
+	return s.HistoryStore.LoadIndexMeta()
+}
+
+func (s *historySpliceCountStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
+	before := s.opened
+	hash, err := s.HistoryStore.SaveHistoryViewStream(write)
+	if err == nil && s.opened > before {
+		s.spliceWrites++
+	}
+	return hash, err
 }
 
 type countingHistoryStore struct {
@@ -310,6 +345,10 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 		// restart publishes once with another publisher, so the measured
 		// publisher starts with an up-to-date view it did not write.
 		restart bool
+		// idle separates the warm and changed publishes. Decoded metadata must
+		// retain enough state for the following incremental splice.
+		idle    bool
+		changed bool
 	}{
 		// Finding 2: a restarted publisher whose merge equals the view on disk
 		// must still treat that view as verified and release the merger.
@@ -319,6 +358,10 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 		// keeps no retained state; its buckets must still be released.
 		{name: "duplicate overflow store", records: []usagecache.HistoryRecord{
 			record("/work/a.jsonl", "a", 32769), record("/work/b.jsonl", "b", 32769)}},
+		// PR #2750 review: a decoded idle view has no serialized bucket count,
+		// but the next changed pass must still splice instead of recovering.
+		{name: "idle pass before incremental splice", idle: true, changed: true,
+			records: []usagecache.HistoryRecord{record("/work/a.jsonl", "a", 3), record("/work/b.jsonl", "b", 3)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -351,7 +394,16 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 			if err := os.MkdirAll(source, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			store := &countingHistoryStore{HistoryViewPersistence: base}
+			var store *countingHistoryStore
+			var streamStore *historySpliceCountStore
+			var publishStore edge.HistoryViewPersistence
+			if tc.changed {
+				streamStore = &historySpliceCountStore{HistoryStore: base.(*usagecache.HistoryStore)}
+				publishStore = streamStore
+			} else {
+				store = &countingHistoryStore{HistoryViewPersistence: base}
+				publishStore = store
+			}
 			fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder(),
 				Command: func(context.Context, edge.Command) edge.CommandReply {
 					t.Fatal("history publication started a provider command")
@@ -359,14 +411,55 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				}}
 			cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
 			if tc.restart {
-				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
 				store.viewSaves = 0
 			}
 			publisher := &historyPublisher{}
-			if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+			if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 				t.Fatal(err)
+			}
+			if tc.idle {
+				at = at.Add(time.Minute)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.changed {
+				rec := tc.records[0]
+				rec.Rows = append(rec.Rows, usagecache.HistoryRow{Hash: 900, At: at.UnixNano() + 900, Line: 900,
+					Refs: [3]uint32{0, 1, 2}, Prompt: 10, Counts: [5]int64{10, 1, 0, 0, 0}})
+				if err := publishStore.SaveRecord(rec); err != nil {
+					t.Fatal(err)
+				}
+				index, err := publishStore.LoadIndex()
+				if err != nil {
+					t.Fatal(err)
+				}
+				index.Files[rec.Path] = rec.File
+				index.Revision++
+				if err := publishStore.SaveIndex(index); err != nil {
+					t.Fatal(err)
+				}
+				streamStore.recordLoads = 0
+				at = at.Add(time.Minute)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+					t.Fatal(err)
+				}
+				view, err := loadHistoryView(publishStore)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(view.ErrorCodes) != 0 {
+					t.Fatalf("changed publish after idle returned recovery codes %v", view.ErrorCodes)
+				}
+				// The changed pass must splice the verified previous view rather
+				// than decoding it or falling back to a full write. A full rewrite
+				// would not reopen the old view inside SaveHistoryViewStream.
+				if streamStore.spliceWrites != 1 {
+					t.Fatalf("changed publish after idle: splice writes=%d; want 1", streamStore.spliceWrites)
+				}
 			}
 			if tc.restart {
 				if store.viewSaves != 0 {

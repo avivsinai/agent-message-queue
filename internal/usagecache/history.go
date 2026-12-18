@@ -198,24 +198,9 @@ func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
 	}
 	defer func() { _ = f.Close() }()
 	hw := &trimmedHashWriter{h: sha256.New()}
-	buf := make([]byte, 32<<10)
-	var total int64
 	limited := io.LimitReader(f, maxHistoryIndex+1)
-	for {
-		n, readErr := limited.Read(buf)
-		if n > 0 {
-			total += int64(n)
-			if total > maxHistoryIndex {
-				return zero, false, fmt.Errorf("%s: %w: over %d bytes", historyViewFile, edge.ErrCorrupt, maxHistoryIndex)
-			}
-			_, _ = hw.Write(buf[:n])
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return zero, false, readErr
-		}
+	if err := hashHistoryViewStream(hw, limited); err != nil {
+		return zero, false, err
 	}
 	if !hw.started {
 		return zero, false, fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
@@ -225,16 +210,36 @@ func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
 	return sum, true, nil
 }
 
-// SaveHistoryViewStream atomically writes a validated history view document
-// through a writer callback without an extra Marshal/TrimSpace buffer copy,
-// enforcing the size bound and returning the SHA-256 digest of the trimmed JSON
-// bytes.
+func hashHistoryViewStream(hw *trimmedHashWriter, r io.Reader) error {
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := r.Read(buf)
+		if n > 0 {
+			hw.total += int64(n)
+			if hw.total > maxHistoryIndex {
+				return fmt.Errorf("%s: %w: over %d bytes", historyViewFile, edge.ErrCorrupt, maxHistoryIndex)
+			}
+			_, _ = hw.Write(buf[:n])
+		}
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+}
+
 // OpenHistoryView opens the current view for streaming inside a publication
 // callback. The atomic writer has not renamed its temporary file yet.
 func (s *HistoryStore) OpenHistoryView() (io.ReadCloser, error) {
 	return os.Open(filepath.Join(s.dir, historyViewFile))
 }
 
+// SaveHistoryViewStream atomically writes a validated history view document
+// through a writer callback without an extra Marshal/TrimSpace buffer copy,
+// enforcing the size bound and returning the SHA-256 digest of the trimmed JSON
+// bytes.
 func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
 	if err := s.ensureDir(); err != nil {
 		return [32]byte{}, err
@@ -259,6 +264,7 @@ type trimmedHashWriter struct {
 	h       hash.Hash
 	started bool
 	pending []byte
+	total   int64
 }
 
 func isJSONSpace(b byte) bool {
