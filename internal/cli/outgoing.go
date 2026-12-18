@@ -318,10 +318,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	if m.kind != "" && priority == "" {
 		priority = format.DefaultPriority(m.kind)
 	}
-	routedProject := ""
-	if m.targetProject != "" {
-		routedProject = m.sourceProject
-	}
+	routedProject := outgoingFromProject(m)
 
 	now := time.Now()
 	id, err := format.NewMessageID(now)

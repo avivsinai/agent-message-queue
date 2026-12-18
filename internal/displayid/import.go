@@ -45,6 +45,9 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment) er
 		if err != nil {
 			return err
 		}
+		if !doc.ImportPending && assignmentsPresent(doc, assignments) {
+			return nil
+		}
 		if doc.ImportPending {
 			if doc.ImportBatch != nil && doc.ImportBatch.SHA256 == digest && equalMaxima(doc.ImportBatch.Max, maxima) {
 				return nil
@@ -58,9 +61,19 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment) er
 	})
 }
 
-// ImportBatch validates the pending digest and writes the complete assignment
-// set. Completion commits aliases, counters, and pending=false in one rename.
-func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment, complete bool) error {
+func assignmentsPresent(doc writerDocument, assignments []Assignment) bool {
+	for _, assignment := range assignments {
+		alias, err := importAlias(assignment.Kind, assignment.Number)
+		if err != nil || doc.Aliases[assignment.Kind][alias] != assignment.Target {
+			return false
+		}
+	}
+	return true
+}
+
+// ImportBatch validates the pending digest and commits aliases, counters, and
+// pending=false in one rename.
+func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment) error {
 	digest, err := importDigest(digest)
 	if err != nil {
 		return err
@@ -69,6 +82,9 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		doc, raw, found, err := readImportWriter(base, false)
 		if err != nil {
 			return err
+		}
+		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) {
+			return nil
 		}
 		if !found || !doc.ImportPending || doc.ImportBatch == nil {
 			return errorf("unavailable", "import_not_pending", "%s", SidecarPath)
@@ -94,10 +110,8 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 			doc.Aliases[assignment.Kind][alias] = assignment.Target
 		}
 		advanceNext(&doc, maxima)
-		if complete {
-			doc.ImportPending = false
-			doc.ImportBatch = nil
-		}
+		doc.ImportPending = false
+		doc.ImportBatch = nil
 		return writeImportWriter(base, raw, doc)
 	})
 }

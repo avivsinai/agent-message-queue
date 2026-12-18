@@ -956,10 +956,10 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 		history.headers[path] = header
 	}
 	_, lifecycle := header.Context[LifecycleContext]
-	_, capture := header.Context[CaptureContext]
 	_, imported := header.Context[ImportContext]
-	if leaf == fsq.MailboxOutboxSent && header.From == thread.HumanHandle && header.FromProject == "" &&
-		(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent || imported && header.Kind == format.KindStatus) {
+	_, nativeRecord := DisplayKind(thread.EntryFromHeader(header))
+	importedOwnerStatus := header.From == thread.HumanHandle && header.FromProject == "" && imported && header.Kind == format.KindStatus
+	if leaf == fsq.MailboxOutboxSent && (nativeRecord || importedOwnerStatus) {
 		history.recordIDs[header.ID] = true
 	}
 	if leaf == fsq.MailboxOutboxSent && imported && header.Kind == format.KindStatus {

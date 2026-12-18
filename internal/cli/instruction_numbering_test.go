@@ -106,6 +106,53 @@ func TestInstructionStartNumbering(t *testing.T) {
 }
 
 // PR review: owner dispatch created an instruction without an alias.
+// Regression: a cross-project message is not an owner-channel record.
+func TestCrossProjectOwnerTodoDoesNotAllocateDisplayAlias(t *testing.T) {
+	rootPath := initializedSendMailboxRoot(t, "user", "codex")
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	if _, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", rootPath, "--json"); err != nil {
+		t.Fatalf("start: %v %s", err, stderr)
+	}
+	root := openDeliveryRootForCLITest(t, rootPath)
+	m := outgoingMessage{me: "user", kind: "todo", sourceProject: "source-project", targetProject: "peer-project", sourceFS: root}
+	if err := allocateOutgoingDisplayAlias(m, displayTestID); err != nil {
+		t.Fatal(err)
+	}
+	index, err := displayid.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: displayTestID}); found {
+		t.Fatalf("cross-project todo received alias %q", alias)
+	}
+}
+
+func TestImportPendingSendWarnsOnce(t *testing.T) {
+	rootPath := initializedSendMailboxRoot(t, "user")
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	if _, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", rootPath, "--json"); err != nil {
+		t.Fatalf("start: %v %s", err, stderr)
+	}
+	root := openDeliveryRootForCLITest(t, rootPath)
+	assignments := []displayid.Assignment{{Kind: displayid.KindOwnerRecord, Number: 1, Target: displayid.Target{Root: "base", ID: "imported"}}}
+	if err := displayid.Reserve(root, strings.Repeat("a", 64), assignments); err != nil {
+		t.Fatal(err)
+	}
+	var sendErr error
+	_, stderr := captureOutput(t, func() error {
+		sendErr = runSend([]string{"--root", rootPath, "--me", "user", "--to", "user", "--allow-self", "--kind", "todo", "--body", "written during import", "--json"})
+		return nil
+	})
+	if sendErr != nil {
+		t.Fatal(sendErr)
+	}
+	if strings.Count(stderr, "display alias deferred") != 1 || !strings.Contains(stderr, "rerun amq instruction import") || !strings.Contains(stderr, "amq instruction backfill") {
+		t.Fatalf("pending-import stderr = %q", stderr)
+	}
+}
+
 func TestOwnerDispatchAllocatesDisplayAlias(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "coordinator", "user", "seat")
 	setOptionalEnv(t, envMe, "", false)

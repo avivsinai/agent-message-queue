@@ -75,7 +75,7 @@ func runInstructionImport(args []string) error {
 		if err := instruction.CommitImport(root, plan); err != nil {
 			return ActionRequiredError("commit owner-history records; rerun the same bundle to resume: %v", err)
 		}
-		if err := displayid.ImportBatch(root, *expectSHA256, assignments, true); err != nil {
+		if err := displayid.ImportBatch(root, *expectSHA256, assignments); err != nil {
 			return ActionRequiredError("commit owner-history aliases; rerun the same bundle to resume: %v", err)
 		}
 	}
