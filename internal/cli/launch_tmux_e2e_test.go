@@ -233,21 +233,19 @@ exec /bin/sleep 60
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// k58q: corrupt the admitted inode during the existing shadow probe so
-	// final exec fails without racing earlier inode revalidation.
-	laterDir := t.TempDir()
-	shadowScript := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "--version" ]; then
-  printf 'not an executable\n' > %s
-  echo "9.9.9 (Claude Code)"
-  exit 0
-fi
-exit 0
-`, shellQuoteArg(provider))
-	if err := os.WriteFile(filepath.Join(laterDir, "claude"), []byte(shadowScript), 0o700); err != nil {
+	// k58q: an invalid ELF machine type passes regular-file admission, but
+	// the final execve fails before any provider code runs.
+	wrapper := filepath.Join(binDir, "seat-wrapper")
+	invalidELF := []byte{
+		0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0,
+	}
+	if err := os.WriteFile(wrapper, invalidELF, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	testPath := binDir + string(os.PathListSeparator) + laterDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	testPath := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	t.Setenv("PATH", testPath)
 	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -259,6 +257,7 @@ exit 0
 		Schema: launch.ProjectConfigSchema, DefaultSession: "collab", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
 		Agents: []launch.ProjectAgentConfig{{
 			Handle: "claude", Adapter: launch.ClaudeProvider, Command: []string{launch.ClaudeProvider}, ResumePolicy: launch.ResumeEnabled,
+			Wrapper: &launch.Wrapper{Executable: wrapper},
 		}},
 	})
 	if err != nil {
@@ -302,7 +301,11 @@ exit 0
 		t.Fatal(err)
 	}
 	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
-	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}}, root)
+	wrappedPlan := freshPlan
+	wrappedPlan.Argv = append([]string{wrapper}, freshPlan.Argv...)
+	wrappedPlan.Wrapper = &launch.Wrapper{Executable: wrapper}
+	wrappedPlan.DynamicArgv[0].Index++
+	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{wrappedPlan}}, root)
 
 	socketDir, err := os.MkdirTemp("/tmp", "amq-tmux-e2e-")
 	if err != nil {
@@ -325,7 +328,8 @@ exit 0
 		result.AggregateCode == 0 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
 		result.Agents[0].Code != 1 || result.Agents[0].Reason != "spawn_failed" ||
 		!strings.Contains(result.Agents[0].DebugDetail, "pane") {
-		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s", stdout, launchErr, stderr)
+		ticket, ticketErr := launch.LoadExecutionTicket(root, "claude")
+		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s, ticket = %#v, ticketErr = %v", stdout, launchErr, stderr, ticket, ticketErr)
 	}
 	if elapsed := time.Since(started); elapsed >= 5*time.Second {
 		t.Fatalf("provider exec failure reporting took %s, want under 5s", elapsed)

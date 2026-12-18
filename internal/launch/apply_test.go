@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -93,6 +94,7 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	}
 	_, executable := testExecutable(t, ClaudeProvider)
 	backend := &reconcileBackend{name: LauncherGhostty, inspect: InspectAbsent}
+	children := attachApplyChildAcknowledgement(t, backend)
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +120,7 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 	}
 	result, err := Apply(context.Background(), request, dependencies)
+	children.Wait()
 	if err != nil || result.Outcome != ApplyOutcomeApplied {
 		t.Fatalf("Apply = %#v, %v", result, err)
 	}
@@ -134,13 +137,6 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	if err != nil || ticket.GhosttySeat == nil {
 		t.Fatalf("recovery Apply ticket = %+v, %v; want Ghostty seat evidence", ticket, err)
 	}
-	if _, err := PrepareExecution(deliveryRoot, "claude", ticket.LaunchNonce, ExecutionEnvelope{
-		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ticket, err = LoadExecutionTicket(deliveryRoot, "claude")
 	if err != nil || ticket.GhosttySeat.Holder == nil || ticket.GhosttySeat.Holder.PID != os.Getpid() || ticket.GhosttySeat.Holder.BootID == "" {
 		t.Fatalf("spawn holder = %+v, %v", ticket.GhosttySeat.Holder, err)
 	}
@@ -814,7 +810,7 @@ func TestApplyReportsProviderSpawnFailure(t *testing.T) {
 }
 
 func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
-	request, dependencies, backend, _ := committedRunnableApplyFixture(t)
+	request, dependencies, backend, done := committedRunnableApplyFixture(t)
 	adapterFor := dependencies.AdapterFor
 	// After the backend commits, the only adapter lookup left is the final
 	// Prepare; a missing adapter fails it.
@@ -828,6 +824,14 @@ func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
 	result, err := Apply(context.Background(), request, dependencies)
 	if err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake child acknowledgement did not complete")
 	}
 	if result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "post_commit_prepare_failed" ||
 		result.Disposition != MutationCommitted || result.BindingGeneration == "" || result.Backend != "test" {
