@@ -183,8 +183,9 @@ reordered.
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
-- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Codex and agy
-  refuse either value with `seat_status_unsupported`. Claude managed launches
+- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every provider
+  without a turn-status reporter — Codex, agy, Grok, Cursor and ACP — refuses
+  either value with `seat_status_unsupported`. Claude managed launches
   add inline `--settings` hooks only when it is `1`. A missing key keeps the
   released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
   `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
