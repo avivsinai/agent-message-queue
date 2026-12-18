@@ -277,11 +277,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		decodePrevious(viewBytes)
 		if previous != nil && previousErr == nil {
 			merge = previous.Merge
-			// BucketCount is not persisted; restore it from the decoded view so
-			// a later changed pass can splice against this idle-published view.
-			// Keep the decoded buckets for the unchanged comparison; the
-			// streaming writer discards them.
-			merge.Stats.BucketCount = len(merge.Buckets)
 		} else {
 			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
 		}
@@ -334,10 +329,9 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		}
 	}
 	// SpliceHistoryView verifies the reopened source itself, so the publisher
-	// only needs to supply the digest and bucket count it last verified.
+	// only needs to supply the digest it last verified.
 	if merge.Delta != nil {
 		merge.Delta.PreviousRawHash = p.lastRawHash
-		merge.Delta.WrittenBuckets = new(int)
 	}
 	if merge.Stats.Pending && !merge.Stats.CacheHit && previous != nil {
 		merge.Buckets = previous.Merge.Buckets
@@ -364,7 +358,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	previous = nil
 	var writtenHash [32]byte
 	var writeErr error
-	var spliceWriteErr error
 	if streamer, ok := store.(interface {
 		SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
 	}); ok {
@@ -382,8 +375,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 						return err
 					}
 					defer func() { _ = old.Close() }()
-					spliceWriteErr = boardusage.SpliceHistoryView(w, old, next, *merge.Delta)
-					return spliceWriteErr
+					return boardusage.SpliceHistoryView(w, old, next, *merge.Delta)
 				}
 				return boardusage.WriteHistoryView(w, next)
 			})
@@ -392,18 +384,14 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		if writeErr != nil && merge.Delta != nil {
 			// A failed callback never renames its temporary output. Rebuild the
 			// complete bucket list under the same lock rather than publishing a
-			// splice whose input or expected count was inconsistent.
+			// splice whose input or expected count was inconsistent. A delta
+			// requires a hash-verified previous view at a different revision, so
+			// the full fallback never needs to re-decode the previous view.
 			p.merger.ReleaseBuckets()
 			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
 			merge.Delta = nil
 			if mergeErr == nil && merge.Delta != nil {
 				mergeErr = errors.New("history view: splice fallback stayed incremental")
-			}
-			if mergeErr == nil && !verifiedOnDisk {
-				// The ordinary publication path decodes an untrusted view for the
-				// error state; this rare recovery path must preserve that contract.
-				decodePrevious(nil)
-				next.ErrorCodes = historyPublicationCodes(pass, nil, journalErr, previousErr)
 			}
 			if mergeErr == nil {
 				next.Merge = merge
@@ -429,14 +417,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		// The merge may have completed, but its bytes were not durably written.
 		p.merger = nil
 		writeErr = fmt.Errorf("history view write: %w", writeErr)
-	}
-	if spliceWriteErr != nil && writeErr == nil {
-		// The fallback full view is durable and verified. The splice failure is
-		// recorded in this view's recovery codes, not as a failed publication.
-		spliceWriteErr = nil
-	}
-	if writeErr == nil && merge.Delta != nil && spliceWriteErr == nil && merge.Delta.WrittenBuckets != nil {
-		next.Merge.Stats.BucketCount = *merge.Delta.WrittenBuckets
 	}
 	// Preserve the verified journal contents, including its last pass. A
 	// write failure records only a normalized code and never replaces data.

@@ -26,15 +26,59 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		change func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord)
 		fast   bool
 	}
+	type spliceCheck struct {
+		name    string
+		old     []HistoryBucket
+		replace SessionRef
+		delta   []HistoryBucket
+		rows    int
+		// wrongDigest supplies a digest for different bytes than old.
+		wrongDigest bool
+		// want is the expected bucket order when the splice succeeds.
+		want []HistoryBucket
+	}
 	cases := []struct {
 		name    string
 		initial []edge.HistoryRecord
 		steps   []step
+		// splices exercises observed splice defects independently of a merge.
+		splices []spliceCheck
 		// fullRuns repeats the fresh full merge; every run must match.
 		fullRuns int
 		// wantCost, when set, is the total cost every step's view must show.
 		wantCost float64
 	}{
+		{
+			// PR #2750 review: the splicer must authenticate the exact source,
+			// remove every old bucket for a replaced session, and preserve the
+			// full write's refusal to publish responses without buckets.
+			name: "splice source and tail contracts",
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/x.jsonl", "claude", "x", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/a.jsonl", "claude", "a", "claude-sonnet-4-6", 2, at+1, 30),
+			},
+			steps: []step{{name: "changed x", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				x := records["/work/x.jsonl"]
+				x.Rows[0].Counts[0] = 21
+				save(*x)
+			}}},
+			splices: func() []spliceCheck {
+				x := HistoryBucket{Time: time.Unix(0, at).UTC().Truncate(time.Hour), Harness: "claude", Session: "x", Model: "claude-sonnet-4-6", Counts: Counts{In: 20, Out: 1}}
+				xOld := x
+				xOld.Time = xOld.Time.Add(time.Hour)
+				xDelta := x
+				xDelta.Time = xDelta.Time.Add(-time.Hour)
+				xDelta.Counts.In = 21
+				a := x
+				a.Session = "a"
+				a.Counts.In = 30
+				return []spliceCheck{
+					{name: "source digest mismatch", old: []HistoryBucket{x}, replace: SessionRef{Harness: "claude", ID: "x"}, delta: []HistoryBucket{xDelta}, rows: 1, wrongDigest: true},
+					{name: "replaced session removes its later buckets", old: []HistoryBucket{xOld, a}, replace: SessionRef{Harness: "claude", ID: "x"}, delta: []HistoryBucket{xDelta}, rows: 2, want: []HistoryBucket{xDelta, a}},
+					{name: "responses without output buckets", old: []HistoryBucket{x}, replace: SessionRef{Harness: "claude", ID: "x"}, rows: 5},
+				}
+			}(),
+		},
 		{
 			// Lead ruling on #2685: a full merge added bucket costs in duplicate
 			// resolution order, which follows map iteration, so two full merges
@@ -260,6 +304,43 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			for _, check := range tc.splices {
+				t.Run(check.name, func(t *testing.T) {
+					oldView := HistoryViewSnapshot{Schema: HistoryViewSchema, SourceTime: time.Unix(1, 0), Merge: HistoryMerge{Buckets: check.old}}
+					oldJSON, err := EncodeHistoryView(oldView)
+					if err != nil {
+						t.Fatal(err)
+					}
+					digest := sha256.Sum256(oldJSON)
+					if check.wrongDigest {
+						digest[0] ^= 1
+					}
+					head := HistoryViewSnapshot{Schema: HistoryViewSchema, SourceTime: time.Unix(1, 0), Merge: HistoryMerge{Stats: HistoryMergeStats{Rows: check.rows}}}
+					var out bytes.Buffer
+					err = SpliceHistoryView(&out, bytes.NewReader(oldJSON), head, HistoryMergeDelta{Replaced: map[SessionRef]struct{}{check.replace: {}}, Buckets: check.delta, PreviousRawHash: digest})
+					if check.want == nil {
+						if err == nil {
+							t.Fatalf("invalid splice published %.300s", out.Bytes())
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					var got HistoryViewSnapshot
+					if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+						t.Fatal(err)
+					}
+					if len(got.Merge.Buckets) != len(check.want) {
+						t.Fatalf("spliced buckets = %+v, want %+v", got.Merge.Buckets, check.want)
+					}
+					for i := range check.want {
+						if got.Merge.Buckets[i].Session != check.want[i].Session || !got.Merge.Buckets[i].Time.Equal(check.want[i].Time) || got.Merge.Buckets[i].Counts.In != check.want[i].Counts.In {
+							t.Fatalf("spliced bucket %d = %+v, want %+v", i, got.Merge.Buckets[i], check.want[i])
+						}
+					}
+				})
+			}
 			store := historyTestStore(t)
 			streamStore := store.(interface {
 				edge.HistoryPersistence
@@ -330,8 +411,6 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					}
 					delta := *got.Delta
 					delta.PreviousRawHash = sha256.Sum256(previousJSON)
-					var spliced int
-					delta.WrittenBuckets = &spliced
 					head := got
 					head.Delta = nil
 					hash, err := streamStore.SaveHistoryViewStream(func(w io.Writer) error {
@@ -340,7 +419,6 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s splice: %v", st.name, err)
 					}
-					got.Stats.BucketCount = spliced
 					previousJSON, _, err = streamStore.LoadHistoryView()
 					if err != nil || hash != sha256.Sum256(previousJSON) {
 						t.Fatalf("%s splice hash: %v", st.name, err)

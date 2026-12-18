@@ -42,8 +42,6 @@ type HistoryMergeStats struct {
 	// Full marks a readable capacity-limited subset, never a complete zero.
 	Full           bool
 	UnindexedFiles int
-	// BucketCount is publisher state, not part of the persisted view.
-	BucketCount int `json:"-"`
 }
 
 // HistoryMerge is a machine-wide merged view of retained local records.
@@ -112,9 +110,6 @@ type HistoryMergeDelta struct {
 	// source bytes. SpliceHistoryView re-hashes the reopened source and
 	// refuses to splice a different file.
 	PreviousRawHash [32]byte
-	// WrittenBuckets optionally receives the actual output count for the next
-	// publisher pass. Neither count is part of the persisted JSON.
-	WrittenBuckets *int
 }
 
 type HistoryMerge struct {
@@ -1031,7 +1026,7 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	m.more, m.full, m.unindexed = more, full, unindexed
 	m.committed = false
 	m.incremental = retained
-	return HistoryMerge{Buckets: buckets, Delta: delta, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed, BucketCount: len(buckets)}}, nil
+	return HistoryMerge{Buckets: buckets, Delta: delta, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {

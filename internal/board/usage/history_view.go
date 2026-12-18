@@ -159,7 +159,11 @@ func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, del
 	// error codes) and each delta bucket with the same rules a full write
 	// applies. The full-view Rows/Buckets coupling does not apply here: a
 	// delta head carries only the changed sessions' buckets, so validate the
-	// head with no buckets and the delta buckets independently.
+	// head with no buckets and the delta buckets independently. The output
+	// Rows/Buckets coupling is enforced after splicing.
+	if head.Merge.Buckets != nil || head.Merge.Stats.Pending {
+		return errors.New("history view: invalid splice head")
+	}
 	headOnly := head
 	headOnly.Merge.Buckets = nil
 	headOnly.Merge.Delta = nil
@@ -364,8 +368,10 @@ func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, del
 	if gotHash != delta.PreviousRawHash {
 		return errors.New("history view: splice source digest mismatch")
 	}
-	if delta.WrittenBuckets != nil {
-		*delta.WrittenBuckets = written
+	// Match the full write's fail-closed rule: a view that reports responses
+	// but yields no buckets is invalid and must not be published.
+	if head.Merge.Stats.Rows > 0 && written == 0 {
+		return errors.New("history view: invalid response count")
 	}
 	buf.WriteByte(']')
 	buf.Write(after)
