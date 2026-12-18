@@ -5,6 +5,7 @@ package cli
 import (
 	"bufio"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 type onLiveBackend struct {
 	*rebootFixtureBackend
 	opened []string
+	err    error
 }
 
 func (b *onLiveBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
@@ -29,12 +31,37 @@ func (b *onLiveBackend) Create(r launch.CreateRequest) (launch.CreateResult, err
 	for _, agent := range r.Plan.Agents {
 		b.opened = append(b.opened, agent.Handle)
 		joined.Resources.Resources = append(joined.Resources.Resources, launch.ResourceIdentity{OpaqueID: "tmux:v1:pane:%2", Agent: agent.Handle})
+		go func() {
+			ticket, err := launch.LoadExecutionTicket(r.Root, agent.Handle)
+			if err != nil {
+				b.err = err
+				return
+			}
+			amq, err := os.Executable()
+			if err != nil {
+				b.err = err
+				return
+			}
+			args := []string{"__launch-exec", "--root", r.Root.Base(), "--handle", agent.Handle, "--nonce", ticket.LaunchNonce, "--target", ticket.ProviderExecutable, "--"}
+			args = append(args, ticket.TargetArgv...)
+			args = append(args, "30")
+			provider := exec.Command(amq, args...)
+			provider.Dir = ticket.Cwd
+			b.err = provider.Run()
+		}()
 	}
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: joined.Profile, Binding: joined}, nil
 }
 
 func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 	project, _, _ := prepareTeamLaunchRace(t)
+	bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]
+	if err := os.Remove(filepath.Join(bin, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/bin/sleep", filepath.Join(bin, "claude")); err != nil {
+		t.Fatal(err)
+	}
 	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
 	}
@@ -69,8 +96,8 @@ func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 	if _, err := run(); err == nil || !strings.Contains(err.Error(), "amq launch --session collab --on-live keep") {
 		t.Fatalf("plain launch = %v", err)
 	}
-	if out, err := run("--on-live", "keep"); err != nil || !slices.Equal(backend.opened, []string{"tester"}) ||
+	if out, err := run("--on-live", "keep"); err != nil || backend.err != nil || !slices.Equal(backend.opened, []string{"tester"}) ||
 		!strings.Contains(out, "claude: resumed, kept\n") || !strings.Contains(out, "tester: fresh, created\n") {
-		t.Fatalf("launch = %v, opened %v\n%s", err, backend.opened, out)
+		t.Fatalf("launch = %v, fake child = %v, opened %v\n%s", err, backend.err, backend.opened, out)
 	}
 }

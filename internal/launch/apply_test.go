@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -572,7 +573,13 @@ func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPl
 			return fmt.Errorf("fake child acknowledge %s: %w", agent.Handle, err)
 		}
 	}
-	return nil
+	// The fake backend's child crosses the same exec boundary as a pane child;
+	// acknowledgement alone is not evidence that the provider image ran.
+	ticket, err := LoadExecutionTicket(root, agents[0].Handle)
+	if err != nil {
+		return fmt.Errorf("fake child provider %s: %w", agents[0].Handle, err)
+	}
+	return syscall.Exec(ticket.ProviderExecutable, ticket.TargetArgv, os.Environ())
 }
 
 // #1157: no backend reports Codex identity at create, so Apply must leave the

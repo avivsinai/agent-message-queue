@@ -34,7 +34,7 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request, dependencies, _ := committedRunnableApplyFixture(t)
+			request, dependencies, _, _ := committedRunnableApplyFixture(t)
 			executable := request.Prepare.Participants[0].Executable
 			adapter := NewClaudeAdapter(executable)
 			liveVersion := test.liveVersion
