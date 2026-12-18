@@ -180,9 +180,14 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(history.recordIDs))
+	ids := make([]string, 0, len(history.recordIDs)+len(history.importIDs))
 	for id := range history.recordIDs {
 		ids = append(ids, id)
+	}
+	for id := range history.importIDs {
+		if !history.recordIDs[id] {
+			ids = append(ids, id)
+		}
 	}
 	slices.Sort(ids)
 	return projectHistoryRecords(root, history, ids, false, false)
@@ -195,6 +200,9 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		if errors.Is(err, ErrNotRecord) && !history.requiredIDs[id] {
 			continue
 		}
+		if errors.Is(err, ErrUnsupportedProof) && history.importIDs[id] {
+			continue
+		}
 		projection := Projection{Record: Record{MessageID: id, Namespace: root.Base(), ID: QualifiedID(root.Base(), id)}}
 		projection.ErrorCode = projectionErrorCode(err)
 		if err != nil {
@@ -204,7 +212,6 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 				}
 				if (errors.Is(err, ErrInvalidProof) || errors.Is(err, ErrNotOwner)) && history.importIDs[id] {
 					projection.Err = fmt.Errorf("lookup %s: %w", id, err)
-					projection.ErrorCode = "invalid_proof"
 					projection.Record.Kind = format.KindStatus
 					projection.Record.Type = "owner_import"
 					projection.Lifecycle.Type = "owner_import"
@@ -278,6 +285,8 @@ func projectionErrorCode(err error) string {
 		return "invalid_action"
 	case errors.Is(err, ErrNotRecord):
 		return "not_record"
+	case errors.Is(err, ErrNotOwner):
+		return "not_owner"
 	case errors.Is(err, ErrInvalidProof):
 		return "invalid_proof"
 	case errors.Is(err, ErrUnsupportedProof):
@@ -439,6 +448,12 @@ func validateLifecycleCandidate(root *fsq.DeliveryRoot, history instructionHisto
 	}
 	if record.Import != nil {
 		return Record{}, Lifecycle{}, ErrUnsupportedProof
+	}
+	if action.Operation == ActionSupersede {
+		// The successor must be native evidence for this write as well.
+		if successor, lookupErr := Lookup(root, root.Base(), action.SuccessorID); lookupErr == nil && successor.Import != nil {
+			return Record{}, Lifecycle{}, ErrUnsupportedProof
+		}
 	}
 	candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: message, senderOutbox: true})
 	slices.SortFunc(candidateMessages, compareOwnerMessages)
@@ -947,10 +962,10 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 		history.headers[path] = header
 	}
 	_, lifecycle := header.Context[LifecycleContext]
-	_, capture := header.Context[CaptureContext]
 	_, imported := header.Context[ImportContext]
-	if leaf == fsq.MailboxOutboxSent && header.From == thread.HumanHandle && header.FromProject == "" &&
-		(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent || imported && header.Kind == format.KindStatus) {
+	_, nativeRecord := DisplayKind(thread.EntryFromHeader(header))
+	importedOwnerStatus := header.From == thread.HumanHandle && header.FromProject == "" && imported && header.Kind == format.KindStatus
+	if leaf == fsq.MailboxOutboxSent && (nativeRecord || importedOwnerStatus) {
 		history.recordIDs[header.ID] = true
 	}
 	if leaf == fsq.MailboxOutboxSent && imported && header.Kind == format.KindStatus {

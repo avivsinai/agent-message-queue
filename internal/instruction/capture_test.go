@@ -3,6 +3,7 @@ package instruction
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -93,6 +95,27 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	cfg.Seat = thread.HumanHandle
 	if err := WriteCaptureConfig(root, cfg); err == nil {
 		t.Fatal("enabled capture accepted the reserved owner mailbox as a lead seat")
+	}
+}
+
+func TestCaptureAllocatesDisplayAlias(t *testing.T) {
+	root, _, _, input := captureFixture(t)
+	started, err := StartNumbering(root)
+	if err != nil || !started {
+		t.Fatalf("StartNumbering = %v, %v", started, err)
+	}
+	input.Words = "exact owner words"
+	result, err := CaptureTerminal(root, input)
+	if err != nil || !result.Captured {
+		t.Fatalf("CaptureTerminal = %#v, %v", result, err)
+	}
+	index, err := displayid.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: input.EventID})
+	if !found || alias != fmt.Sprintf("OR-%04d", 1) {
+		t.Fatalf("capture alias = %q, %v", alias, found)
 	}
 }
 
@@ -184,6 +207,99 @@ func TestReadCaptureConfigAcceptsAgyBeforeWriter(t *testing.T) {
 	}
 	if _, err := lookupCaptureRecord(root, input.EventID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reader-only agy staged record became visible: %v", err)
+	}
+}
+
+// PR #2716 review: a rollback reader accepts Codex settings, but
+// CaptureTerminal must refuse them before writing an unverifiable owner record.
+func TestReadCaptureConfigAcceptsCodexBeforeWriter(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.Harness = "codex"
+	cfg.NativeSession = "01a165af-5f6d-7270-bb60-671490b46ea1"
+	cfg.TargetID = "codex:01a165af5f6d7270bb60671490b46ea1"
+	cfg.Instance = "0123456789abcdef0123456789abcdef"
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "extensions", "instructions"), "capture.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadCaptureConfig(root, "lead")
+	if err != nil || !got.Enabled || got.Harness != "codex" || got.NativeSession != cfg.NativeSession || got.TargetID != cfg.TargetID || got.Instance != cfg.Instance {
+		t.Fatalf("Codex reader config = %+v, %v", got, err)
+	}
+	if err := WriteCaptureConfig(root, cfg); err == nil {
+		t.Fatal("the reader-only config writer accepted Codex")
+	}
+	input.Harness = cfg.Harness
+	input.NativeSession = cfg.NativeSession
+	input.TargetID = cfg.TargetID
+	input.Instance = cfg.Instance
+	input.Words = "reader support must not open the writer"
+	captured, err := CaptureTerminal(root, input)
+	if err != nil || captured.Captured || captured.Reason != "capture_harness_unsupported" {
+		t.Fatalf("reader-only Codex capture = %+v, %v", captured, err)
+	}
+	if _, err := Lookup(root, root.Base(), input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reader-only Codex input wrote evidence: %v", err)
+	}
+
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	cleanupDone := make(chan error, 1)
+	go func() {
+		cleanupDone <- withOwnerEvidenceCleanupLock(root, func() error {
+			close(cleanupStarted)
+			<-releaseCleanup
+			return nil
+		})
+	}()
+	<-cleanupStarted
+	captured, err = CaptureTerminal(root, input)
+	close(releaseCleanup)
+	if cleanupErr := <-cleanupDone; cleanupErr != nil {
+		t.Fatal(cleanupErr)
+	}
+	if err != nil || captured.Captured || captured.Reason != "capture_harness_unsupported" {
+		t.Fatalf("reader-only Codex capture during cleanup = %+v, %v", captured, err)
+	}
+	if evidence, err := OwnerEvidenceReference(root, input.EventID); err != nil || evidence {
+		t.Fatalf("reader-only Codex input staged evidence during cleanup = %v, %v", evidence, err)
+	}
+
+	input.SourceBodySHA256 = Digest(input.Words)
+	proof, stagedData, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare Codex capture = %q, %v", reason, err)
+	}
+	proof.Source.Method = "UserPromptSubmit"
+	msg, err := format.ParseMessage(stagedData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Header.Context = map[string]any{CaptureContext: proof}
+	stagedData, err = msg.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageCaptureMessage(root, input.EventID, stagedData); err != nil {
+		t.Fatal(err)
+	}
+	before, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestStagedCaptures(root)
+	after, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Writes != before.Writes {
+		t.Fatalf("reader-only staged ingestion advanced writes from %d to %d", before.Writes, after.Writes)
+	}
+	if _, err := lookupCaptureRecord(root, input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reader-only Codex staged record became visible: %v", err)
 	}
 }
 

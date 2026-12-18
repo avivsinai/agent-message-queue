@@ -38,9 +38,11 @@ type TeamOrgNode struct {
 	PromptNote   string `json:"prompt_note"`
 	Target       string `json:"target,omitempty"`
 	teamName     string
+	questions    []TeamOwnerQuestion
 }
 
-func (node TeamOrgNode) TeamName() string { return node.teamName }
+func (node TeamOrgNode) TeamName() string               { return node.teamName }
+func (node TeamOrgNode) Questions() []TeamOwnerQuestion { return node.questions }
 
 type teamOrgSeatKey struct {
 	session string
@@ -220,7 +222,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	node := TeamOrgNode{
 		Session: session, Handle: clean(face.Handle), Model: clean(face.Model),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
-		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported",
+		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
 	station, hasStation := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
 	if station.Dialog != nil {

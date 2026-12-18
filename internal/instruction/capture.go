@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -37,7 +38,7 @@ var supportedCaptureHarnesses = []string{"claude", "pi"}
 
 // readerCaptureHarnesses also accepts formats whose writer ships in a later
 // release. Reading a newer config must not make the older writer offer it.
-var readerCaptureHarnesses = []string{"claude", "pi", "agy"}
+var readerCaptureHarnesses = []string{"claude", "pi", "agy", "codex"}
 
 // SupportedCaptureHarnesses returns the harness identifiers accepted by
 // `amq instruction configure --harness`. Callers must treat the result as
@@ -371,7 +372,13 @@ func finishStagedCapture(root *fsq.DeliveryRoot, input TerminalInput, expected C
 // CaptureTerminal writes a raw terminal observation, not an instruction. The
 // input's observation time supplies both the evidence and message timestamps.
 func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult, error) {
-	return captureTerminalWithPruneBudget(root, input, capturePruneBudget)
+	out, err := captureTerminalWithPruneBudget(root, input, capturePruneBudget)
+	if err == nil && out.Captured && out.Reason == "" {
+		if _, aliasErr := displayid.AllocateRecord(root, displayid.KindOwnerRecord, input.EventID); aliasErr != nil && !displayid.Deferred(aliasErr) {
+			retentionLogger.Printf("capture %s is saved; display alias deferred: %v", input.EventID, aliasErr)
+		}
+	}
+	return out, err
 }
 
 func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput, pruneBudget time.Duration) (CaptureResult, error) {

@@ -80,7 +80,9 @@ session that needs no write stays skipped without taking admission. An
 absent layout with any holder recorded on the current boot returns
 `current_boot_seat_closed`, whether that holder is live, stale, or
 unverified. A holder-less replacement ticket with a new recovery nonce gets
-the same refusal. True legacy absence with no holder evidence can reopen on
+the same refusal. A pending joined ticket with no terminal yet, anchored to
+the binding, instead returns `joined_seat_never_started` with the relaunch
+remedy. True legacy absence with no holder evidence can reopen on
 a later boot. An unreadable ticket returns `seat_evidence_unreadable`.
 Reopening an absent layout with an existing holder requires a positive boot
 mismatch; a `kern.boottime`-to-UUID comparison returns
@@ -506,8 +508,24 @@ seat as `kept`, `created`, or `refused` without launching.
 `--layout`, because it writes `columns` without one. For another session, run
 `amq coop exec --session NAME --me HANDLE --no-wake true`.
 
-tmux without an explicit placement and Rex support this; other layouts refuse
-with `placement_unsupported`.
+tmux and Ghostty without an explicit placement, and Rex, support this;
+other layouts refuse with `placement_unsupported`. Ghostty accepts exactly one newly
+declared seat per launch.
+
+In Ghostty, the join records its split before dispatch. If an interrupted
+launch leaves a split whose agent did not start, close the terminal named in
+the refusal and run `amq launch --on-live keep` again. If the recorded layout
+is gone, inspect `amq cleanup --launch-journal --root ROOT --dry-run`, then
+launch again. A binding without a generation token, or a generation probe that
+fails, is unknown rather than absent; close the old Ghostty window before
+launching a new generation. Joined tickets with backend identity retain the
+binding's layout generation for close, seat operations, and recovery.
+Terminal-only and resume-only tickets have no join anchor, as on tmux and Rex.
+Reboot resume refuses a joined seat whose process never spawned and names
+the relaunch remedy. A recorded terminal is
+reopened only while its ticket is pending or after its holder process is proven
+stale. Any post-pending ticket without holder proof refuses and names the
+close-window and relaunch remedy.
 
 In Rex, each new seat opens beside the last pane of the bound tab.
 

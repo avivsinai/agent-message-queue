@@ -203,6 +203,39 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if org.Root == nil || org.Root.Handle != "hub" || org.Root.Target != stationPlateID("", "hub") {
 		t.Fatalf("shared root = %+v", org.Root)
 	}
+	m.TeamPage.Org = org
+	org.QuestionNote = "Questions could not be fully read."
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
+		t.Fatal("server-rendered coordinator section is missing")
+	}
+	// #2682 review: the server keeps the coordinator reachable without Canvas.
+	floorLink := `<a href="#` + org.Root.Target + `">Open Floor</a>`
+	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
+	if strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
+		t.Fatal("coordinator server visibility or Floor target is wrong")
+	}
+	if !strings.Contains(html, "at least 0 waiting questions") {
+		t.Fatal("partial coordinator question coverage lost the at-least qualifier")
+	}
+	if at := strings.Index(html, "<script"); at >= 0 {
+		html = html[:at]
+	}
+	if strings.Contains(html, "data-team-org-open") {
+		t.Fatal("no-JavaScript markup contains a dead panel button")
+	}
+	org.Root.WaitingCount = 1
+	page.Reset()
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), floorLink) {
+		t.Fatal("coordinator waiting target is labelled Floor")
+	}
 }
 
 func TestTeamOrgCoordinatorNotesRetainEverySeat(t *testing.T) {
