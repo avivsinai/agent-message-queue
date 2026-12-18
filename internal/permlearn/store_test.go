@@ -135,6 +135,18 @@ func TestStoreBlockDecisionPersistsAndFirstWriterWins(t *testing.T) {
 	}
 }
 
+func TestValidateDecisionRefusesTerminalWrite(t *testing.T) {
+	question := testQuestion(0)
+	decision := Decision{Key: "target", Kind: KindWrite, AutoAllowRule: "Bash(go test:*)",
+		At: question.PublishedAt.Add(time.Second), Proof: OwnerProof{
+			Channel: "terminal", QuestionID: question.ID, QuestionDigest: question.Digest,
+			OptionLabel: WriteDecisionLabel(),
+		}}
+	if err := validateDecision(decision); !errors.Is(err, ErrInvalidDecision) {
+		t.Fatalf("terminal write = %v", err)
+	}
+}
+
 func TestStoreBoardBlockAccepted(t *testing.T) {
 	store, key, question := setupPhoneRecord(t, "board-block")
 	decision := Decision{Key: key, Kind: KindBlock,
