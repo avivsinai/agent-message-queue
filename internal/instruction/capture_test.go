@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -92,6 +93,24 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	cfg.Seat = thread.HumanHandle
 	if err := WriteCaptureConfig(root, cfg); err == nil {
 		t.Fatal("enabled capture accepted the reserved owner mailbox as a lead seat")
+	}
+}
+
+func TestReadCaptureConfigAcceptsAgyBeforeWriter(t *testing.T) {
+	root, _, cfg, _ := captureFixture(t)
+	cfg.Harness = "agy"
+	cfg.NativeSession = "agy-session"
+	cfg.TargetID = "agy:lead"
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "lead", "extensions", "instructions"), "capture.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadCaptureConfig(root, "lead")
+	if err != nil || !got.Enabled || got.Harness != "agy" || got.NativeSession != "agy-session" {
+		t.Fatalf("agy reader config = %+v, %v", got, err)
 	}
 }
 

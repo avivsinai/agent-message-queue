@@ -108,20 +108,42 @@ func TestLookupReadsExactWordsWithoutMovingMail(t *testing.T) {
 }
 
 func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
-	f := newOwnerFixture(t, format.KindEvent, "approve this specific step\nsecond line\n")
-	f.capture(t)
-	r, err := Lookup(f.root, f.path, testMessageID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v := r.Verify()
-	if !v.OwnerVerified || v.State != "verified_terminal" {
-		t.Fatalf("proof = %#v", v)
-	}
-	r.Words += "changed"
-	v = r.Verify()
-	if v.OwnerVerified || v.State != "invalid_provenance" {
-		t.Fatalf("tampered proof = %#v", v)
+	for _, tc := range []struct {
+		name    string
+		harness string
+		target  string
+		method  string
+	}{
+		{name: "pi", harness: "pi", target: "pi:lead", method: "input.interactive"},
+		{name: "agy", harness: "agy", target: "agy:lead", method: "UserPromptSubmit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwnerFixture(t, format.KindEvent, "approve this specific step\nsecond line\n")
+			capture := f.capture(t)
+			capture.Source.Harness = tc.harness
+			capture.Source.TargetID = tc.target
+			capture.Source.Method = tc.method
+			f.msg.Header.Context = map[string]any{CaptureContext: capture}
+			var err error
+			f.data, err = f.msg.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), f.data)
+			r, err := Lookup(f.root, f.path, testMessageID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := r.Verify()
+			if !v.OwnerVerified || v.State != "verified_terminal" {
+				t.Fatalf("proof = %#v", v)
+			}
+			r.Words += "changed"
+			v = r.Verify()
+			if v.OwnerVerified || v.State != "invalid_provenance" {
+				t.Fatalf("tampered proof = %#v", v)
+			}
+		})
 	}
 }
 
