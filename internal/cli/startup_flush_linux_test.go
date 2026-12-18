@@ -22,8 +22,18 @@ func TestFlushTerminalInputDiscardsPendingLinuxInput(t *testing.T) {
 	if _, err := master.Write([]byte("pending doorbell")); err != nil {
 		t.Fatal(err)
 	}
-	if err := flushTerminalInput(int(slave.Fd())); err != nil {
-		t.Fatalf("flush Linux terminal input: %v", err)
+	// SyscallConn keeps the file in the poller. File.Fd would make it blocking
+	// and disable the read deadline when the flush correctly leaves no input.
+	raw, err := slave.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flushErr error
+	if err := raw.Control(func(fd uintptr) { flushErr = flushTerminalInput(int(fd)) }); err != nil {
+		t.Fatal(err)
+	}
+	if flushErr != nil {
+		t.Fatalf("flush Linux terminal input: %v", flushErr)
 	}
 	if err := slave.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatal(err)
