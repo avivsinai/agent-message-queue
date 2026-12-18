@@ -10,16 +10,18 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type backfillCLIResult struct {
-	Schema              string `json:"schema"`
-	DryRun              bool   `json:"dry_run"`
-	PlanSHA256          string `json:"plan_sha256"`
-	StartsNumbering     bool   `json:"starts_numbering"`
-	StartNumberingAfter string `json:"start_numbering_after"`
-	Kinds               map[string]struct {
+	Schema          string `json:"schema"`
+	DryRun          bool   `json:"dry_run"`
+	PlanSHA256      string `json:"plan_sha256"`
+	StartsNumbering bool   `json:"starts_numbering"`
+	Kinds           map[string]struct {
 		ExistingImported int    `json:"existing_imported"`
 		ExistingNative   int    `json:"existing_native"`
 		Backfill         int    `json:"backfill"`
@@ -34,6 +36,11 @@ type backfillCLIResult struct {
 		Kind    string `json:"kind"`
 		Alias   string `json:"alias"`
 	} `json:"assignments"`
+	Skipped []struct {
+		Root   string `json:"root"`
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	} `json:"skipped"`
 }
 
 func runBackfillCLI(t *testing.T, root string, args ...string) backfillCLIResult {
@@ -84,7 +91,7 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	third := send("decision", "plain native decision")
 
 	preview := runBackfillCLI(t, root, "--dry-run")
-	if !preview.DryRun || !preview.StartsNumbering || preview.StartNumberingAfter != "no_op" || preview.PlanSHA256 == "" {
+	if !preview.DryRun || !preview.StartsNumbering || preview.PlanSHA256 == "" {
 		t.Fatalf("preview = %#v", preview)
 	}
 	if preview.Kinds["owner_record"].Backfill != 2 || preview.Kinds["standing_order"].Backfill != 1 || len(preview.Assignments) != 3 {
@@ -112,6 +119,10 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeInfo, err := os.Stat(filepath.Join(root, displayid.SidecarPath))
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, staleStderr, staleErr := runDisplayInstruction(t, "backfill", "--root", root, "--confirm", preview.PlanSHA256, "--json")
 	if GetExitCode(staleErr) != ExitActionRequired || !strings.Contains(staleErr.Error(), "plan_changed") {
 		t.Fatalf("stale confirm error = %v, stderr = %q", staleErr, staleStderr)
@@ -128,6 +139,10 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	afterRerun, err := os.ReadFile(filepath.Join(root, displayid.SidecarPath))
 	if err != nil || string(afterRerun) != string(before) {
 		t.Fatalf("no-op rerun rewrote sidecar: %v", err)
+	}
+	afterInfo, err := os.Stat(filepath.Join(root, displayid.SidecarPath))
+	if err != nil || !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatalf("no-op rerun replaced sidecar: %v", err)
 	}
 	fourth := send("todo", "native after backfill")
 	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 3), fourth)
@@ -147,6 +162,26 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	}
 	if string(after) == string(before) {
 		t.Fatal("new native allocation did not advance the sidecar")
+	}
+}
+
+// PR review: the confirmation digest must cover the assignment list itself.
+func TestInstructionBackfillConfirmRejectsAddedRecord(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := initializedSendMailboxRoot(t, "user")
+	send := func(body string) {
+		runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self", "--kind", "todo", "--body", body, "--json")
+	}
+	send("first native instruction")
+	preview := runBackfillCLI(t, root, "--dry-run")
+	send("added after preview")
+	_, stderr, err := runDisplayInstruction(t, "backfill", "--root", root, "--confirm", preview.PlanSHA256, "--json")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "plan_changed") {
+		t.Fatalf("added-record confirmation = %v, stderr = %q", err, stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(root, displayid.SidecarPath)); !os.IsNotExist(err) {
+		t.Fatalf("rejected confirmation created sidecar: %v", err)
 	}
 }
 
@@ -208,4 +243,53 @@ func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 	}
 	runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
 	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), input.EventID)
+}
+
+// PR review: damaged evidence must be visible without blocking valid records.
+func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := initializedSendMailboxRoot(t, "user", "lead")
+	nativeID := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self", "--kind", "todo", "--body", "valid native instruction", "--json")["id"].(string)
+	action := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "bad-action",
+		From: "lead", To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
+		Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
+		Created: "2026-01-02T03:05:05Z", Refs: []string{"missing-record"},
+		Context: map[string]any{instruction.LifecycleContext: map[string]any{
+			"schema": instruction.LifecycleSchema, "operation": instruction.ActionResolve, "actor": "lead",
+			"channel": instruction.ChannelAgentSession, "instruction_id": "missing-record", "state": instruction.StateDone,
+		}}}}
+	data, err := action.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), action.Header.ID+".md"),
+		filepath.Join(fsq.AgentOutboxSent(root, "lead"), action.Header.ID+".md"),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "Bad Session"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	preview := runBackfillCLI(t, root, "--dry-run")
+	if len(preview.Assignments) != 1 || preview.Assignments[0].ID != nativeID {
+		t.Fatalf("valid assignments = %#v", preview.Assignments)
+	}
+	foundMissing, foundSession := false, false
+	for _, skipped := range preview.Skipped {
+		if skipped.Root == "base" && skipped.ID == "missing-record" && skipped.Reason != "" {
+			foundMissing = true
+		}
+		if skipped.Root == "session/Bad Session" && skipped.Reason != "" {
+			foundSession = true
+		}
+	}
+	if !foundMissing || !foundSession {
+		t.Fatalf("skipped evidence = %#v", preview.Skipped)
+	}
+	runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
+	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), nativeID)
 }

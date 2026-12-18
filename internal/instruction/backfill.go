@@ -65,7 +65,7 @@ func backfillRevision(base *fsq.DeliveryRoot) (string, error) {
 			}
 		}
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -82,11 +82,13 @@ func backfillRecords(base *fsq.DeliveryRoot) ([]displayid.BackfillRecord, error)
 		}
 		records = append(records, rootRecords...)
 		return nil
+	}, func(targetRoot string, err error) {
+		records = append(records, displayid.BackfillRecord{Target: displayid.Target{Root: targetRoot}, SkipReason: fmt.Sprintf("read session root: %v", err)})
 	})
 	return records, err
 }
 
-func visitBackfillRoots(base *fsq.DeliveryRoot, visit func(*fsq.DeliveryRoot, string) error) error {
+func visitBackfillRoots(base *fsq.DeliveryRoot, visit func(*fsq.DeliveryRoot, string) error, skipped func(string, error)) error {
 	if err := visit(base, "base"); err != nil {
 		return err
 	}
@@ -95,22 +97,31 @@ func visitBackfillRoots(base *fsq.DeliveryRoot, visit func(*fsq.DeliveryRoot, st
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || fsq.BaseOwnsDirName(entry.Name()) {
+		if !entry.IsDir() || entry.Name() == "threads" || fsq.BaseOwnsDirName(entry.Name()) {
 			continue
 		}
 		session, err := base.OpenDirectChild(entry.Name())
 		if err != nil {
-			return err
+			if skipped != nil {
+				skipped("session/"+entry.Name(), err)
+			}
+			continue
 		}
 		outbox := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 		_, statErr := session.Stat(outbox)
 		if errors.Is(statErr, os.ErrNotExist) {
 			_ = session.Close()
+			if skipped != nil {
+				skipped("session/"+entry.Name(), fmt.Errorf("owner outbox is absent"))
+			}
 			continue
 		}
 		if statErr != nil {
 			_ = session.Close()
-			return statErr
+			if skipped != nil {
+				skipped("session/"+entry.Name(), statErr)
+			}
+			continue
 		}
 		err = visit(session, "session/"+entry.Name())
 		_ = session.Close()
@@ -129,11 +140,19 @@ func backfillRootRecords(root *fsq.DeliveryRoot, targetRoot string) ([]displayid
 	records := make([]displayid.BackfillRecord, 0, len(projections))
 	for _, projection := range projections {
 		if projection.Err != nil {
-			return nil, fmt.Errorf("project owner record %s: %w", projection.Record.MessageID, projection.Err)
+			records = append(records, displayid.BackfillRecord{
+				Target:     displayid.Target{Root: targetRoot, ID: projection.Record.MessageID},
+				SkipReason: fmt.Sprintf("project owner record: %v", projection.Err),
+			})
+			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, projection.Record.Created)
 		if err != nil {
-			return nil, fmt.Errorf("owner record %s created time: %w", projection.Record.MessageID, err)
+			records = append(records, displayid.BackfillRecord{
+				Target:     displayid.Target{Root: targetRoot, ID: projection.Record.MessageID},
+				SkipReason: fmt.Sprintf("parse owner record created time: %v", err),
+			})
+			continue
 		}
 		kind := displayid.KindOwnerRecord
 		if projection.Record.Type == TypeStandingOrder {

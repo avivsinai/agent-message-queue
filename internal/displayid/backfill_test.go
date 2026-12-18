@@ -2,15 +2,29 @@ package displayid
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-// PR review: a native commit during the first backfill could miss numbering.
-func TestBackfillAllocatesRecordInLockedWindow(t *testing.T) {
+func TestBackfillDryRunChecksSidecarSize(t *testing.T) {
 	root := writerRoot(t)
+	writeWriterDocument(t, root, `{"schema":1,"aliases":{},"future":"`+strings.Repeat("x", MaxSidecarSize)+`"}`)
+	snapshot := func() ([]BackfillRecord, error) {
+		return []BackfillRecord{{Kind: KindOwnerRecord, Target: Target{Root: "base", ID: testMessageID}, Created: time.Now().UTC()}}, nil
+	}
+	if _, err := Backfill(root, "", snapshot, nil); ErrorReason(err) != "too_large" {
+		t.Fatalf("oversized dry-run = %v", err)
+	}
+}
+
+// PR review: changed history must never force a full snapshot under the alias lock.
+func TestBackfillChangedHistoryRefusesWithoutLockedRescan(t *testing.T) {
+	root := writerRoot(t)
+	writeWriterDocument(t, root, `{"schema":1,"aliases":{}}`)
 	existing := Target{Root: "base", ID: testMessageID}
 	concurrent := Target{Root: "base", ID: testMessageID + "-concurrent"}
 	calls := 0
@@ -18,12 +32,11 @@ func TestBackfillAllocatesRecordInLockedWindow(t *testing.T) {
 	snapshot := func() ([]BackfillRecord, error) {
 		calls++
 		if calls == 3 {
-			if _, err := os.Lstat(filepath.Join(root.Base(), SidecarPath)); !os.IsNotExist(err) {
-				t.Fatalf("sidecar exists inside first backfill: %v", err)
+			release, acquired, err := lock.TryExclusive(filepath.Join(root.Base(), SidecarLockPath))
+			if err != nil || !acquired {
+				t.Fatalf("changed-history rescan held the alias lock: %v, acquired=%v", err, acquired)
 			}
-			if _, err := os.Lstat(filepath.Join(root.Base(), SidecarLockPath)); err != nil {
-				t.Fatalf("backfill lockfile is absent: %v", err)
-			}
+			release()
 			go func() {
 				_, err := Allocate(root, KindOwnerRecord, concurrent)
 				done <- err
@@ -36,23 +49,37 @@ func TestBackfillAllocatesRecordInLockedWindow(t *testing.T) {
 	if err != nil || !preview.DryRun || len(preview.Assignments) != 1 {
 		t.Fatalf("preview = %#v, %v", preview, err)
 	}
-	if _, err := Backfill(root, preview.PlanSHA256, snapshot, unchanged); err != nil {
-		t.Fatal(err)
+	if _, err := Backfill(root, preview.PlanSHA256, snapshot, unchanged); ErrorReason(err) != "history_changed" {
+		t.Fatalf("changed-history confirmation = %v", err)
 	}
-	if calls != 3 {
-		t.Fatalf("snapshot calls = %d, want 3", calls)
+	if calls != 4 {
+		t.Fatalf("snapshot calls = %d, want 4", calls)
 	}
 	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	stableRecords := []BackfillRecord{
+		{Kind: KindOwnerRecord, Target: existing, Created: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
+		{Kind: KindOwnerRecord, Target: concurrent, Created: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC)},
+	}
+	stableSnapshot := func() ([]BackfillRecord, error) { return stableRecords, nil }
+	stableUnchanged := func() (bool, error) { return true, nil }
+	retry, err := Backfill(root, "", stableSnapshot, stableUnchanged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Backfill(root, retry.PlanSHA256, stableSnapshot, stableUnchanged); err != nil {
 		t.Fatal(err)
 	}
 	index, err := Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if alias, found := index.Lookup(KindOwnerRecord, existing); !found || alias != fmt.Sprintf("OR-%04d", 1) {
+	if alias, found := index.Lookup(KindOwnerRecord, existing); !found || alias != fmt.Sprintf("OR-%04d", 2) {
 		t.Fatalf("existing alias = %q, %v", alias, found)
 	}
-	if alias, found := index.Lookup(KindOwnerRecord, concurrent); !found || alias != fmt.Sprintf("OR-%04d", 2) {
+	if alias, found := index.Lookup(KindOwnerRecord, concurrent); !found || alias != fmt.Sprintf("OR-%04d", 1) {
 		t.Fatalf("concurrent alias = %q, %v", alias, found)
 	}
 }

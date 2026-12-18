@@ -15,10 +15,11 @@ const backfillPlanSchema = "amq/owner-backfill-plan/v1"
 // BackfillRecord is one canonical native or imported owner record. Created and
 // Target.Root make the deterministic order explicit across base and sessions.
 type BackfillRecord struct {
-	Kind     Kind
-	Target   Target
-	Created  time.Time
-	Imported bool
+	Kind       Kind
+	Target     Target
+	Created    time.Time
+	Imported   bool
+	SkipReason string
 }
 
 // BackfillAssignment is one proposed stable alias. It contains no record words.
@@ -40,25 +41,32 @@ type BackfillKindSummary struct {
 	NextAfter        uint64 `json:"next_after"`
 }
 
+// BackfillSkipped names evidence excluded from numbering and its reason.
+type BackfillSkipped struct {
+	Root   string `json:"root"`
+	ID     string `json:"id,omitempty"`
+	Reason string `json:"reason"`
+}
+
 // BackfillPlan is the owner preview and, after confirmation, the commit result.
 type BackfillPlan struct {
-	Schema              string                       `json:"schema"`
-	DryRun              bool                         `json:"dry_run"`
-	PlanSHA256          string                       `json:"plan_sha256"`
-	Ordering            string                       `json:"ordering"`
-	StartsNumbering     bool                         `json:"starts_numbering"`
-	StartNumberingAfter string                       `json:"start_numbering_after"`
-	Kinds               map[Kind]BackfillKindSummary `json:"kinds"`
-	Assignments         []BackfillAssignment         `json:"assignments"`
-	document            writerDocument
-	raw                 map[string]json.RawMessage
-	found               bool
+	Schema          string                       `json:"schema"`
+	DryRun          bool                         `json:"dry_run"`
+	PlanSHA256      string                       `json:"plan_sha256"`
+	Ordering        string                       `json:"ordering"`
+	StartsNumbering bool                         `json:"starts_numbering"`
+	Kinds           map[Kind]BackfillKindSummary `json:"kinds"`
+	Assignments     []BackfillAssignment         `json:"assignments"`
+	Skipped         []BackfillSkipped            `json:"skipped,omitempty"`
+	document        writerDocument
+	raw             map[string]json.RawMessage
+	found           bool
 }
 
 // Backfill computes the same deterministic plan for preview and confirmation.
-// Confirmation scans before the alias lock, rechecks history names under it,
-// and rescans only a changed history. One atomic write commits the sidecar.
-// Existing and imported aliases never change.
+// Confirmation scans before the alias lock and rechecks history names under it.
+// Changed history is scanned again only after releasing that lock. One atomic
+// write commits the sidecar. Existing and imported aliases never change.
 func Backfill(base *fsq.DeliveryRoot, confirmDigest string, snapshot func() ([]BackfillRecord, error), unchanged func() (bool, error)) (BackfillPlan, error) {
 	if confirmDigest == "" {
 		records, err := snapshot()
@@ -76,30 +84,44 @@ func Backfill(base *fsq.DeliveryRoot, confirmDigest string, snapshot func() ([]B
 		return BackfillPlan{}, errorf("unavailable", "unreadable", "%v", err)
 	}
 	var plan BackfillPlan
-	err = withAliasLock(base, func() error {
-		same, err := unchanged()
-		if err != nil {
-			return errorf("unavailable", "unreadable", "%v", err)
-		}
-		if !same {
-			records, err = snapshot()
+	for attempt := 0; attempt < 3; attempt++ {
+		retry := false
+		err = withAliasLock(base, func() error {
+			same, err := unchanged()
 			if err != nil {
 				return errorf("unavailable", "unreadable", "%v", err)
 			}
-		}
-		plan, err = buildBackfillPlan(base, false, records)
+			if !same {
+				retry = true
+				return nil
+			}
+			plan, err = buildBackfillPlan(base, false, records)
+			if err != nil {
+				return err
+			}
+			if plan.PlanSHA256 != normalized {
+				return errorf("collision", "plan_changed", "run backfill --dry-run again")
+			}
+			if plan.found && len(plan.Assignments) == 0 {
+				return nil
+			}
+			return writeImportWriter(base, plan.raw, plan.document)
+		})
 		if err != nil {
-			return err
+			return plan, err
 		}
-		if plan.PlanSHA256 != normalized {
-			return errorf("collision", "plan_changed", "run backfill --dry-run again")
+		if !retry {
+			return plan, nil
 		}
-		if plan.found && len(plan.Assignments) == 0 {
-			return nil
+		if attempt == 2 {
+			break
 		}
-		return writeImportWriter(base, plan.raw, plan.document)
-	})
-	return plan, err
+		records, err = snapshot()
+		if err != nil {
+			return BackfillPlan{}, errorf("unavailable", "unreadable", "%v", err)
+		}
+	}
+	return BackfillPlan{}, errorf("unavailable", "history_changed", "history kept changing; run backfill --dry-run again")
 }
 
 func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRecord) (BackfillPlan, error) {
@@ -108,7 +130,7 @@ func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRe
 		return BackfillPlan{}, err
 	}
 	if doc.ImportPending {
-		return BackfillPlan{}, errorf("unavailable", "import_pending", "%s", SidecarPath)
+		return BackfillPlan{}, errorf("unavailable", "import_pending", "%s; rerun amq instruction import with the pending bundle first", SidecarPath)
 	}
 	initialAliases := cloneAliases(doc.Aliases)
 	initialNext := cloneNext(doc.Next)
@@ -129,8 +151,8 @@ func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRe
 	advanceNext(&doc, maxima)
 	plan := BackfillPlan{
 		Schema: backfillPlanSchema, DryRun: dryRun, Ordering: "created_then_id_append_after_existing",
-		StartsNumbering: !found, StartNumberingAfter: "no_op",
-		Kinds: map[Kind]BackfillKindSummary{}, Assignments: []BackfillAssignment{},
+		StartsNumbering: !found,
+		Kinds:           map[Kind]BackfillKindSummary{}, Assignments: []BackfillAssignment{},
 		document: doc, raw: raw, found: found,
 	}
 	for _, kind := range kinds {
@@ -139,6 +161,10 @@ func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRe
 	missing := make([]BackfillRecord, 0)
 	seenRecords := map[Target]struct{}{}
 	for _, record := range records {
+		if record.SkipReason != "" {
+			plan.Skipped = append(plan.Skipped, BackfillSkipped{Root: record.Target.Root, ID: record.Target.ID, Reason: record.SkipReason})
+			continue
+		}
 		if record.Kind != KindOwnerRecord && record.Kind != KindStandingOrder {
 			return BackfillPlan{}, errorf("collision", "invalid_record_kind", "%q", record.Kind)
 		}
@@ -211,17 +237,34 @@ func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRe
 		summary.NextAfter = doc.Next[string(kind)]
 		plan.Kinds[kind] = summary
 	}
+	sort.Slice(plan.Skipped, func(i, j int) bool {
+		if plan.Skipped[i].Root != plan.Skipped[j].Root {
+			return plan.Skipped[i].Root < plan.Skipped[j].Root
+		}
+		if plan.Skipped[i].ID != plan.Skipped[j].ID {
+			return plan.Skipped[i].ID < plan.Skipped[j].ID
+		}
+		return plan.Skipped[i].Reason < plan.Skipped[j].Reason
+	})
 	digest, err := json.Marshal(struct {
 		Aliases map[Kind]map[string]Target `json:"aliases"`
 		Next    map[string]uint64          `json:"next"`
 		Starts  bool                       `json:"starts_numbering"`
 		Records []BackfillAssignment       `json:"assignments"`
-	}{Aliases: initialAliases, Next: initialNext, Starts: !found, Records: plan.Assignments})
+		Skipped []BackfillSkipped          `json:"skipped"`
+	}{Aliases: initialAliases, Next: initialNext, Starts: !found, Records: plan.Assignments, Skipped: plan.Skipped})
 	if err != nil {
 		return BackfillPlan{}, errorf("unavailable", "unreadable", "%v", err)
 	}
 	sum := sha256.Sum256(digest)
 	plan.PlanSHA256 = hex.EncodeToString(sum[:])
+	encoded, err := encodeWriterDocument(raw, doc)
+	if err != nil {
+		return BackfillPlan{}, errorf("unavailable", "unwritable", "%v", err)
+	}
+	if len(encoded) > MaxSidecarSize {
+		return BackfillPlan{}, errorf("unavailable", "too_large", "%s", SidecarPath)
+	}
 	plan.document = doc
 	return plan, nil
 }

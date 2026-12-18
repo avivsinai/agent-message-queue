@@ -1848,7 +1848,7 @@ Usage:
 Number existing native owner records on the base root.
 Existing and imported aliases never change. Missing native aliases append in creation-time and canonical-ID order.
 After confirmation, new native records number normally and start-numbering is a no-op.
-A concurrent alias may defer if the locked scan exceeds its wait budget; run backfill again to repair it.
+Changing history is retried outside the alias lock and then refused; run backfill --dry-run again after a refusal.
 
 Options:
   -confirm string
