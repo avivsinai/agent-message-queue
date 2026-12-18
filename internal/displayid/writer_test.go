@@ -107,11 +107,14 @@ func TestReserveCompletedBatchIsNoOp(t *testing.T) {
 	if err := Reserve(root, digest, assignments); err != nil {
 		t.Fatal(err)
 	}
+	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
+		t.Fatalf("completed rerun rewrote sidecar at reserve:\nbefore %s\nafter  %s", before, after)
+	}
 	if err := ImportBatch(root, digest, assignments); err != nil {
 		t.Fatal(err)
 	}
 	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
-		t.Fatalf("completed rerun rewrote sidecar:\nbefore %s\nafter  %s", before, after)
+		t.Fatalf("completed rerun rewrote sidecar at completion:\nbefore %s\nafter  %s", before, after)
 	}
 	if alias := allocateForTest(t, root, KindOwnerRecord, Target{Root: "base", ID: "next"}); alias != fmt.Sprintf("OR-%04d", 2) {
 		t.Fatalf("allocation after completed rerun = %q", alias)

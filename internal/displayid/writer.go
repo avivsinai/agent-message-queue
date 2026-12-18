@@ -17,7 +17,7 @@ import (
 )
 
 // Deferred reports only the expected absence of numbering state. Pending
-// imports are visible so the operator knows to finish the import and backfill.
+// imports are visible so the operator knows to finish the import.
 func Deferred(err error) bool {
 	return ErrorReason(err) == "not_initialized"
 }
@@ -92,7 +92,7 @@ func Allocate(base *fsq.DeliveryRoot, kind Kind, target Target) (alias string, e
 			return errorf("unavailable", "unreadable", "%v", err)
 		}
 		if doc.ImportPending {
-			return errorf("unavailable", "import_pending", "%s; rerun amq instruction import with the pending bundle, then run amq instruction backfill for records written during the import", SidecarPath)
+			return errorf("unavailable", "import_pending", "%s; rerun amq instruction import with the pending bundle", SidecarPath)
 		}
 		for _, existingKind := range kinds {
 			for existingAlias, existingTarget := range doc.Aliases[existingKind] {
