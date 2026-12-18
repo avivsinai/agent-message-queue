@@ -56,6 +56,16 @@ func (request PrepareRequestV1) Validate() error {
 	if err := internallaunch.ValidateCallerContext(request.CallerContext); err != nil {
 		return err
 	}
+	seenFeatures := make(map[string]struct{}, len(request.Features))
+	for _, feature := range request.Features {
+		if feature != FeatureSeatStatusWarning || !slices.Contains(compatibilityFeaturesV1, feature) {
+			return fmt.Errorf("unsupported prepare feature %q", feature)
+		}
+		if _, duplicate := seenFeatures[feature]; duplicate {
+			return fmt.Errorf("duplicate prepare feature %q", feature)
+		}
+		seenFeatures[feature] = struct{}{}
+	}
 	return request.Intent.Validate()
 }
 

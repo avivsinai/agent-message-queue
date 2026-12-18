@@ -474,6 +474,24 @@ keeps its credential in the user scope, in
 - A relay that now publishes a different self key stops the agent until
   `serve` restarts.
 
+## Seat turn status
+
+Managed Claude launches report turn activity through inline `--settings`
+hooks when `AMQ_SEAT_STATUS=1` is present. The JSON contains only the `hooks`
+key and uses the stable installed `amq` path; it does not modify the user's
+Claude settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in
+`.amq/launch.json`, or in launch API `env_overlay`, to opt in. An existing declaration without the key keeps its released argv and
+trust digest, with no inline hooks. The value `0` explicitly disables
+reporting. Pi's extension also stays off until `1` is present. Codex and agy
+refuse either value with `seat_status_unsupported` because they have no
+turn-status reporter. Activation or hook-path failure adds a seat warning and
+does not block the launch.
+
+Adding the opt-in key changes the Claude launch plan and requires trust
+confirmation for that declaration. An unattended launch returns
+`untrusted_config_digest` until the owner confirms it. See
+[Claude launch plan trust](launch-api.md#claude-launch-plan-trust-and-preview-placeholder).
+
 ## Launch trust state
 
 Launch trust lives in `~/.amq/state/launch`, keyed by the canonical path and

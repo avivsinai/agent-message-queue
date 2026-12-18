@@ -24,6 +24,9 @@ func (adapter *GrokAdapter) Name() string      { return GrokProvider }
 func (adapter *GrokAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *GrokAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, GrokProvider); err != nil {
+		return err
+	}
 	if err := validateCommittedConfig(request, grokEnvRules(), grokArgRules(), grokBypassArgs()); err != nil {
 		return err
 	}

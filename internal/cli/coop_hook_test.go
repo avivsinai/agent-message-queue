@@ -505,12 +505,13 @@ func TestCoopInstallHooksWritesTheGatedEntryAndListsOldOnes(t *testing.T) {
 	// with no AM_ME and no binding file for its Claude session or its chat.
 	store := `[ -e '` + filepath.Join(home, ".amq", "claude-sessions", "sessions") + `/'"${`
 	gate := coopHookMarker + `[ -n "${AM_ME-}" ] || ` + store + `CLAUDE_CODE_SESSION_ID-}".json ] || ` + store + `CLAUDE_CODE_HOST_SESSION_ID-}".json ] || exit 0; `
-	amq := hookfile.GuardAbsentBinary(mustExecutable(t), "", "--no-update-check coop hook ")
+	bin := mustExecutable(t)
+	amq := hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook ")
 	for _, want := range []struct {
 		event, matcher, command string
 		rewake                  bool
 	}{
-		{"SessionStart", coopSessionStartSources, gate + hookfile.GuardAbsentBinary(mustExecutable(t), "exec ", "--no-update-check coop hook session-start"), false},
+		{"SessionStart", coopSessionStartSources, gate + hookfile.GuardAbsentBinary(bin, "exec ", "--no-update-check coop hook session-start"), false},
 		{"PreCompact", "", gate + amq + "pre-compact || true", false},
 		{"Stop", "", gate + amq + "stop || true", false},
 		{"UserPromptSubmit", "", gate + amq + "prompt || true", false},

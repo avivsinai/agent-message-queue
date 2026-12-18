@@ -301,6 +301,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		return r
 	}
 	r.TrustDigest = freshDigest
+	r.Warning = targetPlanned.plan.SeatStatusWarning
 	r.Target.ConversationDisposition = "fresh"
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)

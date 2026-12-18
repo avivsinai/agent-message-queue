@@ -309,6 +309,9 @@ type PrepareRequest struct {
 	// uses PrepareDependencies.AMQPath. When set, its resolved path and
 	// identity enter the subject digest.
 	AMQExecutable string
+	// SeatStatusWarning includes activation failures in observations only
+	// when the caller negotiated that result field.
+	SeatStatusWarning bool
 }
 
 type AdapterFactory func(provider, executable string) HarnessAdapter
@@ -376,6 +379,7 @@ type PrepareObservation struct {
 	ReasonCode                 string `json:"reason_code,omitempty"`
 	Disposition                string `json:"disposition,omitempty"`
 	StartMode                  string `json:"start_mode,omitempty"`
+	Warning                    string `json:"warning,omitempty"`
 }
 
 type PrepareResult struct {
@@ -711,6 +715,9 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			prepared.PlannedOutcome = "unsupported"
 		}
 		result.Participants = append(result.Participants, prepared)
+		if !request.SeatStatusWarning {
+			observation.Warning = ""
+		}
 		result.Observations = append(result.Observations, observation)
 		if !placementUnsupported {
 			result.RequiredActions = append(result.RequiredActions, actions...)
@@ -1261,6 +1268,11 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		CommittedArgs: slices.Clone(participant.Args), BypassArgs: slices.Clone(participant.BypassArgs), EnvOverlay: cloneEnv(participant.EnvOverlay),
 		Wrapper: cloneWrapper(participant.Wrapper),
 	}
+	if participant.Provider == ClaudeProvider {
+		// The public compiler's admitted release renders the same optional
+		// hooks through Prepare and Apply without executing the provider.
+		base.ProviderVersion = ProviderStaticInputCapabilities(participant.Provider).VerifiedProviderVersion
+	}
 	if participant.InitialInput != nil {
 		digest := initialInputDigest(participant.InitialInput.Text)
 		base.InitialInput = &InitialInputRequest{Kind: participant.InitialInput.Kind, Value: participant.InitialInput.Text, SHA256: digest}
@@ -1281,6 +1293,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		if !capabilities.Available || !capabilities.Fresh || !ClaudeNativeVersionSupported(capabilities.ProviderVersion) {
 			return prepared, observation, nil, nil, fmt.Errorf("claude-native requires Claude Code %s or later; this is %s", ClaudeNativeMinimumVersion, capabilities.ProviderVersion)
 		}
+		base.ProviderVersion = capabilities.ProviderVersion
 	}
 	if useResume {
 		if err := checkLegacyClaudeConversation(state.sessionRoot, conversation); err != nil {
@@ -1333,6 +1346,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	}
 	plan.Execution = clonePrepareExecutionOptions(&execution)
 	plan.Worktree = cloneWorktreePlan(worktree)
+	observation.Warning = plan.SeatStatusWarning
 	prepared.Command = previewStaticCommand(plan)
 	prepared.preSpawnAcquire = plan.PreSpawnAcquire
 	prepared.ApprovalReviewer = plan.ApprovalReviewer

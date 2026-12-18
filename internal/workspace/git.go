@@ -49,8 +49,6 @@ func List(cwd string) ([]string, error) {
 }
 
 func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
-	defer cancel()
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
 		return nil, err
@@ -65,5 +63,16 @@ func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args 
 	if !ok {
 		root = dir
 	}
-	return runWorktreeGitWithCancellation(ctx, root, mode, false, append([]string{"-C", dir}, args...)...)
+	// Each Git spawn gets its own budget: the filter-config probe and the
+	// diagnostic command are separate spawns and one shared budget starves
+	// the second. A caller's cancellation still bounds both.
+	probeCtx, probeCancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
+	overrides, err := worktreeFilterOverrides(probeCtx, root)
+	probeCancel()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
+	defer cancel()
+	return runWorktreeGitWithOverrides(ctx, root, mode, false, overrides, append([]string{"-C", dir}, args...)...)
 }
