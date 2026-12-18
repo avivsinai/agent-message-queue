@@ -84,6 +84,16 @@ func TestReconcileOnLiveKeepJoin(t *testing.T) {
 			},
 			outcome: OutcomeActionRequired, reason: PlacementUnsupportedReason, remedy: "layout.target",
 		},
+		{
+			// Review of PR #2752: with consultants the remedy named a target
+			// and a layout type that the declaration does not have.
+			name: "the declaration has consultants",
+			arrange: func(t *testing.T, req *ReconcileRequest, backend *reconcileBackend) {
+				ready(t, *req, backend, "claude")
+				req.Placement = &Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
+			},
+			outcome: OutcomeActionRequired, reason: PlacementUnsupportedReason, remedy: "consultants; close",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectPresent}

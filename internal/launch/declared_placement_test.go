@@ -141,7 +141,7 @@ func TestDeclaredTargetTheLauncherCannotPlaceRefusesBeforeAnyWrite(t *testing.T)
 
 // Review of PR #2741: a rebind that closes the running layout closed it
 // before the placement check, so a launcher that cannot place the declared
-// target left no team open.
+// target left no team open. Review of PR #2752: the refusal named no launcher.
 func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *testing.T) {
 	b, fake := newFakeRexBackend(t)
 	req := rexReconcileRequest(t, b)
@@ -151,7 +151,7 @@ func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *te
 	req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
 	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 	result, err := Reconcile(req)
-	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil || rexLaunchedTabs(fake) != 1 {
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Backend != LauncherTMux || result.Close != nil || rexLaunchedTabs(fake) != 1 {
 		t.Fatalf("rebind = %+v, %v, tabs = %d", result, err, rexLaunchedTabs(fake))
 	}
 }

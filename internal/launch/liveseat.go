@@ -152,6 +152,9 @@ func joinRefusalRemedy(reason, session, backend string, placement *Placement, re
 		if backend == LauncherGhostty {
 			name = "Ghostty"
 		}
+		if placement.ConsultantCount() > 0 {
+			return "a " + name + " live join cannot add a seat to a layout with consultants; close with amq launch close --session " + shellQuote(session) + " and launch again"
+		}
 		return "a " + name + " live join cannot add a seat with an explicit or declared placement; remove --placement if you passed it, or layout.target and a main layout.type if .amq/launch.json declares them, or close with amq launch close --session " + shellQuote(session) + " and launch again"
 	}
 	if backend == LauncherGhostty && reason == PlacementUnsupportedReason {
