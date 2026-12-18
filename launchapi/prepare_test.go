@@ -135,12 +135,14 @@ func TestSeatStatusWarningRequiresNegotiatedFeature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp(os.TempDir(), "amq-seat-status-")
-	if err != nil {
-		t.Fatal(err)
+	developmentDir := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	rel, err := filepath.Rel(os.TempDir(), developmentDir)
+	if err != nil || rel == "." || !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Fatalf("development image %q is inside TMPDIR %q", developmentDir, os.TempDir())
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	fixture.request.AMQExecutable = filepath.Join(dir, "amq")
+	t.Setenv("PATH", t.TempDir())
+	fixture.request.AMQExecutable = filepath.Join(developmentDir, "amq")
 	if err := os.WriteFile(fixture.request.AMQExecutable, raw, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +168,12 @@ func TestSeatStatusWarningRequiresNegotiatedFeature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(negotiated.Observations) != 1 || !strings.Contains(negotiated.Observations[0].Warning, "seat status disabled") {
+	if len(negotiated.Observations) != 1 || !strings.Contains(negotiated.Observations[0].Warning, "no amq is on PATH") {
 		t.Fatalf("negotiated observations = %#v", negotiated.Observations)
+	}
+	argv := negotiated.Preview.Participants[0].Command.Argv
+	if slices.Contains(argv, "--settings") || slices.Contains(argv, fixture.request.AMQExecutable) {
+		t.Fatalf("Prepare retained development hooks: %q", argv)
 	}
 	validateLaunchAPISchema(t, "PrepareResultV1", negotiated)
 	applied, err := Apply(context.Background(), ApplyRequestV1{
@@ -178,7 +184,7 @@ func TestSeatStatusWarningRequiresNegotiatedFeature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied.Observations) != 1 || !strings.Contains(applied.Observations[0].Warning, "seat status disabled") {
+	if len(applied.Observations) != 1 || !strings.Contains(applied.Observations[0].Warning, "no amq is on PATH") {
 		t.Fatalf("applied observations = %#v", applied.Observations)
 	}
 	validateApplyResultSchema(t, applied)

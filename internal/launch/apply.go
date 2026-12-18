@@ -1045,6 +1045,17 @@ func applyReconciledResult(authorized, observed PrepareResult, request ApplyRequ
 	}
 	result.Roster = observed.Roster
 	result.Observations = slices.Clone(observed.Observations)
+	if request.Prepare.SeatStatusWarning {
+		warnings := make(map[string]string, len(reconciled.Agents))
+		for _, agent := range reconciled.Agents {
+			warnings[agent.Handle] = agent.Warning
+		}
+		for i := range result.Observations {
+			if warning := warnings[result.Observations[i].Handle]; warning != "" {
+				result.Observations[i].Warning = warning
+			}
+		}
+	}
 	result.Profile = observed.Profile
 	return result
 }

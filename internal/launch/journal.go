@@ -502,7 +502,8 @@ func (record LaunchJournal) Validate() error {
 }
 
 func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectResult, plan Plan, planDigest, nonce string, agents []AgentReconcileResult, conversations []ConversationRecord, now time.Time) (LaunchJournal, error) {
-	// Diagnostics belong in the returned result, not in crash-recovery input.
+	// Runtime diagnostics are excluded from JSON and must not affect the
+	// in-memory journal comparison either.
 	plan.Agents = slices.Clone(plan.Agents)
 	for i := range plan.Agents {
 		plan.Agents[i].SeatStatusWarning = ""

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -254,7 +255,11 @@ func TestClaudePlanWarnsAndOmitsDevelopmentHookPath(t *testing.T) {
 	request.AMQExecutable = developmentAMQ
 	request.ProviderVersion = "2.1.78"
 	request.EnvOverlay["AMQ_SEAT_STATUS"] = "1"
-	plan, err := NewClaudeAdapter(executable).PlanFresh(request)
+	request.logDecisions = true
+	adapter := NewClaudeAdapter(executable)
+	var logs []string
+	adapter.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	plan, err := adapter.PlanFresh(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,15 +269,43 @@ func TestClaudePlanWarnsAndOmitsDevelopmentHookPath(t *testing.T) {
 	if slices.Contains(plan.Argv, "--settings") || slices.Contains(plan.Argv, developmentAMQ) {
 		t.Fatalf("plan kept development hooks: %q", plan.Argv)
 	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "no amq is on PATH") {
+		t.Fatalf("activation logs = %q", logs)
+	}
 }
 
-func TestSeatStatusSwitchIsRefusedWithoutReporter(t *testing.T) {
-	for _, provider := range []string{CodexProvider, AgyProvider} {
+func TestSeatStatusSwitchProviderCoverage(t *testing.T) {
+	for _, test := range []struct {
+		provider string
+		accept   bool
+	}{
+		{provider: ClaudeProvider, accept: true},
+		{provider: PiProvider, accept: true},
+		{provider: CodexProvider},
+		{provider: AgyProvider},
+		{provider: GrokProvider},
+		{provider: CursorProvider},
+		{provider: ACPProvider},
+	} {
 		for _, value := range []string{"0", "1"} {
-			_, err := ValidateStaticProviderInput(provider, nil, map[string]string{"AMQ_SEAT_STATUS": value})
+			env := map[string]string{"AMQ_SEAT_STATUS": value}
+			err := validateSeatStatusProvider(env, test.provider)
+			if test.accept {
+				if err != nil {
+					t.Errorf("%s rejected AMQ_SEAT_STATUS=%s: %v", test.provider, value, err)
+				}
+				rules := claudeEnvRules()
+				if test.provider == PiProvider {
+					rules = piEnvRules()
+				}
+				if err := validateCommittedEnv(env, rules); err != nil {
+					t.Errorf("%s rejected its reporting switch: %v", test.provider, err)
+				}
+				continue
+			}
 			var refused *SeatStatusUnsupportedError
-			if !errors.As(err, &refused) || refused.Provider != provider {
-				t.Errorf("%s AMQ_SEAT_STATUS=%s error = %#v", provider, value, err)
+			if !errors.As(err, &refused) || refused.Provider != test.provider {
+				t.Errorf("%s AMQ_SEAT_STATUS=%s error = %#v", test.provider, value, err)
 			}
 		}
 	}

@@ -694,8 +694,8 @@ exec "$@"
 	if _, err := os.Stat(filepath.Join(canonicalSibling, defaultCoopRoot)); !os.IsNotExist(err) {
 		t.Fatalf("sibling-local queue exists under %s: %v", canonicalSibling, err)
 	}
-	// Pull request #2737: this managed no-wake shape installed hooks without
-	// an owner record, so the exact inline command wrote nothing.
+	// A managed no-wake seat's exact inline hook must have enough process
+	// authority to write running activity.
 	record, err := presence.Read(sessionRoot, "claude")
 	if err != nil || record.HookActivity == nil || record.HookActivity.State != "running" {
 		t.Fatalf("managed no-wake inline hook activity = %+v, err=%v", record.HookActivity, err)

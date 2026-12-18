@@ -1,38 +1,6 @@
 package seatstatus
 
-import (
-	"encoding/json"
-	"testing"
-)
-
-func TestClaudeSettingsJSONContainsOnlyHooks(t *testing.T) {
-	const bin = "/opt/amq bin/amq"
-	raw, err := ClaudeSettingsJSON(bin, ClaudeVersion{2, 1, 78}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &top); err != nil {
-		t.Fatal(err)
-	}
-	if len(top) != 1 || top["hooks"] == nil {
-		t.Fatalf("top-level settings = %s", raw)
-	}
-	var hooks map[string][]json.RawMessage
-	if err := json.Unmarshal(top["hooks"], &hooks); err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "Notification", "StopFailure"} {
-		if len(hooks[event]) != 1 {
-			t.Errorf("%s entries = %d", event, len(hooks[event]))
-		}
-	}
-	again, err := ClaudeSettingsJSON(bin, ClaudeVersion{2, 1, 78}, true)
-	if err != nil || again != raw {
-		t.Fatalf("settings are not deterministic: %v", err)
-	}
-
-}
+import "testing"
 
 func TestClaudeInlineHooksExactJSON(t *testing.T) {
 	got, err := ClaudeSettingsJSON("/opt/amq bin/amq", ClaudeVersion{2, 1, 78}, true)

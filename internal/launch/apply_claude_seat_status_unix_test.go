@@ -14,11 +14,14 @@ import (
 // does not block the launch.
 func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		amq       func(*testing.T) string
-		wantHooks bool
+		name               string
+		amq                func(*testing.T) string
+		liveVersion        string
+		wantHooks          bool
+		wantVersionWarning bool
 	}{
 		{name: "admitted template", wantHooks: true, amq: fakeHomebrewAMQ},
+		{name: "older live Claude warns", liveVersion: "2.1.50 (Claude Code)", wantHooks: true, wantVersionWarning: true, amq: fakeHomebrewAMQ},
 		{name: "hook path failure still applies", amq: func(t *testing.T) string {
 			dir, err := os.MkdirTemp(os.TempDir(), "amq-seat-status-")
 			if err != nil {
@@ -34,8 +37,12 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 			request, dependencies, _ := committedRunnableApplyFixture(t)
 			executable := request.Prepare.Participants[0].Executable
 			adapter := NewClaudeAdapter(executable)
+			liveVersion := test.liveVersion
+			if liveVersion == "" {
+				liveVersion = "2.1.78 (Claude Code)"
+			}
 			adapter.probe = fakeCommandProbe{path: executable, outputs: map[string]string{
-				"--version": "2.1.78 (Claude Code)",
+				"--version": liveVersion,
 				"--help":    "--session-id <uuid> --resume [value]",
 			}}
 			dependencies.AdapterFor = func(string, string) HarnessAdapter { return adapter }
@@ -64,6 +71,9 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 			}
 			if result.Outcome != ApplyOutcomeApplied {
 				t.Fatalf("real Claude Prepare/Apply = %#v", result)
+			}
+			if len(result.Observations) != 1 || strings.Contains(result.Observations[0].Warning, "does not support Notification") != test.wantVersionWarning {
+				t.Fatalf("Apply observations = %#v, want version warning %t", result.Observations, test.wantVersionWarning)
 			}
 		})
 	}

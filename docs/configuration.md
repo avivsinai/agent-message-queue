@@ -472,8 +472,8 @@ keeps its credential in the user scope, in
 Managed Claude launches report turn activity through inline `--settings`
 hooks when `AMQ_SEAT_STATUS=1` is present. The JSON contains only the `hooks`
 key and uses the stable installed `amq` path; it does not modify the user's
-Claude settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env_overlay` to
-opt in. An existing declaration without the key keeps its released argv and
+Claude settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in
+`.amq/launch.json`, or in launch API `env_overlay`, to opt in. An existing declaration without the key keeps its released argv and
 trust digest, with no inline hooks. The value `0` explicitly disables
 reporting. Pi's extension also stays off until `1` is present. Codex and agy
 refuse either value with `seat_status_unsupported` because they have no

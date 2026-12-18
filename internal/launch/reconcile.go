@@ -1823,6 +1823,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		}
 		named := request.Config.EffectiveAgentNamed(cfg) && supportsManagedPlanNaming(adapter.Name())
 		providerVersion := capabilities.ProviderVersion
+		_, seatStatusPinned := request.seatStatusProviderVersions[cfg.Handle]
 		if version, pinned := request.seatStatusProviderVersions[cfg.Handle]; pinned {
 			providerVersion = version
 		}
@@ -2002,6 +2003,9 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, err.Error()
 			result.Agents = append(result.Agents, item)
 			continue
+		}
+		if claude, ok := adapter.(*ClaudeAdapter); ok && seatStatusPinned {
+			agentPlan.SeatStatusWarning = claude.warnLiveSeatStatusVersion(base, agentPlan.SeatStatusWarning, capabilities.ProviderVersion)
 		}
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed

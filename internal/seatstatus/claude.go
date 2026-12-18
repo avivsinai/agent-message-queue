@@ -39,8 +39,6 @@ func ClaudeHooks(bin string, version ClaudeVersion, versionKnown bool) []hookfil
 	identityGate := `[ -n "${AM_ME-}" ] || ` + bound(sessionguard.ClaudeSessionEnv) + ` || ` + bound(sessionguard.ClaudeHostSessionEnv) + ` || exit 0; `
 	gate := ClaudeHookMarker + `[ "${AMQ_SEAT_STATUS-1}" != 0 ] || exit 0; ` + identityGate
 	command := gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook seat-status --host-pid \"$PPID\"") + " >/dev/null || true"
-	// ClaudeInlineHooks is the same chain by construction, not a second
-	// command template that can drift from installed user settings.
 	owns := func(command string) bool { return strings.HasPrefix(command, ClaudeHookMarker) }
 	hook := func(event, matcher string) hookfile.CommandHook {
 		return hookfile.CommandHook{Event: event, Matcher: matcher, Marker: ClaudeHookMarker, Command: command, Timeout: 2, Owns: owns}
@@ -58,22 +56,34 @@ func ClaudeHooks(bin string, version ClaudeVersion, versionKnown bool) []hookfil
 	return hooks
 }
 
-// ClaudeSettingsJSONForRelease renders settings from the admitted provider
-// release. Unknown or malformed releases keep only the three base events.
-func ClaudeSettingsJSONForRelease(bin, release string) (string, error) {
+func parseClaudeVersion(release string) (ClaudeVersion, bool) {
 	parsed, known := semver.Parse(release)
 	if !known {
-		return ClaudeSettingsJSON(bin, ClaudeVersion{}, false)
+		return ClaudeVersion{}, false
 	}
 	var version ClaudeVersion
 	for i := range version {
 		value, err := strconv.Atoi(parsed.Core[i])
 		if err != nil {
-			return ClaudeSettingsJSON(bin, ClaudeVersion{}, false)
+			return ClaudeVersion{}, false
 		}
 		version[i] = value
 	}
-	return ClaudeSettingsJSON(bin, version, true)
+	return version, true
+}
+
+// ClaudeOptionalEventsSupported reports whether a live release can parse the
+// optional Notification and StopFailure events.
+func ClaudeOptionalEventsSupported(release string) bool {
+	version, known := parseClaudeVersion(release)
+	return known && version.atLeast(ClaudeOptionalEventFloor)
+}
+
+// ClaudeSettingsJSONForRelease renders settings from the admitted provider
+// release. Unknown or malformed releases keep only the three base events.
+func ClaudeSettingsJSONForRelease(bin, release string) (string, error) {
+	version, known := parseClaudeVersion(release)
+	return ClaudeSettingsJSON(bin, version, known)
 }
 
 // ValidateClaudeSettingsJSON accepts only the exact settings document AMQ
@@ -112,7 +122,7 @@ func ValidateClaudeSettingsJSON(raw string) error {
 	if executable == "" {
 		return fmt.Errorf("missing guarded AMQ executable")
 	}
-	expected, err := ClaudeSettingsJSON(executable, ClaudeVersion{2, 1, 78}, true)
+	expected, err := ClaudeSettingsJSON(executable, ClaudeOptionalEventFloor, true)
 	if err != nil {
 		return err
 	}
@@ -125,11 +135,6 @@ func ValidateClaudeSettingsJSON(raw string) error {
 		}
 	}
 	return nil
-}
-
-// ClaudeInlineHooks returns the shared chain for managed inline settings.
-func ClaudeInlineHooks(bin string, version ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
-	return ClaudeHooks(bin, version, versionKnown)
 }
 
 func claudeSettingsExecutable(command string) (string, error) {
@@ -175,7 +180,7 @@ func claudeShellQuotedPrefix(value string) (decoded, rest string, ok bool) {
 // JSON contains no permission, model, or other user-setting override.
 func ClaudeSettingsJSON(bin string, version ClaudeVersion, versionKnown bool) (string, error) {
 	groups := map[string][]json.RawMessage{}
-	for _, hook := range ClaudeInlineHooks(bin, version, versionKnown) {
+	for _, hook := range ClaudeHooks(bin, version, versionKnown) {
 		groups[hook.Event] = append(groups[hook.Event], json.RawMessage(hookfile.CommandEntry(hook)))
 	}
 	raw, err := json.Marshal(struct {

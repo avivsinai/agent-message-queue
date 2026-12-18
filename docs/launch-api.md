@@ -191,8 +191,9 @@ reordered.
   edit Claude's settings files, permissions, model, or permission mode.
   Prepare and Apply use the compiler's admitted provider release without
   executing the provider; Apply's normal capability probe runs only after
-  its containment and identity checks. Direct Reconcile adds optional events
-  when the admitted Claude version supports them.
+  its containment and identity checks. Apply warns when the live Claude is
+  too old for the optional events in the authorized plan. Direct Reconcile
+  adds optional events when the admitted Claude version supports them.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result
@@ -269,6 +270,10 @@ AMQ executes this argv, without a shell:
 ```text
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
+
+A wrapper must `exec` the provider when seat status is enabled. Hook ownership
+is bound to the process AMQ executes; a provider forked into a different PID
+cannot write hook activity.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final

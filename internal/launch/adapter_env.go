@@ -33,10 +33,15 @@ func (err *SeatStatusUnsupportedError) Error() string {
 }
 
 func validateSeatStatusProvider(env map[string]string, provider string) error {
-	if _, present := env["AMQ_SEAT_STATUS"]; present && (provider == CodexProvider || provider == AgyProvider) {
+	if _, present := env["AMQ_SEAT_STATUS"]; !present {
+		return nil
+	}
+	switch provider {
+	case ClaudeProvider, PiProvider:
+		return nil
+	default:
 		return &SeatStatusUnsupportedError{Provider: provider}
 	}
-	return nil
 }
 
 // seatStatusEnvRules admits the switch only for providers with a reporter.
