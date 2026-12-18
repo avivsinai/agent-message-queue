@@ -156,7 +156,22 @@ func TestInstructionPromiseRetryPrintsDeliveredActionID(t *testing.T) {
 	}
 	root, id, current := seedInstructionPromiseCLI(t)
 	redate := []string{"promise", "redate", "--root", root, "--me", "lead", "--expected", current, "--json", id, "1",
-		"--due", "2026-12-17T18:00:00Z", "--reason", "the dependency moved"}
+		"--due", "2026-12-17T20:00:00+02:00", "--reason", "the dependency moved"}
+	sent := filepath.Join(root, "agents", "lead", "outbox", "sent")
+	lifecycleCopies := func() int {
+		entries, err := os.ReadDir(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), "_lifecycle_") {
+				count++
+			}
+		}
+		return count
+	}
+	before := lifecycleCopies()
 	inboxNew := filepath.Join(root, "agents", thread.HumanHandle, "inbox", "new")
 	if err := os.Chmod(inboxNew, 0o500); err != nil {
 		t.Fatal(err)
@@ -177,8 +192,13 @@ func TestInstructionPromiseRetryPrintsDeliveredActionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, lifecycle, err := instruction.Project(openInstructionTestRoot(t, root), "", id)
-	if err != nil || result.ActionID != lifecycle.CurrentID {
+	if err != nil || result.ActionID != lifecycle.CurrentID || len(lifecycle.Promises) != 1 || lifecycle.Promises[0].Due != "2026-12-17T18:00:00Z" {
 		t.Fatalf("retry printed %q, current = %#v, %v", result.ActionID, lifecycle, err)
+	}
+	// The offset due is normalized before the ID is derived, so the retry
+	// delivers the waiting copy instead of writing a second one.
+	if got := lifecycleCopies() - before; got != 1 {
+		t.Fatalf("retry left %d new sender copies, want 1", got)
 	}
 	closeArgs := []string{"promise", "close", "--root", root, "--me", "lead", "--expected", result.ActionID, "--json", id, "1"}
 	if _, stderr, err := captureEnvOutput(t, func() error { return runInstruction(closeArgs) }); err != nil {

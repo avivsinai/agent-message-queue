@@ -531,13 +531,16 @@ low priority, passive notification, structured `context.instruction_lifecycle`,
 and immutable `refs` links. An agent action commits its sender outbox before
 owner-inbox delivery. An owner action commits directly to the owner outbox and
 needs no inbox redelivery. An agent outbox-only copy after a crash or a refused
-owner delivery has no lifecycle effect. An agent action's ID is derived from
-its actor, instruction, expected ID, operation and normalized content, so a
-retry of the same action finds the waiting copy by that one filename, without
-reading the rest of the sent folder. The retry runs the write checks again and
+owner delivery has no lifecycle effect. An agent action's ID is the creation
+stamp of its first attempt, then `_lifecycle_` and a hash of its actor,
+instruction, expected ID, operation and normalized content. `Apply` gives
+every agent action this ID and refuses any other. A retry of the same action
+lists the sender folder once by name, opens only the name that carries its
+hash, and keeps the first stamp. The retry runs the write checks again and
 delivers the waiting copy, which then counts once; the command prints the
-delivered action ID. A different action at the same expected ID is checked on
-its own, and a waiting copy that it makes stale stays without effect.
+delivered action ID. Two names with one hash are a conflict. A different
+action at the same expected ID is checked on its own, and a waiting copy that
+it makes stale stays without effect.
 Projection uses only the acting sender's matching outbox copy, so agent work is
 not credited to `user`. The channel field is an unpinned-terminal convention,
 not a signature.
