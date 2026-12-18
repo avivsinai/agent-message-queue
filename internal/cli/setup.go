@@ -89,18 +89,21 @@ type setupState struct {
 	noGitignore       bool
 }
 
-var (
-	setupHarnessAdapters = func() []launch.HarnessAdapter {
-		return []launch.HarnessAdapter{
-			launch.NewClaudeAdapter(launch.ClaudeProvider),
-			launch.NewCodexAdapter(launch.CodexProvider),
-			launch.NewCursorAdapter(setupCursorCommand()),
-			launch.NewGrokAdapter(launch.GrokProvider),
-			launch.NewPiAdapter(launch.PiProvider),
-		}
+func defaultSetupHarnessAdapters() []launch.HarnessAdapter {
+	return []launch.HarnessAdapter{
+		launch.NewClaudeAdapter(launch.ClaudeProvider),
+		launch.NewCodexAdapter(launch.CodexProvider),
+		launch.NewCursorAdapter(setupCursorCommand()),
+		launch.NewGrokAdapter(launch.GrokProvider),
+		launch.NewPiAdapter(launch.PiProvider),
+		launch.NewAgyAdapter(launch.AgyProvider),
 	}
-	setupLookPath      = exec.LookPath
-	setupCmuxAvailable = func() bool {
+}
+
+var (
+	setupHarnessAdapters = defaultSetupHarnessAdapters
+	setupLookPath        = exec.LookPath
+	setupCmuxAvailable   = func() bool {
 		return launch.NewCmuxBackend("").Detect().Available
 	}
 	setupGhosttyAvailable = func() bool {
@@ -150,7 +153,7 @@ func runSetup(args []string) (returnErr error) {
 	projectRootFlag := fs.String("project-root", "", "Directory treated as the project root (writes .amqrc, .amq, and .gitignore there)")
 	usage := usageWithFlags(fs, "amq setup [options]",
 		"Configure this project after previewing every change.",
-		"Detects Claude, Codex, Cursor, Grok, and pi through their adapter capability probes.",
+		"Detects Claude, Codex, Cursor, Grok, agy, and pi through their adapter capability probes.",
 		"Launcher detection is probe-only; setup never calls a launcher backend.",
 		"When --root names an existing session root and AMQ knows its parent as the base (.agent-mail, an .amqrc ancestor, or AM_BASE_ROOT), setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {

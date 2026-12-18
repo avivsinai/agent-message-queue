@@ -191,7 +191,7 @@ func rexUnsupported(result *DetectResult, reason string) {
 // pane starts its program from its argv, so nothing is typed into a shell.
 func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	if req.JoinBinding != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}
+		return b.joinBoundTab(req, *req.JoinBinding)
 	}
 	preview, err := resolveCreatePlacement(LauncherRex, req)
 	if err != nil {

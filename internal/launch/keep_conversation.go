@@ -41,6 +41,11 @@ func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
 			// This is a declared user override resolved to a root at
 			// execution. Preserve the declaration for comparison.
 			continue
+		case DynamicArgClaudeStartupSettings, DynamicArgPiStartupExtension:
+			if i < 2 || argv[i] != StartupSignalPlaceholder {
+				return nil, fmt.Errorf("invalid previous startup signal slot")
+			}
+			drop[i-1], drop[i] = true, true
 		case DynamicArgConversationID:
 			if ticket.Provider == CodexProvider {
 				if argv[i] != ticket.ConversationID && !ticket.PreSpawnAcquire && (ticket.Mode != AdapterModeCapture || argv[i] != "") {
