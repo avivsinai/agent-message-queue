@@ -346,6 +346,12 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if record.Import != nil {
 			return ErrUnsupportedProof
 		}
+		if action.Operation == ActionSupersede {
+			// The successor must be native evidence for this write as well.
+			if successor, lookupErr := Lookup(root, root.Base(), action.SuccessorID); lookupErr == nil && successor.Import != nil {
+				return ErrUnsupportedProof
+			}
+		}
 		candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: newMessage, senderOutbox: true})
 		slices.SortFunc(candidateMessages, compareOwnerMessages)
 		lifecycle, err = projectMessages(root, record, candidateMessages)
