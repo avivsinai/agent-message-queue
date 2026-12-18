@@ -6,7 +6,7 @@
     if (text !== undefined) { node.textContent = text; }
     return node;
   }
-  function seat(face) {
+  function seat(face, teamName) {
     var node = element(face.target ? "a" : "span", "team-org-node station-" + face.state);
     node.id = "team-org-" + face.session + "-" + face.handle;
     node.draggable = false;
@@ -16,6 +16,7 @@
     node.setAttribute("data-state", face.state);
     node.setAttribute("data-waiting-count", String(face.waiting_count));
     if (face.target) { node.setAttribute("href", "#" + face.target); }
+    if (teamName) { node.append(element("span", "team-org-lead-team", teamName)); }
     node.append(
       element("span", "team-org-handle", face.handle),
       document.createTextNode(" · "),
@@ -23,30 +24,32 @@
       document.createTextNode(" — "),
       element("span", "team-org-state", face.state_word),
       document.createTextNode(" — "),
-      element("span", "team-org-waiting", String(face.waiting_count) + (face.waiting_count === 1 ? " question" : " questions"))
+      element("span", "team-org-waiting", String(face.waiting_count) + (face.waiting_count === 1 ? " question" : " questions")),
+      document.createTextNode(" — "),
+      element("span", "team-org-prompt", face.prompt_note || "prompt state not reported")
     );
     return node;
   }
   function waiting(face) { return !!face && face.waiting_count > 0; }
   function anyWaiting(faces) { return (faces || []).some(waiting); }
-  function seats(faces) {
+  function seats(faces, teamName) {
     var lastWait = -1;
     (faces || []).forEach(function (face, index) { if (waiting(face)) { lastWait = index; } });
     return (faces || []).map(function (face, index) {
       var item = element("li");
       if (waiting(face)) { item.setAttribute("data-team-org-waits", "true"); }
       if (index < lastWait) { item.setAttribute("data-team-org-path", "true"); }
-      item.append(seat(face));
+      item.append(seat(face, teamName));
       return item;
     });
   }
-  function group(label, faces, className) {
+  function group(label, faces, className, teamName) {
     if (!faces || !faces.length) { return null; }
     var item = element("li", className);
     if (anyWaiting(faces)) { item.setAttribute("data-team-org-waits", "true"); }
     item.append(element("span", "team-org-role", label));
     var list = element("ul");
-    seats(faces).forEach(function (entry) { list.append(entry); });
+    seats(faces, teamName).forEach(function (entry) { list.append(entry); });
     item.append(list);
     return item;
   }
@@ -55,7 +58,7 @@
     item.setAttribute("data-team-org-session", face.session);
     var members = (face.leads || []).concat(face.consultants || [], face.coders || [], face.others || []);
     if (anyWaiting(members)) { item.setAttribute("data-team-org-waits", "true"); }
-    item.append(element("span", "team-org-name", face.name));
+    if ((face.leads || []).length !== 1 || face.lead_note) { item.append(element("span", "team-org-name", face.name)); }
     if (face.record_read_error) {
       var error = element("p", "read-error", "record unreadable; hierarchy unavailable.");
       error.setAttribute("data-team-org-error", "");
@@ -65,7 +68,7 @@
     var branches = element("ul");
     if (face.lead_note) { branches.append(element("li", "team-org-missing", face.lead_note)); }
     if (face.seat_note) { branches.append(element("li", "team-org-missing", face.seat_note)); }
-    var groups = [group("Team lead", face.leads, "team-org-leads"),
+    var groups = [group("Team lead", face.leads, "team-org-leads", (face.leads || []).length === 1 && !face.lead_note ? face.name : ""),
       group("Consultants", face.consultants, "team-org-consultants"),
       group("Coders", face.coders, "team-org-coders"),
       group("Role not declared", face.others, "team-org-others")].filter(Boolean);
@@ -235,9 +238,9 @@
   }
   function connectCanvas(parts, from, to, waits) {
     var middle = (from.y + to.y) / 2;
-    addCanvasEdge(parts, false, from.x, from.y, middle - from.y, waits);
+    addCanvasEdge(parts, false, from.x, Math.min(from.y, middle), Math.abs(middle - from.y), waits);
     addCanvasEdge(parts, true, Math.min(from.x, to.x), middle, Math.abs(to.x - from.x), waits);
-    addCanvasEdge(parts, false, to.x, middle, to.y - middle, waits);
+    addCanvasEdge(parts, false, to.x, Math.min(middle, to.y), Math.abs(to.y - middle), waits);
   }
   function layoutCanvas(parts) {
     if (!parts.frame || !parts.stage || !parts.edges || !canvasActive(parts) || !parts.frame.clientWidth) { canvasLayout = null; return; }
@@ -246,12 +249,8 @@
     if (root) { items.push({node:root, width:260, x:24, y:24}); }
     var rootHeight = root ? root.offsetHeight : 0;
     teams.forEach(function (team) {
-      var coders = team.querySelectorAll(".team-org-coders > ul > li").length;
-      var others = team.querySelectorAll(".team-org-others > ul > li").length;
-      var columns = clamp(Math.max(coders, others, 1), 1, 3);
-      var width = Math.max(260, columns * 220 + (columns - 1) * 10);
+      var width = 520;
       team.style.setProperty("--team-width", width + "px");
-      team.style.setProperty("--columns", String(columns));
       items.push({node:team, width:width, x:0, y:root ? rootHeight + 72 : 24});
     });
     var heights = items.map(function (item) { return item.node.offsetHeight; });
@@ -275,17 +274,21 @@
       teams.forEach(function (team) {
         var position = items.filter(function (item) { return item.node === team; })[0];
         if (rootCard && position) {
-          connectCanvas(parts, {x:rootCard.x + rootCard.width / 2, y:rootCard.y + rootCard.height},
-            {x:position.x + position.width / 2, y:position.y}, team.getAttribute("data-team-org-waits") === "true");
+          var leads = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); });
+          var lead = leads.length === 1 && !team.querySelector(".team-org-name") ? leads[0] : null;
+          var target = lead ? {x:lead.x + lead.width / 2, y:lead.y + lead.height / 2} : {x:position.x + position.width / 2, y:position.y};
+          connectCanvas(parts, {x:rootCard.x + rootCard.width / 2, y:rootCard.y + rootCard.height}, target, team.getAttribute("data-team-org-waits") === "true");
         }
       });
     }
     teams.forEach(function (team) {
       var position = items.filter(function (item) { return item.node === team; })[0];
+      var leads = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); });
+      var lead = leads.length === 1 && !team.querySelector(".team-org-name") ? leads[0] : null;
       cards.forEach(function (card) {
-        if (!team.contains(card.node)) { return; }
-        connectCanvas(parts, {x:position.x + position.width / 2, y:position.y + 24},
-          {x:card.x + card.width / 2, y:card.y}, card.waits);
+        if (!team.contains(card.node) || card === lead) { return; }
+        var from = lead ? {x:lead.x + lead.width / 2, y:lead.y + lead.height / 2} : {x:position.x + position.width / 2, y:position.y};
+        connectCanvas(parts, from, {x:card.x + card.width / 2, y:card.y + card.height / 2}, card.waits);
       });
     });
     parts.stage.style.width = stageWidth + "px";
@@ -313,7 +316,6 @@
         item.node.style.removeProperty("--x");
         item.node.style.removeProperty("--y");
         item.node.style.removeProperty("--team-width");
-        item.node.style.removeProperty("--columns");
       });
     }
     if (parts.stage) {

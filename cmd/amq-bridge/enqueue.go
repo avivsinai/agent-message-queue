@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -90,6 +91,9 @@ func putPinned(cfg bridge.EnqueueConfig, dest xferv3.Dest, message []byte) error
 	}
 	if err := picture.ValidateContext(parsed.Header.Context); err != nil {
 		return usageError("%v", err)
+	}
+	if format.HasContextKeyFold(parsed.Header.Context, instruction.ImportContext) {
+		return usageError("context.%s is reserved for amq instruction import", instruction.ImportContext)
 	}
 	if err := picture.Authorize(dest.Alias(), parsed.Body, picture.ContextCount(parsed.Header.Context)); err != nil {
 		return usageError("%v", err)
