@@ -109,21 +109,26 @@ func TestLookupReadsExactWordsWithoutMovingMail(t *testing.T) {
 
 func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		harness string
-		target  string
-		method  string
+		name     string
+		harness  string
+		target   string
+		instance string
+		method   string
 	}{
-		{name: "pi", harness: "pi", target: "pi:lead", method: "input.interactive"},
+		{name: "pi", harness: "pi", target: "pi:lead", instance: "instance-1", method: "input.interactive"},
 		// Released readers return invalid_provenance for agy evidence written
 		// before a writer rollback.
-		{name: "agy", harness: "agy", target: "agy:lead", method: "UserPromptSubmit"},
+		{name: "agy", harness: "agy", target: "agy:lead", instance: "instance-1", method: "UserPromptSubmit"},
+		// Released readers return invalid_provenance for Codex evidence written
+		// before a writer rollback.
+		{name: "codex", harness: "codex", target: "codex:01a165af5f6d7270bb60671490b46ea1", instance: "0123456789abcdef0123456789abcdef", method: "UserPromptSubmit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOwnerFixture(t, format.KindEvent, "approve this specific step\nsecond line\n")
 			capture := f.capture(t)
 			capture.Source.Harness = tc.harness
 			capture.Source.TargetID = tc.target
+			capture.Source.Instance = tc.instance
 			capture.Source.Method = tc.method
 			f.msg.Header.Context = map[string]any{CaptureContext: capture}
 			var err error
