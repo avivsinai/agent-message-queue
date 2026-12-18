@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -28,7 +29,7 @@ func runLaunchSeatAdd(args []string) error {
 	fs.SetOutput(os.Stderr)
 	var options launchSeatAddOptions
 	fs.StringVar(&options.session, "session", "", "Running session")
-	fs.StringVar(&options.explicitRoot, "root", "", "Session queue root (advanced; base root when --session is set)")
+	fs.StringVar(&options.explicitRoot, "root", "", "Existing session queue root")
 	fs.StringVar(&options.handle, "handle", "", "Managed seat handle")
 	fs.StringVar(&options.adapter, "adapter", "", "Provider adapter")
 	fs.StringVar(&options.role, "role", "", "Declared role name")
@@ -39,43 +40,59 @@ func runLaunchSeatAdd(args []string) error {
 	fs.BoolVar(&options.dry, "dry-run", false, "Preview the declaration and launch without writing state")
 	fs.BoolVar(&options.json, "json", false, "Emit JSON")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add --session SESSION --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--approve-pi] [--if-generation TOKEN] [--dry-run] [--json]\n")
+		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--approve-pi] [--if-generation TOKEN] [--dry-run] [--json]\n")
 		_, _ = fmt.Fprintln(fs.Output(), "Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.")
-		_, _ = fmt.Fprintln(fs.Output(), "Use amq launch --root ROOT seat add ... to address a session root directly.")
+		_, _ = fmt.Fprintln(fs.Output(), "Use --root ROOT in place of --session SESSION to address a session root directly.")
 		_, _ = fmt.Fprintln(fs.Output(), "A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
+	parseErr := fs.Parse(args)
+	options.json = options.json || slices.Contains(args, "--json") || slices.Contains(args, "--json=true")
+	result := newLaunchSeatAddResult(options)
+	finish := func(err error) error { return finishLaunchSeatAddResult(options, result, err) }
+	if parseErr != nil {
+		if errors.Is(parseErr, flag.ErrHelp) {
 			return nil
 		}
-		return UsageError("%v", err)
+		return finish(UsageError("%v", parseErr))
 	}
 	if len(fs.Args()) != 0 {
-		return UsageError("amq launch seat add takes no positional arguments")
+		return finish(UsageError("amq launch seat add takes no positional arguments"))
 	}
 	if options.session == "" && options.explicitRoot == "" {
-		return UsageError("amq launch seat add requires --session SESSION or --root")
+		return finish(UsageError("amq launch seat add requires --session SESSION or --root"))
 	}
 	if options.session != "" && options.explicitRoot != "" {
-		return UsageError("--session and --root are mutually exclusive")
+		return finish(UsageError("--session and --root are mutually exclusive"))
+	}
+	if options.session != "" {
+		if err := validateSessionName(options.session); err != nil {
+			return finish(UsageError("%v", err))
+		}
 	}
 	if options.handle == "" || fsq.ValidateHandle(options.handle) != nil {
-		return UsageError("--handle is required and must be a lowercase agent handle")
+		return finish(UsageError("--handle is required and must be a lowercase agent handle"))
 	}
 	if (options.adapter == "") == (options.role == "") {
-		return UsageError("use exactly one of --adapter or --role")
+		return finish(UsageError("use exactly one of --adapter or --role"))
+	}
+	if flagWasVisited(fs, "model") && (options.model == "" || strings.TrimSpace(options.model) != options.model) {
+		return finish(UsageError("--model requires one non-empty value without surrounding whitespace"))
 	}
 	if options.role != "" && options.model != "" {
-		return UsageError("--model requires --adapter; role models belong in the role file")
+		return finish(UsageError("--model requires --adapter; role models belong in the role file"))
 	}
-	if options.role != "" && options.approvePi {
-		return UsageError("--approve-pi requires --adapter pi; role provider options belong in the role file")
+	if options.approvePi && options.adapter != launch.PiProvider {
+		return finish(UsageError("--approve-pi requires --adapter pi"))
 	}
 	if flagWasVisited(fs, "if-generation") && strings.TrimSpace(options.generation) == "" {
-		return UsageError("--if-generation requires a nonblank token")
+		return finish(UsageError("--if-generation requires a nonblank token"))
 	}
 	result, err := executeLaunchSeatAdd(options)
+	return finishLaunchSeatAddResult(options, result, err)
+}
+
+func finishLaunchSeatAddResult(options launchSeatAddOptions, result launchSeatAddResult, err error) error {
 	if err != nil {
 		result.Outcome = "error"
 		result.ExitCode = GetExitCode(err)
@@ -88,11 +105,13 @@ func runLaunchSeatAdd(args []string) error {
 			case ExitUsage:
 				result.Reason = "invalid_invocation"
 			case ExitNotFound:
-				result.Reason = "not_found"
+				result.Reason = "session_not_found"
+			case ExitContextMismatch:
+				result.Reason = "context_mismatch"
 			case ExitActionRequired:
 				result.Reason = "action_required"
 			default:
-				result.Reason = "command_failed"
+				result.Reason = "local_error"
 			}
 		}
 		if result.Remedy == "" {
@@ -126,12 +145,12 @@ func writeLaunchSeatAddText(result launchSeatAddResult) error {
 	if result.DeclarationWritten {
 		written = "yes"
 	}
-	readerNote := ""
+	note := ""
 	if result.MinimumReader != "" {
-		readerNote = " Minimum reader: " + result.MinimumReader + "."
+		note = " Minimum reader: " + result.MinimumReader + "."
 	}
-	if result.DryRun {
-		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s.%s\n", result.Handle, result.Session, result.DeclarationDigest, readerNote)
+	if result.Generation != "" {
+		note += " Generation: " + result.Generation + "."
 	}
 	if result.ExitCode != 0 {
 		commitNote := ""
@@ -139,14 +158,17 @@ func writeLaunchSeatAddText(result launchSeatAddResult) error {
 			commitNote = " Commit .amq/launch.json before retrying."
 		}
 		if result.RetryCommand == "" {
-			return writeStdout("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, readerNote)
+			return writeStdout("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, note)
 		}
-		return writeStdout("Declaration written: %s.%s %s: %s.%s\nRetry: %s\n", written, commitNote, result.Reason, result.Remedy, readerNote, result.RetryCommand)
+		return writeStdout("Declaration written: %s.%s %s: %s.%s\nRetry: %s\n", written, commitNote, result.Reason, result.Remedy, note, result.RetryCommand)
+	}
+	if result.DryRun {
+		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s.%s\n", result.Handle, result.Session, result.DeclarationDigest, note)
 	}
 	if result.Outcome == string(launch.OutcomeNoAction) {
-		return writeStdout("%s is already declared and launched in %s. Declaration written: no.%s\n", result.Handle, result.Session, readerNote)
+		return writeStdout("%s is already declared and launched in %s. Declaration written: no.%s\n", result.Handle, result.Session, note)
 	}
-	return writeStdout("Added %s to %s. Declaration written: %s. Commit .amq/launch.json if changed.%s\n", result.Handle, result.Session, written, readerNote)
+	return writeStdout("Added %s to %s. Declaration written: %s. Commit .amq/launch.json if changed.%s\n", result.Handle, result.Session, written, note)
 }
 
 func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, error) {
@@ -154,8 +176,13 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		options.session = filepath.Base(filepath.Clean(options.explicitRoot))
 	}
 	result := newLaunchSeatAddResult(options)
-	if options.role != "" && options.approvePi {
-		return result, UsageError("--approve-pi requires --adapter pi; role provider options belong in the role file")
+	if options.approvePi && options.adapter != launch.PiProvider {
+		return result, UsageError("--approve-pi requires --adapter pi")
+	}
+	if options.session != "" {
+		if err := validateSessionName(options.session); err != nil {
+			return result, UsageError("%v", err)
+		}
 	}
 	pinned, err := openLaunchCloseSession(options.session, options.explicitRoot)
 	if err != nil {
@@ -217,6 +244,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, NotFoundError("session is not launched")
 	}
 	result.Backend = binding.Backend
+	result.Generation = binding.EffectiveGeneration()
 	if options.generation != "" && options.generation != binding.EffectiveGeneration() {
 		result.refuse(ExitActionRequired, "generation_mismatch", "inspect the running generation and retry with its token")
 		return result, nil
@@ -262,7 +290,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
 		result.Detail = preview.Detail
 		result.Evidence = preview.Evidence
-		result.refuse(ExitActionRequired, reason, preview.Remedy)
+		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason))
 		return result, nil
 	}
 	if options.dry {
@@ -332,6 +360,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	if err != nil {
 		return result, err
 	}
+	result.Generation = latestBinding.EffectiveGeneration()
 	if latestBinding.LaunchNonce == "" || latestBinding.EffectiveGeneration() != binding.EffectiveGeneration() {
 		result.refuse(ExitActionRequired, "generation_mismatch", "inspect the running generation and retry with its token")
 		return result, nil
@@ -348,7 +377,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
 		result.Detail = preview.Detail
 		result.Evidence = preview.Evidence
-		result.refuse(ExitActionRequired, reason, preview.Remedy)
+		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason))
 		return result, nil
 	}
 	if trustPending {
@@ -466,14 +495,21 @@ func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string
 		}
 	}
 	if preview.Plan == nil {
-		return "seat_plan_missing"
+		return "adapter_not_registered"
 	}
 	for _, agent := range preview.Plan.Agents {
 		if agent.Handle == handle {
 			return ""
 		}
 	}
-	return "seat_plan_missing"
+	return "adapter_not_registered"
+}
+
+func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string) string {
+	if reason == "adapter_not_registered" {
+		return "use a supported managed adapter; --adapter takes one executable name without provider arguments"
+	}
+	return preview.Remedy
 }
 
 func seatAddBackendSupported(backend string) bool {

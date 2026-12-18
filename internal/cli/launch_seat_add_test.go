@@ -15,6 +15,23 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
+type seatAddMutableAdapter struct {
+	launchFixtureAdapter
+	argv0 *string
+}
+
+func (a seatAddMutableAdapter) PlanFresh(req launch.PlanRequest) (launch.AgentPlan, error) {
+	plan, err := a.launchFixtureAdapter.PlanFresh(req)
+	plan.Argv[0] = *a.argv0
+	return plan, err
+}
+
+func (a seatAddMutableAdapter) PlanResume(req launch.ResumeRequest) (launch.AgentPlan, error) {
+	plan, err := a.launchFixtureAdapter.PlanResume(req)
+	plan.Argv[0] = *a.argv0
+	return plan, err
+}
+
 type seatAddPromptReader struct {
 	mutate func()
 	done   bool
@@ -31,6 +48,35 @@ func (r *seatAddPromptReader) Read(p []byte) (int, error) {
 	return copy(p, "y\n"), nil
 }
 
+func seatAddDigestTrusted(t *testing.T, project, digest string) bool {
+	t.Helper()
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := launch.OpenSessionTrustStore(stateDir, project, "", filepath.Join(project, defaultCoopRoot, "collab"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, trusted, err := store.LoadForDigest(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trusted
+}
+
+func writeSeatAddReviewerRole(t *testing.T, project string) {
+	t.Helper()
+	dir := filepath.Join(project, ".amq", "roles")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := []byte(`{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume"}`)
+	if err := os.WriteFile(filepath.Join(dir, "reviewer.json"), role, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func prepareSeatAddCLI(t *testing.T) (string, string) {
 	t.Helper()
 	project, _ := launchCLIFixture(t, "collab")
@@ -42,6 +88,7 @@ func prepareSeatAddCLI(t *testing.T) (string, string) {
 	return project, filepath.Join(project, setupConfigPath)
 }
 
+// Review finding: an empty aggregate reason must fall back to the failed seat's reason.
 func TestSeatAddLaunchOutcomeFallsBackToPerSeatReason(t *testing.T) {
 	result := newLaunchSeatAddResult(launchSeatAddOptions{})
 	result.applyLaunchOutcome(launch.ReconcileResult{
@@ -55,6 +102,7 @@ func TestSeatAddLaunchOutcomeFallsBackToPerSeatReason(t *testing.T) {
 	}
 }
 
+// Review finding: unsafe models must fail before trust and declaration writes.
 func TestLaunchSeatAddUnsafeModelRefusedBeforePrompt(t *testing.T) {
 	for _, tc := range []struct{ adapter, model string }{{"claude", "--dangerously-skip-permissions"}, {"pi", "-a"}} {
 		t.Run(tc.adapter, func(t *testing.T) {
@@ -77,6 +125,30 @@ func TestLaunchSeatAddUnsafeModelRefusedBeforePrompt(t *testing.T) {
 	}
 }
 
+// Review finding: adapter input must reject provider arguments and unknown executables before trust.
+func TestLaunchSeatAddUnsafeAdapterRefusedBeforePrompt(t *testing.T) {
+	for _, adapter := range []string{"claude --dangerously-skip-permissions", "not-a-provider"} {
+		t.Run(adapter, func(t *testing.T) {
+			_, declaration := prepareSeatAddCLI(t)
+			before, err := os.ReadFile(declaration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			promptReads := 0
+			prompt := &seatAddPromptReader{}
+			prompt.mutate = func() { promptReads++ }
+			launchIsTerminal = func() bool { return true }
+			launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+			result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: adapter})
+			after, readErr := os.ReadFile(declaration)
+			if GetExitCode(runErr) != ExitUsage || result.DeclarationWritten || promptReads != 0 || readErr != nil || string(after) != string(before) {
+				t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, runErr, promptReads)
+			}
+		})
+	}
+}
+
+// Review finding: non-interactive trust refusal must leave state untouched.
 func TestLaunchSeatAddNonInteractiveTrustWritesNothing(t *testing.T) {
 	project, declaration := prepareSeatAddCLI(t)
 	launchIsTerminal = func() bool { return true }
@@ -113,6 +185,7 @@ func TestLaunchSeatAddNonInteractiveTrustWritesNothing(t *testing.T) {
 	}
 }
 
+// Review finding: non-terminal and declined trust prompts must not write or record trust.
 func TestLaunchSeatAddNonTerminalAndDeclinedPromptWriteNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -150,6 +223,57 @@ func TestLaunchSeatAddNonTerminalAndDeclinedPromptWriteNothing(t *testing.T) {
 				t.Fatalf("unconfirmed digest was trusted: %t, %v", trusted, err)
 			}
 		})
+	}
+}
+
+// Review finding: a missing new-seat plan must report the adapter failure, not a trust remedy.
+func TestSeatAddPreviewFailureNamesAdapter(t *testing.T) {
+	preview := launch.ReconcileResult{
+		AggregateCode: ExitActionRequired,
+		Reason:        "untrusted_config_digest",
+		Remedy:        "run amq launch from a terminal",
+		Plan:          &launch.Plan{},
+	}
+	if reason := seatAddPreviewFailure(preview, "worker"); reason != "adapter_not_registered" {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+// Review finding: the second preview must reject a backend that changes while the trust prompt is open.
+func TestLaunchSeatAddSecondPreviewRefusalPrecedesTrustAndWrite(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
+	prompt := &seatAddPromptReader{}
+	prompt.mutate = func() { backend.inspect = launch.InspectUnknown }
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.ExitCode != ExitActionRequired || result.Reason == "" || result.Reason == "untrusted_config_digest" || result.DeclarationWritten || seatAddDigestTrusted(t, project, result.DeclarationDigest) {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+	if data, readErr := os.ReadFile(declaration); readErr != nil || bytes.Contains(data, []byte(`"handle":"worker"`)) {
+		t.Fatalf("declaration changed: %s, %v", data, readErr)
+	}
+}
+
+// Review finding: the second preview digest must match the plan approved at the trust prompt.
+func TestLaunchSeatAddSecondPreviewDigestPrecedesTrustAndWrite(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	argv0 := "/usr/bin/true"
+	adapter := seatAddMutableAdapter{launchFixtureAdapter: launchFixtureAdapter{available: true}, argv0: &argv0}
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": adapter}, nil
+	}
+	prompt := &seatAddPromptReader{}
+	prompt.mutate = func() { argv0 = "/bin/true" }
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.Reason != "declaration_changed" || result.DeclarationWritten || seatAddDigestTrusted(t, project, result.DeclarationDigest) {
+		t.Fatalf("result = %+v, error=%v", result, err)
+	}
+	if data, readErr := os.ReadFile(declaration); readErr != nil || bytes.Contains(data, []byte(`"handle":"worker"`)) {
+		t.Fatalf("declaration changed: %s, %v", data, readErr)
 	}
 }
 
@@ -216,6 +340,7 @@ func setSeatAddTestBackend(t *testing.T, sessionRoot, backend string) {
 	}
 }
 
+// Review finding: backend, generation, placement, Pi, and conflict refusals precede writes.
 func TestLaunchSeatAddRefusalsLeaveDeclarationUntouched(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, backend, adapter string
@@ -271,6 +396,7 @@ func TestLaunchSeatAddRefusalsLeaveDeclarationUntouched(t *testing.T) {
 	}
 }
 
+// Review finding: external consumers and numbered consultants are outside managed seat add.
 func TestLaunchSeatAddExternalAndNumberedConsultantsRefuseBeforePrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name, handle string
@@ -312,13 +438,15 @@ func TestLaunchSeatAddExternalAndNumberedConsultantsRefuseBeforePrompt(t *testin
 	}
 }
 
+// Review finding: role model and approval flags must refuse even when the role file exists.
 func TestLaunchSeatAddRoleRejectsModelAndPiApproval(t *testing.T) {
-	_, declaration := prepareSeatAddCLI(t)
+	project, declaration := prepareSeatAddCLI(t)
+	writeSeatAddReviewerRole(t, project)
 	before, err := os.ReadFile(declaration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runErr := runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--role", "reviewer", "--model", "x"}); GetExitCode(runErr) != ExitUsage {
+	if runErr := runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--role", "reviewer", "--model", "x", "--dry-run"}); GetExitCode(runErr) != ExitUsage {
 		t.Fatalf("role model error = %v (%d)", runErr, GetExitCode(runErr))
 	}
 	result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", role: "reviewer", approvePi: true})
@@ -369,14 +497,84 @@ func TestLaunchSeatAddACPDryRunUsesFreshJoinPlan(t *testing.T) {
 	}
 }
 
+// Review finding: the documented --root form must work through the real CLI parser.
 func TestLaunchSeatAddRootDryRunResolvesSession(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
-	result, err := executeLaunchSeatAdd(launchSeatAddOptions{explicitRoot: filepath.Join(project, defaultCoopRoot, "collab"), handle: "worker", adapter: "claude", dry: true})
-	if err != nil || result.ExitCode != 0 || result.Session != "collab" || result.DeclarationDigest == "" {
-		t.Fatalf("result = %+v, error=%v", result, err)
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--root", root, "--handle", "worker", "--adapter", "claude", "--dry-run", "--json"})
+	})
+	var result launchSeatAddResult
+	if decodeErr := json.Unmarshal([]byte(stdout), &result); err != nil || decodeErr != nil || result.ExitCode != 0 || result.Session != "collab" || result.DeclarationDigest == "" {
+		t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, err, decodeErr, stdout)
 	}
 }
 
+// Review finding: flag errors must use the launch-seat JSON error schema.
+func TestLaunchSeatAddFlagErrorEmitsJSON(t *testing.T) {
+	_, _ = prepareSeatAddCLI(t)
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--json", "--handle"})
+	})
+	var result launchSeatAddResult
+	if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != ExitUsage || decodeErr != nil || result.Outcome != "error" || result.Reason != "invalid_invocation" || result.ExitCode != ExitUsage {
+		t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, runErr, decodeErr, stdout)
+	}
+}
+
+// Review finding: session names and explicitly empty models must fail validation.
+func TestLaunchSeatAddRejectsInvalidSessionAndEmptyModel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "session", args: []string{"seat", "add", "--session", "../x", "--handle", "worker", "--adapter", "claude", "--dry-run", "--json"}},
+		{name: "empty model", args: []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--model=", "--dry-run", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = prepareSeatAddCLI(t)
+			stdout, _, runErr := captureEnvOutput(t, func() error { return runLaunch(tc.args) })
+			var result launchSeatAddResult
+			if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != ExitUsage || decodeErr != nil || result.Reason != "invalid_invocation" || result.ExitCode != ExitUsage {
+				t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, runErr, decodeErr, stdout)
+			}
+		})
+	}
+}
+
+// Review finding: generation output supplies the token required by --if-generation.
+func TestLaunchSeatAddGenerationInTextAndJSON(t *testing.T) {
+	_, _ = prepareSeatAddCLI(t)
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--dry-run", "--json"})
+	})
+	var result launchSeatAddResult
+	if decodeErr := json.Unmarshal([]byte(stdout), &result); err != nil || decodeErr != nil || result.Generation == "" {
+		t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, err, decodeErr, stdout)
+	}
+	text, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--dry-run"})
+	})
+	if err != nil || !strings.Contains(text, "Generation: "+result.Generation) {
+		t.Fatalf("text = %q, error=%v", text, err)
+	}
+}
+
+// Review finding: --approve-pi must not change other providers' join requests.
+func TestLaunchSeatAddApprovePiRequiresPiAdapter(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", approvePi: true, dry: true})
+	after, readErr := os.ReadFile(declaration)
+	if GetExitCode(runErr) != ExitUsage || !strings.Contains(runErr.Error(), "--approve-pi requires --adapter pi") || result.DeclarationWritten || readErr != nil || string(after) != string(before) {
+		t.Fatalf("result = %+v, error=%v", result, runErr)
+	}
+}
+
+// Review finding: a symlinked declaration must fail before trust and writes.
 func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	target := declaration + ".target"
@@ -397,6 +595,7 @@ func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
 	}
 }
 
+// Review finding: dry-run and apply must surface launcher refusal before trust and writes.
 func TestLaunchSeatAddPreviewRefusalPrecedesWrite(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{} }
@@ -420,6 +619,7 @@ func TestLaunchSeatAddPreviewRefusalPrecedesWrite(t *testing.T) {
 	}
 }
 
+// Review finding: a per-seat join refusal must not be hidden by an untrusted digest.
 func TestLaunchSeatAddPerAgentRefusalPrecedesTrust(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend).inspect = launch.InspectUnknown
@@ -443,33 +643,49 @@ func TestLaunchSeatAddPerAgentRefusalPrecedesTrust(t *testing.T) {
 	}
 }
 
+// Review finding: text and JSON must report failures without add or would-add success text.
 func TestLaunchSeatAddMissingBindingReturnsErrorResult(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	_ = project
-	for _, jsonMode := range []bool{false, true} {
-		args := []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude"}
-		if jsonMode {
-			args = append(args, "--json")
-		}
-		stdout, _, runErr := captureEnvOutput(t, func() error { return runLaunch(args) })
-		if runErr == nil {
-			t.Fatalf("missing binding succeeded: %s", stdout)
-		}
-		if jsonMode {
-			var result struct {
-				Outcome  string `json:"outcome"`
-				Reason   string `json:"reason"`
-				ExitCode int    `json:"exit_code"`
+	for _, tc := range []struct {
+		name     string
+		jsonMode bool
+		dry      bool
+	}{
+		{name: "text"},
+		{name: "JSON", jsonMode: true},
+		{name: "dry-run text", dry: true},
+		{name: "dry-run JSON", jsonMode: true, dry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude"}
+			if tc.jsonMode {
+				args = append(args, "--json")
 			}
-			if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "error" || result.Reason == "" || result.ExitCode == 0 {
-				t.Fatalf("JSON result = %+v, decode=%v; output=%s", result, err, stdout)
+			if tc.dry {
+				args = append(args, "--dry-run")
 			}
-		} else if strings.Contains(stdout, "Added worker") {
-			t.Fatalf("error printed success: %s", stdout)
-		}
+			stdout, _, runErr := captureEnvOutput(t, func() error { return runLaunch(args) })
+			if runErr == nil {
+				t.Fatalf("missing binding succeeded: %s", stdout)
+			}
+			if tc.jsonMode {
+				var result struct {
+					Outcome  string `json:"outcome"`
+					Reason   string `json:"reason"`
+					ExitCode int    `json:"exit_code"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "error" || result.Reason == "" || result.ExitCode == 0 {
+					t.Fatalf("JSON result = %+v, decode=%v; output=%s", result, err, stdout)
+				}
+			} else if strings.Contains(stdout, "Added worker") || strings.Contains(stdout, "Would add worker") {
+				t.Fatalf("error printed success: %s", stdout)
+			}
+		})
 	}
 }
 
+// Review finding: lease, reload, preflight, and plan-digest checks must stop unsafe writes or joins.
 func TestLaunchSeatAddLeaseAndWriteRaceChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
@@ -545,6 +761,7 @@ func TestLaunchSeatAddLeaseAndWriteRaceChecks(t *testing.T) {
 	}
 }
 
+// Review finding: a caller inside the target session must not add a seat.
 func TestLaunchSeatAddCallerInsideTargetSessionRefused(t *testing.T) {
 	project, declaration := prepareSeatAddCLI(t)
 	t.Setenv(envBaseRoot, filepath.Join(project, defaultCoopRoot))
@@ -564,6 +781,7 @@ func TestLaunchSeatAddCallerInsideTargetSessionRefused(t *testing.T) {
 	}
 }
 
+// Review finding: an edit made during trust confirmation must stop the older write.
 func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	backend := &rebootFixtureBackend{inspect: launch.InspectPresent}
@@ -601,6 +819,7 @@ func TestLaunchSeatAddRefusesDeclarationChangedBeforeWrite(t *testing.T) {
 	}
 }
 
+// Review finding: retry must preserve atomic mode, report commit state, and finish as no_action without duplicates.
 func TestLaunchSeatAddRetryKeepsOneDeclarationAfterLaunchFailure(t *testing.T) {
 	project, declaration := prepareSeatAddCLI(t)
 	launchIsTerminal = func() bool { return true }

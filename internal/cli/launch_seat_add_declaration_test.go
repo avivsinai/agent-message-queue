@@ -110,6 +110,7 @@ func TestBuildSeatAddDeclarationUsesReleasedEntryShapes(t *testing.T) {
 	})
 }
 
+// Review finding: minimum readers must reflect released launch wiring for each adapter name.
 func TestSeatAddMinimumReader(t *testing.T) {
 	for _, tc := range []struct {
 		options launchSeatAddOptions
@@ -121,6 +122,7 @@ func TestSeatAddMinimumReader(t *testing.T) {
 		{options: launchSeatAddOptions{adapter: "pi"}, want: "v0.108.0"},
 		{options: launchSeatAddOptions{adapter: "agy"}, want: "v0.188.0"},
 		{options: launchSeatAddOptions{adapter: "cursor-agent"}, want: "v0.63.0"},
+		{options: launchSeatAddOptions{adapter: "agent"}, want: "v0.66.0"},
 		{options: launchSeatAddOptions{adapter: "claude"}},
 	} {
 		if got := seatAddMinimumReader(tc.options); got != tc.want {
@@ -129,6 +131,7 @@ func TestSeatAddMinimumReader(t *testing.T) {
 	}
 }
 
+// Review finding: appending a seat must preserve unrelated JSON bytes and escaping.
 func TestBuildSeatAddDeclarationPreservesExistingBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".amq", "launch.json")
 	original := []byte("{\"schema\":1,\"agents\":[{\"handle\":\"existing\",\"adapter\":\"claude\",\"command\":[\"claude\"],\"env\":{\"X\":\"x<y>&z\"},\"resume_policy\":\"resume\"}],\"default_session\":\"collab\"}\n")
@@ -146,6 +149,7 @@ func TestBuildSeatAddDeclarationPreservesExistingBytes(t *testing.T) {
 	}
 }
 
+// Review finding: the byte-span writer must also handle an empty agents array.
 func TestBuildSeatAddDeclarationAppendsToEmptyArray(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".amq", "launch.json")
 	original := []byte("{\"schema\":1,\"agents\":[ ],\"default_session\":\"collab\"}\n")
@@ -162,6 +166,7 @@ func TestBuildSeatAddDeclarationAppendsToEmptyArray(t *testing.T) {
 	}
 }
 
+// Review finding: flag-like model values must not enter a committed provider command.
 func TestBuildSeatAddDeclarationRefusesFlagLikeModels(t *testing.T) {
 	for _, tc := range []struct{ adapter, model string }{
 		{adapter: "claude", model: "--dangerously-skip-permissions"},
@@ -180,6 +185,7 @@ func TestBuildSeatAddDeclarationRefusesFlagLikeModels(t *testing.T) {
 	}
 }
 
+// Review finding: Pi approval belongs to the request, not the committed declaration.
 func TestBuildSeatAddDeclarationPiApprovalStaysOutOfFile(t *testing.T) {
 	path, original, current := seatAddDeclarationFixture(t)
 	data, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "pi", approvePi: true})
@@ -200,6 +206,7 @@ func TestBuildSeatAddDeclarationPiApprovalStaysOutOfFile(t *testing.T) {
 	}
 }
 
+// Review finding: ACP has no shared model grammar for seat add.
 func TestBuildSeatAddDeclarationRejectsACPModel(t *testing.T) {
 	path, original, current := seatAddDeclarationFixture(t)
 	if _, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "acp", model: "hosted-model"}); err == nil {
@@ -207,6 +214,7 @@ func TestBuildSeatAddDeclarationRejectsACPModel(t *testing.T) {
 	}
 }
 
+// Review finding: consultant expansion must not hide a conflicting handle through index shifts.
 func TestBuildSeatAddDeclarationConsultantConflictUsesHandle(t *testing.T) {
 	path, original, _ := seatAddDeclarationFixture(t)
 	var document map[string]any
@@ -228,6 +236,7 @@ func TestBuildSeatAddDeclarationConsultantConflictUsesHandle(t *testing.T) {
 	}
 }
 
+// Review finding: retry accepts only the identical declaration for an existing handle.
 func TestBuildSeatAddDeclarationIdenticalRetryAndConflict(t *testing.T) {
 	path, original, current := seatAddDeclarationFixture(t)
 	options := launchSeatAddOptions{handle: "worker", adapter: "claude", model: "model-x"}

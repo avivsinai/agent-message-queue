@@ -1117,7 +1117,7 @@ Rex, or Ghostty:
 amq launch seat add --session collab --handle reviewer --adapter claude --model MODEL --dry-run
 amq launch seat add --session collab --handle reviewer --adapter claude
 amq launch seat add --session collab --handle reviewer --role reviewer
-amq launch --root "$AM_ROOT" seat add --handle reviewer --adapter claude
+amq launch seat add --root "$AM_ROOT" --handle reviewer --adapter claude
 ```
 
 Use exactly one of `--adapter` or `--role`. `--root` is the session-root
@@ -1159,13 +1159,15 @@ Retrying that command does not duplicate the entry or roll back launch
 evidence needed by the shared recovery journal.
 
 The JSON result uses `amq/launch-seat/v1` with `operation: add` and these
-fields: `session`, `handle`, `backend`, `outcome`, `reason`, `remedy`,
+fields: `session`, `generation`, `handle`, `backend`, `outcome`, `reason`, `remedy`,
 `detail`, `evidence`, `dry_run`, `declaration_path`, `declaration_written`,
 `commit_required`, `retry_command`, `declaration_digest`, `minimum_reader`,
 `exit_code`, and `action_required`. Empty optional fields are omitted.
+`generation` is the current binding token accepted by `--if-generation`.
 `declaration_written` and `commit_required` distinguish a committed-to-disk
 edit from a dry-run or continuation; they do not mean the edit was committed
-to git.
+to git. With `--json`, flag-validation errors also emit this object with
+`outcome: error` and a nonzero `exit_code`.
 
 Entries use only released declaration keys. These forms have an explicit
 minimum reader, printed in text and returned as `minimum_reader`:
@@ -1174,6 +1176,7 @@ minimum reader, printed in text and returned as `minimum_reader`:
 | --- | --- |
 | `--role` | v0.209.0 |
 | `--adapter cursor-agent` | v0.63.0 |
+| `--adapter agent` | v0.66.0 |
 | `--adapter grok` | v0.66.0 |
 | `--adapter acp` | v0.105.0 |
 | `--adapter agy` | v0.188.0 |

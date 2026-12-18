@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -24,6 +25,7 @@ type launchSeatAddResult struct {
 	Schema             string `json:"schema"`
 	Operation          string `json:"operation"`
 	Session            string `json:"session"`
+	Generation         string `json:"generation,omitempty"`
 	Handle             string `json:"handle"`
 	Backend            string `json:"backend,omitempty"`
 	Outcome            string `json:"outcome"`
@@ -67,7 +69,10 @@ func seatAddMinimumReader(options launchSeatAddOptions) string {
 	}
 	switch provider {
 	case launch.CursorProvider:
-		return "v0.63.0"
+		if filepath.Base(options.adapter) == "cursor-agent" {
+			return "v0.63.0"
+		}
+		return "v0.66.0"
 	case launch.GrokProvider:
 		return "v0.66.0"
 	case launch.AgyProvider:

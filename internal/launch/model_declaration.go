@@ -186,6 +186,11 @@ func readModelDeclaration(path string) (data []byte, resolved string, mode fs.Fi
 // embedded in its released command fields. Role declarations keep model
 // ownership in their role file.
 func ProjectAgentWithModel(agent ProjectAgentConfig, model string) (ProjectAgentConfig, error) {
+	if agent.Role == "" && agent.Adapter != ACPProvider && len(agent.Command) > 0 {
+		if _, err := ValidateStaticProviderInput(agent.Command[0], agent.Command[1:], agent.Env); err != nil {
+			return agent, err
+		}
+	}
 	if model == "" {
 		return agent, nil
 	}
