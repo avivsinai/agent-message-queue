@@ -11,7 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
-// G3 ruling: capability comes from the lock record, never a version.
+// Owner capability rule: capability comes from the lock record, never a version.
 func TestWakeStartupMarkerCapability(t *testing.T) {
 	for _, test := range []struct {
 		capability string
@@ -25,7 +25,7 @@ func TestWakeStartupMarkerCapability(t *testing.T) {
 	}
 }
 
-// G3 ruling: clear launches do not restart; refused holds write no marker.
+// Owner capability rule: clear launches do not restart; refused holds write no marker.
 func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	configDir := t.TempDir()
@@ -56,7 +56,7 @@ func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
 	}
 }
 
-// Round-1 mutant review: a restart with the old generation passed the gate.
+// Pre-merge mutant probe: a restart with the old generation passed the gate.
 func TestReusedWakeRestartRequiresNewCapableGeneration(t *testing.T) {
 	before := wakeLock{Generation: "g1"}
 	for _, test := range []struct {
@@ -77,7 +77,7 @@ func TestReusedWakeRestartRequiresNewCapableGeneration(t *testing.T) {
 	}
 }
 
-// Round-1 mutant review: hand-written locks hid the real writer's missing key.
+// Pre-merge mutant probe: hand-written locks hid the real writer's missing key.
 func TestNewWakeLockAdvertisesStartupMarkerCapability(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	lock, err := newWakeLock(h.root, "codex", wakeLockAcquireOptions{})

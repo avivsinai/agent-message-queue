@@ -102,7 +102,7 @@ func TestManagedClaudeUnknownTrustStartsWithHold(t *testing.T) {
 	}
 }
 
-// Round-1 provider probe: Pi had a signal slot but no Startup hold.
+// Pre-merge provider probe: Pi had a signal slot but no Startup hold.
 func TestManagedPiUnknownTrustStartsWithHold(t *testing.T) {
 	h, _, _, marker := newCodexTrustDialogHarness(t)
 	_, stderr, err := captureEnvOutput(t, func() error {

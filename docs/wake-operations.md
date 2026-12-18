@@ -765,6 +765,9 @@ event as missing only when that release supports it.
   marker's age never releases the hold, because Enter on an open permission
   dialog approves the tool call; only a hook or a transcript proof does. Each hold line in  `.wake.log` starts with the UTC time and names the marker's event, kind,
   harness, tool, age, and transcript state.
+  `Startup` is different: an aged Startup stays an open-dialog hold with
+  the 2-second recheck instead of becoming `unconfirmed` on the input retry
+  ladder. Input stays held, and no tight loop forms.
 
 ### Startup prompts
 

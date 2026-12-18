@@ -19,7 +19,7 @@ func startupCloseArgsForTest(root, handle string, marker wakeDialogMarker) []str
 	return startupCloseArgs(root, handle, marker)
 }
 
-// S1 review: the operator needs one exact fallback when no hook can close.
+// Operator fallback rule: one exact close works when no hook can close.
 func TestOperatorCloseStartupRemovesMarker(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: real, OpenedAt: "2026-12-17T14:00:00.123456789Z"}

@@ -20,7 +20,7 @@ import (
 
 const startupSignalTestSession = "01999999-9999-7999-8999-999999999998"
 
-// D5 boundary: signals stay in scratch launch state, never user settings.
+// Owner boundary: signals stay in scratch launch state, never user settings.
 func TestStartupSignalFilesStayLaunchLocal(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -72,7 +72,7 @@ func TestStartupSignalFilesStayLaunchLocal(t *testing.T) {
 	}
 }
 
-// Round-1 mutant review: substring checks missed broken hook commands.
+// Pre-merge mutant probe: substring checks missed broken hook commands.
 func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 	binary, err := os.Executable()
 	if err != nil {
@@ -146,7 +146,7 @@ func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
 	}
 }
 
-// Round-2 merge probe: the reader resolved argv before the writer created
+// #2713 merge review: the reader resolved argv before the writer created
 // the signal file, so every held launch lost its automatic release.
 func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	home := t.TempDir()
@@ -259,7 +259,7 @@ func TestHeldClaudeLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	}
 }
 
-// Round-1 probe: a 0755 fixture hid the symlink guard; use a real 0700 dir.
+// Pre-merge probe: a 0755 fixture hid the symlink guard; use a real 0700 dir.
 func TestStartupSignalFileRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -278,7 +278,7 @@ func TestStartupSignalFileRefusesSymlink(t *testing.T) {
 	}
 }
 
-// D5 forgery review: wrong tokens and sessions must retain the hold.
+// Launch-isolation rule: wrong tokens and sessions must retain the hold.
 func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	holder, err := launch.HolderOf(os.Getpid())
@@ -315,7 +315,7 @@ func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 	}
 }
 
-// D5 process review: the outer launcher exits; the relay remains the parent.
+// Launch process check: the outer launcher exits; the relay remains the parent.
 func TestBindStartupConversationUsesRelayProcess(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "claude", Cwd: real,
@@ -336,7 +336,7 @@ func TestBindStartupConversationUsesRelayProcess(t *testing.T) {
 	}
 }
 
-// D5 fresh-launch review: placeholders are not provider session IDs.
+// Fresh-launch check: placeholders are not provider session IDs.
 func TestStartupProviderSessionIgnoresPlanPlaceholders(t *testing.T) {
 	for _, id := range []string{"${conversation_id}", "__AMQ_CONVERSATION__"} {
 		if got := startupProviderSessionID([]string{"claude", "--session-id", id}); got != "" {
@@ -345,7 +345,7 @@ func TestStartupProviderSessionIgnoresPlanPlaceholders(t *testing.T) {
 	}
 }
 
-// D5 doorbell rule: another Startup or unreadable evidence keeps the pipe held.
+// Owner doorbell rule: another Startup or unreadable evidence keeps the pipe held.
 func TestStartupHoldPipeClosesOnlyAfterMarkerRelease(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "pi", Cwd: real, OpenedAt: "2026-12-17T14:00:00Z"}
@@ -386,7 +386,7 @@ func TestStartupHoldPipeClosesOnlyAfterMarkerRelease(t *testing.T) {
 	}
 }
 
-// D5 agy review: idle, auth, permission, done, and unknown cannot release.
+// agy startup-state check: idle, auth, permission, done, and unknown cannot release.
 func TestAgyOnlyWorkingReleasesStartup(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "agy", Cwd: real, Kind: "bypass", OpenedAt: "2026-12-17T14:00:00Z"}
@@ -422,7 +422,7 @@ func TestAgyOnlyWorkingReleasesStartup(t *testing.T) {
 	}
 }
 
-// Round-1 review: real Codex writes task_started with turn_attribution.
+// Codex source check: real Codex writes task_started with turn_attribution.
 func TestCodexRolloutTurnEvidence(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	dir := t.TempDir()
@@ -473,7 +473,7 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 	}
 }
 
-// Round-1 review: repeated whole-file scans and long lines blocked release.
+// Rollout read-bound check: repeated whole-file scans and long lines blocked release.
 func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
@@ -506,7 +506,7 @@ func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 	}
 }
 
-// Round-2 review: use real descriptors and process identity, not fake seams.
+// Descriptor identity check: use real descriptors and process identity, not fake seams.
 func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
