@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -102,16 +103,16 @@ func runLaunchExec(args []string) error {
 	startManagedCodexNaming(prepared, *rootFlag, time.Now())
 	startupMarker, startupHeld, markerErr := currentStartupDialogMarker(*rootFlag, *handleFlag)
 	if markerErr != nil {
-		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-		return errors.Join(ActionRequiredError("read managed startup hold: %v", markerErr), revertErr)
+		_ = writeStderr("warning: cannot read Startup evidence (%v); the launch starts with no automatic release\n", markerErr)
+		startupMarker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Kind: "unreadable", OpenedAt: "unreadable"}
+		startupHeld = true
 	}
 	if startupHeld && startupHold == nil && !markerOnly {
-		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-		return errors.Join(ActionRequiredError("wake capability required: managed startup hold pipe is missing; retry with a launch-owned wake"), revertErr)
+		_ = writeStderr("Startup has no launch pipe; use the exact operator close: %s\n", strings.Join(startupCloseArgs(*rootFlag, *handleFlag, startupMarker), " "))
 	}
 	var signalPaths []string
-	var startupSignalErr error
-	if startupHeld && prepared.ConversationID != "" {
+	startupSignalErr := markerErr
+	if startupHeld && startupSignalErr == nil && prepared.ConversationID != "" {
 		startupMarker, startupSignalErr = bindStartupConversation(*rootFlag, *handleFlag, startupMarker, prepared.ConversationID)
 	}
 	if startupHeld && startupSignalErr == nil {

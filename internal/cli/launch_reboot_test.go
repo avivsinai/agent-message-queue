@@ -97,12 +97,6 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 	if err != nil || first.Outcome != launch.OutcomeCreated {
 		t.Fatalf("seed %s: %+v, %v", session, first, err)
 	}
-	// The signal-carrying resume subject needs its one-time approval before
-	// an unattended previous-boot recovery can use it.
-	req.ResumeOnly = true
-	if _, err := launch.Reconcile(req); err != nil {
-		t.Fatalf("approve resume subject %s: %v", session, err)
-	}
 	binding, err := launch.LoadBinding(root)
 	if err != nil {
 		t.Fatal(err)
@@ -129,15 +123,6 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 		t.Fatal(err)
 	}
 	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	req.DryRun = true
-	req.RebootGeneration = binding.EffectiveGeneration()
-	preview, err := launch.Reconcile(req)
-	if err != nil || preview.SemanticDigest == "" {
-		t.Fatalf("preview recovery trust %s: %+v, %v", session, preview, err)
-	}
-	if err := req.TrustStore.Replace(launch.TrustRecord{SemanticDigest: preview.SemanticDigest}); err != nil {
 		t.Fatal(err)
 	}
 	if session == "untrusted" {

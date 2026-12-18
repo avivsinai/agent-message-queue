@@ -146,8 +146,6 @@ func (watcher *startupHoldWatcher) Close() {
 	_ = watcher.hold.Close()
 }
 
-var startupTerminalRelay = terminalrelay.Run
-
 func flushStartupTerminalInput() error {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
@@ -192,20 +190,23 @@ func runStartupProviderRelay(root, handle string, marker wakeDialogMarker, hold 
 		var sinkErr error
 		sink, sinkErr = newAgyDialogSink(root, handle, log)
 		if sinkErr != nil {
-			return fmt.Errorf("watch agy startup: %w", sinkErr)
+			_ = writeStderr("warning: cannot watch agy's prompts (%v); Startup remains held for operator close\n", sinkErr)
+			sink = nil
 		}
 		parser := &osc7501Parser{onState: func(state, kind string) {
 			sinkMu.Lock()
 			defer sinkMu.Unlock()
 			sink.onState(state, kind)
 		}}
-		output = agyRelayWriter{parser: parser}
+		if sink != nil {
+			output = agyRelayWriter{parser: parser}
+		}
 		env = agyRelayEnv(env)
 	}
 	if err := flushStartupTerminalInput(); err != nil {
 		return fmt.Errorf("flush pending startup input: %w", err)
 	}
-	code, err := startupTerminalRelay(binaryPath, argv, env, output)
+	code, err := terminalrelay.Run(binaryPath, argv, env, output)
 	sinkMu.Lock()
 	cleanup()
 	sinkMu.Unlock()

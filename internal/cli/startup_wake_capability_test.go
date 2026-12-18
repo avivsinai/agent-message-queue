@@ -54,41 +54,33 @@ func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
 	}
 }
 
-func TestReusedWakeRestartMustProveCapability(t *testing.T) {
-	h := newWakeHoldHarness(t, wakeHoldPolicy{})
-	writeWakeLockForTest(t, h.root, "codex", wakeLock{Generation: "g1"})
-	c := &coopExecRun{root: h.root, agentHandle: "codex", wakeReused: true}
-	oldRestart := requestCoopWakeRestart
-	t.Cleanup(func() { requestCoopWakeRestart = oldRestart })
-	requestCoopWakeRestart = func(root, me string) (wakeRestartResult, error) {
-		writeWakeLockForTest(t, root, me, wakeLock{Generation: "g2", StartupHoldCapability: wakelock.StartupHoldMarkerV1})
-		return wakeRestartResult{Status: "restarted"}, nil
-	}
-	if err := c.ensureReusedWakeStartupCapability(); err != nil {
-		t.Fatal(err)
-	}
-	if !c.wakeMarkerOnly || c.wakeReused {
-		t.Fatalf("capability state = markerOnly %v reused %v", c.wakeMarkerOnly, c.wakeReused)
+func TestReusedWakeRestartRequiresNewCapableGeneration(t *testing.T) {
+	before := wakeLock{Generation: "g1"}
+	for _, test := range []struct {
+		name  string
+		after wakeLock
+		want  bool
+	}{
+		{"same generation", wakeLock{Generation: "g1", StartupHoldCapability: wakelock.StartupHoldMarkerV1}, false},
+		{"missing generation", wakeLock{StartupHoldCapability: wakelock.StartupHoldMarkerV1}, false},
+		{"unknown capability", wakeLock{Generation: "g2"}, false},
+		{"new capable generation", wakeLock{Generation: "g2", StartupHoldCapability: wakelock.StartupHoldMarkerV1}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := validateReusedWakeRestart(before, test.after); (err == nil) != test.want {
+				t.Fatalf("restart validation = %v, want success %v", err, test.want)
+			}
+		})
 	}
 }
 
-func TestReusedWakeRestartRefusesUnknownCapability(t *testing.T) {
+func TestNewWakeLockAdvertisesStartupMarkerCapability(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
-	writeWakeLockForTest(t, h.root, "codex", wakeLock{Generation: "g1"})
-	c := &coopExecRun{root: h.root, agentHandle: "codex", wakeReused: true}
-	oldRestart := requestCoopWakeRestart
-	t.Cleanup(func() { requestCoopWakeRestart = oldRestart })
-	requestCoopWakeRestart = func(root, me string) (wakeRestartResult, error) {
-		writeWakeLockForTest(t, root, me, wakeLock{Generation: "g2"})
-		return wakeRestartResult{Status: "restarted"}, nil
+	lock, err := newWakeLock(h.root, "codex", wakeLockAcquireOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := c.ensureReusedWakeStartupCapability(); err == nil {
-		t.Fatal("missing capability passed the Startup gate")
-	}
-	requestCoopWakeRestart = func(string, string) (wakeRestartResult, error) {
-		return wakeRestartResult{}, errors.New("restart unavailable")
-	}
-	if err := c.ensureReusedWakeStartupCapability(); err == nil {
-		t.Fatal("unavailable restart passed the Startup gate")
+	if lock.StartupHoldCapability != wakelock.StartupHoldMarkerV1 {
+		t.Fatalf("new wake capability = %q", lock.StartupHoldCapability)
 	}
 }

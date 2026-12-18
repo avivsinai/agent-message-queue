@@ -140,7 +140,8 @@ func writeStartupSignalFiles(ticket launch.ExecutionTicket, root, handle string,
 				}}}},
 			}})
 		case launch.DynamicArgPiStartupExtension:
-			args, _ := json.Marshal(startupSignalCloseArgs(root, handle, marker))
+			closeArgs := append([]string{"wake", "dialog"}, startupSignalCloseArgs(root, handle, marker)...)
+			args, _ := json.Marshal(closeArgs)
 			executable, _ := json.Marshal(ticket.AMQExecutable)
 			data = []byte("import { spawn } from \"node:child_process\";\n" +
 				"export default function(pi) {\n" +

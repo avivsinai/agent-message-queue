@@ -102,6 +102,29 @@ func TestManagedClaudeUnknownTrustStartsWithHold(t *testing.T) {
 	}
 }
 
+func TestManagedPiUnknownTrustStartsWithHold(t *testing.T) {
+	h, _, _, marker := newCodexTrustDialogHarness(t)
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/pi", nil, false)
+	})
+	if err != nil {
+		t.Fatalf("managed Pi unknown-trust start: %v", err)
+	}
+	held := readStartupMarkerForTest(t, marker)
+	if held.Harness != "pi" || !strings.Contains(stderr, "close-startup") {
+		t.Fatalf("Pi Startup marker = %#v, remedy = %q", held, stderr)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncManagedStartupDialogMarker(h.root, "codex", "/usr/local/bin/pi", []string{"--approve"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("approved Pi start kept a Startup hold: %v", err)
+	}
+}
+
 func TestManagedCodexUnknownTrustStartsWithHold(t *testing.T) {
 	h, config, _, marker := newCodexTrustDialogHarness(t)
 	bin := fakeCodexForTest(t, filepath.Dir(config), "0.163.0", nil, `{"id":3,"result":{"requirements":null}}`, "")

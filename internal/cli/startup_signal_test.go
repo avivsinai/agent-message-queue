@@ -3,10 +3,10 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -66,8 +66,82 @@ func TestStartupSignalFilesStayLaunchLocal(t *testing.T) {
 	}
 }
 
+func TestWrittenStartupSignalsCloseMarker(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{launch.ClaudeProvider, launch.PiProvider} {
+		t.Run(provider, func(t *testing.T) {
+			h, _, real, markerPath := newCodexTrustDialogHarness(t)
+			t.Setenv("HOME", t.TempDir())
+			holder, err := launch.HolderOf(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: provider, Cwd: real, Kind: "bypass",
+				OpenedAt: "2026-12-17T14:00:00Z", PromptID: "launch-token", SessionID: startupSignalTestSession, Launch: &holder}
+			raw, _ := json.Marshal(marker)
+			if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			kind := launch.DynamicArgClaudeStartupSettings
+			if provider == launch.PiProvider {
+				kind = launch.DynamicArgPiStartupExtension
+			}
+			ticket := launch.ExecutionTicket{Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272", Provider: provider,
+				AMQExecutable: binary, DynamicArgv: []launch.DynamicArg{{Kind: kind}}}
+			paths, err := writeStartupSignalFiles(ticket, h.root, "codex", marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer removeStartupSignalFiles(paths)
+			var command *exec.Cmd
+			if provider == launch.ClaudeProvider {
+				var settings struct {
+					Hooks struct {
+						UserPromptSubmit []struct {
+							Hooks []struct {
+								Command string `json:"command"`
+							} `json:"hooks"`
+						} `json:"UserPromptSubmit"`
+					} `json:"hooks"`
+				}
+				raw, err := os.ReadFile(paths[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &settings); err != nil {
+					t.Fatal(err)
+				}
+				command = exec.Command("/bin/sh", "-c", settings.Hooks.UserPromptSubmit[0].Hooks[0].Command)
+			} else {
+				script := `import { pathToFileURL } from "node:url"; import fs from "node:fs"; const mod = await import(pathToFileURL(process.argv[1]).href); let turn; mod.default({ on: (event, callback) => { if (event === "turn_start") turn = callback; } }); if (!turn) throw new Error("turn_start listener missing"); turn(); const deadline = Date.now() + 2000; while (fs.existsSync(process.argv[2])) { if (Date.now() > deadline) throw new Error("Startup marker remains"); await new Promise((resolve) => setTimeout(resolve, 20)); }`
+				command = exec.Command("node", "--experimental-strip-types", "--input-type=module", "--eval", script, paths[0], markerPath)
+			}
+			command.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1", "AM_ROOT="+h.root, "AM_ME=codex")
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("run written signal: %v\n%s", err, output)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("written signal left the Startup marker")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
 func TestStartupSignalFileRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(dir, "target")
 	if err := os.WriteFile(target, []byte("signal"), 0o600); err != nil {
 		t.Fatal(err)
@@ -221,15 +295,11 @@ func TestAgyOnlyWorkingReleasesStartup(t *testing.T) {
 }
 
 func TestCodexRolloutTurnEvidence(t *testing.T) {
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
-	meta := `{"type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
-	turn := `{"type":"event_msg","payload":{"type":"turn_started","turn_id":"turn-1","root_turn_id":"turn-1","started_at":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `"}}`
+	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user","source":"cli"}}`
+	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1","turn_trigger":"user"}}}`
 	if err := os.WriteFile(path, []byte(meta+"\n"+turn+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -237,17 +307,25 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if codexRolloutHasTurnStarted(path, startupSignalTestSession, openedAt, codexFileIdentity{}) {
+	wrongIdentity := &codexTurnScan{first: true}
+	if scanCodexTurn(wrongIdentity, path, codexFileIdentity{}, startupSignalTestSession, openedAt) {
 		t.Fatal("a different rollout identity passed")
 	}
-	if !codexRolloutHasTurnStarted(path, startupSignalTestSession, openedAt, identity) {
-		t.Fatal("exact root TurnStarted did not prove the first turn")
+	state := &codexTurnScan{first: true}
+	if !scanCodexTurn(state, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("real root task_started did not prove the first turn")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !scanCodexTurn(state, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("final evidence performed another file read")
 	}
 	for _, test := range []struct{ name, meta, turn string }{
 		{"wrong thread", strings.Replace(meta, startupSignalTestSession, "01999999-9999-7999-8999-999999999999", 1), turn},
 		{"subagent", strings.Replace(meta, `"user"`, `"subagent"`, 1), turn},
 		{"non-root turn", meta, strings.Replace(turn, `"root_turn_id":"turn-1"`, `"root_turn_id":"root"`, 1)},
-		{"missing time", meta, `{"type":"event_msg","payload":{"type":"turn_started","turn_id":"turn-1"}}`},
+		{"missing time", meta, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1"}}}`},
 		{"old turn", meta, strings.Replace(turn, openedAt.Add(time.Second).Format(time.RFC3339Nano), openedAt.Add(-time.Second).Format(time.RFC3339Nano), 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -259,40 +337,78 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if codexRolloutHasTurnStarted(candidate, startupSignalTestSession, openedAt, candidateIdentity) {
+			if scanCodexTurn(&codexTurnScan{first: true}, candidate, candidateIdentity, startupSignalTestSession, openedAt) {
 				t.Fatal("invalid rollout released Startup")
 			}
 		})
 	}
+}
+
+func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
+	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
+	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1"}}}`
+	large := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"other","text":"` + strings.Repeat("x", codexTurnPendingLimit+1) + `"}}`
+	if err := os.WriteFile(path, []byte(meta+"\n"+large+"\n"+turn[:len(turn)/2]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fileIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &codexTurnScan{first: true}
+	if scanCodexTurn(state, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("partial task_started line released Startup")
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(turn[len(turn)/2:] + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !scanCodexTurn(state, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("resumed scan did not skip the oversized line and find task_started")
+	}
+}
+
+func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
+	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
+	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1"}}}`
+	if err := os.WriteFile(path, []byte(meta+"\n"+turn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
 	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "codex", SessionID: startupSignalTestSession,
 		OpenedAt: openedAt.Format(time.RFC3339Nano), Launch: &holder}
-	parents := map[int]int{os.Getpid(): 0, 4242: os.Getpid(), 4343: 0}
-	oldParents, oldOpen, oldInspect := codexTurnProcessParents, codexTurnOpenRollouts, codexTurnInspectProcess
-	t.Cleanup(func() {
-		codexTurnProcessParents, codexTurnOpenRollouts, codexTurnInspectProcess = oldParents, oldOpen, oldInspect
-	})
-	codexTurnProcessParents = func(context.Context) (map[int]int, error) { return parents, nil }
-	codexTurnOpenRollouts = func(_ context.Context, pid int) ([]codexOpenRollout, error) {
-		if pid == 4242 || pid == 4343 {
-			return []codexOpenRollout{{HolderPID: pid, Path: path, Identity: identity}}, nil
-		}
-		return nil, nil
-	}
-	codexTurnInspectProcess = func(int) wakeProcessInfo { return wakeProcessInfo{Executable: "codex"} }
-	if codexEmbeddedTurnStarted(marker) {
-		t.Fatal("a second rollout holder outside the launch released Startup")
-	}
-	codexTurnOpenRollouts = func(_ context.Context, pid int) ([]codexOpenRollout, error) {
-		if pid == 4242 {
-			return []codexOpenRollout{{HolderPID: pid, Path: path, Identity: identity}}, nil
-		}
-		return nil, nil
+	wrongHolder := holder
+	wrongHolder.ProcessStart = "not-the-live-process"
+	wrongMarker := marker
+	wrongMarker.Launch = &wrongHolder
+	if codexEmbeddedTurnStarted(wrongMarker) {
+		t.Fatal("a stale launch holder released Startup")
 	}
 	if !codexEmbeddedTurnStarted(marker) {
-		t.Fatal("sole launch holder did not release")
+		locatedPath, identity, locateErr := codexEmbeddedRollout(marker)
+		state := codexTurnScanForMarker(marker)
+		t.Fatalf("the real launch-owned descriptor did not release Startup: locate=%s %#v %v state=%+v", locatedPath, identity, locateErr, state)
 	}
-	marker.Launch = nil // daemon/shared-client evidence is never launch-local
+	marker.Launch = nil
 	if codexEmbeddedTurnStarted(marker) {
-		t.Fatal("daemon-shaped marker released without a launch")
+		t.Fatal("shared-client evidence released without a launch")
 	}
 }

@@ -673,6 +673,24 @@ test("the startup trust prompt holds the wake doorbell until the session starts"
 	await h.done();
 });
 
+// A launch-local Startup hold outranks every Pi trust or UI marker.
+test("project_trust leaves a Startup hold byte-identical", async () => {
+	const h = harness();
+	const store = remoteStore(h.root);
+	const agent = path.join(h.dir, "..", "..");
+	fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
+	const marker = path.join(agent, ".wake.dialog");
+	const startup = `${JSON.stringify({ schema: 1, event: "Startup", harness: "pi", kind: "trust", opened_at: "2026-12-18T00:00:00Z" })}\n`;
+	fs.writeFileSync(marker, startup, { mode: 0o600 });
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		assert.equal(fs.readFileSync(marker, "utf8"), startup);
+	} finally {
+		store.done();
+	}
+	await h.done();
+});
+
 // Bead agent-message-queue-611.60: a relay share pins pi's session id, so the
 // reference bridge publishes it in liveness.
 test("the liveness record carries pi's session id", async () => {

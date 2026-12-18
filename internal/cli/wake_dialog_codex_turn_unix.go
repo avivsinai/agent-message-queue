@@ -3,28 +3,76 @@
 package cli
 
 import (
-	"bufio"
+	"bytes"
 	"context"
-	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	codexrollout "github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
 
-var (
-	codexTurnProcessParents = codexProcessParents
-	codexTurnOpenRollouts   = codexOpenRolloutsForPID
-	codexTurnInspectProcess = inspectCodexNamingProcess
+const (
+	codexTurnReadLimit    = 4 << 20
+	codexTurnPendingLimit = 2 << 20
+	codexTurnCacheLimit   = 64
 )
+
+type codexTurnCacheKey struct {
+	openedAt, sessionID, processStart string
+	launchPID                         int
+}
+
+type codexTurnScan struct {
+	mu       sync.Mutex
+	path     string
+	identity codexFileIdentity
+	offset   int64
+	pending  []byte
+	first    bool
+	skipLine bool
+	invalid  bool
+	final    bool
+}
+
+var codexTurnScans = struct {
+	sync.Mutex
+	entries map[codexTurnCacheKey]*codexTurnScan
+	order   []codexTurnCacheKey
+}{entries: make(map[codexTurnCacheKey]*codexTurnScan)}
+
+func codexTurnScanForMarker(marker wakeDialogMarker) *codexTurnScan {
+	key := codexTurnCacheKey{openedAt: marker.OpenedAt, sessionID: marker.SessionID}
+	if marker.Launch != nil {
+		key.launchPID, key.processStart = marker.Launch.PID, marker.Launch.ProcessStart
+	}
+	codexTurnScans.Lock()
+	defer codexTurnScans.Unlock()
+	if state := codexTurnScans.entries[key]; state != nil {
+		return state
+	}
+	if len(codexTurnScans.order) >= codexTurnCacheLimit {
+		oldest := codexTurnScans.order[0]
+		codexTurnScans.order = codexTurnScans.order[1:]
+		delete(codexTurnScans.entries, oldest)
+	}
+	state := &codexTurnScan{first: true}
+	codexTurnScans.entries[key] = state
+	codexTurnScans.order = append(codexTurnScans.order, key)
+	return state
+}
 
 // codexEmbeddedTurnStarted reports provider-owned first-turn evidence for an
 // embedded Codex launch. A daemon thread is deliberately excluded: its shared
 // control socket lets another client start a turn on the same thread.
 func codexEmbeddedTurnStarted(marker wakeDialogMarker) bool {
 	if marker.Harness != launch.CodexProvider || marker.SessionID == "" || marker.Launch == nil || marker.OpenedAt == "" {
+		// Temporary limit: fresh and hand-started Codex seats have no captured
+		// thread binding here. Manual close only; follow-up: bind at capture.
 		return false
 	}
 	openedAt, err := time.Parse(time.RFC3339Nano, marker.OpenedAt)
@@ -35,17 +83,33 @@ func codexEmbeddedTurnStarted(marker wakeDialogMarker) bool {
 	if err != nil || holder != *marker.Launch {
 		return false
 	}
-	path, identity, err := codexEmbeddedRollout(marker)
-	if err != nil || path == "" {
+	state := codexTurnScanForMarker(marker)
+	state.mu.Lock()
+	path, identity := state.path, state.identity
+	final, invalid := state.final, state.invalid
+	state.mu.Unlock()
+	if final {
+		return true
+	}
+	if invalid {
 		return false
 	}
-	return codexRolloutHasTurnStarted(path, marker.SessionID, openedAt, identity)
+	if path == "" {
+		path, identity, err = codexEmbeddedRollout(marker)
+		if err != nil || path == "" {
+			return false
+		}
+		state.mu.Lock()
+		state.path, state.identity = path, identity
+		state.mu.Unlock()
+	}
+	return scanCodexTurn(state, path, identity, marker.SessionID, openedAt)
 }
 
 func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	parents, err := codexTurnProcessParents(ctx)
+	parents, err := codexProcessParents(ctx)
 	if err != nil {
 		return "", codexFileIdentity{}, err
 	}
@@ -64,7 +128,7 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 		if owned[pid] {
 			continue
 		}
-		info := codexTurnInspectProcess(pid)
+		info := inspectCodexNamingProcess(pid)
 		name := info.ExecutablePath
 		if name == "" {
 			name = info.Executable
@@ -73,7 +137,7 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 		if name != "codex" && name != "node" && name != "nodejs" {
 			continue
 		}
-		rollouts, err := codexTurnOpenRollouts(ctx, pid)
+		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
 		if err != nil {
 			return "", codexFileIdentity{}, err
 		}
@@ -90,7 +154,7 @@ func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (s
 	var path string
 	var identity codexFileIdentity
 	for _, pid := range pids {
-		rollouts, err := codexTurnOpenRollouts(ctx, pid)
+		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
 		if err != nil {
 			return "", identity, err
 		}
@@ -107,7 +171,15 @@ func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (s
 	return path, identity, nil
 }
 
-func codexRolloutHasTurnStarted(path, sessionID string, openedAt time.Time, expected codexFileIdentity) bool {
+// scanCodexTurn reads only new rollout bytes. A pass is bounded, a partial
+// line survives to the next pass, and an oversized line is skipped instead of
+// hiding every later turn. Final or invalid evidence stops all further I/O.
+func scanCodexTurn(state *codexTurnScan, path string, identity codexFileIdentity, sessionID string, openedAt time.Time) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.final || state.invalid {
+		return state.final
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return false
@@ -117,40 +189,65 @@ func codexRolloutHasTurnStarted(path, sessionID string, openedAt time.Time, expe
 	if err != nil {
 		return false
 	}
-	identity, err := fileIdentityFromInfo(info)
-	if err != nil || identity != expected {
+	currentIdentity, err := fileIdentityFromInfo(info)
+	if err != nil || currentIdentity != identity {
+		state.invalid = true
 		return false
 	}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 4096), 2<<20)
-	first := true
-	for scanner.Scan() {
-		var record struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID           string `json:"id"`
-				ThreadSource string `json:"thread_source"`
-				Type         string `json:"type"`
-				TurnID       string `json:"turn_id"`
-				RootTurnID   string `json:"root_turn_id"`
-				StartedAt    string `json:"started_at"`
-			} `json:"payload"`
+	if _, err := file.Seek(state.offset, io.SeekStart); err != nil {
+		return false
+	}
+	chunk, err := io.ReadAll(io.LimitReader(file, codexTurnReadLimit))
+	if err != nil || len(chunk) == 0 {
+		return false
+	}
+	state.offset += int64(len(chunk))
+	data := append(state.pending, chunk...)
+	state.pending = nil
+	for len(data) > 0 {
+		if state.skipLine {
+			newline := bytes.IndexByte(data, '\n')
+			if newline < 0 {
+				return false
+			}
+			data = data[newline+1:]
+			state.skipLine = false
+			continue
 		}
-		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+		newline := bytes.IndexByte(data, '\n')
+		if newline < 0 {
+			if len(data) > codexTurnPendingLimit {
+				state.skipLine = true
+				return false
+			}
+			state.pending = append([]byte(nil), data...)
 			return false
 		}
-		if first {
-			first = false
-			if record.Type != "session_meta" || record.Payload.ID != sessionID || record.Payload.ThreadSource != "user" {
+		line := data[:newline]
+		data = data[newline+1:]
+		if len(line) > codexTurnPendingLimit {
+			if state.first {
+				state.invalid = true
 				return false
 			}
 			continue
 		}
-		if record.Type != "event_msg" || record.Payload.Type != "turn_started" || record.Payload.TurnID == "" || record.Payload.RootTurnID != record.Payload.TurnID || record.Payload.StartedAt == "" {
+		parsed, ok := codexrollout.ParseRolloutLine(string(line))
+		if !ok {
+			state.invalid = true
+			return false
+		}
+		if state.first {
+			state.first = false
+			if parsed.Type != "session_meta" || parsed.SessionID != sessionID || parsed.ThreadSource != "user" {
+				state.invalid = true
+				return false
+			}
 			continue
 		}
-		startedAt, err := time.Parse(time.RFC3339Nano, record.Payload.StartedAt)
-		if err == nil && !startedAt.Before(openedAt) {
+		if parsed.Type == "event_msg" && parsed.Event == "task_started" && parsed.TurnID != "" &&
+			parsed.RootTurnID == parsed.TurnID && parsed.TS >= openedAt.UnixMilli() {
+			state.final = true
 			return true
 		}
 	}

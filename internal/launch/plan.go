@@ -407,9 +407,28 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 			PreSpawnAcquire: agent.PreSpawnAcquire, Execution: canonicalPlanExecution(agent.Execution),
 			InitialInput: initial, Wrapper: cloneWrapper(agent.Wrapper),
 		}
+		agents[i].dropStartupSignalPair()
 	}
 	slices.SortFunc(agents, func(a, b staticAgentPlan) int { return strings.Compare(a.Handle, b.Handle) })
 	return agents
+}
+
+// dropStartupSignalPair removes AMQ-owned launch mechanics from every trust
+// projection. The AMQ executable identity already binds the signal behavior.
+func (a *staticAgentPlan) dropStartupSignalPair() {
+	for i, arg := range a.Argv {
+		if arg.Dynamic != DynamicArgClaudeStartupSettings && arg.Dynamic != DynamicArgPiStartupExtension {
+			continue
+		}
+		if i == 0 {
+			return
+		}
+		a.Argv = append(append([]canonicalArgument(nil), a.Argv[:i-1]...), a.Argv[i+1:]...)
+		if a.InitialInput != nil && a.InitialInput.ArgvIndex > i {
+			a.InitialInput.ArgvIndex -= 2
+		}
+		return
+	}
 }
 
 func canonicalPlanExecution(options *PrepareExecutionOptions) *PrepareExecutionOptions {

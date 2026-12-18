@@ -825,11 +825,26 @@ A managed launch without the harness's dialog guard starts the provider
 when its startup state is unclear and publishes a Startup hold instead of
 returning a provider refusal. This covers an unreadable or missing Claude
 trust config, an untrusted Claude folder or linked worktree, a Codex trust,
-hook-review, update, or resume-directory state AMQ cannot rule out, and
-Cursor's unreadable startup state. A bypass flag is allowed. When its
-one-time acceptance screen has no reliable readiness signal, the seat also
-starts with a Startup hold of kind `bypass`. Manual `amq coop exec` keeps
-its existing attended behavior.
+hook-review, update, or resume-directory state AMQ cannot rule out, unclear
+or denied Pi trust, and Cursor's unreadable startup state. A bypass flag is
+allowed. When its one-time acceptance screen has no reliable readiness
+signal, the seat also starts with a Startup hold of kind `bypass`. Manual
+`amq coop exec` keeps its existing attended behavior.
+
+| Provider | Startup screens covered by the hold | Automatic release |
+| --- | --- | --- |
+| Claude Code | Trust, bypass, and unclear startup | Exact launch-local `UserPromptSubmit`, the installed dialog hook close, or operator close |
+| Codex | Trust, hook review, update, resume directory, and bypass | Exact embedded root `task_started` on a managed resume, the installed dialog hook close, or operator close |
+| Pi | Unclear or explicitly denied trust | Exact launch-local `turn_start` or operator close |
+| agy | `--dangerously-skip-permissions` and relay-reported startup states | Exact relay `working` state or operator close |
+
+Fresh and hand-started Codex have a temporary limit: manual close only,
+because no captured thread binding exists yet. The follow-up is to bind the
+fresh thread at capture. agy Startup currently covers only its bypass flag
+and states visible through OSC 7501. Covering any new startup screen without
+an OSC state is a follow-up. An unreadable hold or unavailable agy watcher
+starts the provider without automatic release; it does not refuse the
+launch.
 
 The launch prints the provider start and the exact operator-close command.
 An existing Startup marker holds at any age, with or without a hook. A
@@ -841,10 +856,13 @@ only a `UserPromptSubmit` close hook. Pi receives a private launch-local
 `--extension` containing only a `turn_start` listener. Neither file grants
 trust or changes persistent settings. A signal must match the launch token,
 provider session, exact Startup marker, and live relay ancestry. Codex uses
-only launch-bound rollout turn evidence from its embedded client. agy closes
+only launch-bound rollout `task_started` evidence from its embedded client.
+The installed Claude or Codex dialog hook close also releases its matching
+hold. agy closes
 the hold only on its `working` state, never on idle, authentication,
 permission, done, or unknown states. If signal setup fails, AMQ removes its
-own signal arguments and retains the hold.
+own signal arguments and retains the hold. An agy watcher failure retains
+the hold and runs without the parser.
 
 After the first turn, the operator can instead close the exact hold with
 `amq wake dialog --me SEAT --root ROOT --opened-at OPENED_AT --kind=KIND

@@ -429,8 +429,8 @@ func TestReplaceSeatRetainedTmuxPaneAndRotatesRevision(t *testing.T) {
 		t.Fatalf("stale generation close = %+v, want generation_mismatch", staleClose)
 	}
 
-	// The startup-signal slots need one subject re-approval after upgrade.
-	// Confirming it in session1 does not touch a sibling session's trust.
+	// Slice 0 integration: confirming trust in session1 does not touch a sibling session's trust,
+	// and a subsequent ordinary resume plan in session1 is trusted with ConfirmTrust == nil.
 	siblingTrust, err := OpenSessionTrustStore(f.req.TrustStore.stateDir, f.req.ProjectRoot, "", filepath.Join(f.req.ProjectRoot, ".agent-mail", "sibling"))
 	if err != nil {
 		t.Fatal(err)
@@ -459,16 +459,8 @@ func TestReplaceSeatRetainedTmuxPaneAndRotatesRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := f.req.TrustStore.loadForDigests(resumeTrust.current, resumeTrust.exact); err != nil {
-		t.Fatal(err)
-	} else if ok {
-		t.Fatal("new startup-signal subject did not require its one-time approval")
-	}
-	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: resumeTrust.current}); err != nil {
-		t.Fatal(err)
-	}
 	if _, ok, err := f.req.TrustStore.loadForDigests(resumeTrust.current, resumeTrust.exact); err != nil || !ok {
-		t.Fatalf("resume plan not trusted after signal-subject approval: ok=%t err=%v", ok, err)
+		t.Fatalf("subsequent resume plan not trusted after seat replace: ok=%t err=%v", ok, err)
 	}
 	if _, ok, err := siblingTrust.LoadForDigest(siblingDigest); err != nil || !ok {
 		t.Fatalf("sibling session trust was altered: ok=%t err=%v", ok, err)

@@ -5,5 +5,5 @@ package cli
 import "golang.org/x/sys/unix"
 
 func flushTerminalInput(fd int) error {
-	return unix.IoctlSetPointerInt(fd, unix.TCFLSH, unix.TCIFLUSH)
+	return unix.IoctlSetInt(fd, unix.TCFLSH, unix.TCIFLUSH)
 }

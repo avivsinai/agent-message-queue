@@ -1078,6 +1078,8 @@ func (c *coopExecRun) execAgent() error {
 	// it. Only a launch whose wake owns the agent's wake keeps the marker:
 	// with --no-wake, or beside another owner's wake, the marker is not this
 	// launch's to change.
+	// Temporary limit: agy Startup covers its bypass flag and OSC-visible
+	// states. Follow up if agy adds a startup screen with no OSC state.
 	agyRelay := c.wakeOwned && c.managedLaunchNonce == "" && term.IsTerminal(int(os.Stdin.Fd())) &&
 		(agyRelayPlan(c.binaryPath, env, true) || startupBypassMayShowScreen(c.binaryPath, c.agentArgs))
 	// The marker follows the final arguments, which determine the harness
@@ -1134,7 +1136,9 @@ func (c *coopExecRun) execAgent() error {
 		}
 		startupMarker, startupHeld, err = currentStartupDialogMarker(c.root, c.agentHandle)
 		if err != nil {
-			return cleanupAfterError(fmt.Errorf("read the startup prompt hold: %w", err))
+			_ = writeStderr("warning: cannot read Startup evidence (%v); the launch starts with no automatic release\n", err)
+			startupMarker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Kind: "unreadable", OpenedAt: "unreadable"}
+			startupHeld = true
 		}
 	} else {
 		// A launch that owns no wake still prints the delivery line: with

@@ -101,6 +101,17 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 			return "", "", startupTrustUnknown
 		}
 		harness, dir = launch.CodexProvider, codexLaunchDir(args, wd)
+	case launch.PiProvider:
+		if printMode(args) {
+			return "", "", startupTrustUnknown
+		}
+		for _, arg := range args {
+			if arg == "--approve" || arg == "-a" {
+				return launch.PiProvider, wd, startupTrustAccepted
+			}
+		}
+		// Unknown and explicitly denied Pi trust both start with a hold.
+		return launch.PiProvider, wd, startupTrustPending
 	case launch.CursorProvider:
 		if printMode(args) {
 			return "", "", startupTrustUnknown

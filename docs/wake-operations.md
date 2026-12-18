@@ -288,9 +288,9 @@ a dialog that an opted-in writer reports in the `.wake.dialog` marker:
 
 `amq coop exec` prints one line on stderr before it starts the harness:
 `dialog guard: plain`, or `dialog guard: proper (<harness>)` when the guard
-of that harness is on. Only with the guard on does coop exec write a
-`Startup` marker (below); without it, it removes one an earlier launch
-left.
+of that harness is on. A guarded launch, or a managed launch with unclear
+startup or a bypass flag, writes a `Startup` marker (below). A clear launch
+removes one an earlier launch left.
 
 Except for `Startup`, a marker that does not prove an open dialog (older
 than 10 minutes, dated in the future, unreadable, or behind an agent
@@ -310,7 +310,10 @@ once, because it writes the markers; startup protection waits for the next
 launch.
 
 `Startup` is the exception: it holds at any age with or without a hook.
-Launch-local first-turn evidence or the exact operator close removes it.
+Launch-local first-turn evidence, a matching installed Claude or Codex
+dialog hook close, or the exact operator close removes it. Fresh and
+hand-started Codex have no captured thread binding yet, so their temporary
+limit is manual close only; the follow-up is to bind the thread at capture.
 New wake lock generations advertise this behavior as
 `startup_hold_capability: marker-v1`. A launch reusing an older wake asks
 for a restart and checks the new generation's advertised capability. It
