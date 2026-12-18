@@ -74,7 +74,7 @@ func assertBackfillShow(t *testing.T, root, alias, wantID string) {
 	}
 }
 
-// A root with native records starts numbering through backfill.
+// Review finding: a root with native records could not start numbering.
 func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -165,6 +165,7 @@ func TestInstructionBackfillStartsNativeNumbering(t *testing.T) {
 	}
 }
 
+// Review finding: a malformed --confirm reached root access.
 func TestInstructionBackfillRejectsMalformedConfirm(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -178,7 +179,7 @@ func TestInstructionBackfillRejectsMalformedConfirm(t *testing.T) {
 	}
 }
 
-// The confirmation digest binds the exact assignment list.
+// Review finding: the confirmation digest did not cover the assignment list.
 func TestInstructionBackfillConfirmRejectsAddedRecord(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -198,7 +199,7 @@ func TestInstructionBackfillConfirmRejectsAddedRecord(t *testing.T) {
 	}
 }
 
-// Imported aliases stay fixed while native records append in mixed roots.
+// Review finding: imported and native records lacked an explicit mixed-root order.
 func TestInstructionBackfillAppendsAfterImportedHistory(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -227,7 +228,7 @@ func TestInstructionBackfillAppendsAfterImportedHistory(t *testing.T) {
 	}
 }
 
-// A promoted capture retains its original owner-record alias.
+// Review finding: a promoted capture lost its original owner-record kind.
 func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -258,7 +259,7 @@ func TestInstructionBackfillPromotedCaptureStaysOwnerRecord(t *testing.T) {
 	assertBackfillShow(t, root, fmt.Sprintf("OR-%04d", 1), input.EventID)
 }
 
-// Damaged evidence is reported without blocking valid records.
+// Review finding: damaged lifecycle evidence blocked numbering a valid record.
 func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -303,6 +304,37 @@ func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	mismatched := action
+	mismatched.Header.ID = "mismatched-action"
+	mismatched.Header.Refs = []string{nativeID}
+	mismatched.Header.Context = map[string]any{instruction.LifecycleContext: map[string]any{
+		"schema": instruction.LifecycleSchema, "operation": instruction.ActionResolve, "actor": "lead",
+		"channel": instruction.ChannelAgentSession, "instruction_id": nativeID, "state": instruction.StateDone,
+	}}
+	mismatched.Body = "inbox copy\n"
+	data, err = mismatched.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), mismatched.Header.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mismatched.Body = "outbox copy differs\n"
+	data, err = mismatched.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "lead"), mismatched.Header.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertLifecycleDamage := func() {
+		t.Helper()
+		_, _, err := runDisplayInstruction(t, "show", "--root", root, "--me", "user", "--id", nativeID, "--json")
+		if err == nil || !strings.Contains(err.Error(), "sender outbox differs for mismatched-action") {
+			t.Fatalf("show lifecycle damage = %v", err)
+		}
+	}
+	assertLifecycleDamage()
 	if err := os.Mkdir(filepath.Join(root, "Bad Session"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +358,7 @@ func TestInstructionBackfillSkipsDamagedHistory(t *testing.T) {
 		t.Fatalf("skipped evidence = %#v", preview.Skipped)
 	}
 	runBackfillCLI(t, root, "--confirm", preview.PlanSHA256)
+	assertLifecycleDamage()
 	index, err := displayid.Load(reopenCLIImportRoot(t, root))
 	if err != nil {
 		t.Fatal(err)

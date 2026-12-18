@@ -9,7 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// A history name that appears at the locked recheck changes the plan.
+// Review finding: a history name at the locked recheck must change the plan.
 func TestBackfillRechecksHistoryNamesUnderLock(t *testing.T) {
 	fixture := newImportFixture(t)
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

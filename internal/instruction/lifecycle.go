@@ -229,7 +229,6 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		projection.Record = record
 		if recordErr := history.recordErrors[id]; recordErr != nil {
 			projection.Err = recordErr
-			projection.recordErr = recordErr
 		} else {
 			projection.Lifecycle, projection.Err = projectMessages(root, record, history.messages)
 		}
