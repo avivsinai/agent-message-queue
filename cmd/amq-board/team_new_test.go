@@ -344,6 +344,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 	detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"wrapper-id"`)}
 	detailed.Participants[0].ApprovalReviewer = "reviewer"
 	detailed.Participants[0].TerminalOnlyReason = "daemon seat"
+	prepared.Preview.Participants[0].Command.Argv = append(prepared.Preview.Participants[0].Command.Argv, "--dangerously-skip-permissions")
 	expected, seats, err := teamNewTrustFacts(plan, request, prepared, detailed)
 	if err != nil {
 		t.Fatal(err)
@@ -378,7 +379,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 	if err := printTeamNewPreview(&output, preview); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"/opt/team-wrapper --profile lead", "wrapper-id", "approvals reviewer: reviewer", "terminal only: daemon seat"} {
+	for _, text := range []string{"/opt/team-wrapper --profile lead", "wrapper-id", "approvals reviewer: reviewer", "terminal only: daemon seat", "--dangerously-skip-permissions"} {
 		if !strings.Contains(output.String(), text) {
 			t.Fatalf("preview omitted %q: %s", text, output.String())
 		}

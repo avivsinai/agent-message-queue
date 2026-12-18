@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -164,6 +165,54 @@ func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {
 	}
 	if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
 		t.Fatalf("schema-1 agy action reserved: found=%t err=%v", found, err)
+	}
+}
+
+func TestTeamCreateSchemaTwoBoardRefusesBeforeReserve(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "model-coder"}}}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := fixture.answer
+	query.Payload = string(payload)
+	applyCalls := 0
+	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
+	result := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, operations, nil)
+	if !strings.Contains(result.Reason, "run amq team new") || applyCalls != 0 {
+		t.Fatalf("schema-2 board result = %+v, apply calls = %d", result, applyCalls)
+	}
+	if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
+		t.Fatalf("schema-2 board action reserved: found=%t err=%v", found, err)
+	}
+}
+
+func TestTeamCreateSchemaTwoPrepareUsesOnlyDeclaredModelArguments(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"}}}
+	repository := fixture.plan.Repository
+	repository.HarnessModels = map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}}
+	plan, err := makeTeamCreatePlan(request, repository, fixture.store, fixture.env.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Launcher = "tmux"
+	prepared, err := teamPrepareRequest(plan, fixture.store, fixture.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Intent.Participants) != len(request.Seats) {
+		t.Fatalf("participants = %d", len(prepared.Intent.Participants))
+	}
+	for i, participant := range prepared.Intent.Participants {
+		seat := request.Seats[i]
+		if participant.Executable != seat.Harness || !reflect.DeepEqual(participant.Args, []string{"--model", seat.Model}) ||
+			participant.Wrapper != nil || participant.InitialInput != nil || len(participant.EnvOverlay) != 0 {
+			t.Fatalf("seat %s has undeclared authority: %+v", seat.Type, participant)
+		}
 	}
 }
 

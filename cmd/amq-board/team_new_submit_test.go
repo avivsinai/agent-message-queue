@@ -226,6 +226,7 @@ func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
 	}
 	applyCalls := 0
 	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
+	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	operations.expectedTrust = &preview.Expected
 	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 		prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)

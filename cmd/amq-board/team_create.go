@@ -651,6 +651,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = "a launch choice requires an existing team action"
 		return result
 	}
+	if request.SchemaVersion == 2 && operations.expectedTrust == nil {
+		result.Reason = "schema-2 team creation requires exact preview trust; run amq team new"
+		return result
+	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		result.Reason = "action id is newer than the board clock; check the clock before retrying"
 		return result
@@ -1079,6 +1083,19 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		}
 		if err := checkTeamNewTrust(*operations.expectedTrust, plan, prepared, detailed); err != nil {
 			result.Reason = fmt.Sprintf("%s; resume with amq team new --action-id %s and confirm again", err, q.ActionID)
+			return result
+		}
+	} else {
+		for _, participant := range detailed.Participants {
+			if participant.ApprovalReviewer != "" {
+				result.Reason = "launch has an approvals reviewer that the board did not show; run amq team new"
+				return result
+			}
+		}
+		if slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+			return action.Kind == launchapi.RequiredActionTrustConfirmation
+		}) {
+			result.Reason = "launch requires trust confirmation that the board did not show; run amq team new"
 			return result
 		}
 	}
