@@ -274,7 +274,8 @@
       teams.forEach(function (team) {
         var position = items.filter(function (item) { return item.node === team; })[0];
         if (rootCard && position) {
-          var lead = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); })[0];
+          var leads = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); });
+          var lead = leads.length === 1 && !team.querySelector(".team-org-name") ? leads[0] : null;
           var target = lead ? {x:lead.x + lead.width / 2, y:lead.y + lead.height / 2} : {x:position.x + position.width / 2, y:position.y};
           connectCanvas(parts, {x:rootCard.x + rootCard.width / 2, y:rootCard.y + rootCard.height}, target, team.getAttribute("data-team-org-waits") === "true");
         }
@@ -282,7 +283,8 @@
     }
     teams.forEach(function (team) {
       var position = items.filter(function (item) { return item.node === team; })[0];
-      var lead = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); })[0];
+      var leads = cards.filter(function (card) { return team.contains(card.node) && card.node.closest(".team-org-leads"); });
+      var lead = leads.length === 1 && !team.querySelector(".team-org-name") ? leads[0] : null;
       cards.forEach(function (card) {
         if (!team.contains(card.node) || card === lead) { return; }
         var from = lead ? {x:lead.x + lead.width / 2, y:lead.y + lead.height / 2} : {x:position.x + position.width / 2, y:position.y};

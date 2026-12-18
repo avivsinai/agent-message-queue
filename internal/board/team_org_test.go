@@ -316,17 +316,30 @@ func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {
 			{Handle: "lead-a", Role: "lead", State: "unknown"},
 			{Handle: "lead-b", Role: "lead", State: "unknown"},
 		}},
+		{Session: "one-lead-ambiguous", Conversation: TeamConversation{LeadStatus: "ambiguous", LeadCount: 2}, Agents: []teamAgentFace{
+			{Handle: "lead-c", Role: "lead", State: "unknown"},
+		}},
 		{Session: "empty"},
 	}}}
 	org := buildTeamOrg(m)
-	if org == nil || len(org.Teams) != 2 {
+	if org == nil || len(org.Teams) != 3 {
 		t.Fatalf("chart = %+v", org)
 	}
 	if got := org.Teams[0].LeadNote; got != "2 leads: ambiguous" {
 		t.Fatalf("ambiguous lead note = %q", got)
 	}
-	if got := org.Teams[1]; got.LeadNote != "no lead recorded" || got.SeatNote != "no seats" {
+	if got := org.Teams[2]; got.LeadNote != "no lead recorded" || got.SeatNote != "no seats" {
 		t.Fatalf("empty team notes = %+v", got)
+	}
+	m.TeamPage.Org = org
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"two-leads", "one-lead-ambiguous"} {
+		if !strings.Contains(page.String(), `<span class="team-org-name">`+name+`</span>`) || strings.Contains(page.String(), `<span class="team-org-lead-team">`+name+`</span>`) {
+			t.Errorf("ambiguous team %q lost its separate name header", name)
+		}
 	}
 }
 

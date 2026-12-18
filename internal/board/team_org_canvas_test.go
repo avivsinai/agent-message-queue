@@ -169,7 +169,7 @@ function makeModel() {
   const teams = [];
   for (let t = 0; t < 6; t++) {
     const session = "session-" + t;
-    teams.push({session, name:session, lead_note:t === 0 ? "" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
+    teams.push({session, name:session, lead_note:t === 0 ? "" : t === 1 ? "2 leads: ambiguous" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : t === 1 ? [seat(session, "lead-b"), seat(session, "lead-c")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
   }
   return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
 }
@@ -205,7 +205,7 @@ hiddenView = true; render(); hiddenView = false; render();
 { const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
 render();
 assert(current.container.classList.contains("is-canvas"), "default canvas mode was not applied");
-assert(current.tree.querySelectorAll("[data-team-org-node]").length === 123, "one DOM lost seats or notes");
+assert(current.tree.querySelectorAll("[data-team-org-node]").length === 125, "one DOM lost seats or notes");
 assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
 assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
 assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelector(".team-org-name") && current.tree.querySelectorAll("[data-team-org-session]")[1].querySelector(".team-org-name"), "single-lead team kept a duplicate name header");
@@ -214,6 +214,8 @@ assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includ
 assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
 const consultantCard = current.tree.querySelector(".team-org-consultants").querySelector("[data-team-org-node]"), leadCenter = worldPoint(leadCard), consultantCenter = worldPoint(consultantCard), waitY = (leadCenter.y + consultantCenter.y) / 2;
 assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-h") && edge.getAttribute("data-team-org-waits") === "true" && Math.abs(parseFloat(edge.style.values["--y"]) - waitY) < 0.001 && parseFloat(edge.style.values["--w"]) > 0), "lead-to-consultant wait connector collapsed: " + JSON.stringify({waitY, edges:current.edges.children.map(edge => edge.style.values)}));
+const ambiguousTeam = current.tree.querySelectorAll("[data-team-org-session]")[1], teamX = Number(ambiguousTeam.style.values["--x"].slice(0, -2)), teamY = Number(ambiguousTeam.style.values["--y"].slice(0, -2)), hubX = teamX + Number(ambiguousTeam.style.values["--team-width"].slice(0, -2)) / 2;
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === hubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - teamY) < 0.001), "an ambiguous team used its first lead as the command hub");
 assert(transform().k >= 0.75, "initial fit is unreadable");
 const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
 const edgeCount = current.edges.children.length;
@@ -221,9 +223,9 @@ render();
 assert(JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values)) === layoutBefore && current.edges.children.length === edgeCount, "layout changed on identical render");
 assert((current.frame.listeners.wheel || []).length === 1 && (current.container.listeners.click || []).length === 1, "render duplicated listeners");
 const longHandle = "long-" + "x".repeat(160), oldHeight = current.stage.style.height;
-model.team_org.teams[0].coders[0].handle = longHandle;
+model.team_org.teams.forEach(team => { team.coders[0].handle = longHandle; });
 encoded.textContent = JSON.stringify(model); render();
-assert(Number(current.stage.style.height.slice(0, -2)) > Number(oldHeight.slice(0, -2)), "wrapped card did not change measured layout");
+assert(Number(current.stage.style.height.slice(0, -2)) > Number(oldHeight.slice(0, -2)), "wrapped card did not change measured layout: " + oldHeight + " -> " + current.stage.style.height);
 const beforePlain = current.stage.style.transform, plain = wheel({deltaY:100});
 assert(!plain.defaultPrevented && current.stage.style.transform === beforePlain && frames.length === 0, "plain wheel did not scroll the page");
 const beforeZoom = transform(), modified = wheel({deltaY:-10, ctrlKey:true});
