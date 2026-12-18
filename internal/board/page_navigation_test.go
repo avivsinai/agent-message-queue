@@ -86,17 +86,17 @@ func TestPageScriptTeamRouteSelectsTheViewAndScrollsItsTitle(t *testing.T) {
 	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
-function run(hash, hasArticle) {
+function run(hash, hasArticle, panelFocused) {
   const team = {dataset:{view:"team"}, hidden:false, matches(){return false;}, closest(){return null;}, querySelector(){return null;}, scrollCount:0, scrollIntoView(){this.scrollCount++;}, focus(){}};
   const flow = {dataset:{view:"flow"}, hidden:false};
   const article = {matches(s){return s === ".team-session";}, closest(s){if (s === ".view") return team; return null;}, querySelector(){return null;}};
   const root = {attributes:{}, setAttribute(name, value){this.attributes[name]=value;}};
-  let restored = null;
+  let restored = null, scrolls = 0;
   const target = hasArticle ? article : null;
   const context = {
     views:[flow, team], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
-    document:{body:{dataset:{defaultView:"flow"}}, getElementById(){return null;}},
-    window:{location:{hash:hash}, amqRestoreTeamChat(view){restored=view;}, scrollTo(){}, setTimeout(fn){fn();}},
+    document:{body:{dataset:{defaultView:"flow"}}, activeElement:panelFocused ? {closest(s){return s === "[data-team-detail]" ? {hidden:false} : null;}} : null, getElementById(){return null;}},
+    window:{location:{hash:hash}, amqRestoreTeamChat(view){restored=view;}, scrollTo(){scrolls++;}, setTimeout(fn){fn();}},
     saved:{view:"flow"}, target, hashTarget(){return target;}, filter(){}, placeSecondary(){}, save(){}, say(){}
   };
   vm.createContext(context);
@@ -105,13 +105,18 @@ function run(hash, hasArticle) {
   if (context.current !== "team" || restored.dataset.view !== "team" || team.hidden || !flow.hidden) {
     throw new Error(hash + " did not select the Team view and restore its session: " + JSON.stringify({current:context.current, restored:restored && restored.dataset.view, teamHidden:team.hidden, flowHidden:flow.hidden}));
   }
-  if (hasArticle && (team.scrollCount !== 2 || article.tabIndex !== undefined)) {
+  if (!panelFocused && hasArticle && (team.scrollCount !== 2 || article.tabIndex !== undefined)) {
     throw new Error(hash + " scrolled to the article instead of the shared team title");
+  }
+  if (panelFocused && (team.scrollCount !== 0 || scrolls !== 0)) {
+    throw new Error("hash navigation overrode explicit Team panel focus: " + JSON.stringify({scrolls, teamScrolls:team.scrollCount}));
   }
 }
 run("#team/beta", true);
 run("#team%2fbeta", true);
 run("#team/missing", false);
+// #2682 review: asynchronous hash navigation must not override explicit panel focus.
+run("#team/beta", true, true);
 `
 	runPageScript(t, harness, block)
 }
@@ -123,7 +128,8 @@ func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	}
 	harness := `
 const vm = require("vm");
-const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; return [];}};
+const viewPanes = [];
+const view = {dataset:{}, hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; if (s === "[data-team-chat]") return viewPanes; return [];}};
 const articles = [];
 const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
 const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
@@ -165,6 +171,17 @@ articles.length = 0;
 context.window.location.hash = "";
 context.window.amqRestoreTeamChat(view);
 assert.strictEqual(empty.textContent, "No teams are available.", "an empty Team page claims the route is not a team name");
+// #2682 review: a browser move can reset scrollTop to zero.
+const pane = {scrollTop:37, scrollHeight:1000, clientHeight:100, dataset:{teamChat:"alpha"}, listeners:{}, closest(){return {hidden:false};}, addEventListener(type, fn){this.listeners[type] = fn;}};
+const moving = {querySelectorAll(s){return s === "[data-team-chat]" ? [pane] : [];}};
+const parent = {insertBefore(){pane.scrollTop = 0;}};
+viewPanes.push(pane); context.window.amqRestoreTeamChat(view); pane.scrollTop = 37; pane.listeners.scroll();
+context.window.amqMoveTeamChat(moving, parent, null);
+assert.strictEqual(pane.scrollTop, 37, "moving the original article reset the chat reading position");
+const unseen = {scrollTop:0, scrollHeight:1000, clientHeight:100, dataset:{teamChat:"unseen"}, closest(){return {hidden:false};}, addEventListener(){}};
+const unseenMoving = {querySelectorAll(s){return s === "[data-team-chat]" ? [unseen] : [];}};
+context.window.amqMoveTeamChat(unseenMoving, {insertBefore(){}}, null);
+assert.strictEqual(unseen.scrollTop, 1000, "a never-shown chat opened at its oldest message");
 `
 	runPageScript(t, harness, string(data))
 }

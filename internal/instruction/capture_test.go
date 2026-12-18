@@ -3,6 +3,7 @@ package instruction
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -93,6 +95,27 @@ func TestCaptureConfigRejectsReservedOwnerSeat(t *testing.T) {
 	cfg.Seat = thread.HumanHandle
 	if err := WriteCaptureConfig(root, cfg); err == nil {
 		t.Fatal("enabled capture accepted the reserved owner mailbox as a lead seat")
+	}
+}
+
+func TestCaptureAllocatesDisplayAlias(t *testing.T) {
+	root, _, _, input := captureFixture(t)
+	started, err := StartNumbering(root)
+	if err != nil || !started {
+		t.Fatalf("StartNumbering = %v, %v", started, err)
+	}
+	input.Words = "exact owner words"
+	result, err := CaptureTerminal(root, input)
+	if err != nil || !result.Captured {
+		t.Fatalf("CaptureTerminal = %#v, %v", result, err)
+	}
+	index, err := displayid.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "base", ID: input.EventID})
+	if !found || alias != fmt.Sprintf("OR-%04d", 1) {
+		t.Fatalf("capture alias = %q, %v", alias, found)
 	}
 }
 

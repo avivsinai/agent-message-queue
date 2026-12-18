@@ -215,26 +215,51 @@ func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool, co
 	return message, nil
 }
 
+// DisplayKind is the single native-record rule shared by readers and alias
+// allocation. Routed owner messages and non-record kinds receive no alias.
+func DisplayKind(m thread.Entry) (displayid.Kind, bool) {
+	if m.From != thread.HumanHandle || m.FromProject != "" {
+		return "", false
+	}
+	switch m.Kind {
+	case format.KindTodo:
+		return displayid.KindOwnerRecord, true
+	case format.KindDecision:
+		standing := slices.Contains(m.Labels, "standing-order")
+		withdrawn := slices.Contains(m.Labels, "standing-order-withdrawn")
+		if standing && withdrawn {
+			return "", false
+		}
+		if standing {
+			return displayid.KindStandingOrder, true
+		}
+		return displayid.KindOwnerRecord, true
+	case format.KindEvent:
+		_, capture := m.Context[CaptureContext]
+		return displayid.KindOwnerRecord, capture
+	default:
+		return "", false
+	}
+}
+
 func classify(m thread.Entry) (string, error) {
 	if m.ContextError != "" {
 		return "", fmt.Errorf("%w: repeated context key %q", ErrInvalidProof, m.ContextError)
 	}
-	switch m.Kind {
-	case format.KindTodo:
-		return "instruction", nil
-	case format.KindDecision:
-		if slices.Contains(m.Labels, "standing-order") {
-			if slices.Contains(m.Labels, "standing-order-withdrawn") {
-				return "", ErrNotRecord
-			}
-			return "standing_order", nil
-		}
-		return "decision", nil
-	case format.KindEvent:
-		return "terminal_capture", nil
-	default:
+	kind, ok := DisplayKind(m)
+	if !ok {
 		return "", ErrNotRecord
 	}
+	if m.Kind == format.KindEvent {
+		return "terminal_capture", nil
+	}
+	if kind == displayid.KindStandingOrder {
+		return "standing_order", nil
+	}
+	if m.Kind == format.KindTodo {
+		return "instruction", nil
+	}
+	return "decision", nil
 }
 
 func decodeCapture(context map[string]any, out *Capture) error {

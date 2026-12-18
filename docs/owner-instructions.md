@@ -261,14 +261,55 @@ amq instruction show --root /path/to/queue OR-12 --json
 
 The zero-padded spelling of `OR-12` resolves the same owner record. Owner
 aliases print with at least four digits. Standing orders use `S3`, without
-padding. The alias kind follows the original record: a native standing-order
-decision uses `S<n>`; a terminal capture keeps its OR number after promotion
-to any type. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
-release reads that index but does not create or update it.
+padding. The alias kind follows the original record: todos, captures, and
+plain owner decisions use OR; a native standing-order decision uses `S<n>`; a
+terminal capture keeps its OR number after promotion to any type. Only local
+owner-channel records receive aliases. A todo routed to another project and a
+decision carrying both `standing-order` and `standing-order-withdrawn` receive
+none. A withdrawal carrying only `standing-order-withdrawn` remains a decision
+and receives an OR alias. Alias lookup reads `<base-root>/meta/display-aliases.json`. This
+release reads and writes that index. Start numbering on an empty base root
+with:
 
-The reader requires only `schema` and `aliases`. It ignores other top-level
-fields inside schema 1, so a later writer can add allocation and import state
-without breaking this release.
+```sh
+amq instruction start-numbering --root /path/to/queue --me user --json
+```
+
+The command is owner-only and idempotent. It refuses a base or session that
+already has owner records: import the existing numbers first. It also refuses
+a session root. Existing unaliased records wait for the import or backfill
+path. A root with only native owner records has no bundle to import, so it
+cannot start numbering until backfill ships.
+
+Writer use requires a release that contains the display-alias reader. Hosts
+that run `amq-zap` on a numbered root need that reader release or newer.
+The reader requires only `schema` and `aliases` and ignores other top-level
+fields inside schema 1. A native rewrite preserves every unrecognized
+top-level value as raw JSON.
+
+The native writer allocates after the canonical owner-outbox or capture commit.
+It never changes an existing alias. The canonical record and alias index are
+separate commits, so a crash, lock timeout, or staged capture can leave an
+alias missing until a later backfill. This never rolls back the canonical
+record. During a pending import, a native record still commits without an
+alias. Rerun the pending import to clear the reservation. Import completion
+does not allocate an alias for that native record; it remains unaliased in
+this release. Later native records can receive aliases after the import
+completes.
+
+Writer fields have these meanings:
+
+| Field | Meaning |
+| --- | --- |
+| `next` | The next unused positive number for each kind. It is greater than every allocated or imported number of that kind. |
+| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases and remain unaliased in this release. Rerun the pending import to clear the reservation and allow later native aliases. |
+| `import_batch` | Present only while pending. `sha256`, `max`, and `reserved_at` bind the exact bundle and its reserved maxima. |
+| `last_import_abort` | Reserved for a future import abort. This release preserves it but never writes it. The reserved range stays used, so numbers are not reused. |
+
+The base root holds the writer lock. Alias and owner-evidence locks are never
+nested: send and capture allocate only after releasing evidence locks. Zap
+admission remains outermost. Cleanup and archive scans do not take the alias
+lock.
 
 The base root holds the only sequence for itself and its sessions. Each alias
 target stores `root` (`base` or `session/<name>`) and the canonical `id`.
@@ -349,18 +390,26 @@ and argument syntax.
 
 ## Imported owner history
 
-Validate a generic owner-history bundle from an unpinned owner terminal:
+Validate or import a generic owner-history bundle from an unpinned owner
+terminal:
 
 ```sh
 amq instruction import --from bundle.json --expect-sha256 <digest> --dry-run --json
+amq instruction import --from bundle.json --expect-sha256 <digest> --json
 ```
 
 The command requires the base root and the SHA-256 of the exact bundle. The
 bundle schema is `amq/owner-history-import/v2`. Its `source_record` is opaque
 JSON text with a separate SHA-256; AMQ does not interpret source-specific
 fields. The dry run lists source-open words and canonical IDs without writing
-queue files, caches, locks, aliases, or reservations. The command requires
-`--dry-run`; omitting it is a usage error.
+queue files, caches, locks, aliases, or reservations.
+
+A real import reserves the exact digest and maxima, commits canonical records,
+then writes aliases and clears the reservation in one atomic sidecar write.
+This starts numbering on an existing root. The next native number is the
+highest imported number plus one. Rerun the same bundle after an interrupted
+import: committed messages and aliases are idempotent, and the numbers do not
+change.
 
 The reader accepts immutable imported records from the owner's
 `outbox/sent`. They use native kind `status`, low priority, passive notice, the
@@ -368,6 +417,12 @@ The reader accepts immutable imported records from the owner's
 the historical record kind and state. The canonical ID ends in `_import_<hash>`.
 An identical replay is a skip. Changed words, timestamps, or source facts are
 conflicts. Normal cleanup retains the pinned history.
+
+A stored row with invalid import evidence shows `invalid_proof`; a foreign
+sender shows `not_owner`. These bad rows do not hide other valid rows, and
+`ProjectAll` reports the same codes as open mode. A row with a future import
+evidence schema is skipped by design. A missing owner outbox fails the plan
+with a typed error instead of creating one.
 
 Imported evidence is not a native owner capture or promotion. It has no
 assignee, execution permission, owner approval, lifecycle clock, unread mail,
@@ -649,7 +704,8 @@ For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and
 `Lifecycle`. Per-record lookup/projection failures set that projection's `Err`
 and a typed `error_code` (`not_found`, `not_record`, `unauthorized`,
-`invalid_action`, `invalid_proof`, `unsupported_proof`, or `conflict`), without a path or raw error text. Only a
+`invalid_action`, `invalid_proof`, `not_owner`, `unsupported_proof`, or
+`conflict`), without a path or raw error text. Only a
 whole-history scan failure returns the function error. `ProjectAll` uses
 original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
 written through the instruction command.

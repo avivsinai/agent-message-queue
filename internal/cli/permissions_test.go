@@ -146,21 +146,20 @@ func TestPermissionsOwnerBlockAndRecordOnlyStatus(t *testing.T) {
 	}
 }
 
-func TestPermissionsForgetWaitsForConsentRollout(t *testing.T) {
-	if permlearn.AutoAllowConsentEnabled() {
-		t.Fatal("test requires the mixed-reader gate")
-	}
-	if err := runPermissions([]string{"forget", "pattern"}); err == nil || !strings.Contains(err.Error(), "unknown permissions subcommand") {
-		t.Fatalf("gated forget error = %v", err)
+func TestPermissionsForgetIsRegistered(t *testing.T) {
+	if err := runPermissions([]string{"forget", "pattern"}); err == nil || strings.Contains(err.Error(), "unknown permissions subcommand") {
+		t.Fatalf("forget registration = %v", err)
 	}
 	permissions := findCommand("permissions")
 	if permissions == nil {
 		t.Fatal("permissions command is missing")
 	}
+	found := false
 	for _, child := range permissions.Children {
-		if child.Name == "forget" {
-			t.Fatal("forget is registered before deployed readers accept it")
-		}
+		found = found || child.Name == "forget"
+	}
+	if !found {
+		t.Fatal("forget is not registered")
 	}
 }
 

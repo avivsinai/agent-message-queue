@@ -22,13 +22,7 @@ const (
 	ReaskDelay                  = 7 * 24 * time.Hour
 	QuestionLease               = thread.DefaultObligationMaxAge
 	maxLearningQuestionPhoneLen = 3000
-	// SHORTCUT: enable the new consent shape after deployed answer and state readers accept its labels, kinds, proof, and summaries.
-	learningConsentWireEnabled = false
 )
-
-// AutoAllowConsentEnabled reports whether the new consent labels, kinds,
-// proof, and settings lifecycle may be emitted to deployed readers.
-func AutoAllowConsentEnabled() bool { return learningConsentWireEnabled }
 
 // Publish commits one stable decision-question identity before delivering it.
 // Repeating the same event reconciles that identity and never opens a second ask.
@@ -121,9 +115,6 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			}
 		}
 		record.SuppressUntil = time.Time{}
-		if record.Question.AutoAllowRule != "" && !learningConsentWireEnabled {
-			clearAutoAllowQuestion(record.Question)
-		}
 		candidate, err := questionMessage(record, Class(event))
 		if err != nil {
 			return false, err
