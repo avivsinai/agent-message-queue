@@ -146,7 +146,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Owner-only view of open and deviated, explicitly promoted instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
+| `--view instructions` | Owner-only view of open and deviated promoted or imported instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -185,7 +185,10 @@ full-width column.
 
 The Team page also shows a read-only chart from the same team records and
 seat projection. One recorded coordinator sits above every open team.
-Each team puts consultants beside its declared lead, with coders below. Missing
+Each team puts consultants beside its declared lead, with coders below in one
+column. A single lead card contains its team name. Every card reports confirmed,
+unconfirmed, or unreported permission-marker evidence; missing evidence says
+`prompt state not reported`, never `no prompt`. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
 The summary counts unique seats, waiting questions, running seats, and
@@ -2247,7 +2250,7 @@ record lets the next image adopt the same address, the URL secret and
 the action token, so an open browser page keeps its URL without
 reload. Either switch off (`--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE`
 or `~/.amq/self-upgrade.json`) keeps the running release and
-`amq-board service status` names `amq-board service install` as the
+`amq-board service status` names `amq-board service restart` as the
 explicit restart command.
 
 ## Serve and login service
@@ -2320,6 +2323,7 @@ from the project directory to react to directory events and send floor notices.
 amq-board service install --session review --notify lead,alt --as floor
 amq-board service install --session review --serve  # also start the page
 amq-board service status --json
+amq-board service restart  # restart the installed watch and page units
 amq-board service uninstall
 ```
 
@@ -2372,7 +2376,17 @@ its listener handover.
 
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Text status prints the token URL only after resolving the
+and observer. For a running unit it also compares the manager-owned process
+image with the installed image, including a macOS version-store copy. The
+running release and self-refresh capability come from each unit's own process
+image, not from the published view. When self-refresh is ready to take a
+strictly newer installed release, a mismatch says `refresh pending: running
+binary differs from disk` and needs no action. Otherwise it says `restart
+needed: running binary differs from disk` and names `amq-board service
+restart`. An unreadable PID or image says `running binary unknown` and always
+names `amq-board service restart`. Neither case is reported as current. A
+stale unit definition keeps `amq-board service install` as its remedy. Text
+status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly
 `http://127.0.0.1:<port>` (or `http://localhost:<port>` from a transitional
@@ -2391,9 +2405,18 @@ Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
 Serve log files are removed the same way.
 
-After upgrading the binary, rerun the install command with the desired notice
-flags and `--serve` choice to restart the service on the new version. The first text look names an
-older publisher and tells you to restart the watch or reinstall the service.
+When status names `amq-board service restart`, run it from the project
+directory. A refresh-pending status needs no action; the running process takes
+the release at its next quiet pass. Restart reloads each owned installed unit
+without rewriting its definition and requires a new manager-owned PID with a
+verified image.
+For the page it also waits for a discovery record that matches that PID, then
+prints status with the new URL. Reinstalling with the desired
+notice flags and `--serve` choice also restarts the services. A failed start
+or verification prints status and exits 6. On macOS the previous page process
+has 5 seconds to stop, so a long owner answer in flight can be cut. The first
+text look names an older publisher and tells you to restart the watch or
+reinstall the service.
 
 ## Publication and recovery
 
