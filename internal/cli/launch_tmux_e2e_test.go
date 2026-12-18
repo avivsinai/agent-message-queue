@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -198,6 +199,136 @@ exec /bin/sleep 60
 	logData, err := os.ReadFile(providerLog)
 	if err != nil || !strings.Contains(string(logData), "--session-id "+record.Identity.ID) || !strings.Contains(string(logData), "--resume "+record.Identity.ID) {
 		t.Fatalf("provider log = %q, err=%v", logData, err)
+	}
+}
+
+func TestTmuxRealBinaryLaunchReportsProviderExecFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and executes the real amq binary")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	testenv.LeaveCallerTmux(t)
+	repo, err := cliTestRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	amqBinary := filepath.Join(binDir, "amq")
+	buildTestAMQ(t, repo, amqBinary)
+
+	project := t.TempDir()
+	canonicalProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(provider, []byte(`#!/bin/sh
+case "$1" in
+  --version) echo "1.0.0 (Claude Code)"; exit 0 ;;
+  --help) echo "--session-id <uuid> --resume [value]"; exit 0 ;;
+esac
+exec /bin/sleep 60
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// k58q: corrupt the admitted inode during the existing shadow probe so
+	// final exec fails without racing earlier inode revalidation.
+	laterDir := t.TempDir()
+	shadowScript := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'not an executable\n' > %s
+  echo "9.9.9 (Claude Code)"
+  exit 0
+fi
+exit 0
+`, shellQuoteArg(provider))
+	if err := os.WriteFile(filepath.Join(laterDir, "claude"), []byte(shadowScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testPath := binDir + string(os.PathListSeparator) + laterDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	t.Setenv("PATH", testPath)
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projectData, err := launch.MarshalProjectConfig(launch.ProjectConfig{
+		Schema: launch.ProjectConfigSchema, DefaultSession: "collab", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
+		Agents: []launch.ProjectAgentConfig{{
+			Handle: "claude", Adapter: launch.ClaudeProvider, Command: []string{launch.ClaudeProvider}, ResumePolicy: launch.ResumeEnabled,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), projectData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseRoot := filepath.Join(project, defaultCoopRoot)
+	sessionRoot := filepath.Join(baseRoot, "collab")
+	for _, rootPath := range []string{baseRoot, sessionRoot} {
+		if err := fsq.EnsureRootDirs(rootPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rootPath, "meta", "config.json"), []byte(`{"version":1,"agents":["claude"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fsq.EnsureAgentDirs(sessionRoot, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	xdgState := t.TempDir()
+	store, err := launch.OpenTrustStore(filepath.Join(xdgState, "amq"), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPlan, err := launch.NewClaudeAdapter(launch.ClaudeProvider).PlanFresh(launch.PlanRequest{
+		Handle: "claude", Session: "collab", ProjectRoot: canonicalProject, Cwd: canonicalProject,
+		LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a1", Named: true, ResumePolicy: launch.ResumeEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
+	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}}, root)
+
+	socketDir, err := os.MkdirTemp("/tmp", "amq-tmux-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	env := append(os.Environ(),
+		"HOME="+t.TempDir(), "XDG_STATE_HOME="+xdgState, "TMUX_TMPDIR="+socketDir,
+		"PATH="+testPath, "AMQ_NO_UPDATE_CHECK=1",
+	)
+	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", false) })
+	started := time.Now()
+	stdout, stderr, launchErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
+	var result launch.ReconcileResult
+	if err := json.Unmarshal(stdout, &result); err != nil {
+		t.Fatalf("launch JSON = %s: %v (stderr %s)", stdout, err, stderr)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() == 0 ||
+		result.AggregateCode == 0 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
+		result.Agents[0].Code != 1 || result.Agents[0].Reason != "spawn_failed" ||
+		!strings.Contains(result.Agents[0].DebugDetail, "pane") {
+		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s", stdout, launchErr, stderr)
+	}
+	if elapsed := time.Since(started); elapsed >= 5*time.Second {
+		t.Fatalf("provider exec failure reporting took %s, want under 5s", elapsed)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -335,7 +336,9 @@ func TestApplyMapsUnsupportedCreateToActionRequiredAndSupportedCreateToApplied(t
 	}
 
 	supported := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	children := attachApplyChildAcknowledgement(t, supported)
 	supportedResult := applyF31Result(t, supported)
+	children.Wait()
 	if supportedResult.Outcome != ApplyOutcomeApplied {
 		t.Fatalf("supported Apply result = %#v, want applied", supportedResult)
 	}
@@ -396,7 +399,7 @@ func TestApplyNeverReplacesUncooperativeRacingSession(t *testing.T) {
 }
 
 func TestApplyReconcileCrashAfterJournalWrittenWithoutBindingIsUncertain(t *testing.T) {
-	request, dependencies, _ := committedRunnableApplyFixture(t)
+	request, dependencies, _, _ := committedRunnableApplyFixture(t)
 	crash := errors.New("crash after journal write")
 	dependencies.CrashHook = func(stage string) error {
 		if stage == "journal_written" {
@@ -414,7 +417,7 @@ func TestApplyReconcileCrashAfterJournalWrittenWithoutBindingIsUncertain(t *test
 	}
 }
 
-func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencies, *reconcileBackend) {
+func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencies, *reconcileBackend, <-chan error) {
 	t.Helper()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
@@ -427,6 +430,14 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 	}
 	_, executable := testExecutable(t, ClaudeProvider)
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	done := make(chan error, 1)
+	backend.afterCreate = func(created CreateRequest) {
+		bindingNonce := created.Plan.Agents[0].LaunchNonce
+		if created.JoinBinding != nil {
+			bindingNonce = created.JoinBinding.LaunchNonce
+		}
+		go func() { done <- acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents) }()
+	}
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -451,7 +462,57 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 	for _, action := range prepared.RequiredActions {
 		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 	}
-	return request, dependencies, backend
+	return request, dependencies, backend, done
+}
+
+func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend) *sync.WaitGroup {
+	t.Helper()
+	var children sync.WaitGroup
+	backend.afterCreate = func(created CreateRequest) {
+		bindingNonce := created.Plan.Agents[0].LaunchNonce
+		if created.JoinBinding != nil {
+			bindingNonce = created.JoinBinding.LaunchNonce
+		}
+		children.Add(1)
+		go func() {
+			defer children.Done()
+			if err := acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents); err != nil {
+				t.Errorf("fake child acknowledgement: %v", err)
+			}
+		}()
+	}
+	return &children
+}
+
+func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPlan) error {
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		return fmt.Errorf("fake child snapshot: %w", err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		return fmt.Errorf("fake child open root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if len(agents) == 0 {
+		return nil
+	}
+	if err := AwaitParentLaunch(root, bindingNonce); err != nil {
+		return fmt.Errorf("fake child await parent: %w", err)
+	}
+	for _, agent := range agents {
+		ticket, err := LoadExecutionTicket(root, agent.Handle)
+		if err == nil {
+			_, err = PrepareExecution(root, agent.Handle, ticket.LaunchNonce, ExecutionEnvelope{
+				Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
+				ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("fake child acknowledge %s: %w", agent.Handle, err)
+		}
+	}
+	return nil
 }
 
 // #1157: no backend reports Codex identity at create, so Apply must leave the
@@ -473,6 +534,7 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 	}
 	_, executable := testExecutable(t, CodexProvider)
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	children := attachApplyChildAcknowledgement(t, backend)
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -500,6 +562,7 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 			request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 		}
 		result, err := Apply(context.Background(), request, dependencies)
+		children.Wait()
 		if err != nil || result.Outcome != ApplyOutcomeApplied {
 			t.Fatalf("Apply = %#v, %v", result, err)
 		}
@@ -515,13 +578,6 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 		t.Cleanup(func() { _ = deliveryRoot.Close() })
 		ticket, err := LoadExecutionTicket(deliveryRoot, "codex")
 		if err != nil {
-			t.Fatal(err)
-		}
-		// The pane's coop exec acknowledges the spawn before Codex runs.
-		if _, err := PrepareExecution(deliveryRoot, "codex", ticket.LaunchNonce, ExecutionEnvelope{
-			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-			ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
-		}); err != nil {
 			t.Fatal(err)
 		}
 		return result, deliveryRoot, ticket
@@ -640,8 +696,61 @@ func applyMixedLiveMissing(t *testing.T, onLive string) ApplyResult {
 	return result
 }
 
+func TestApplyReportsAcknowledgedChildExecution(t *testing.T) {
+	request, dependencies, _, done := committedRunnableApplyFixture(t)
+	result, err := Apply(context.Background(), request, dependencies)
+	if err != nil || result.Outcome != ApplyOutcomeApplied || result.ReasonCode != "" {
+		t.Fatalf("Apply with acknowledged child = %#v, %v", result, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The post-release Apply reporting step stamps existing participant
+// observations from a real spawn_failed ticket and preserves commit state.
+func TestApplyReportsProviderSpawnFailure(t *testing.T) {
+	const nonce = "019c5a10-75d8-7eef-8db7-5ee77f70e8a1"
+	dir, root := openTestRoot(t)
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: nonce, Mode: AdapterModeCapture, Provider: ClaudeProvider,
+		ProjectRoot: dir, SessionRoot: dir, Cwd: dir, ProviderExecutable: "/bin/sh", AMQExecutable: "/bin/sh",
+		TargetArgv: []string{"/bin/sh"}, State: ExecutionPending, Reason: "spawn_failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	reconciled := ReconcileResult{
+		Outcome: OutcomeCreated, Backend: LauncherTMux,
+		Agents:          []AgentReconcileResult{{Handle: "claude", ConversationDisposition: DispositionFresh}},
+		ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "claude", Nonce: nonce, Layout: nonce, Resource: "tmux:v1:pane:%31"}}},
+	}
+	result := ApplyResult{
+		Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted,
+		Observations: []PrepareObservation{{Handle: "claude", Runnable: true}},
+	}
+	var returnErr error
+	releaseApplyLeaseAndReport(context.Background(), lease, root, &reconciled, &result, &returnErr)
+	if returnErr != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "spawn_failed" || result.Disposition != MutationCommitted {
+		t.Fatalf("spawn-failed Apply = %#v, %v", result, returnErr)
+	}
+	if len(result.Observations) != 1 || result.Observations[0].ReasonCode != "spawn_failed" || result.Observations[0].Resource != "tmux:v1:pane:%31" {
+		t.Fatalf("spawn-failed observations = %#v", result.Observations)
+	}
+}
+
 func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
-	request, dependencies, backend := committedRunnableApplyFixture(t)
+	request, dependencies, backend, _ := committedRunnableApplyFixture(t)
 	adapterFor := dependencies.AdapterFor
 	// After the backend commits, the only adapter lookup left is the final
 	// Prepare; a missing adapter fails it.
@@ -742,7 +851,7 @@ func (a changingCodexPlanAdapter) PlanFresh(request PlanRequest) (AgentPlan, err
 func TestApplyExplainsChangedCodexDaemonPlan(t *testing.T) {
 	for _, phase := range []string{"before_apply", "before_reconcile", "before_reconcile_cached_trust"} {
 		t.Run(phase, func(t *testing.T) {
-			request, dependencies, backend := committedRunnableApplyFixture(t)
+			request, dependencies, backend, _ := committedRunnableApplyFixture(t)
 			_, executable := testExecutable(t, CodexProvider)
 			participant := &request.Prepare.Participants[0]
 			participant.Handle, participant.Provider, participant.Executable = "codex", CodexProvider, executable

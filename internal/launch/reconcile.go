@@ -181,6 +181,9 @@ type ReconcileResult struct {
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
 	Close          *CloseResult           `json:"close,omitempty"`
+	// ExecutionReport is in-memory reporting context for the newly opened
+	// seats. It is deliberately not part of the JSON launch result.
+	ExecutionReport *ExecutionReport `json:"-"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -236,7 +239,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			markUnattemptedPlannedAgents(&result, planned)
 		}
 	}()
-	result = ReconcileResult{Session: request.Session, External: request.Config.External, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
+	result = ReconcileResult{Session: request.Session, External: request.Config.External, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}, ExecutionReport: &ExecutionReport{}}
+	defer func() {
+		if result.Outcome != OutcomeCreated {
+			result.ExecutionReport = nil
+		}
+	}()
 	if request.Context == nil {
 		request.Context = context.Background()
 	}
@@ -870,7 +878,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return WriteJournal(request.Root, lease, journal)
 	}
 
+	var ticketAgents []plannedAgent
 	if !recoveredCreate {
+		ticketAgents = agentsForCreate(planned, joinBinding)
 		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
 			return result, err
 		}
@@ -903,7 +913,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, err
 			}
 		}
-		ticketAgents := agentsForCreate(planned, joinBinding)
 		ticketRequest := request
 		if joinBinding != nil {
 			ticketRequest.joinLayout = joinBinding.LaunchNonce
@@ -1068,6 +1077,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		if err := callCrashHook(request.CrashHook, "journal_created"); err != nil {
 			return result, err
+		}
+	}
+	if create.Outcome == OutcomeCreated && candidate != nil && result.ExecutionReport != nil {
+		for _, agent := range ticketAgents {
+			resource, count := findBoundResource(*candidate, agent.plan.Handle)
+			if count > 1 {
+				return result, fmt.Errorf("created seat %s has %d bound pane resources", agent.plan.Handle, count)
+			}
+			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ExecutionSeat{
+				Handle: agent.plan.Handle, Nonce: agent.plan.LaunchNonce, Layout: candidate.EffectiveGeneration(), Resource: resource.OpaqueID,
+			})
 		}
 	}
 	for i := range planned {

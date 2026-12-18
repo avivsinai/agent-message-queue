@@ -271,6 +271,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if err != nil {
 		return launchCLIError(err)
 	}
+	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched

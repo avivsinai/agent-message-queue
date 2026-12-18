@@ -397,6 +397,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
 		}
 	}
+	defer func() { releaseApplyLeaseAndReport(ctx, lease, root, &reconciled, &result, &returnErr) }()
 	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
 	result.Disposition, result.BindingGeneration = classified.Disposition, classified.BindingGeneration
@@ -932,7 +933,23 @@ func applyCreationLockPath(session string) string {
 // it becomes an action-required result that keeps the disposition and
 // binding generation. When nothing was mutated, the failure is a plain error.
 func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
+	releaseApplyLeaseAndReport(context.Background(), lease, nil, nil, result, returnErr)
+}
+
+// releaseApplyLeaseAndReport releases the parent's lease before waiting for
+// child tickets. A release failure keeps its existing higher-precedence
+// result; reporting never masks an uncertain lease release.
+func releaseApplyLeaseAndReport(ctx context.Context, lease *Lease, root *fsq.DeliveryRoot, reconciled *ReconcileResult, result *ApplyResult, returnErr *error) {
 	releaseErr := lease.Release()
+	if releaseErr == nil && reconciled != nil && root != nil {
+		ReportExecutionOutcomes(ctx, root, reconciled, ExecutionOutcomeDeadline)
+		stampExecutionOutcomeObservations(result.Observations, *reconciled)
+		if reconciled.AggregateCode != 0 {
+			result.Outcome = ApplyOutcomeActionRequired
+			result.ReasonCode = applyReconcileReasonCode(*reconciled)
+			result.FailureDetail = reconciled.Reason
+		}
+	}
 	if releaseErr == nil {
 		return
 	}
