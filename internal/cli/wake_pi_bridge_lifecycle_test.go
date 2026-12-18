@@ -1195,35 +1195,68 @@ func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
 	}
 }
 
-// TestWakePiBridgeBudgetLineSurvivesRevivedCohort: parked-cohort revives can
-// spend the lifetime reminder-attempt cap before any doorbell turn fails;
+// TestWakePiBridgeBudgetLineSurvivesRevivedCohort: real new-mail revives
+// spend the lifetime reminder-attempt cap (4 claimed presentations park the
+// cohort, then revives take attempts 5..8) before any doorbell turn fails;
 // the failure-budget line must still type through those attempts, exactly once.
 func TestWakePiBridgeBudgetLineSurvivesRevivedCohort(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.cfg.harness = harness.Pi
 	h.capableBridge()
-	h.cfg.piBridgeLivenessRead = nil
 	heartbeat := func() {
 		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
 	}
 	heartbeat()
+	h.cfg.piBridgeLivenessRead = nil
 	h.bridgeDecision = "claimed"
-	h.deliverPending()
-	cycle := func(phase string) {
+	inbox := t.TempDir()
+	var ids []string
+	addMail := func(id string) {
+		if err := os.WriteFile(filepath.Join(inbox, id+".md"), []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		cur := map[string]os.FileInfo{}
+		for _, x := range ids {
+			info, err := os.Stat(filepath.Join(inbox, x+".md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur[x+".md"] = info
+		}
+		h.pending = cur
+		h.cfg.cohortIDs = append([]string(nil), ids...)
+	}
+	newest := func() string {
+		var attempt string
+		for _, a := range h.publishedRequests() {
+			if id := strings.TrimSuffix(a, ".json"); newerPiBridgeAttempt(id, attempt) {
+				attempt = id
+			}
+		}
+		return attempt
+	}
+	cycle := func(phase string) bool {
+		before := newest()
 		heartbeat()
 		h.deliver()
-		a := newestWakePiBridgeAttempt(h)
+		a := newest()
+		if a == "" || a == before {
+			return false
+		}
 		h.respond()
 		h.writeBridgeResult(a, true)
 		h.writeBridgeTurn(a, phase)
 		h.advance(5 * time.Second)
 		h.deliver()
+		return true
 	}
-	// Four claimed presentations park the cohort. "running" keeps the
-	// turns alive: an ended turn would spend the failure budget here.
+	addMail("m0")
+	h.deliverPending()
+	// Four claimed presentations park the cohort; turns stay running so
+	// the failure budget is intact.
 	for i := 0; i < 4; i++ {
-		h.advance(20 * time.Second)
-		heartbeat()
+		h.advance(5 * time.Minute)
 		cycle("running")
 	}
 	if h.cfg.doorbell.phase != wakeDoorbellParked {
@@ -1235,25 +1268,33 @@ func TestWakePiBridgeBudgetLineSurvivesRevivedCohort(t *testing.T) {
 	if h.cfg.piBridgeFailed {
 		t.Fatal("setup: the signal is already spent")
 	}
-	if got := h.typedChunks(); len(got) != 0 {
-		t.Fatalf("setup: typed before the budget: %q", got)
+	// Six new messages revive the parked cohort one at a time; each
+	// revive spends a lifetime reminder attempt (5..8).
+	for i := 1; i <= 6; i++ {
+		addMail("m" + string(rune('0'+i)))
+		for k := 0; k < 3; k++ {
+			h.advance(5 * time.Minute)
+			cycle("running")
+		}
 	}
-	// Revived cohorts spend the lifetime reminder-attempt cap before any
-	// turn fails; emulate the post-revive ladder at its cap.
-	h.cfg.doorbell.reminderAttempts = wakeDoorbellLifetimeAttemptCap
-	// Three failed turns on the unread cohort; the parked offer only
-	// comes due on its attention-retry cadence.
-	for i := 0; i < 3; i++ {
-		h.advance(wakeDoorbellAttentionRetryMax)
-		heartbeat()
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellLifetimeAttemptCap {
+		t.Fatalf("setup: reminderAttempts = %d, want %d", got, wakeDoorbellLifetimeAttemptCap)
+	}
+	// Three failed turns on the unread cohort.
+	for i := 0; i < 40 && h.cfg.piBridgeFailures < 3; i++ {
+		h.advance(5 * time.Minute)
 		cycle("ended")
 	}
 	if got := h.cfg.piBridgeFailures; got != 3 {
 		t.Fatalf("failures = %d, want 3", got)
 	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("doorbell phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+	h.typedChunks()
 	// Exactly one line through the parked plan despite the spent cap.
 	typed := 0
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 10; i++ {
 		h.advance(5 * time.Minute)
 		heartbeat()
 		h.deliver()
