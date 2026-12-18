@@ -987,15 +987,27 @@ func TestSupersessionRejectsCyclesAndSupersededSuccessorsBeforeWriting(t *testin
 	if _, _, _, err := Apply(fixture.root, link); err != nil {
 		t.Fatal(err)
 	}
+	bundle := testImportBundle(t)
+	imported, err := newImportMessage(bundle.Source, bundle.Records[0], time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeImportTestMessage(t, importFixture{root: fixture.root}, imported)
 	for _, attempt := range []struct {
 		name, from, successor string
-	}{{"cycle", second.EventID, first.EventID}, {"already superseded successor", third.EventID, first.EventID}} {
+		want                  error
+	}{
+		{name: "cycle", from: second.EventID, successor: first.EventID, want: ErrConflict},
+		{name: "already superseded successor", from: third.EventID, successor: first.EventID, want: ErrConflict},
+		// Observed on main after #2703: a supersede linked native history to an imported record.
+		{name: "imported successor", from: third.EventID, successor: imported.Header.ID, want: ErrUnsupportedProof},
+	} {
 		t.Run(attempt.name, func(t *testing.T) {
 			action := newTestAction(ActionSupersede, thread.HumanHandle, attempt.from)
 			action.MessageID += "-rejected"
 			action.ExpectedID, action.SuccessorID = current[attempt.from].CurrentID, attempt.successor
 			action.InstructionSHA256 = Digest(map[string]string{second.EventID: second.Words, third.EventID: third.Words}[attempt.from])
-			if _, _, _, err := Apply(fixture.root, action); !errors.Is(err, ErrConflict) {
+			if _, _, _, err := Apply(fixture.root, action); !errors.Is(err, attempt.want) {
 				t.Fatalf("%s error = %v", attempt.name, err)
 			}
 			if _, err := fixture.root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {

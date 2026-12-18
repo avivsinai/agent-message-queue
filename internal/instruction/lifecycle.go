@@ -440,6 +440,12 @@ func validateLifecycleCandidate(root *fsq.DeliveryRoot, history instructionHisto
 	if record.Import != nil {
 		return Record{}, Lifecycle{}, ErrUnsupportedProof
 	}
+	if action.Operation == ActionSupersede {
+		// The successor must be native evidence for this write as well.
+		if successor, lookupErr := Lookup(root, root.Base(), action.SuccessorID); lookupErr == nil && successor.Import != nil {
+			return Record{}, Lifecycle{}, ErrUnsupportedProof
+		}
+	}
 	candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: message, senderOutbox: true})
 	slices.SortFunc(candidateMessages, compareOwnerMessages)
 	lifecycle, err := projectMessages(root, record, candidateMessages)
