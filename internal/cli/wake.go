@@ -1355,9 +1355,6 @@ func deliverNewMessageNotification(
 	now := cfg.wakeDoorbellNow()
 	previousCohort := cfg.doorbell.cohort
 	plan := promoteParkedTerminalOffer(cfg, cfg.doorbell.planHeld(now, currentPending, cfg.holds))
-	if plan.progress && cfg.startupReleaseAttempted && wakeCohortDrained(previousCohort, pending.physical) {
-		cfg.startupInputProven = true
-	}
 	persistWakeDoorbellStatusBestEffort(cfg)
 	// The attended check comes before the dialog hold and the native
 	// branch: a held-notice ladder and a native doorbell frame both reach
