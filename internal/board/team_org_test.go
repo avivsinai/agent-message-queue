@@ -245,6 +245,7 @@ func TestTeamOrgCoordinatorNotesRetainEverySeat(t *testing.T) {
 	}
 }
 
+// Regression: #2682 cards review, dialog objects with none or not_assessed states must not report a waiting prompt.
 func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
@@ -336,6 +337,7 @@ func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
+	// #2682 cards review: an ambiguous lead count keeps the team name outside every lead card.
 	for _, name := range []string{"two-leads", "one-lead-ambiguous"} {
 		if !strings.Contains(page.String(), `<span class="team-org-name">`+name+`</span>`) || strings.Contains(page.String(), `<span class="team-org-lead-team">`+name+`</span>`) {
 			t.Errorf("ambiguous team %q lost its separate name header", name)

@@ -169,7 +169,7 @@ function makeModel() {
   const teams = [];
   for (let t = 0; t < 6; t++) {
     const session = "session-" + t;
-    teams.push({session, name:session, lead_note:t === 0 ? "" : t === 1 ? "2 leads: ambiguous" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : t === 1 ? [seat(session, "lead-b"), seat(session, "lead-c")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
+    teams.push({session, name:session, lead_note:t === 0 ? "" : t === 1 || t === 2 ? "2 leads: ambiguous" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : t === 1 ? [seat(session, "lead-b"), seat(session, "lead-c")] : t === 2 ? [seat(session, "lead-d")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
   }
   return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
 }
@@ -205,7 +205,7 @@ hiddenView = true; render(); hiddenView = false; render();
 { const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
 render();
 assert(current.container.classList.contains("is-canvas"), "default canvas mode was not applied");
-assert(current.tree.querySelectorAll("[data-team-org-node]").length === 125, "one DOM lost seats or notes");
+assert(current.tree.querySelectorAll("[data-team-org-node]").length === 126, "one DOM lost seats or notes");
 assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
 assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
 assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelector(".team-org-name") && current.tree.querySelectorAll("[data-team-org-session]")[1].querySelector(".team-org-name"), "single-lead team kept a duplicate name header");
@@ -214,8 +214,14 @@ assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includ
 assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
 const consultantCard = current.tree.querySelector(".team-org-consultants").querySelector("[data-team-org-node]"), leadCenter = worldPoint(leadCard), consultantCenter = worldPoint(consultantCard), waitY = (leadCenter.y + consultantCenter.y) / 2;
 assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-h") && edge.getAttribute("data-team-org-waits") === "true" && Math.abs(parseFloat(edge.style.values["--y"]) - waitY) < 0.001 && parseFloat(edge.style.values["--w"]) > 0), "lead-to-consultant wait connector collapsed: " + JSON.stringify({waitY, edges:current.edges.children.map(edge => edge.style.values)}));
+// #2682 cards review: a single unambiguous lead is the coordinator's target; ambiguous teams use the team top.
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === leadCenter.x && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - leadCenter.y) < 0.001), "coordinator edge missed the single lead's centre");
 const ambiguousTeam = current.tree.querySelectorAll("[data-team-org-session]")[1], teamX = Number(ambiguousTeam.style.values["--x"].slice(0, -2)), teamY = Number(ambiguousTeam.style.values["--y"].slice(0, -2)), hubX = teamX + Number(ambiguousTeam.style.values["--team-width"].slice(0, -2)) / 2;
 assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === hubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - teamY) < 0.001), "an ambiguous team used its first lead as the command hub");
+const notedTeam = current.tree.querySelectorAll("[data-team-org-session]")[2], notedLead = notedTeam.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
+assert(notedTeam.querySelector(".team-org-name") && !notedLead.querySelector(".team-org-lead-team"), "an ambiguous lead note lost the separate team name or named the lead card");
+const notedX = Number(notedTeam.style.values["--x"].slice(0, -2)), notedY = Number(notedTeam.style.values["--y"].slice(0, -2)), notedHubX = notedX + Number(notedTeam.style.values["--team-width"].slice(0, -2)) / 2;
+assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === notedHubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - notedY) < 0.001), "a lead-note team used its only lead as the command hub");
 assert(transform().k >= 0.75, "initial fit is unreadable");
 const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
 const edgeCount = current.edges.children.length;
@@ -344,6 +350,7 @@ const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
   const teams = current.tree.querySelectorAll("[data-team-org-session]");
   assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
 assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
+// #2698 review coverage: a short chart retains its dynamic upper pan bound.
 model = makeModel(); model.team_org.teams = model.team_org.teams.slice(0, 1); model.team_org.teams[0].coders = model.team_org.teams[0].coders.slice(0, 3);
 encoded.textContent = JSON.stringify(model); current = makeView(); render(); click(current.container.querySelector("[data-team-org-fit]"));
 wheel({deltaY:10000, ctrlKey:true}); flushFrames();
