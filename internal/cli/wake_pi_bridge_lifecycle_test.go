@@ -1435,7 +1435,9 @@ func TestWakePiBridgeBudgetAuthorizesOnlyTheDoorbellLine(t *testing.T) {
 	h.typedChunks()
 	h.cfg.wakeOwner = nil
 	h.cfg.lastInterrupt = time.Time{}
-	injectWakeInterruptKey(h.cfg, []string{"urgent.md"}, h.pendingFiles())
+	if _, err := injectWakeInterruptKey(h.cfg, []string{"urgent.md"}, h.pendingFiles()); err != nil {
+		t.Fatalf("interrupt pass: %v", err)
+	}
 	if got := h.typedChunks(); len(got) != 0 {
 		t.Fatalf("interrupt key typed at the failure budget: %q", got)
 	}
