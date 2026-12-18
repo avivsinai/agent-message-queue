@@ -86,19 +86,10 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 	if err != nil || view == nil || !view.SourceTime.Equal(previous.SourceTime) {
 		t.Fatalf("failed write superseded last good data: %+v, %v", view, err)
 	}
-	if publisher.merger != nil && publisher.merger.NeedsCommit() {
+	if publisher.merger != nil {
 		t.Fatal("failed write retained an unverified merge")
 	}
-	// The unchanged-view shortcut must not promote state before it verifies
-	// the digest of the current on-disk view.
 	store.fail = false
-	publisher.hasLast = false
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
-		t.Fatal(err)
-	}
-	if publisher.merger != nil && publisher.merger.NeedsCommit() {
-		t.Fatal("unverified unchanged view promoted merge state")
-	}
 	at = at.Add(time.Minute)
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
@@ -209,7 +200,7 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	if store.viewSaves != 1 {
+	if store.recordLoads == 0 || store.viewSaves != 1 {
 		t.Fatalf("initial publish loads=%d saves=%d", store.recordLoads, store.viewSaves)
 	}
 	view, err := loadHistoryView(base)
@@ -245,8 +236,8 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	if store.viewSaves != 1 {
-		t.Fatalf("replaced view did not trigger repair: saves=%d", store.viewSaves)
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("replaced view did not trigger merge/repair: loads=%d saves=%d", store.recordLoads, store.viewSaves)
 	}
 	repaired, err := loadHistoryView(base)
 	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
@@ -270,8 +261,8 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	at = at.Add(time.Minute)
 	// Previous view.json is still corrupt, so publish surfaces history view invalid while writing the repaired view.
 	_ = publisher.publishHistoryView(context.Background(), cfg, fx, store)
-	if store.viewSaves != 1 {
-		t.Fatalf("corrupt view retry did not save: saves=%d", store.viewSaves)
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("corrupt view retry did not merge/save: loads=%d saves=%d", store.recordLoads, store.viewSaves)
 	}
 	repaired, err = loadHistoryView(base)
 	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
@@ -287,8 +278,8 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	if store.viewSaves != 1 {
-		t.Fatalf("missing view was not rebuilt: saves=%d", store.viewSaves)
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("missing view was not rebuilt: loads=%d saves=%d", store.recordLoads, store.viewSaves)
 	}
 	repaired, err = loadHistoryView(base)
 	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {

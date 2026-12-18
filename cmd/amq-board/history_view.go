@@ -215,7 +215,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		codes := historyPublicationCodes(pass, nil, nil, nil)
 		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
 			if p.merger != nil {
-				p.merger.Commit()
+				p.merger.Commit(p.lastStats.Revision)
 			}
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
@@ -269,7 +269,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		if verifiedOnDisk && p.merger != nil {
 			decodePrevious(viewBytes)
 			if previous != nil && previousErr == nil {
-				_, _, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
+				prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
 			}
 		}
 		if p.merger == nil {
@@ -321,7 +321,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		if viewReadErr == nil && viewFound && verifiedOnDisk && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 			p.setLast(existingRawHash, priceHash, next)
 			if p.merger != nil {
-				p.merger.Commit()
+				p.merger.Commit(next.Merge.Stats.Revision)
 			}
 		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
@@ -361,7 +361,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 		p.setLast(writtenHash, priceHash, next)
 		if p.merger != nil {
-			p.merger.Commit()
+			p.merger.Commit(next.Merge.Stats.Revision)
 		}
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)

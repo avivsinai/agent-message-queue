@@ -2,7 +2,10 @@ package usage
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
+	"slices"
 	"sort"
 
 	edge "github.com/avivsinai/agent-message-queue/usage/edge"
@@ -10,83 +13,103 @@ import (
 
 var errHistoryIncrementalLimit = errors.New("incremental history merge requires full limits")
 
+const (
+	// historyMaxIncrementalGenerations bounds how long Bloom growth and stale
+	// duplicate entries accumulate before a full merge rebuilds them: about six
+	// hours at the ten-minute collection cadence.
+	historyMaxIncrementalGenerations = 36
+	// historyMaxIncrementalChanges is the changed-record count beyond which a
+	// selection costs about as much as the full merge it replaces.
+	historyMaxIncrementalChanges = 200
+	// historyMaxRetainedBloomBits caps the retained row filter at 4 MiB.
+	historyMaxRetainedBloomBits = 1 << 25
+)
+
+// historyRetainedFile holds what a later pass needs to prove that one record is
+// unchanged, or changed only by appended rows.
 type historyRetainedFile struct {
-	file     edge.HistoryFile
-	sessions map[SessionRef]struct{}
-	rows     int
-	maxLine  int64
+	size, mtimeNS int64
+	fingerprint   string
+	missing       bool
+	sessions      []SessionRef
+	rows          int
+	maxLine       int64
+	// digest covers the sorted row hashes, so a rewritten or removed row is
+	// detected even when it keeps its line number.
+	digest [32]byte
 }
 
+// historyRetained is the compact state of the last verified merge. It never
+// holds buckets: the verified view on disk supplies those.
 type historyRetained struct {
-	revision   uint64
-	priceHash  string
-	files      map[string]historyRetainedFile
-	seen       *historyBloom
+	revision  uint64
+	priceHash string
+	files     map[string]historyRetainedFile
+	// seen holds every row hash merged since the last full merge, with no false
+	// negatives; a false positive only costs a full merge.
+	seen *historyBloom
+	// dupHashes holds every row hash that occurred more than once, and only
+	// confirmed repeats, not Bloom candidates.
 	dupHashes  map[uint64]struct{}
 	rows       int
 	generation int
 }
 
-func newHistoryRetained(index edge.HistoryIndex, priceHash string) *historyRetained {
-	return &historyRetained{revision: index.Revision, priceHash: priceHash,
-		files: make(map[string]historyRetainedFile, len(index.Files)), rows: 0,
-		seen: newHistoryBloom(historyBloomBits(len(index.Files))), dupHashes: map[uint64]struct{}{}}
+type historyIncrementalResult struct {
+	revision      uint64
+	priceHash     string
+	selectedFiles map[string]edge.HistoryFile
+	previous      HistoryMerge
+	sessions      map[SessionRef]struct{}
+	retained      *historyRetained
+	selectedState map[string]historyRetainedFile
+	newHashes     []uint64
+	oldRows       int
 }
 
-func (r *historyRetained) clone() *historyRetained {
-	out := *r
-	out.seen = cloneHistoryBloom(r.seen)
-	out.dupHashes = make(map[uint64]struct{}, len(r.dupHashes))
-	for hash := range r.dupHashes {
-		out.dupHashes[hash] = struct{}{}
+func historyRetainedBloomBits(rows int) uint64 {
+	// 16 bits per row with three probes keeps the false-positive rate near 0.2%.
+	bits := uint64(historyMinBloomBits)
+	for bits < uint64(rows)*16 && bits < historyMaxRetainedBloomBits {
+		bits <<= 1
 	}
-	return &out
+	return bits
 }
 
-func (r *historyRetained) noteRecord(path string, record edge.HistoryRecord) {
-	facts := r.files[path]
-	// Preserve the index file metadata (RecordSize, RecordMtimeNS).
-	// The loaded record may have zero values because omitempty drops them.
-	facts.file.Harness = record.File.Harness
-	facts.file.Session = record.File.Session
-	facts.file.Cwd = record.File.Cwd
-	facts.file.Fingerprint = record.File.Fingerprint
-	facts.file.Missing = record.File.Missing
-	facts.file.Verified = record.File.Verified
-	facts.file.AtEOF = record.File.AtEOF
-	facts.file.Cursor = record.File.Cursor
-	if facts.sessions == nil {
-		facts.sessions = map[SessionRef]struct{}{}
+func historyRowSession(record edge.HistoryRecord, row edge.HistoryRow) SessionRef {
+	return SessionRef{Harness: record.File.Harness, ID: resolveString(record.Strings, row.Refs[0])}
+}
+
+func historyHashDigest(hashes []uint64) [32]byte {
+	slices.Sort(hashes)
+	buf := make([]byte, 8*len(hashes))
+	for i, hash := range hashes {
+		binary.LittleEndian.PutUint64(buf[8*i:], hash)
 	}
+	return sha256.Sum256(buf)
+}
+
+func historyFileFacts(file edge.HistoryFile) historyRetainedFile {
+	return historyRetainedFile{size: file.RecordSize, mtimeNS: file.RecordMtimeNS, fingerprint: file.Fingerprint, missing: file.Missing}
+}
+
+// historyRecordFacts takes identity from the index entry, which is
+// authoritative: compact record bodies omit size and mtime.
+func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) historyRetainedFile {
+	facts := historyFileFacts(file)
+	hashes := make([]uint64, 0, len(record.Rows))
 	unique := make(map[uint64]struct{}, len(record.Rows))
 	for _, row := range record.Rows {
+		hashes = append(hashes, row.Hash)
 		unique[row.Hash] = struct{}{}
-		ref := SessionRef{Harness: record.File.Harness, ID: resolveString(record.Strings, row.Refs[0])}
-		facts.sessions[ref] = struct{}{}
-		if row.Line > facts.maxLine {
-			facts.maxLine = row.Line
+		if ref := historyRowSession(record, row); !slices.Contains(facts.sessions, ref) {
+			facts.sessions = append(facts.sessions, ref)
 		}
+		facts.maxLine = max(facts.maxLine, row.Line)
 	}
 	facts.rows = len(unique)
-	r.files[path] = facts
-}
-
-type historyIncrementalResult struct {
-	revision           uint64
-	priceHash          string
-	selectedFiles      map[string]edge.HistoryFile
-	previous           HistoryMerge
-	sessions           map[SessionRef]struct{}
-	retained           *historyRetained
-	selectedFilesState map[string]historyRetainedFile
-	selectedHashes     []uint64
-	selectedRows       int
-	selectedDuplicates map[uint64]struct{}
-}
-
-func cloneHistoryBloom(in *historyBloom) *historyBloom {
-	out := &historyBloom{words: append([]uint64(nil), in.words...), mask: in.mask}
-	return out
+	facts.digest = historyHashDigest(hashes)
+	return facts
 }
 
 func sortHistoryBuckets(buckets []HistoryBucket) {
@@ -107,103 +130,167 @@ func sortHistoryBuckets(buckets []HistoryBucket) {
 	})
 }
 
-func mergeIncrementalBuckets(previous, affected []HistoryBucket, sessions map[SessionRef]struct{}) []HistoryBucket {
-	out := make([]HistoryBucket, 0, len(previous)+len(affected))
-	for _, bucket := range previous {
-		if _, ok := sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
-			out = append(out, bucket)
-		}
+// PrepareIncrementalListPrices arms the next list-price merge to reread only
+// the changed records and every other record of their sessions. previous must
+// be the hash-verified view of the last Commit. It arms nothing unless the
+// selection provably yields the same view as a full merge: every row of the
+// selection is absent from the records left out, and no row left the store.
+func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous HistoryMerge) error {
+	if m == nil {
+		return nil
 	}
-	return append(out, affected...)
-}
-
-// PrepareIncrementalListPrices returns selected paths for the ordinary merge
-// engine. The previous view must be the hash-verified result of the last Commit.
-func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous HistoryMerge) (edge.HistoryIndex, bool, error) {
-	if m == nil || !m.committed || !m.cacheValid || m.incremental == nil || m.responseFilterHash != "" {
-		return edge.HistoryIndex{}, false, nil
+	m.pendingIncremental = nil
+	state := m.incremental
+	if !m.committed || state == nil || m.responseFilterHash != "" || previous.Stats.Pending || previous.Stats.Revision != state.revision {
+		return nil
 	}
 	index, err := m.store.LoadIndex()
+	if errors.Is(err, edge.ErrHistoryPending) {
+		return nil
+	}
 	if err != nil {
-		return edge.HistoryIndex{}, false, err
+		return err
 	}
 	priceHash, err := historyPriceHash(prices)
 	if err != nil {
-		return edge.HistoryIndex{}, false, err
+		return err
 	}
-	state := m.incremental
-	if index.Revision == state.revision || priceHash != state.priceHash || state.generation >= 36 {
-		return edge.HistoryIndex{}, false, nil
+	if index.Revision == state.revision || priceHash != state.priceHash || state.generation >= historyMaxIncrementalGenerations ||
+		len(index.Files) < len(state.files) {
+		return nil
 	}
 	changed := map[string]struct{}{}
 	for path, file := range index.Files {
 		old, ok := state.files[path]
-		if ok && (old.file.Missing != file.Missing || old.file.Fingerprint != file.Fingerprint) {
-			return edge.HistoryIndex{}, false, nil
+		if ok && (old.missing != file.Missing || old.fingerprint != file.Fingerprint) {
+			return nil
 		}
-		if !ok || old.file.RecordSize != file.RecordSize || old.file.RecordMtimeNS != file.RecordMtimeNS {
+		if !ok || old.size != file.RecordSize || old.mtimeNS != file.RecordMtimeNS {
 			changed[path] = struct{}{}
 		}
 	}
-	if len(changed) == 0 || len(changed) > 200 || len(index.Files) < len(state.files) {
-		return edge.HistoryIndex{}, false, nil
+	for path := range state.files {
+		if _, ok := index.Files[path]; !ok {
+			return nil
+		}
 	}
-	selected := map[string]struct{}{}
+	if len(changed) == 0 || len(changed) > historyMaxIncrementalChanges {
+		return nil
+	}
+	loaded := make(map[string]edge.HistoryRecord, len(changed))
 	sessions := map[SessionRef]struct{}{}
 	for path := range changed {
-		for ref := range state.files[path].sessions {
+		record, found, err := m.store.LoadRecord(path)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return nil
+		}
+		loaded[path] = record
+		for _, ref := range state.files[path].sessions {
 			sessions[ref] = struct{}{}
 		}
+		for _, row := range record.Rows {
+			sessions[historyRowSession(record, row)] = struct{}{}
+		}
+	}
+	// Close the selection over sessions: an unchanged record of an affected
+	// session can carry rows of a further session.
+	selected := make(map[string]struct{}, len(changed))
+	for path := range changed {
 		selected[path] = struct{}{}
 	}
-	for path, facts := range state.files {
-		if _, ok := index.Files[path]; !ok {
-			return edge.HistoryIndex{}, false, nil
-		}
-		for ref := range facts.sessions {
-			if _, affected := sessions[ref]; affected {
-				selected[path] = struct{}{}
+	affected := func(ref SessionRef) bool { _, ok := sessions[ref]; return ok }
+	for grew := true; grew; {
+		grew = false
+		for path, facts := range state.files {
+			if _, ok := selected[path]; ok || !slices.ContainsFunc(facts.sessions, affected) {
+				continue
 			}
+			selected[path] = struct{}{}
+			for _, ref := range facts.sessions {
+				sessions[ref] = struct{}{}
+			}
+			grew = true
 		}
 	}
-	selectedFilesState := map[string]historyRetainedFile{}
-	var selectedHashes []uint64
-	selectedRows := 0
+	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, previous: previous, sessions: sessions,
+		retained: state, selectedFiles: make(map[string]edge.HistoryFile, len(selected)),
+		selectedState: make(map[string]historyRetainedFile, len(selected))}
 	for path := range selected {
-		record, found, err := m.store.LoadRecord(path)
-		if err != nil || !found {
-			return edge.HistoryIndex{}, false, err
+		record, ok := loaded[path]
+		if !ok {
+			var found bool
+			record, found, err = m.store.LoadRecord(path)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return nil
+			}
 		}
-		// Index metadata is authoritative; compact record bodies may omit size
-		// and mtime even when the corresponding index entry carries them.
-		facts := historyRetainedFile{file: index.Files[path], sessions: map[SessionRef]struct{}{}}
-		unique := make(map[uint64]struct{}, len(record.Rows))
-		old := state.files[path]
-		selectedRows += old.rows
+		old, existed := state.files[path]
+		_, isChanged := changed[path]
+		var kept []uint64
 		for _, row := range record.Rows {
-			unique[row.Hash] = struct{}{}
-			selectedHashes = append(selectedHashes, row.Hash)
-			facts.sessions[SessionRef{Harness: record.File.Harness, ID: resolveString(record.Strings, row.Refs[0])}] = struct{}{}
 			if _, duplicate := state.dupHashes[row.Hash]; duplicate {
-				return edge.HistoryIndex{}, false, nil
+				return nil
 			}
-			if row.Line > old.maxLine && state.seen.has(row.Hash) {
-				return edge.HistoryIndex{}, false, nil
+			if !isChanged {
+				continue
 			}
-			if row.Line > facts.maxLine {
-				facts.maxLine = row.Line
+			if existed && row.Line <= old.maxLine {
+				kept = append(kept, row.Hash)
+				continue
 			}
+			if state.seen.has(row.Hash) {
+				return nil
+			}
+			result.newHashes = append(result.newHashes, row.Hash)
 		}
-		facts.rows = len(unique)
-		selectedFilesState[path] = facts
+		if isChanged && existed && historyHashDigest(kept) != old.digest {
+			return nil
+		}
+		result.oldRows += old.rows
+		result.selectedFiles[path] = index.Files[path]
+		result.selectedState[path] = historyRecordFacts(index.Files[path], record)
 	}
-	selectedIndex := edge.HistoryIndex{Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles,
-		Files: make(map[string]edge.HistoryFile, len(selected))}
-	for path := range selected {
-		selectedIndex.Files[path] = index.Files[path]
+	m.pendingIncremental = result
+	return nil
+}
+
+// finishIncremental folds a merged selection into the previous view and the
+// retained state. It fails only before it changes anything.
+func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult, buckets []HistoryBucket, uniqueRows int, confirmed map[uint64]struct{}) ([]HistoryBucket, error) {
+	for _, bucket := range buckets {
+		if _, ok := incremental.sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
+			return nil, errHistoryIncrementalLimit
+		}
 	}
-	m.pendingIncremental = &historyIncrementalResult{revision: index.Revision,
-		priceHash: priceHash, selectedFiles: selectedIndex.Files, previous: previous, sessions: sessions,
-		retained: state, selectedFilesState: selectedFilesState, selectedHashes: selectedHashes, selectedRows: selectedRows}
-	return selectedIndex, true, nil
+	state := incremental.retained
+	if len(state.dupHashes)+len(confirmed) > historyMaxDupCandidates {
+		return nil, errHistoryIncrementalLimit
+	}
+	out := make([]HistoryBucket, 0, len(incremental.previous.Buckets)+len(buckets))
+	for _, bucket := range incremental.previous.Buckets {
+		if _, ok := incremental.sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
+			out = append(out, bucket)
+		}
+	}
+	out = append(out, buckets...)
+	sortHistoryBuckets(out)
+	for path, facts := range incremental.selectedState {
+		state.files[path] = facts
+	}
+	for _, hash := range incremental.newHashes {
+		state.seen.add(hash)
+	}
+	for hash := range confirmed {
+		state.dupHashes[hash] = struct{}{}
+	}
+	state.rows += uniqueRows - incremental.oldRows
+	state.revision = incremental.revision
+	state.generation++
+	return out, nil
 }

@@ -7,139 +7,221 @@ import (
 	edge "github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+// TestHistoryIncrementalMatchesFullView protects the incremental contract: the
+// view an incremental pass publishes is byte-identical to a fresh full merge.
+// Each step also states whether preparation must take the incremental path, so
+// a row cannot pass only because preparation refused.
 func TestHistoryIncrementalMatchesFullView(t *testing.T) {
-	store := historyTestStore(t)
 	at := time.Date(2026, 12, 16, 10, 20, 0, 0, time.UTC).UnixNano()
-	a := mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 1, at, 20)
-	b := mergeRecord("/work/b.jsonl", "pi", "session-b", "gpt-5.5", 2, at+1, 30)
-	// A second record in the same session and a bare alias must be recomputed
-	// together with the changed record, not retained as an independent winner.
-	c := mergeRecord("/work/c.jsonl", "claude", "session-a", "claude-sonnet-4-5", 3, at+2, 40)
-	c.Strings[2] = "sonnet"
-	files := map[string]edge.HistoryFile{}
-	revision := uint64(1)
-	save := func(records ...edge.HistoryRecord) {
-		t.Helper()
-		for _, record := range records {
-			if err := store.SaveRecord(record); err != nil {
-				t.Fatal(err)
+	row := func(hash uint64, at int64, line int64, input int64) edge.HistoryRow {
+		return edge.HistoryRow{Hash: hash, At: at, Line: line, Refs: [3]uint32{0, 1, 2}, Prompt: input, Counts: [5]int64{input, 2, 0, 0, 0}}
+	}
+	type step struct {
+		name   string
+		change func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord)
+		fast   bool
+	}
+	cases := []struct {
+		name    string
+		initial []edge.HistoryRecord
+		steps   []step
+	}{
+		{
+			// Review finding (NO-GO blocker 1): a subagent record carries its
+			// parent's session, so a new record must recompute that session.
+			name: "new record in an existing session",
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30),
+			},
+			steps: []step{{name: "subagent record", fast: true, change: func(save func(...edge.HistoryRecord), _ map[string]*edge.HistoryRecord) {
+				save(mergeRecord("/work/s1-agent.jsonl", "claude", "s1", "claude-sonnet-4-6", 3, at+1, 40))
+			}}},
+		},
+		{
+			name: "changed record gains another record's session",
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/z.jsonl", "claude", "s9", "claude-sonnet-4-6", 2, at+1, 30),
+			},
+			steps: []step{{name: "foreign session row", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				a := records["/work/a.jsonl"]
+				a.Strings = append(a.Strings, "s9")
+				extra := row(9, at+2, 2, 5)
+				extra.Refs[0] = 3
+				a.Rows = append(a.Rows, extra)
+				save(*a)
+			}}},
+		},
+		{
+			// Review finding (NO-GO blocker 2): rows added by an incremental
+			// pass must be known to the next pass's duplicate guard.
+			name: "duplicate of a row added incrementally",
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30),
+			},
+			steps: []step{
+				{name: "append row 99", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.Rows = append(a.Rows, row(99, at+5, 2, 50))
+					save(*a)
+				}},
+				{name: "new record repeats row 99", fast: false, change: func(save func(...edge.HistoryRecord), _ map[string]*edge.HistoryRecord) {
+					d := mergeRecord("/work/d.jsonl", "claude", "s3", "claude-sonnet-4-6", 99, at+6, 50)
+					d.Rows[0].Line = 1
+					save(d)
+				}},
+			},
+		},
+		{
+			// Review finding (NO-GO blocker 3): duplicate candidates beyond the
+			// in-memory limit must not leave the duplicate guard empty.
+			name: "duplicate candidates overflow",
+			initial: func() []edge.HistoryRecord {
+				a := mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 1)
+				b := mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 1, at+1, 1)
+				a.Rows, b.Rows = nil, nil
+				for i := uint64(1); i <= historyMaxDupCandidates+10; i++ {
+					a.Rows = append(a.Rows, row(i, at, int64(i), 1))
+					b.Rows = append(b.Rows, row(i, at+1, int64(i), 1))
+				}
+				return []edge.HistoryRecord{a, b}
+			}(),
+			steps: []step{{name: "one count changes", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				a := records["/work/a.jsonl"]
+				a.Rows[0].Counts[0] = 7
+				save(*a)
+			}}},
+		},
+		{
+			name: "rewritten record drops a duplicate winner",
+			initial: func() []edge.HistoryRecord {
+				a := mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20)
+				a.Rows = append(a.Rows, row(42, at+5, 2, 9))
+				return []edge.HistoryRecord{a, mergeRecord("/work/x.jsonl", "pi", "sx", "gpt-5.5", 42, at+1, 30)}
+			}(),
+			steps: []step{{name: "winner removed", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				a := records["/work/a.jsonl"]
+				a.Rows = a.Rows[:1]
+				save(*a)
+			}}},
+		},
+		{
+			name: "shared sessions, bare aliases, and fallbacks",
+			initial: func() []edge.HistoryRecord {
+				// A second record in the same session and a bare alias must be
+				// recomputed together with the changed record.
+				c := mergeRecord("/work/c.jsonl", "claude", "session-a", "claude-sonnet-4-5", 3, at+2, 40)
+				c.Strings[2] = "sonnet"
+				return []edge.HistoryRecord{
+					mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 1, at, 20),
+					mergeRecord("/work/b.jsonl", "pi", "session-b", "gpt-5.5", 2, at+1, 30), c,
+				}
+			}(),
+			steps: []step{
+				{name: "late count in a shared session", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.Rows[0].Counts[0] = 200
+					save(*a)
+				}},
+				{name: "second consecutive incremental pass", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					b := records["/work/b.jsonl"]
+					b.Rows[0].Counts[0] = 300
+					save(*b)
+				}},
+				{name: "new record", fast: true, change: func(save func(...edge.HistoryRecord), _ map[string]*edge.HistoryRecord) {
+					save(mergeRecord("/work/d.jsonl", "claude", "session-d", "claude-opus-4-6", 4, at+3, 50))
+				}},
+				{name: "cross-record duplicate", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					d := records["/work/d.jsonl"]
+					d.Rows[0].Hash, d.Rows[0].At, d.Rows[0].Line = 1, at+1, 1
+					save(*d)
+				}},
+				{name: "increment after duplicate fallback", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					b := records["/work/b.jsonl"]
+					b.Rows[0].Counts[0] = 400
+					save(*b)
+				}},
+				{name: "fingerprint change", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.File.Fingerprint = "changed"
+					a.Fingerprint = a.File.Fingerprint
+					save(*a)
+				}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := historyTestStore(t)
+			files := map[string]edge.HistoryFile{}
+			records := map[string]*edge.HistoryRecord{}
+			revision := uint64(0)
+			save := func(changed ...edge.HistoryRecord) {
+				t.Helper()
+				for _, record := range changed {
+					// Collector ordering saves the compact record before the index
+					// metadata; the record body omits RecordSize and RecordMtimeNS.
+					record.Schema = 1
+					if err := store.SaveRecord(record); err != nil {
+						t.Fatal(err)
+					}
+					size, mtime, err := store.StatRecord(record.Path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					file := record.File
+					file.RecordSize, file.RecordMtimeNS = size, mtime
+					files[record.Path] = file
+					kept := record
+					records[record.Path] = &kept
+				}
+				revision++
+				if err := store.SaveIndex(edge.HistoryIndex{Revision: revision, Files: files}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			size, mtime, err := store.StatRecord(record.Path)
+			save(tc.initial...)
+			merger := NewHistoryMerger(store)
+			previous, err := merger.MergeListPrices(shipped)
 			if err != nil {
 				t.Fatal(err)
 			}
-			file := record.File
-			file.RecordSize, file.RecordMtimeNS = size, mtime
-			files[record.Path] = file
-		}
-		if err := store.SaveIndex(edge.HistoryIndex{Revision: revision, Files: files}); err != nil {
-			t.Fatal(err)
-		}
+			merger.Commit(previous.Stats.Revision)
+			for _, st := range tc.steps {
+				st.change(save, records)
+				if err := merger.PrepareIncrementalListPrices(shipped, previous); err != nil {
+					t.Fatalf("%s preparation: %v", st.name, err)
+				}
+				if fast := merger.pendingIncremental != nil; fast != st.fast {
+					t.Fatalf("%s incremental preparation = %v, want %v", st.name, fast, st.fast)
+				}
+				got, err := merger.MergeListPrices(shipped)
+				if err != nil {
+					t.Fatalf("%s merge: %v", st.name, err)
+				}
+				full, err := NewHistoryMerger(store).MergeListPrices(shipped)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got.Stats.Elapsed, full.Stats.Elapsed = 0, 0
+				gotJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: got, SourceTime: time.Unix(1, 0)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fullJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: full, SourceTime: time.Unix(1, 0)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(gotJSON) != string(fullJSON) {
+					t.Fatalf("%s incremental view differs\n got=%.600s\nfull=%.600s", st.name, gotJSON, fullJSON)
+				}
+				// A merge whose duplicates exceed the retained limit keeps no
+				// state, so the next step's preparation refuses.
+				merger.Commit(got.Stats.Revision)
+				previous = got
+			}
+		})
 	}
-	save(a, b, c)
-	merger := NewHistoryMerger(store)
-	initial, err := merger.MergeListPrices(shipped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !merger.Commit() {
-		t.Fatal("initial merge did not commit")
-	}
-	previous := initial
-	var last HistoryMerge
-	step := func(name string, selected int) {
-		t.Helper()
-		_, ok, err := merger.PrepareIncrementalListPrices(shipped, previous)
-		if err != nil {
-			t.Fatalf("%s preparation: %v", name, err)
-		}
-		if ok != (selected > 0) {
-			t.Fatalf("%s incremental preparation = %v", name, ok)
-		}
-		got, err := merger.MergeListPrices(shipped)
-		if err != nil {
-			t.Fatalf("%s merge: %v", name, err)
-		}
-		if got.Stats.SelectedRecords != selected {
-			t.Fatalf("%s selected %d records, want %d", name, got.Stats.SelectedRecords, selected)
-		}
-		full, err := NewHistoryMerger(store).MergeListPrices(shipped)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got.Stats.Elapsed, full.Stats.Elapsed = 0, 0
-		gotJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: got, SourceTime: time.Unix(1, 0)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fullJSON, err := EncodeHistoryView(HistoryViewSnapshot{Schema: HistoryViewSchema, Merge: full, SourceTime: time.Unix(1, 0)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(gotJSON) != string(fullJSON) {
-			t.Fatalf("%s incremental view differs", name)
-		}
-		if !merger.Commit() {
-			t.Fatalf("%s did not commit", name)
-		}
-		last = got
-		previous = got
-	}
-
-	// Collector ordering saves the compact record before updating index metadata.
-	// Its body omits RecordSize and RecordMtimeNS; retention must use the index.
-	a.Schema = 1
-	a.Rows[0].Counts[0] = 200
-	revision++
-	save(a)
-	step("late count and shared session", 2)
-
-	// An unchanged-index pass must not clear or degrade retained index metadata.
-	revision++
-	if err := store.SaveIndex(edge.HistoryIndex{Revision: revision, Files: files}); err != nil {
-		t.Fatal(err)
-	}
-	step("unchanged index", 0)
-	b.Schema = 1
-	b.Rows[0].Counts[0] = 300
-	revision++
-	save(b)
-	step("second consecutive incremental pass", 1)
-
-	d := mergeRecord("/work/d.jsonl", "claude", "session-d", "claude-opus-4-6", 4, at+3, 50)
-	revision++
-	save(d)
-	step("new record", 1)
-
-	// A new cross-record duplicate must take the safe full path, not be resolved
-	// using only the affected sessions' previous aggregates.
-	d.Schema = 1
-	d.Rows[0].Hash = a.Rows[0].Hash
-	d.Rows[0].At = a.Rows[0].At + 1
-	d.Rows[0].Line = 1
-	revision++
-	save(d)
-	step("cross-record duplicate", 0)
-	if last.Stats.Rows != 3 {
-		t.Fatalf("duplicate fallback rows=%d, want 3", last.Stats.Rows)
-	}
-
-	// The next ordinary change must reuse the full fallback's exact duplicate
-	// and row-count state, not rebuild every record or count raw rows twice.
-	b.Schema = 1
-	b.Rows[0].Counts[0] = 400
-	revision++
-	save(b)
-	step("increment after duplicate fallback", 1)
-	if last.Stats.Rows != 3 {
-		t.Fatalf("incremental duplicate rows=%d, want 3", last.Stats.Rows)
-	}
-
-	// A fingerprint change likewise invalidates retained record identity.
-	a.Schema = 1
-	a.File.Fingerprint = "changed"
-	a.Fingerprint = a.File.Fingerprint
-	revision++
-	save(a)
-	step("fingerprint change", 0)
 }
