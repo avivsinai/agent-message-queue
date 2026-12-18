@@ -28,6 +28,12 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 	if !request.ApprovePi {
 		return argv, piApprovalDecision{}, nil
 	}
+	if piUserTrustOverride(request.BypassArgs) {
+		if request.logDecisions && adapter.logf != nil {
+			adapter.logf("kept user project-trust flag for %q (seat %q): --approve-pi adds nothing", request.Cwd, request.Handle)
+		}
+		return argv, piApprovalDecision{}, nil
+	}
 	decision, err := evaluatePiApproval(request.Cwd, request.EnvOverlay)
 	if err != nil {
 		return nil, piApprovalDecision{}, err
@@ -37,6 +43,17 @@ func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) (
 		return argv, decision, nil
 	}
 	return append(argv, "--approve"), decision, nil
+}
+
+// piUserTrustOverride reports whether argv already carries Pi's decision.
+func piUserTrustOverride(args []string) bool {
+	allowed := piBypassArgs()
+	for _, arg := range args {
+		if _, ok := allowed[arg]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // revalidateJournaledPiApproval can only remove approval on replay. It never

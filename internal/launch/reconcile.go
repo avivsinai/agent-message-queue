@@ -435,6 +435,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		case 6:
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, 6)
+			if result.Reason == "pi_approval_requires_operator" {
+				for _, agent := range result.Agents {
+					if agent.Code == 6 && agent.Reason == result.Reason {
+						result.Detail = agent.DebugDetail
+						break
+					}
+				}
+			}
 			// 5485: even a single stale no-turn seat needs a next step.
 			if launcher == "" {
 				launcher = boundLauncher
@@ -1196,15 +1204,21 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
 		if journal.ApprovePi && adapter.Name() == PiProvider {
-			pi, ok := adapter.(*PiAdapter)
-			if !ok {
-				return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
-			}
-			revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+			_, bypassArgs, err := PartitionStaticProviderArgs(PiProvider, cfg.Command[1:])
 			if err != nil {
-				return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+				return nil, fmt.Errorf("launch journal pi arguments for %q: %w", plan.Handle, err)
 			}
-			plan = revalidated
+			if !piUserTrustOverride(bypassArgs) {
+				pi, ok := adapter.(*PiAdapter)
+				if !ok {
+					return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
+				}
+				revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+				if err != nil {
+					return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+				}
+				plan = revalidated
+			}
 		}
 		adopted := cfg.AdoptConversation != "" && plan.ConversationID == cfg.AdoptConversation &&
 			journal.Conversations[i].State == CapturePending
@@ -1743,7 +1757,13 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		policy := cfg.ResumePolicy
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
-			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "provider_arguments_changed"
+			reason := "provider_arguments_changed"
+			var approvalErr *piApprovalRequiresOperatorError
+			if errors.As(partitionErr, &approvalErr) {
+				reason = "pi_approval_requires_operator"
+			}
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, reason
+			item.DebugDetail = partitionErr.Error()
 			result.Agents = append(result.Agents, item)
 			continue
 		}
