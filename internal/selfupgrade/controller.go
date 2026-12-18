@@ -138,6 +138,47 @@ func NewController(config Config) *Controller {
 	return c
 }
 
+// CheckInstalledRefresh reports whether the named running process will take
+// the installed image at its next refresh pass. Config.RunningVersion is the
+// running publisher's version, not the inspecting command's version. The check
+// reads the same candidate and held-attempt evidence as Controller.Check and
+// creates no files.
+func CheckInstalledRefresh(config Config, publisherCapable bool, now time.Time) Decision {
+	if !publisherCapable {
+		return Decision{State: StateNone, Reason: "running publisher predates self-refresh"}
+	}
+	logger := config.Logger
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	c := &Controller{
+		kill:           NewKillSwitch(config.NoSelfUpgrade, logger),
+		runningVersion: config.RunningVersion,
+		logger:         logger,
+	}
+	c.incumbent.EmbeddedVersion = config.RunningVersion
+	c.reason = controllerConfigError(config)
+	if c.reason != "" {
+		return c.check(now)
+	}
+	c.locator = config.Locator
+	if c.locator == "" {
+		c.locator = DefaultLocator()
+	}
+	var err error
+	if c.locator, err = canonicalControllerPath(c.locator); err != nil {
+		c.reason = "resolve installed locator: " + err.Error()
+		return c.check(now)
+	}
+	stateDir, err := canonicalControllerPath(config.StateDir)
+	if err != nil {
+		c.reason = "resolve self-upgrade state directory: " + err.Error()
+		return c.check(now)
+	}
+	c.statePath, c.lockPath = StatePaths(stateDir, config.ProcessKey)
+	return c.check(now)
+}
+
 // StatePaths names the controller record and attempt lock for one process.
 // Callers removing a stopped process's records must use this same key.
 func StatePaths(stateDir, processKey string) (state, lock string) {

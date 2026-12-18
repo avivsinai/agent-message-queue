@@ -283,6 +283,36 @@ func serveInstructionHistoryFixture(root string) {
 	}
 }
 
+func isolateBoardTestPATH() {
+	tools, err := os.MkdirTemp("", "amq-board-test-path-")
+	if err != nil {
+		panic(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	for _, name := range []string{"go", "node", "git", "tmux"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		target := filepath.Join(tools, name+suffix)
+		if err := os.Symlink(path, target); err != nil {
+			if linkErr := os.Link(path, target); linkErr != nil {
+				panic(fmt.Sprintf("isolate %s on test PATH: %v; hard link: %v", name, err, linkErr))
+			}
+		}
+	}
+	base := "/usr/bin:/bin:/usr/sbin:/sbin"
+	if runtime.GOOS == "windows" {
+		base = os.Getenv("SystemRoot") + `\System32`
+	}
+	if err := os.Setenv("PATH", tools+string(os.PathListSeparator)+base); err != nil {
+		panic(err)
+	}
+}
+
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
@@ -374,6 +404,9 @@ func TestMain(m *testing.M) {
 	}
 	// Child modes above re-exec before this point and keep the parent's
 	// environment. Tests that need a different home set their own serially.
+	// exec.Command resolves a provider before child Env applies, so remove real
+	// providers from the test process itself. Provider tests prepend fakes.
+	isolateBoardTestPATH()
 	amqTestBuildEnv = os.Environ()
 	testenv.RunWithPrivateHomeAndSetup(m, func() {
 		// The real test runner starts without owner identity. Clear the
