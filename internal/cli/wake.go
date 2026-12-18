@@ -2022,6 +2022,9 @@ func promoteParkedTerminalOffer(cfg *wakeConfig, plan wakeDoorbellPlan) wakeDoor
 		plan.nonStackingOnly = false
 		return plan
 	}
+	if budgetLine && !plan.nonStackingOnly {
+		return plan
+	}
 	plan.nonStackingOnly = false
 	plan.promotedParkedOffer = true
 	return plan

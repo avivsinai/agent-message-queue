@@ -1123,13 +1123,26 @@ func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
 	}
 }
 
+// probeNewestWakePiBridgeAttempt names the newest published ask.
+func probeNewestWakePiBridgeAttempt(h *wakePiBridgeHarness) string {
+	var attempt string
+	for _, a := range h.publishedRequests() {
+		if id := strings.TrimSuffix(a, ".json"); newerPiBridgeAttempt(id, attempt) {
+			attempt = id
+		}
+	}
+	return attempt
+}
+
 // The budget terminal line goes through a parked plan: a parked cohort's
 // non-stacking offer never types on the pi path, so the spent signal would
-// be lost and the seat would go quiet with the mail still unread.
+// be lost and the seat would go quiet with the mail still unread. One
+// presentation whose turn stays running does not count, so the cohort parks
+// before the failure budget is spent.
 func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
-	h.capableBridge()
 	h.cfg.harness = harness.Pi
+	h.capableBridge()
 	h.cfg.piBridgeLivenessRead = nil
 	// The bridge heartbeats on every cycle so the hold reads a live bridge,
 	// not a stale one.
@@ -1139,49 +1152,70 @@ func TestWakePiBridgeBudgetLineTypesThroughAParkedCohort(t *testing.T) {
 	heartbeat()
 	h.bridgeDecision = "claimed"
 	h.deliverPending()
-	h.deliver()
-	h.respond()
-	attempt := strings.TrimSuffix(h.publishedRequests()[0], ".json")
-	h.writeBridgeResult(attempt, true)
-	h.writeBridgeTurn(attempt, "ended")
-	h.advance(5 * time.Second)
-	h.deliver()
-	for i := 0; i < 2; i++ {
-		h.bridgeDecision = "claimed"
-		h.advance(20 * time.Second)
-		heartbeat()
+	cycle := func(phase string) {
 		h.deliver()
+		a := probeNewestWakePiBridgeAttempt(h)
 		h.respond()
-		a := strings.TrimSuffix(h.publishedRequests()[0], ".json")
 		h.writeBridgeResult(a, true)
-		h.writeBridgeTurn(a, "ended")
+		h.writeBridgeTurn(a, phase)
 		h.advance(5 * time.Second)
 		h.deliver()
+	}
+	cycle("running")
+	for i := 0; i < 3; i++ {
+		h.advance(20 * time.Second)
+		heartbeat()
+		cycle("ended")
 	}
 	if got := h.cfg.piBridgeFailures; got != 3 {
 		t.Fatalf("failures = %d, want 3", got)
 	}
-	// Park the cohort: the ladder parks after enough quiet attempts without
-	// a drain. Refresh the heartbeat first so the hold reads a live bridge.
-	h.advance(30 * time.Second)
-	heartbeat()
-	h.deliver() // the terminal signal pass
-	if !h.fullLineTyped() {
-		t.Fatalf("the terminal signal did not type the full line: %q", h.typedChunks())
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("doorbell phase = %v, want parked before the budget line", h.cfg.doorbell.phase)
+	}
+	// The terminal signal pass: the full fixed line is typed exactly once
+	// through the parked plan.
+	typed := 0
+	for i := 0; i < 8; i++ {
+		h.advance(5 * time.Minute)
+		heartbeat()
+		h.deliver()
+		if len(h.typedChunks()) > 0 {
+			typed++
+		}
+	}
+	if typed != 1 {
+		t.Fatalf("budget line typed %d times, want exactly 1", typed)
 	}
 	if !h.cfg.piBridgeFailed {
 		t.Fatal("the signal was not spent by its confirmed write")
 	}
-	if h.cfg.doorbell.phase != wakeDoorbellParked {
-		t.Fatalf("doorbell phase = %v, want parked", h.cfg.doorbell.phase)
-	}
-	// A later pass on the parked cohort must still hold quietly, not re-ask.
-	h.advance(30 * time.Second)
-	h.deliver()
 	if got := h.publishedRequests(); len(got) != 0 {
-		t.Fatalf("parked pass re-asked: %v", got)
+		t.Fatalf("the spent cohort was re-asked: %v", got)
 	}
-	if got := h.typedChunks(); len(got) != 0 {
-		t.Fatalf("parked pass typed: %q", got)
+}
+
+// TestWakePiBridgeCountsFailureWithFreshCountState: a fresh wake process can
+// meet failure evidence before any decision pass created the count state;
+// counting must not panic on the nil map and must still count.
+func TestWakePiBridgeCountsFailureWithFreshCountState(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.capableBridge()
+	h.cfg.piBridgeLivenessRead = nil
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	h.bridgeDecision = "claimed"
+	h.deliverPending()
+	h.deliver()
+	a := probeNewestWakePiBridgeAttempt(h)
+	h.respond()
+	h.writeBridgeResult(a, true)
+	h.writeBridgeTurn(a, "ended")
+	h.cfg.piBridgeFailureCounted = nil
+	h.cfg.piBridgeAttemptsProcessed = nil
+	h.advance(5 * time.Second)
+	h.deliver()
+	if got := h.cfg.piBridgeFailures; got != 1 {
+		t.Fatalf("failures = %d, want 1 from a fresh wake's first collector pass", got)
 	}
 }

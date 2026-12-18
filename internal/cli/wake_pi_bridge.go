@@ -1438,6 +1438,13 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 			delete(cfg.piBridgeFailureCounted, id)
 		}
 	}
+	for id := range cfg.piBridgeAttemptCohort {
+		_, reqErr := os.Stat(filepath.Join(dir, id+".json"))
+		_, turnErr := os.Stat(filepath.Join(dir, id+".turn.json"))
+		if reqErr != nil && turnErr != nil {
+			delete(cfg.piBridgeAttemptCohort, id)
+		}
+	}
 	now := cfg.wakeDoorbellNow()
 	keepLiveAsk := cfg.piBridgeInspectLiveness(now).State == piBridgeLivenessAbsent
 	pruneWakePiBridgeAttemptsWithKeep(dir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, keepLiveAsk, cfg.piBridgeParkedAttempts, now)
