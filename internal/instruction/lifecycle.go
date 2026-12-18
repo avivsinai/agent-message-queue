@@ -80,19 +80,20 @@ type Action struct {
 // Lifecycle is a projection, not a second record. CurrentID is the promotion,
 // origin, or latest terminal action that the next mutation must name.
 type Lifecycle struct {
-	State        string    `json:"state"`
-	Type         string    `json:"type"`
-	CurrentID    string    `json:"current_id,omitempty"`
-	PromotionID  string    `json:"promotion_id,omitempty"`
-	PromotedAt   string    `json:"promoted_at,omitempty"`
-	PromotedBy   string    `json:"promoted_by,omitempty"`
-	Assignee     string    `json:"assignee,omitempty"`
-	Actor        string    `json:"actor,omitempty"`
-	ResolutionID string    `json:"resolution_id,omitempty"`
-	AcceptedID   string    `json:"accepted_id,omitempty"`
-	Reason       string    `json:"reason,omitempty"`
-	SuccessorID  string    `json:"successor_id,omitempty"`
-	Promises     []Promise `json:"promises,omitempty"`
+	State        string             `json:"state"`
+	Type         string             `json:"type"`
+	CurrentID    string             `json:"current_id,omitempty"`
+	PromotionID  string             `json:"promotion_id,omitempty"`
+	PromotedAt   string             `json:"promoted_at,omitempty"`
+	PromotedBy   string             `json:"promoted_by,omitempty"`
+	Assignee     string             `json:"assignee,omitempty"`
+	Actor        string             `json:"actor,omitempty"`
+	ResolutionID string             `json:"resolution_id,omitempty"`
+	AcceptedID   string             `json:"accepted_id,omitempty"`
+	Reason       string             `json:"reason,omitempty"`
+	SuccessorID  string             `json:"successor_id,omitempty"`
+	Promises     []Promise          `json:"promises,omitempty"`
+	Imported     *ImportedLifecycle `json:"imported,omitempty"`
 }
 
 // Projection is one original record and its derived lifecycle.
@@ -153,6 +154,9 @@ func projectRetained(root *fsq.DeliveryRoot, includeDeviations bool) ([]Projecti
 		return []Projection{}, nil
 	}
 	candidates := map[string]bool{}
+	for id := range history.importIDs {
+		candidates[id] = true
+	}
 	for _, stored := range history.messages {
 		if _, lifecycle := stored.message.Header.Context[LifecycleContext]; lifecycle && len(stored.message.Header.Refs) > 0 {
 			candidates[stored.message.Header.Refs[0]] = true
@@ -193,7 +197,7 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		projection.ErrorCode = projectionErrorCode(err)
 		if err != nil {
 			if openOnly {
-				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotRecord) {
+				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotRecord) || errors.Is(err, ErrUnsupportedProof) {
 					continue
 				}
 				return nil, fmt.Errorf("lookup %s: %w", id, err)
@@ -211,7 +215,8 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		projection.ErrorCode = projectionErrorCode(projection.Err)
 		if openOnly {
 			retainedState := projection.Lifecycle.State == StateOpen || includeDeviations && projection.Lifecycle.State == StateDeviated
-			if projection.Err == nil && (!retainedState || projection.Lifecycle.PromotionID == "") {
+			retainedOrigin := projection.Lifecycle.PromotionID != "" || projection.Lifecycle.Imported != nil
+			if projection.Err == nil && (!retainedState || !retainedOrigin) {
 				continue
 			}
 			if projection.Err != nil {
@@ -262,6 +267,8 @@ func projectionErrorCode(err error) string {
 		return "invalid_action"
 	case errors.Is(err, ErrNotRecord):
 		return "not_record"
+	case errors.Is(err, ErrUnsupportedProof):
+		return "unsupported_proof"
 	default:
 		return "conflict"
 	}
@@ -315,12 +322,18 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			if lookupErr != nil {
 				return lookupErr
 			}
+			if record.Import != nil {
+				return ErrUnsupportedProof
+			}
 			lifecycle, lookupErr = projectMessages(root, record, history.messages)
 			return lookupErr
 		}
 		record, err = Lookup(root, root.Base(), action.InstructionID)
 		if err != nil {
 			return err
+		}
+		if record.Import != nil {
+			return ErrUnsupportedProof
 		}
 		candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: newMessage, senderOutbox: true})
 		slices.SortFunc(candidateMessages, compareOwnerMessages)
@@ -483,6 +496,7 @@ func actionRefs(action Action) []string {
 type instructionHistory struct {
 	messages      []ownerMessage
 	recordIDs     map[string]bool
+	importIDs     map[string]bool
 	requiredIDs   map[string]bool
 	recordErrors  map[string]error
 	messageErrors map[string]error
@@ -494,7 +508,7 @@ type instructionHistory struct {
 }
 
 func newInstructionHistory() instructionHistory {
-	return instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{},
+	return instructionHistory{recordIDs: map[string]bool{}, importIDs: map[string]bool{}, requiredIDs: map[string]bool{},
 		recordErrors: map[string]error{}, messageErrors: map[string]error{}, byID: map[string]ownerMessage{},
 		files: map[string]bool{}, headers: map[string]format.Header{}, fullMessages: map[string]format.Message{}}
 }
@@ -564,8 +578,9 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				history.headers[path] = header
 				_, lifecycle := header.Context[LifecycleContext]
 				_, capture := header.Context[CaptureContext]
+				_, imported := header.Context[ImportContext]
 				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"),
-					Capture: capture, File: version.Fields()}
+					Capture: capture, Import: imported, File: version.Fields()}
 				// Keep only a settled version, as fsq.VersionCache does. A
 				// second write in the same timestamp tick can leave every
 				// field of an unsettled version equal.
@@ -578,7 +593,7 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 					cache.drop(cacheKey)
 				}
 			}
-			if !flags.Lifecycle {
+			if !flags.Lifecycle && !flags.Import {
 				continue
 			}
 			if _, preRead := history.fullMessages[path]; !preRead {
@@ -612,6 +627,9 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				return instructionHistory{}, false, err
 			}
 			if _, lifecycle := history.headers[path].Context[LifecycleContext]; lifecycle {
+				found = true
+			}
+			if _, imported := history.headers[path].Context[ImportContext]; imported {
 				found = true
 			}
 		}
@@ -732,15 +750,19 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 	}
 	_, lifecycle := header.Context[LifecycleContext]
 	_, capture := header.Context[CaptureContext]
+	_, imported := header.Context[ImportContext]
 	if leaf == fsq.MailboxOutboxSent && header.From == thread.HumanHandle && header.FromProject == "" &&
-		(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent) {
+		(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent || imported && header.Kind == format.KindStatus) {
 		history.recordIDs[header.ID] = true
+	}
+	if leaf == fsq.MailboxOutboxSent && imported && header.Kind == format.KindStatus {
+		history.importIDs[header.ID] = true
 	}
 	if lifecycle && len(header.Refs) > 0 {
 		history.recordIDs[header.Refs[0]] = true
 		history.requiredIDs[header.Refs[0]] = true
 	}
-	if !lifecycle && !slices.Contains(header.Labels, "standing-order-withdrawn") {
+	if !lifecycle && !imported && !slices.Contains(header.Labels, "standing-order-withdrawn") {
 		return nil
 	}
 	history.dirtyMessages = true
@@ -829,7 +851,9 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 	visited[record.MessageID] = true
 	defer delete(visited, record.MessageID)
 	lifecycle := Lifecycle{Type: record.Type}
-	if record.Type == TypeTerminalCapture {
+	if record.Import != nil {
+		lifecycle = initialImportedLifecycle(record)
+	} else if record.Type == TypeTerminalCapture {
 		lifecycle.State = StateUnpromoted
 	} else {
 		lifecycle.State = StateOpen

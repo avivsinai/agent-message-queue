@@ -1,0 +1,90 @@
+package cli
+
+import (
+	"flag"
+	"os"
+
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+)
+
+func runInstructionImport(args []string) error {
+	fs := flag.NewFlagSet("instruction import", flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	from := fs.String("from", "", "Generic owner-history bundle, or - for stdin")
+	expectSHA256 := fs.String("expect-sha256", "", "SHA-256 of the exact bundle")
+	dryRun := fs.Bool("dry-run", false, "Validate and print the import plan without writing")
+	usage := usageWithFlags(fs, "amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]",
+		"Validate and later import inert owner history into the base root.",
+		"The owner terminal and exact bundle digest are required. Imported records remain unverified history.",
+		"The OR writer turns on after the shared display-id writer; this release validates with --dry-run.")
+	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil || handled {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return UsageError("instruction import takes no positional arguments")
+	}
+	if *from == "" || *expectSHA256 == "" {
+		return UsageError("instruction import requires --from and --expect-sha256")
+	}
+	if !common.JSON {
+		return UsageError("instruction import requires --json")
+	}
+	if err := ownerInstructionFlags(common); err != nil {
+		return err
+	}
+	if sessionguard.InAgentSession() {
+		return ContextMismatchError("instruction import requires an owner terminal outside an agent session")
+	}
+	if err := guardOwnerProofWrite(resolveRoot(common.Root), common.Me); err != nil {
+		return err
+	}
+	bundle, err := readInstructionImportBundle(*from, *expectSHA256)
+	if err != nil {
+		return err
+	}
+	rootPath, root, err := openInstructionRoot(common, "instruction import", "", false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if resolveSessionName(rootPath) != "" {
+		return UsageError("instruction import requires the base root, not a session root")
+	}
+	if err := validateKnownHandlesDeliveryRoot(root, common.Strict, common.Me); err != nil {
+		return err
+	}
+	plan, err := instruction.PlanImport(root, bundle)
+	if err != nil {
+		return err
+	}
+	// SHORTCUT: dry-run only until displayid Reserve/ImportBatch/Abort is on main.
+	if !*dryRun {
+		return ActionRequiredError("owner-record import turns on after the shared display-id writer; nothing was written")
+	}
+	result := struct {
+		Schema            string                         `json:"schema"`
+		DryRun            bool                           `json:"dry_run"`
+		Source            instruction.ImportSource       `json:"source"`
+		Counts            map[string]int                 `json:"counts"`
+		NativeSideEffects int                            `json:"native_side_effects"`
+		Records           []instruction.ImportPlanRecord `json:"records"`
+	}{
+		Schema: "amq/owner-history-import-plan/v1", DryRun: true, Source: bundle.Source,
+		Counts:            map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
+		NativeSideEffects: 0, Records: plan.Records,
+	}
+	return writeJSON(os.Stdout, result)
+}
+
+func readInstructionImportBundle(from, expectedSHA256 string) (instruction.ImportBundle, error) {
+	if from == "-" {
+		return instruction.ReadImportDigest(os.Stdin, expectedSHA256)
+	}
+	file, err := os.Open(from)
+	if err != nil {
+		return instruction.ImportBundle{}, err
+	}
+	defer func() { _ = file.Close() }()
+	return instruction.ReadImportDigest(file, expectedSHA256)
+}

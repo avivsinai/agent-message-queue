@@ -374,6 +374,7 @@ func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
 		ID: "fixture-instruction", Type: "instruction", State: "error", Created: at.Add(-25 * time.Hour).Format(time.RFC3339),
 		PromotionID: "fixture-promotion", CurrentID: "fixture-current", PromotedAt: at.Add(-24 * time.Hour).Format(time.RFC3339),
 		Assignee: "fixture-coop-lead", Words: "Review the exact release evidence.", Reason: "Earlier resolution evidence.", ErrorCode: "conflict",
+		Imported: &instruction.ImportedLifecycle{Source: "fixture-import:source", ImportedAt: at.Format(time.RFC3339Nano)},
 		Promises: []instruction.Promise{{Number: 1, Text: "Promise wording.", Trigger: "after review", State: "open", Due: at.Format(time.RFC3339),
 			History:  []instruction.PromiseRedate{{PreviousDue: at.Add(-time.Hour).Format(time.RFC3339), Reason: "Dependency moved.", RedatedAt: at.Format(time.RFC3339), EscalationID: "fixture-question"}},
 			ClosedAt: at.Format(time.RFC3339), CloseReason: "Delivered."}},

@@ -460,7 +460,8 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
 	current := 0
 	for _, projection := range projections {
 		retainedState := projection.Lifecycle.State == instruction.StateOpen || projection.Lifecycle.State == instruction.StateDeviated
-		if projection.ErrorCode == "" && (!retainedState || projection.Lifecycle.PromotionID == "") {
+		retainedOrigin := projection.Lifecycle.PromotionID != "" || projection.Lifecycle.Imported != nil
+		if projection.ErrorCode == "" && (!retainedState || !retainedOrigin) {
 			continue
 		}
 		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
@@ -473,6 +474,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, int, error) {
 			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
 			AcceptedID: projection.Lifecycle.AcceptedID, Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
 			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode, Promises: projection.Lifecycle.Promises,
+			Imported: projection.Lifecycle.Imported,
 		}
 		if projection.Record.Capture != nil && projection.Record.Capture.Source.Seat != "" {
 			row.SourceSeat = projection.Record.Capture.Source.Seat

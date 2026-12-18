@@ -75,6 +75,8 @@ func runInstruction(args []string) error {
 		return runInstructionSupersede(args[1:])
 	case "promise":
 		return runInstructionPromise(args[1:])
+	case "import":
+		return runInstructionImport(args[1:])
 	default:
 		return formatUnknownSubcommand("instruction", args[0])
 	}

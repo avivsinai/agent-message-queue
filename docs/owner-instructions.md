@@ -347,6 +347,34 @@ the requested origin check only and never grants execution permission.
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
 
+## Imported owner history
+
+Validate a generic owner-history bundle from an unpinned owner terminal:
+
+```sh
+amq instruction import --from bundle.json --expect-sha256 <digest> --dry-run --json
+```
+
+The command requires the base root and the SHA-256 of the exact bundle. The
+bundle schema is `amq/owner-history-import/v2`. Its `source_record` is opaque
+JSON text with a separate SHA-256; AMQ does not interpret source-specific
+fields. The dry run lists source-open words and canonical IDs without writing
+queue files, caches, locks, aliases, or reservations. This release validates
+bundles only. A write attempt returns action-required and writes nothing.
+
+The OR reader accepts immutable imported records from the owner's
+`outbox/sent`. They use native kind `status`, low priority, passive notice, the
+`pinned` label, and `context.owner_import`. The typed import evidence supplies
+the historical record kind and state. The canonical ID ends in `_import_<hash>`.
+An identical replay is a skip. Changed words, timestamps, or source facts are
+conflicts. Normal cleanup retains the pinned history.
+
+Imported evidence is not a native owner capture or promotion. It has no
+assignee, execution permission, owner approval, lifecycle clock, unread mail,
+receipt, wake, phone post, promise alert, floor notice, digest entry, or
+Requests row. Board actions and native lifecycle writes refuse it. A later
+owner action must create separate native evidence.
+
 ## Promises and due times
 
 A promise belongs to one promoted instruction and its assignee, the doer. Its

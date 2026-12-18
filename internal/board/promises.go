@@ -37,7 +37,7 @@ func instructionPromiseRows(owner OwnerInstruction, now time.Time) []instruction
 		}
 		rows = append(rows, instructionPromiseRow{Number: promise.Number, Text: cleanInstructionWords(promise.Text),
 			Trigger: cleanInstructionWords(promise.Trigger), State: clean(promise.State), Due: clean(promise.Due),
-			Overdue: owner.State == "open" && promiseIsOverdue(promise, now), History: history, ClosedAt: clean(promise.ClosedAt),
+			Overdue: owner.PromotionID != "" && owner.Imported == nil && owner.State == "open" && promiseIsOverdue(promise, now), History: history, ClosedAt: clean(promise.ClosedAt),
 			CloseReason: cleanInstructionWords(promise.CloseReason)})
 	}
 	return rows

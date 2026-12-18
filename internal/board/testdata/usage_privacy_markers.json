@@ -318,6 +318,8 @@
     "Snapshot.Input.Results[0].Result.Instructions[0].CurrentID": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ErrorCode": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ID": true,
+    "Snapshot.Input.Results[0].Result.Instructions[0].Imported.ImportedAt": true,
+    "Snapshot.Input.Results[0].Result.Instructions[0].Imported.Source": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].PromotedAt": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].PromotedBy": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].ProgressAt": true,
