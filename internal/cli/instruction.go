@@ -73,6 +73,8 @@ func runInstruction(args []string) error {
 		return runInstructionSupersede(args[1:])
 	case "promise":
 		return runInstructionPromise(args[1:])
+	case "import":
+		return runInstructionImport(args[1:])
 	default:
 		return formatUnknownSubcommand("instruction", args[0])
 	}
@@ -133,12 +135,12 @@ func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFla
 func runInstructionList(args []string) error {
 	fs := flag.NewFlagSet("instruction list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	stateFlag := fs.String("state", "", "Set to open for explicitly promoted open records")
+	stateFlag := fs.String("state", "", "Set to open for promoted or imported open records")
 	includeDeviationsFlag := fs.Bool("include-deviations", false, "With --state open, retain deviated records for the owner board")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction list [--state open] [--include-deviations] --json [options]",
-		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
+		"List owner records and their lifecycle. --state open selects promoted or imported open records.",
 		"--include-deviations retains deviated records for the owner board.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
 		"Display aliases come from the base-root index; canonical records remain visible without it.",
