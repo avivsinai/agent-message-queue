@@ -14,6 +14,7 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	request := reconcileFixture(t, backend)
 	nonce := "019c8a2f-2b13-7000-8000-000000000010"
 	plan, agents, conversations := journalFixturePlan(nonce)
+	plan.Agents[0].SeatStatusWarning = "runtime diagnostic"
 	plan.Agents[0].Execution = &PrepareExecutionOptions{
 		RequireWake: true, NoGitignore: true, WakeMode: "enabled",
 		InjectorMode: "raw", InjectorVia: "/opt/amq/inject", InjectorArgs: []string{"send"},
@@ -43,6 +44,9 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	}
 	if !reflect.DeepEqual(loaded.Plan.Agents[0].Execution, plan.Agents[0].Execution) {
 		t.Fatalf("journal execution options = %#v, want %#v", loaded.Plan.Agents[0].Execution, plan.Agents[0].Execution)
+	}
+	if loaded.Plan.Agents[0].Provider != "" || loaded.Plan.Agents[0].SeatStatusWarning != "" {
+		t.Fatal("journal persisted runtime-only provider diagnostics")
 	}
 	if !reflect.DeepEqual(loaded.Placement.Effective, legacyPlacement(backend.name)) || loaded.Placement.Requested != nil {
 		t.Fatalf("omitted journal placement = %#v", loaded.Placement)
