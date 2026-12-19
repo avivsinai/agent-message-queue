@@ -69,7 +69,7 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	if err != nil || trust.Authority == nil || len(trust.RequiredActions) != 1 || trust.RequiredActions[0].Kind != ActionTrustConfirmation {
 		t.Fatalf("trust Prepare = %#v, %v", trust, err)
 	}
-	want := []string{"claude: --dangerously-skip-permissions grants Claude Code permission-prompt bypass"}
+	want := []string{"claude: disables Claude Code permission prompts (--dangerously-skip-permissions)"}
 	if !slices.Equal(trust.RequiredActions[0].Authority, want) || !slices.Equal(trust.Authority, want) {
 		t.Fatalf("trust authority = action %q, reconcile %q, want %q", trust.RequiredActions[0].Authority, trust.Authority, want)
 	}
@@ -78,7 +78,7 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	fixture.request.Participants[0].Wrapper = &Wrapper{Executable: "/usr/bin/env", Args: []string{"MODE=team"}}
 	wrapped, err := Prepare(context.Background(), fixture.request, fixture.dependencies(&prepareTestBackend{}))
 	if err != nil || len(wrapped.RequiredActions) != 1 || !slices.Equal(wrapped.RequiredActions[0].Authority,
-		[]string{"claude: wrapper /usr/bin/env MODE=team runs before the provider and its arguments"}) {
+		[]string{`claude: runs through wrapper /usr/bin/env with args ["MODE=team"]`}) {
 		t.Fatalf("wrapper trust authority = %#v, %v", wrapped.RequiredActions, err)
 	}
 }

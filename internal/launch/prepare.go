@@ -711,7 +711,11 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			return PrepareResult{}, participantErr
 		}
 		if agentPlan != nil {
-			result.Authority = append(result.Authority, AuthorityLines(Plan{Agents: []AgentPlan{*agentPlan}})...)
+			authority, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{*agentPlan}})
+			if err != nil {
+				return result, err
+			}
+			result.Authority = append(result.Authority, authority...)
 		}
 		if placementUnsupported && prepared.Runnable {
 			prepared.PlannedOutcome = "unsupported"

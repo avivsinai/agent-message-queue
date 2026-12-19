@@ -54,7 +54,7 @@ if (issue(Object.assign({},value,{mission:" \n\t"}),3) === "") throw new Error("
 
 func TestNewTeamLaunchDecisionLabelsAndStartHover(t *testing.T) {
 	choices := []TeamCreateChoice{{ActionID: "trust", Kind: string(launchapi.RequiredActionTrustConfirmation), ReasonCode: "trust_confirmation_required", AllowedDecisions: []string{"trust_exact_subject"},
-		Authority: []string{"builder: --yolo grants Codex approval and sandbox bypass", "builder: wrapper env MODE=team runs before the provider and its arguments"}}}
+		Authority: []string{"builder: disables Codex approval prompts and sandbox enforcement (--yolo)", `builder: runs through wrapper env with args ["MODE=team"]`}}}
 	for _, kind := range []launchapi.RequiredActionKindV1{
 		launchapi.RequiredActionTrustConfirmation, launchapi.RequiredActionStaleConversation,
 		launchapi.RequiredActionRebindConfirmation, launchapi.RequiredActionUnsupportedCapability,
@@ -84,7 +84,7 @@ var document={createElement:function(){return {dataset:{}};}};
 renderChoices();
 var text=note.children.map(function(node){return node.textContent;}).join(" ")+" "+list.children.map(function(node){return node.textContent;}).join(" ");
 if (note.children.length !== pendingChoice.choices.length+3) throw new Error("launch reasons, authority or hidden-choice notice are not one per line");
-for (const expected of ["Authority: builder: --yolo grants Codex approval and sandbox bypass", "Authority: builder: wrapper env MODE=team runs before the provider and its arguments"]) {
+for (const expected of ["  builder: disables Codex approval prompts and sandbox enforcement (--yolo)", "  builder: runs through wrapper env with args ["MODE=team"]"]) {
   if (!text.includes(expected)) throw new Error("missing granted authority: "+expected);
 }
 ` + strings.Join(func() []string {

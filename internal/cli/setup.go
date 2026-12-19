@@ -614,6 +614,9 @@ func printSetupPreview(preview setupPreview) error {
 	if err := writeStdout("Set up AMQ in %s\n\n", preview.ProjectRoot); err != nil {
 		return err
 	}
+	if err := printAuthorityBlock(projectAuthorityLines(launch.ProjectConfig{Agents: preview.Agents})); err != nil {
+		return err
+	}
 	if err := writeStdout("Agents:\n"); err != nil {
 		return err
 	}
@@ -621,9 +624,6 @@ func printSetupPreview(preview setupPreview) error {
 		if err := writeStdout("  - %s: %s\n", agent.Handle, strings.Join(setupSeatFields(agent), ", ")); err != nil {
 			return err
 		}
-	}
-	if err := writeLaunchAuthority(preview.Authority); err != nil {
-		return err
 	}
 	if len(preview.External) > 0 {
 		if err := writeStdout("External mailboxes (no launch): %s\n", strings.Join(preview.External, ", ")); err != nil {
@@ -687,18 +687,21 @@ func setupAuthorityLines(agents []launch.ProjectAgentConfig) []string {
 		if provider == "" {
 			provider, _ = launch.ManagedProvider(agent.Command[0])
 		}
-		if provider == launch.ACPProvider {
-			plan.Agents = append(plan.Agents, launch.AgentPlan{Handle: agent.Handle, Argv: slices.Clone(agent.Command), Wrapper: agent.Wrapper})
-			continue
+		argv := slices.Clone(agent.Command)
+		if provider != launch.ACPProvider {
+			_, bypass, err := launch.PartitionStaticProviderArgs(provider, agent.Command[1:])
+			if err != nil {
+				continue
+			}
+			argv = append([]string{agent.Command[0]}, bypass...)
 		}
-		_, bypass, err := launch.PartitionStaticProviderArgs(provider, agent.Command[1:])
-		if err != nil {
-			continue
-		}
-		argv := append([]string{agent.Command[0]}, bypass...)
 		plan.Agents = append(plan.Agents, launch.AgentPlan{Handle: agent.Handle, Provider: provider, Argv: argv, Wrapper: agent.Wrapper})
 	}
-	return launch.AuthorityLines(plan)
+	lines, err := launch.PlanAuthorityLines(plan)
+	if err != nil {
+		return nil
+	}
+	return lines
 }
 
 // setupSeatFields describes a seat with every field the JSON preview holds

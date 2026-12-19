@@ -108,7 +108,7 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 		!slices.Equal(preview.Agents[0].Wrapper.Args, []string{"--profile", "team-gateway"}) {
 		t.Fatalf("trust question did not name the user role wrapper: %s", stdout)
 	}
-	if !strings.Contains(stdout, "Authority: claude: wrapper "+wrapperPath+" --profile team-gateway runs before the provider and its arguments") ||
+	if !strings.Contains(stdout, "Authority:\n  claude: runs through wrapper "+wrapperPath+" with args [\"--profile\",\"team-gateway\"]") ||
 		!strings.Contains(stdout, "Trust this declaration and its fresh and resume commands") {
 		t.Fatalf("trust question did not name the granted authority: %s", stdout)
 	}

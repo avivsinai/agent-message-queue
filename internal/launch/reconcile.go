@@ -484,7 +484,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
-	result.Authority = AuthorityLines(plan)
+	authority, err := PlanAuthorityLines(plan)
+	if err != nil {
+		return result, err
+	}
+	result.Authority = authority
 	if request.DryRun {
 		request.ConfirmTrust = nil
 		request.ConfirmRebind = nil

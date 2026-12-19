@@ -479,7 +479,7 @@ func TestSetupPreviewNamesGrantedProviderAuthority(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &result); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude: --dangerously-skip-permissions grants Claude Code permission-prompt bypass"}
+	want := []string{"claude: disables Claude Code permission prompts (--dangerously-skip-permissions)"}
 	if !slices.Equal(result.Preview.Authority, want) || before != setupTreeDigest(t, project) {
 		t.Fatalf("authority=%q, changed=%t", result.Preview.Authority, before != setupTreeDigest(t, project))
 	}

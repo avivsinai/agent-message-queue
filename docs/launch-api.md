@@ -180,6 +180,13 @@ Operator bypass input also accepts the exact two-argument Claude form
 accepts at most one `--permission-mode` flag so provider values cannot be
 reordered.
 
+`amq launch` trust prompts, text dry-runs, and setup previews print an `Authority:`
+block before their existing plan or agent details. It names each seat's
+permission bypasses, automatic approval reviewers, sandbox and tool grants,
+wrappers, and committed initial or resume instructions in plain words. Input
+text stays hidden; its digest is shown instead. JSON output, setup preview
+digests, plan digests, and trust digests do not change.
+
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
@@ -916,8 +923,13 @@ Saved Pi plans require trust confirmation again after the managed-seat marker is
 ## Prepare and Apply
 
 Prepare is read-only. It returns the exact subject schema, subject, plan, and
-trust digests, a preview, current observations, and required actions. Apply
-accepts the original Prepare request, the returned subject schema and digest,
+trust digests, a preview, current observations, and required actions.
+`PreviewV1.authority` and each `RequiredActionV1.authority` contain the same
+plain-language lines shown before the interactive trust question. They are
+informational: they do not change the subject or trust digest and grant no
+approval by themselves. Apply still requires an explicit decision for every
+required action. Apply and board replay preserve these lines in their results.
+Apply accepts the original Prepare request, the returned subject schema and digest,
 and one explicit decision for each required action. It recomputes the subject
 under that schema and fails closed if state changed. A declared or invalid
 launch fact returns `action_required` with reason `launch_lease_unavailable`;
