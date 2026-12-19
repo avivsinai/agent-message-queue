@@ -292,7 +292,15 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
 	}
-	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
+	prepareDetailed := preview.prepareDetailed
+	if prepareDetailed == nil {
+		prepareDetailed = launchapi.PrepareDetailed
+	}
+	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		result, _, err := prepareDetailed(ctx, request)
+		return result, err
+	}
+	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
 		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil

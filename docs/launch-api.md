@@ -932,8 +932,9 @@ without the child, before provider execution or filesystem mutation.
 
 `launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
 facts derived from the same internal result. The board's owner terminal compares
-executable, wrapper, approvals-reviewer, and terminal-only facts before trust
-and Apply. These detailed fields are excluded from subject JSON and do not change the
+executable, wrapper, adapter-reported bypass-argument, approvals-reviewer, and
+terminal-only facts before trust and Apply. These detailed fields are excluded
+from subject JSON and do not change the
 launchapi contract or its version.
 
 For a capture-mode participant planned fresh, Prepare runs the provider

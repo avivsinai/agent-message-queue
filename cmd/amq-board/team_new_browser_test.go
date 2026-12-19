@@ -1,0 +1,386 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+func newTeamNewBrowserFixture(t *testing.T) (teamNewCommandFixture, board.TeamRepository, board.TeamCreateRequest) {
+	t.Helper()
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	published, err := fixture.store.CommitState(t.Context(), board.Acquisition{ProjectID: fixture.state.ProjectID, Input: fixture.state.Input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.state = published
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: fixture.repository.Name,
+		Mission: "Read the plan.", Launcher: "tmux", Seats: []board.TeamCreateSeat{
+			{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
+			{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		}}
+	return fixture, fixture.repository, request
+}
+
+func prepareTeamNewBrowserWithoutTrustQuestion(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+	prepared, details, err := launchapi.PrepareDetailed(ctx, request)
+	prepared.RequiredActions = nil
+	return prepared, details, err
+}
+
+func fakeTeamNewBrowserCommittedApply(preview teamNewBrowserPreview, calls *int) func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+	return func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		*calls++
+		handles := make([]string, 0, len(preview.Seats))
+		for _, seat := range preview.Seats {
+			handles = append(handles, seat.Handle)
+		}
+		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1, SubjectDigest: request.SubjectDigest,
+			Backend: preview.Launcher, BindingGeneration: "generation", Roster: launchapi.RosterDriftV1{Desired: handles, Present: handles}}, nil
+	}
+}
+
+func previewTeamNewBrowser(t *testing.T, authority *teamNewBrowserAuthority, fixture teamNewCommandFixture, request board.TeamCreateRequest) (teamNewBrowserPreview, board.AnswerResult) {
+	t.Helper()
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := authority.preview(t.Context(), fixture.store, fixture.env, fixture.state, board.AnswerRequest{Action: board.ActionTeamCreatePreview, Payload: string(raw)})
+	if result.Reason != "" {
+		return teamNewBrowserPreview{}, result
+	}
+	var preview teamNewBrowserPreview
+	if err := json.Unmarshal(result.Payload, &preview); err != nil {
+		t.Fatalf("preview payload: %v; result = %+v", err, result)
+	}
+	return preview, result
+}
+
+func startTeamNewBrowser(t *testing.T, authority *teamNewBrowserAuthority, fixture teamNewCommandFixture, preview teamNewBrowserPreview) board.AnswerResult {
+	t.Helper()
+	return startTeamNewBrowserRequest(t, authority, fixture, preview, preview.Request)
+}
+
+func startTeamNewBrowserRequest(t *testing.T, authority *teamNewBrowserAuthority, fixture teamNewCommandFixture, preview teamNewBrowserPreview, request string) board.AnswerResult {
+	t.Helper()
+	payload, err := json.Marshal(board.TeamCreateBrowserStart{Version: 1, ActionID: preview.ActionID, PreviewedAt: preview.PreviewedAt,
+		ConfirmationDigest: preview.ConfirmationDigest, Request: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authority.start(t.Context(), fixture.store, fixture.env, fixture.state, board.AnswerRequest{Action: board.ActionTeamCreate,
+		ActionID: preview.ActionID, Payload: string(payload)})
+}
+
+func requireNoTeamNewBrowserReservation(t *testing.T, fixture teamNewCommandFixture, preview teamNewBrowserPreview) {
+	t.Helper()
+	query := fixture.answer
+	query.ActionID = preview.ActionID
+	query.Payload = preview.Request
+	if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
+		t.Fatalf("browser preview reserved an action: found=%t err=%v", found, err)
+	}
+}
+
+func TestTeamNewBrowserPreviewIsReadOnlyAndBindsExactCommand(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{}
+	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.ActionID == "" || preview.ActionID != result.ActionID || preview.ConfirmationDigest == "" || preview.TrustToken == "" {
+		t.Fatalf("preview result = %+v, preview = %+v", result, preview)
+	}
+	if len(preview.Seats) != 2 || preview.Seats[0].Executable == "" || len(preview.Seats[0].Argv) < 2 || preview.Seats[0].Argv[0] != preview.Seats[0].Executable {
+		t.Fatalf("preview command facts = %+v", preview.Seats)
+	}
+	requireNoTeamNewBrowserReservation(t, fixture, preview)
+}
+
+func TestTeamNewBrowserStartAppliesPreviewAndReplays(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	applyCalls := 0
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+	refused := preview
+	refused.ConfirmationDigest = strings.Repeat("0", 64)
+	if result := startTeamNewBrowser(t, authority, fixture, refused); result.Reason == "" {
+		t.Fatalf("invalid confirmation succeeded: %+v", result)
+	}
+	requireNoTeamNewBrowserReservation(t, fixture, preview)
+	result := startTeamNewBrowser(t, authority, fixture, preview)
+	if result.Reason != "" || result.ID == "" || applyCalls != 1 {
+		t.Fatalf("Start result = %+v, Apply calls = %d", result, applyCalls)
+	}
+	replay := startTeamNewBrowser(t, authority, fixture, preview)
+	if replay.Reason != "" || replay.ID != result.ID || applyCalls != 1 {
+		t.Fatalf("Start replay = %+v, Apply calls = %d", replay, applyCalls)
+	}
+}
+
+func TestTeamNewBrowserRefusesConfirmationDrift(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*board.TeamCreateRequest, *teamNewBrowserPreview)
+	}{
+		{name: "mission", mutate: func(request *board.TeamCreateRequest, _ *teamNewBrowserPreview) {
+			request.Mission = "Different mission."
+		}},
+		{name: "model", mutate: func(request *board.TeamCreateRequest, _ *teamNewBrowserPreview) { request.Seats[0].Model = "changed" }},
+		{name: "digest", mutate: func(_ *board.TeamCreateRequest, preview *teamNewBrowserPreview) {
+			preview.ConfirmationDigest = strings.Repeat("0", 64)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+			preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+			applyCalls := 0
+			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+			test.mutate(&request, &preview)
+			raw, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := startTeamNewBrowserRequest(t, authority, fixture, preview, string(raw))
+			if result.Reason == "" || applyCalls != 0 {
+				t.Fatalf("changed Start = %+v, Apply calls = %d", result, applyCalls)
+			}
+			requireNoTeamNewBrowserReservation(t, fixture, preview)
+		})
+	}
+}
+
+func TestTeamNewBrowserConfirmationExpiryAndFutureSkew(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{name: "expired", age: 16 * time.Minute},
+		{name: "future", age: -2 * time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+			preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+			applyCalls := 0
+			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+			now := fixture.env.Now().Add(test.age)
+			fixture.env.Now = func() time.Time { return now }
+			result := startTeamNewBrowser(t, authority, fixture, preview)
+			if result.Reason == "" {
+				t.Fatalf("%s confirmation accepted: %+v", test.name, result)
+			}
+			requireNoTeamNewBrowserReservation(t, fixture, preview)
+		})
+	}
+}
+
+func TestTeamNewBrowserRefusesConfiguredRootDrift(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{}
+	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+	configPath := filepath.Join(os.Getenv("HOME"), ".amq", "board.json")
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	team := config["team"].(map[string]any)
+	roots := team["roots"].([]any)
+	root := roots[0].(map[string]any)
+	root["project_root"] = t.TempDir()
+	raw, err = json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := startTeamNewBrowser(t, authority, fixture, preview)
+	if result.Reason == "" {
+		t.Fatalf("configured root drift succeeded: %+v", result)
+	}
+	requireNoTeamNewBrowserReservation(t, fixture, preview)
+}
+
+func TestTeamNewBrowserRefusesExecutableDriftBeforeReserve(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{}
+	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+	executable := preview.Seats[0].Executable
+	raw, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executable, append(raw, []byte("# drift\n")...), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(executable, raw, 0o700) })
+	result := startTeamNewBrowser(t, authority, fixture, preview)
+	if result.Reason == "" || !strings.Contains(result.Reason, "confirmation") {
+		t.Fatalf("executable drift result = %+v", result)
+	}
+	requireNoTeamNewBrowserReservation(t, fixture, preview)
+}
+
+func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		trust  bool
+		mutate func(*launchapi.PrepareParticipantDetails)
+	}{
+		{name: "trust question", trust: true, mutate: func(*launchapi.PrepareParticipantDetails) {}},
+		{name: "bypass flag", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
+		}},
+		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+			participant.ApprovalReviewer = "codex-reviewer"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
+				if test.trust {
+					prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+						Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+				}
+				test.mutate(&details.Participants[0])
+				return prepared, details, err
+			}}
+			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+			if result.Reason != "" || !preview.PasskeyRequired {
+				t.Fatalf("passkey preview = %+v, result = %+v", preview, result)
+			}
+			start := startTeamNewBrowser(t, authority, fixture, preview)
+			if !start.PasskeyRequired || start.Reason == "" {
+				t.Fatalf("passkey Start = %+v", start)
+			}
+			requireNoTeamNewBrowserReservation(t, fixture, preview)
+		})
+	}
+}
+
+func TestTeamNewBrowserRefusesParticipantHandleDrift(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*launchapi.PrepareResultV1, *launchapi.PrepareDetails)
+	}{
+		{name: "prepared", mutate: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareDetails) {
+			prepared.Preview.Participants[0].Handle = "unexpected"
+		}},
+		{name: "details", mutate: func(_ *launchapi.PrepareResultV1, details *launchapi.PrepareDetails) {
+			details.Participants[0].Handle = "unexpected"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
+				test.mutate(&prepared, &details)
+				return prepared, details, err
+			}}
+			_, result := previewTeamNewBrowser(t, authority, fixture, request)
+			if result.Reason == "" {
+				t.Fatal("participant handle drift accepted")
+			}
+		})
+	}
+}
+
+func TestTeamNewBrowserRefusesUnsafeDisplayText(t *testing.T) {
+	for _, value := range []string{"line\nbreak", "bidi\u202eoverride", "zero\u200bwidth"} {
+		fixture, _, request := newTeamNewBrowserFixture(t)
+		request.Mission = value
+		authority := &teamNewBrowserAuthority{}
+		_, result := previewTeamNewBrowser(t, authority, fixture, request)
+		if result.Reason == "" {
+			t.Fatalf("unsafe display value %q accepted", value)
+		}
+	}
+}
+
+func TestTeamNewBrowserOwnerAnswerDispatchesPreviewAndStart(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	rawRequest, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := ownerAnswer(t.Context(), fixture.store, fixture.env)
+	result := submit(t.Context(), board.AnswerRequest{Action: board.ActionTeamCreatePreview, Payload: string(rawRequest)})
+	if result.Reason != "" || !result.PasskeyRequired {
+		t.Fatalf("owner Preview result = %+v", result)
+	}
+	var preview teamNewBrowserPreview
+	if err := json.Unmarshal(result.Payload, &preview); err != nil {
+		t.Fatal(err)
+	}
+	rawStart, err := json.Marshal(board.TeamCreateBrowserStart{Version: 1, ActionID: preview.ActionID, PreviewedAt: preview.PreviewedAt,
+		ConfirmationDigest: preview.ConfirmationDigest, Request: preview.Request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := submit(t.Context(), board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(rawStart)})
+	if !started.PasskeyRequired || started.Reason == "" {
+		t.Fatalf("owner Start result = %+v", started)
+	}
+	requireNoTeamNewBrowserReservation(t, fixture, preview)
+}
+
+func TestTeamNewBrowserRandomSourceFailureRefusesPreview(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{random: func([]byte) (int, error) { return 0, errors.New("random unavailable") }}
+	_, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.Reason == "" {
+		t.Fatal("Preview succeeded without a confirmation secret")
+	}
+}
+
+func TestTeamNewBrowserConcurrentStartReservesOnce(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+	var mu sync.Mutex
+	applyCalls := 0
+	authority.apply = func(ctx context.Context, input launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		mu.Lock()
+		applyCalls++
+		mu.Unlock()
+		return fakeTeamNewBrowserCommittedApply(preview, new(int))(ctx, input)
+	}
+	payload, err := json.Marshal(board.TeamCreateBrowserStart{Version: 1, ActionID: preview.ActionID, PreviewedAt: preview.PreviewedAt,
+		ConfirmationDigest: preview.ConfirmationDigest, Request: preview.Request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload)}
+	results := make([]board.AnswerResult, 2)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+		}()
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if applyCalls != 1 || results[0].Reason != "" || results[1].Reason != "" || results[0].ID == "" || results[0].ID != results[1].ID {
+		t.Fatalf("concurrent Starts = %+v, Apply calls = %d", results, applyCalls)
+	}
+}
