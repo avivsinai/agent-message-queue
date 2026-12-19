@@ -228,7 +228,21 @@ Team panel behavior, interaction, accessibility, and fallbacks follow the
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
-`<hub>/<team>`. It is available from the board page and from `--view newteam`
+`<hub>/<team>`. Its form keeps the schema-1 payload: a configured repository
+alias and coder model aliases, with no unsupported per-seat agent, consultant,
+permission, or saved-default controls. **Recent and detected** uses the
+authenticated `GET /<token>/folders` endpoint. A configured folder selects its
+repository by name. An unconfigured folder shows the existing `amq-board team
+roots add <path> ...` guidance and never adds a root. Browser paths are
+presentation-only and never enter the launch payload.
+
+The endpoint requires the separate write token, lists folders only, and does
+not scan the disk for repositories. Typed paths stay under the owner home;
+hidden paths, `..`, outside paths, and escaping symlinks are refused. Internal
+symlinks must be relative. At 200 entries it reports `more folders not shown`
+without claiming an alphabetical prefix. Static HTML never calls the endpoint.
+
+It is available from the board page and from `--view newteam`
 when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
 `team.roots` is refused because repository roots and launch authority do not
 belong to untrusted repository configuration. Add a legacy root from an

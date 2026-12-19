@@ -132,6 +132,11 @@ Inline disclosures reveal context in place. Source-quote line breaks and tabs ar
 - Flat surfaces, fine dividers, and restrained teal selection.
 - Native inline disclosures and visible keyboard focus.
 - Seven HTML routes: New team, Inbox, Teams, Work, Rules, Health, and Usage.
+- New team is one form card: name, Mission, Code folder, and supported seat
+  choices. Recent folders use radio rows with optional Git markers. Choose
+  another folder opens breadcrumbs, a bounded folder list, Up/Open/Use, and a
+  typed path with prefix completion. Unconfigured roots show terminal guidance
+  instead of an enabled launch. Unsupported seat controls stay absent.
 - Work has three ordinary panels: Work, Done, and Retro. Done rows retain
   evidence and commands inside closed disclosures. Retro places schedule and
   Run now above measured rows; missing runs and errors remain written states.

@@ -552,6 +552,133 @@
     function repository(name) {
       return (config.repositories || []).find(function (repo) { return repo.name === name; });
     }
+    var folderRecent = [], folderRequest = 0, folderCompletion;
+    var folderState = {path:"~", parent:"", folders:[], selection:"", truncated:false};
+    function folderError(text) {
+      var node = page.querySelector("[data-folder-error]");
+      node.textContent = text; node.hidden = !text;
+    }
+    function folderLabel(path) {
+      if (path === "~") { return "Home"; }
+      var parts = path.split("/"); return parts[parts.length - 1] || path;
+    }
+    function folderShellPart(value) {
+      if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) { return value; }
+      return "'" + value.replace(/'/g, "'\\''") + "'";
+    }
+    function folderShellPath(path) {
+      if (path === "~") { return "~"; }
+      if (path.indexOf("~/") === 0) { return "~/" + folderShellPart(path.slice(2)); }
+      return folderShellPart(path);
+    }
+    function showFolderGuidance(alias, path) {
+      var guidance = page.querySelector("[data-folder-guidance]");
+      guidance.hidden = !!alias;
+      page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus";
+    }
+    function renderLead() {
+      var repo = repository(repoField.value), node = page.querySelector("[data-new-team-lead]");
+      if (repo && node) { node.textContent = repo.harness + " · " + repo.lead_model; }
+    }
+    function filterFolders() {
+      var query = page.querySelector("[data-folder-search]").value.trim().toLowerCase(), shown = 0;
+      page.querySelectorAll("[data-folder-option]").forEach(function (row) {
+        row.hidden = !!query && row.textContent.toLowerCase().indexOf(query) < 0;
+        if (!row.hidden) { shown++; }
+      });
+      page.querySelector("[data-folder-none]").hidden = shown !== 0;
+    }
+    function renderRecent(entries) {
+      folderRecent = entries;
+      var list = page.querySelector("[data-folder-recent]");
+      list.replaceChildren();
+      entries.forEach(function (entry) {
+        var alias = repository(entry.name) ? entry.name : "";
+        var label = document.createElement("label"); label.className = "folder-opt"; label.dataset.folderOption = "";
+        var radio = document.createElement("input");
+        radio.type = "radio"; radio.name = "newteam-folder"; radio.value = alias || entry.path || "";
+        radio.disabled = pending || !!pendingChoice || (!alias && !entry.path);
+        if (alias) { radio.dataset.newTeamRepository = alias; } else if (entry.path) { radio.dataset.folderCustom = entry.path; }
+        radio.checked = !!alias && alias === repoField.value;
+        var name = document.createElement("span"); name.className = "folder-name"; name.textContent = entry.name || folderLabel(entry.path || "");
+        label.appendChild(radio); label.appendChild(name);
+        if (entry.git === true) { var git = document.createElement("span"); git.className = "git"; git.textContent = "Git"; label.appendChild(git); }
+        if (entry.path || entry.why) {
+          var path = document.createElement("span"); path.className = "folder-path"; path.textContent = entry.path || "";
+          if (entry.why) { var why = document.createElement("span"); why.className = "folder-why"; why.textContent = entry.why; path.appendChild(why); }
+          label.appendChild(path);
+        }
+        list.appendChild(label);
+      });
+      filterFolders();
+    }
+    function renderFolderBrowser(preserveInput) {
+      var crumbs = page.querySelector("[data-folder-crumbs]"); crumbs.replaceChildren();
+      var parts = folderState.path === "~" ? [] : folderState.path.slice(2).split("/");
+      parts.unshift("");
+      parts.forEach(function (part, index) {
+        var item = document.createElement("li"), label = index === 0 ? "Home" : part;
+        var current = index === parts.length - 1;
+        if (current) { var text = document.createElement("span"); text.setAttribute("aria-current", "location"); text.textContent = label; item.appendChild(text); }
+        else {
+          var button = document.createElement("button"); button.type = "button"; button.className = "linkish"; button.textContent = label;
+          button.dataset.folderPath = index === 0 ? "~" : "~/" + parts.slice(1, index + 1).join("/");
+          item.appendChild(button);
+        }
+        crumbs.appendChild(item);
+      });
+      var list = page.querySelector("[data-folder-list]"); list.replaceChildren();
+      folderState.folders.forEach(function (entry) {
+        var item = document.createElement("li"), label = document.createElement("label"); label.className = "frow";
+        var radio = document.createElement("input"); radio.type = "radio"; radio.name = "newteam-browse-folder"; radio.value = entry.path;
+        radio.dataset.folderBrowseSelect = entry.path; radio.checked = entry.path === folderState.selection; radio.disabled = pending || !!pendingChoice;
+        var icon = document.createElement("span"); icon.className = "ficon"; icon.setAttribute("aria-hidden", "true");
+        var name = document.createElement("span"); name.className = "fname"; name.textContent = entry.name;
+        label.appendChild(radio); label.appendChild(icon); label.appendChild(name);
+        if (entry.git === true) { var git = document.createElement("span"); git.className = "git"; git.textContent = "Git"; label.appendChild(git); }
+        item.appendChild(label); list.appendChild(item);
+      });
+      if (!folderState.folders.length) { var empty = document.createElement("li"); empty.className = "picker-none"; empty.textContent = "No folders inside this one."; list.appendChild(empty); }
+      page.querySelector("[data-folder-up]").disabled = !folderState.parent;
+      page.querySelector("[data-folder-open]").disabled = !folderState.selection;
+      page.querySelector("[data-folder-use]").textContent = "Use " + folderLabel(folderState.selection || folderState.path);
+      page.querySelector("[data-folder-truncated]").hidden = !folderState.truncated;
+      if (!preserveInput) { page.querySelector("[data-folder-path-input]").value = folderState.path; }
+    }
+    async function loadFolders(path, prefix, preserveInput) {
+      var request = ++folderRequest;
+      folderError("");
+      try {
+        var response = await fetch("folders?path=" + encodeURIComponent(path) + "&prefix=" + encodeURIComponent(prefix || ""), {headers:{"X-AMQ-Write-Token":page.dataset.writeToken}});
+        var reply = await response.json().catch(function () { return null; });
+        if (request !== folderRequest) { return; }
+        if (!response.ok || !reply || typeof reply.path !== "string" || !Array.isArray(reply.folders)) { throw new Error("folder read failed"); }
+        folderState.path = reply.path; folderState.parent = typeof reply.parent === "string" ? reply.parent : "";
+        folderState.selection = ""; folderState.truncated = reply.truncated === true;
+        folderState.folders = reply.folders.filter(function (entry) { return entry && typeof entry.name === "string" && typeof entry.path === "string"; });
+        if (!prefix && Array.isArray(reply.repositories)) { renderRecent(reply.repositories.filter(function (entry) { return entry && typeof entry.name === "string"; })); }
+        renderFolderBrowser(preserveInput);
+      } catch (_) {
+        if (request === folderRequest) { folderError("Folders could not be read. Check the path and try again."); }
+      }
+    }
+    function closeFolderBrowser(focus) {
+      ++folderRequest;
+      page.querySelector("[data-folder-browser]").hidden = true;
+      page.querySelector("[data-folder-browse]").setAttribute("aria-expanded", "false");
+      if (focus) { page.querySelector("[data-folder-browse]").focus({preventScroll:true}); }
+    }
+    function chooseFolder(path) {
+      var recent = folderRecent.find(function (entry) { return entry.path === path && repository(entry.name); });
+      var alias = recent ? recent.name : "";
+      repoField.value = alias;
+      showFolderGuidance(alias, path);
+      if (alias) { renderRows(repository(alias), repository(alias).default_coders || []); }
+      renderLead(); closeFolderBrowser(false); update(true);
+      var selected = Array.prototype.slice.call(page.querySelectorAll("[data-new-team-repository]")).find(function (radio) { return radio.value === alias; });
+      if (selected) { selected.checked = true; selected.focus({preventScroll:true}); }
+      else { page.querySelector("[data-folder-browse]").focus({preventScroll:true}); }
+    }
     function readStore() {
       try {
         var value = JSON.parse(window.sessionStorage.getItem(key) || "{}");
@@ -791,11 +918,36 @@
     }
     page.addEventListener("input", function (event) {
       if (event.target === nameField || event.target === missionField || event.target.matches(".newteam-coder-select")) { update(true); }
+      if (event.target.matches("[data-folder-search]")) { filterFolders(); }
+      if (event.target.matches("[data-folder-path-input]")) {
+        window.clearTimeout(folderCompletion);
+        var typed = event.target.value.trim(), cut = typed.lastIndexOf("/");
+        if (cut > 0) {
+          var parent = typed.slice(0, cut) || "/", prefix = typed.slice(cut + 1);
+          folderCompletion = window.setTimeout(function () { loadFolders(parent, prefix, true); }, 200);
+        }
+      }
     });
     page.addEventListener("change", function (event) {
       if (event.target === repoField) {
         var repo = repository(repoField.value);
         renderRows(repo, repo.default_coders || []);
+      }
+      if (event.target.matches("[data-new-team-repository]")) {
+        var selected = repository(event.target.dataset.newTeamRepository);
+        repoField.value = selected.name;
+        showFolderGuidance(selected.name, "");
+        renderRows(selected, selected.default_coders || []);
+        renderLead();
+      }
+      if (event.target.matches("[data-folder-custom]")) {
+        repoField.value = "";
+        showFolderGuidance("", event.target.dataset.folderCustom);
+      }
+      if (event.target.matches("[data-folder-browse-select]")) {
+        folderState.selection = event.target.dataset.folderBrowseSelect;
+        page.querySelector("[data-folder-open]").disabled = false;
+        page.querySelector("[data-folder-use]").textContent = "Use " + folderLabel(folderState.selection);
       }
       update(true);
     });
@@ -811,6 +963,25 @@
       var next = removeRow.nextElementSibling && removeRow.nextElementSibling.querySelector(".newteam-coder-select");
       removeRow.remove(); numberRows(); updateEmpty(); update(true);
       (next || add).focus({preventScroll:true});
+    });
+    page.querySelector("[data-folder-browse]").addEventListener("click", function () {
+      page.querySelector("[data-folder-browser]").hidden = false;
+      this.setAttribute("aria-expanded", "true");
+      page.querySelector("#browser-title").focus({preventScroll:true});
+      loadFolders(folderState.path, "", false);
+    });
+    page.querySelector("[data-folder-cancel]").addEventListener("click", function () { closeFolderBrowser(true); });
+    page.querySelector("[data-folder-up]").addEventListener("click", function () { if (folderState.parent) { loadFolders(folderState.parent, "", false); } });
+    page.querySelector("[data-folder-open]").addEventListener("click", function () { if (folderState.selection) { loadFolders(folderState.selection, "", false); } });
+    page.querySelector("[data-folder-use]").addEventListener("click", function () { chooseFolder(folderState.selection || folderState.path); });
+    page.querySelector("[data-folder-path-go]").addEventListener("click", function () {
+      window.clearTimeout(folderCompletion);
+      var input = page.querySelector("[data-folder-path-input]");
+      if (input.value.trim()) { loadFolders(input.value.trim(), "", false); }
+    });
+    page.querySelector("[data-folder-crumbs]").addEventListener("click", function (event) {
+      var button = event.target.closest("[data-folder-path]");
+      if (button) { loadFolders(button.dataset.folderPath, "", false); }
     });
     if (start) {
       start.addEventListener("click", async function () {
@@ -857,7 +1028,9 @@
     }
     var repo = repository(repoField.value);
     renderRows(repo, selected && Array.isArray(selected.coders) ? selected.coders : repo.default_coders || []);
+    renderLead();
     update(false);
+    if (live && page.dataset.writeToken) { loadFolders("~", "", false); }
   }
   initializeNewTeam();
 

@@ -521,6 +521,10 @@ func (l *Live) Handler(token, host string) http.Handler {
 			l.handleAnswer(w, r, r.Host)
 			return
 		}
+		if rest == "folders" && r.URL.EscapedPath() == "/"+token+"/folders" && l.WriteToken != "" {
+			l.handleFolderBrowser(w, r, r.Host)
+			return
+		}
 		if r.Method != http.MethodGet {
 			h.Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
