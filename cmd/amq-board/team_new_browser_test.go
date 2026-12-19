@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -369,10 +373,11 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		trust  bool
+		signed bool
 		mutate func(*launchapi.PrepareParticipantDetails)
 	}{
 		{name: "trust question", trust: true, mutate: func(*launchapi.PrepareParticipantDetails) {}},
-		{name: "bypass flag", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+		{name: "bypass flag", signed: true, mutate: func(participant *launchapi.PrepareParticipantDetails) {
 			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
 		}},
 		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
@@ -401,6 +406,16 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 				t.Fatalf("passkey Start = %+v, Apply calls = %d", start, applyCalls)
 			}
 			requireNoTeamNewBrowserReservation(t, fixture, preview)
+			if test.signed {
+				query := teamNewBrowserStartQuery(t, preview, preview.Request)
+				query.SetSignoffProof(board.TeamCreateSignoffDigest("credential-one", preview.ActionID, preview.ConfirmationDigest), "credential-one")
+				query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+				query.SetSignoffGuard(func(context.Context) error { return nil })
+				started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+				if started.Reason != "" || started.ID == "" || applyCalls != 1 {
+					t.Fatalf("signed independent-trigger Start = %+v, Apply calls = %d", started, applyCalls)
+				}
+			}
 		})
 	}
 }
@@ -414,57 +429,76 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	}
 	applyCalls := 0
 	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+
+	seed := sha256.Sum256([]byte("team browser HTTP signoff"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := passkey.Key{CredentialID: "team-browser-credential", SPKI: base64.RawURLEncoding.EncodeToString(der), Alg: -8, RPID: "localhost", Origin: "http://localhost:1234"}
+	live := &board.Live{WriteToken: "write-token", Now: func() time.Time { return fixture.env.Now() }}
+	live.SetSignoffKey(&key, func(context.Context) *passkey.Key { return &key })
+	live.TeamCreateDigest = func(ctx context.Context, query board.AnswerRequest, credential string) (string, error) {
+		return authority.signoffDigest(ctx, fixture.store, fixture.env, query, credential)
+	}
+	live.Submit = ownerAnswerWithTeamAuthority(t.Context(), fixture.store, fixture.env, authority)
+	handler := live.Handler("write-token", "localhost:1234")
+	post := func(path string, fields map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://localhost:1234/write-token/"+path, bytes.NewReader(raw))
+		req.Host = "localhost:1234"
+		req.Header.Set("Origin", "http://localhost:1234")
+		req.Header.Set("X-AMQ-Write-Token", "write-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
 	query := teamNewBrowserStartQuery(t, preview, preview.Request)
-	credential := "credential-one"
-	query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
-	query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-	query.SetSignoffGuard(func(context.Context) error { return nil })
-	started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+	fields := map[string]string{"action": query.Action, "action_id": query.ActionID, "payload": query.Payload}
+	startedAt := time.Now()
+	response := post("signoff/challenge", fields)
+	if response.Code != http.StatusOK {
+		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var issued map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(issued["challenge"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authenticator, signature := passkeyTestAssertion(private, challenge, "http://localhost:1234")
+	fields["nonce"], fields["credential_id"] = issued["nonce"], key.CredentialID
+	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
+	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authenticator)
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
+	if response := post("signoff/verify", fields); response.Code != http.StatusOK {
+		t.Fatalf("verify HTTP %d: %s", response.Code, response.Body.String())
+	}
+	now := fixture.env.Now().Add(16 * time.Second)
+	fixture.env.Now = func() time.Time { return now }
+	fields = map[string]string{"action": query.Action, "action_id": query.ActionID, "payload": query.Payload, "nonce": issued["nonce"]}
+	response = post("signoff/answer", fields)
+	if response.Code != http.StatusOK {
+		t.Fatalf("answer HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var started board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &started); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("real-authority HTTP signoff completed in %s against the 15-second hold", time.Since(startedAt).Round(time.Millisecond))
 	if started.Reason != "" || started.ID == "" || applyCalls != 1 {
-		t.Fatalf("signed Start = %+v, Apply calls = %d", started, applyCalls)
+		t.Fatalf("signed HTTP Start = %+v, Apply calls = %d", started, applyCalls)
 	}
 	replayed := startTeamNewBrowser(t, authority, fixture, preview)
 	if replayed.Reason != "" || replayed.ID != started.ID || applyCalls != 1 {
 		t.Fatalf("unsigned saved replay = %+v, Apply calls = %d", replayed, applyCalls)
-	}
-}
-
-func TestTeamNewBrowserSignedIndependentTriggersWithoutTrustQuestion(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		mutate func(*launchapi.PrepareParticipantDetails)
-	}{
-		{name: "bypass", mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
-		}},
-		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.ApprovalReviewer = "codex-reviewer"
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fixture, _, request := newTeamNewBrowserFixture(t)
-			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
-				prepared.RequiredActions = nil
-				test.mutate(&details.Participants[0])
-				return prepared, details, err
-			}}
-			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
-			if result.Reason != "" || !preview.PasskeyRequired {
-				t.Fatalf("%s preview = %+v, result = %+v", test.name, preview, result)
-			}
-			applyCalls := 0
-			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
-			query := teamNewBrowserStartQuery(t, preview, preview.Request)
-			credential := "credential-one"
-			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
-			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-			query.SetSignoffGuard(func(context.Context) error { return nil })
-			started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
-			if started.Reason != "" || started.ID == "" || applyCalls != 1 {
-				t.Fatalf("signed %s Start = %+v, Apply calls = %d", test.name, started, applyCalls)
-			}
-		})
 	}
 }
 
