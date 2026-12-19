@@ -1,7 +1,6 @@
 package board
 
 import (
-	"net/url"
 	"sort"
 	"time"
 )
@@ -56,9 +55,7 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, unknow
 		if row.Title == "" {
 			row.Title = "(no subject)"
 		}
-		if row.Session != "" {
-			row.TeamLink = "#teams/" + url.PathEscape(message.Session)
-		}
+		row.TeamLink = "#" + teamSessionID(message.Session)
 		for _, recipient := range request.Recipients {
 			if recipient.Handle != "" {
 				if row.To != "" {
@@ -78,16 +75,11 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, unknow
 			row.Overdue = request.ReplyBy.Before(now)
 		}
 
-		state := "open"
+		unknownState := false
 		for _, recipient := range request.Recipients {
-			switch {
-			case !recipient.Scoped || !recipient.LaterAssessed:
-				state = "unknown"
-			case len(recipient.DirectReplies) == 0 && state != "unknown":
-				state = "open"
-			}
+			unknownState = unknownState || !recipient.Scoped
 		}
-		if state == "unknown" {
+		if unknownState {
 			row.Status = "reply state unknown"
 			row.Overdue = false
 			unknown = append(unknown, row)

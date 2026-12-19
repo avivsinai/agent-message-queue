@@ -35,14 +35,14 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	done.Recipients[0].DirectReplies = []string{"answer"}
 	unknown := inboxBetweenRequest("unknown", inboxBetweenNow.Add(-3*time.Hour))
 	unknown.Message.Kind = "todo"
-	unknown.Recipients[0].LaterAssessed = false
+	unknown.Recipients[0].Scoped = false
 
 	gotOpen, gotReplied, gotUnknown := BuildInboxBetween([]Request{unknown, done, open}, inboxBetweenNow)
 	if !slices.Equal(inboxBetweenIDs(gotOpen), []string{"open"}) || !slices.Equal(inboxBetweenIDs(gotReplied), []string{"done"}) || !slices.Equal(inboxBetweenIDs(gotUnknown), []string{"unknown"}) {
 		t.Fatalf("partitions = %v, %v, %v", inboxBetweenIDs(gotOpen), inboxBetweenIDs(gotReplied), inboxBetweenIDs(gotUnknown))
 	}
 	row := gotOpen[0]
-	if row.Title != "subject open" || row.Summary != "short summary" || row.Kind != "Question" || row.From != "coder-1" || row.To != "lead" || row.Session != "checkout-api" || row.TeamLink != "#teams/checkout-api" || row.Status != "no reply yet" {
+	if row.Title != "subject open" || row.Summary != "short summary" || row.Kind != "Question" || row.From != "coder-1" || row.To != "lead" || row.Session != "checkout-api" || row.TeamLink != "#team/checkout-api" || row.Status != "no reply yet" {
 		t.Fatalf("open row = %+v", row)
 	}
 	if gotReplied[0].Kind != "Review" || gotReplied[0].Status != "replied" || gotReplied[0].Read != nil {
@@ -97,10 +97,21 @@ func TestBuildInboxBetweenMultipleRecipients(t *testing.T) {
 	if len(replied) != 1 {
 		t.Fatalf("all recipients replied = %+v", replied)
 	}
-	request.Recipients[1].LaterAssessed = false
+	request.Recipients[1].Scoped = false
 	_, _, unknown := BuildInboxBetween([]Request{request}, inboxBetweenNow)
 	if len(unknown) != 1 {
 		t.Fatalf("unassessed recipient = %+v", unknown)
+	}
+}
+
+func TestBuildInboxBetweenScopedWithoutLaterAssessmentIsOpen(t *testing.T) {
+	// Review finding: missing later history does not erase direct-reply evidence.
+	request := inboxBetweenRequest("no-thread", inboxBetweenNow)
+	request.Message.Thread = ""
+	request.Recipients[0].LaterAssessed = false
+	open, _, unknown := BuildInboxBetween([]Request{request}, inboxBetweenNow)
+	if !slices.Equal(inboxBetweenIDs(open), []string{"no-thread"}) || len(unknown) != 0 {
+		t.Fatalf("scoped request without later assessment = %v, unknown %v", open, unknown)
 	}
 }
 
