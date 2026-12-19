@@ -68,7 +68,7 @@ func TestPermissionLearningQuestionOffersOnlyBoardDeny(t *testing.T) {
 		t.Fatalf("inbox items = %+v", model.Inbox.Items)
 	}
 	item := model.Inbox.Items[0]
-	if len(item.Options) != 1 || item.Options[0].Label != permlearn.LabelBlock || len(item.Answer) != 0 || item.NoAnswer != "" {
+	if item.Kind != "permission" || len(item.Options) != 1 || item.Options[0].Label != permlearn.LabelBlock || len(item.Answer) != 0 || item.NoAnswer != "" {
 		t.Fatalf("learning answers = %+v / %+v, no answer = %q", item.Options, item.Answer, item.NoAnswer)
 	}
 	var page bytes.Buffer
