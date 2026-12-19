@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,15 +103,81 @@ func requireNoTeamNewBrowserReservation(t *testing.T, fixture teamNewCommandFixt
 	}
 }
 
-func TestTeamNewBrowserPreviewIsReadOnlyAndBindsExactCommand(t *testing.T) {
+func teamNewBrowserFileSet(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		value := info.Mode().String()
+		if info.Mode().IsRegular() {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(raw)
+			value += ":" + hex.EncodeToString(sum[:])
+		}
+		files[rel] = value
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestTeamNewBrowserPreviewCreatesOnlyLockAndBindsExactCommand(t *testing.T) {
 	fixture, _, request := newTeamNewBrowserFixture(t)
-	authority := &teamNewBrowserAuthority{}
-	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+	lockPath := filepath.Join(fixture.store.Dir, "owner-answer.lock")
+	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	before := teamNewBrowserFileSet(t, fixture.store.Dir)
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := ownerAnswer(t.Context(), fixture.store, fixture.env)(t.Context(), board.AnswerRequest{Action: board.ActionTeamCreatePreview, Payload: string(raw)})
+	if result.Reason != "" {
+		t.Fatalf("production Preview result = %+v", result)
+	}
+	var preview teamNewBrowserPreview
+	if err := json.Unmarshal(result.Payload, &preview); err != nil {
+		t.Fatal(err)
+	}
 	if result.ActionID == "" || preview.ActionID != result.ActionID || preview.ConfirmationDigest == "" || preview.TrustToken == "" {
 		t.Fatalf("preview result = %+v, preview = %+v", result, preview)
 	}
 	if len(preview.Seats) != 2 || preview.Seats[0].Executable == "" || len(preview.Seats[0].Argv) < 2 || preview.Seats[0].Argv[0] != preview.Seats[0].Executable {
 		t.Fatalf("preview command facts = %+v", preview.Seats)
+	}
+	after := teamNewBrowserFileSet(t, fixture.store.Dir)
+	changes := []string{}
+	for path, value := range after {
+		if before[path] != value {
+			changes = append(changes, path)
+		}
+	}
+	for path := range before {
+		if _, ok := after[path]; !ok {
+			changes = append(changes, "removed "+path)
+		}
+	}
+	if len(changes) != 1 || changes[0] != "owner-answer.lock" {
+		t.Fatalf("Preview board file changes = %v, before = %v, after = %v", changes, before, after)
 	}
 	requireNoTeamNewBrowserReservation(t, fixture, preview)
 }
