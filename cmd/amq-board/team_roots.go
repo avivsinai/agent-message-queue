@@ -61,7 +61,17 @@ func (values *teamRootStrings) Set(value string) error {
 	return nil
 }
 
-func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
+func runTeam(args []string, stdin io.Reader, stdout io.Writer) int {
+	if len(args) >= 1 && args[0] == "new" {
+		return runTeamNew(args[1:], stdin, stdout)
+	}
+	if len(args) >= 1 && args[0] == "defaults" {
+		if err := runTeamDefaults(args[1:], stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitcode.GetExitCode(err)
+		}
+		return 0
+	}
 	if len(args) >= 2 && args[0] == "roots" && args[1] == "add" {
 		if err := runTeamRootsAdd(args[2:], stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -69,7 +79,7 @@ func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
+	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]\n       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust TRUST_TOKEN] [--action-id ID --choice ITEM=OPTION]\n       amq-board team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER\n       amq-board team defaults --reset\n       team roots add currently writes legacy schema-1 roots only; agy is not accepted")
 	return exitUsage
 }
 
@@ -88,7 +98,7 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	flags.Var(&launchers, "launcher", "managed launcher preference; repeatable")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
-		fmt.Fprintln(os.Stderr, "Adds one legacy team.roots entry to the user board.json. Top-level keys are sorted; existing values and roots are preserved.")
+		fmt.Fprintln(os.Stderr, "Adds one legacy schema-1 team.roots entry to the user board.json. Agy is not accepted. Top-level keys are sorted; existing values and roots are preserved.")
 		flags.PrintDefaults()
 	}
 	positionals, err := parseTeamRootsArgs(flags, args)
