@@ -58,22 +58,24 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("launch_lease_unavailable")
 		return
 	}
-	inspection, err := inspectLeaseLocked(request.Root)
-	if err != nil {
-		refuse(err.Error())
-		return
-	}
-	if inspection.State == LeaseValid {
-		refuse((&LeaseHeldError{Nonce: inspection.Nonce, Evidence: inspection.Evidence, Holder: inspection.Holder}).Error())
-		return
-	}
-	if inspection.State == LeaseUnverified {
-		refuse((&LeaseUnverifiedError{Evidence: inspection.Evidence}).Error())
-		return
-	}
-	if inspection.State != LeaseStale && inspection.State != LeaseMissing {
-		refuse("launch_lease_unavailable")
-		return
+	if request.HeldLease == nil {
+		inspection, err := inspectLeaseLocked(request.Root)
+		if err != nil {
+			refuse(err.Error())
+			return
+		}
+		if inspection.State == LeaseValid {
+			refuse((&LeaseHeldError{Nonce: inspection.Nonce, Evidence: inspection.Evidence, Holder: inspection.Holder}).Error())
+			return
+		}
+		if inspection.State == LeaseUnverified {
+			refuse((&LeaseUnverifiedError{Evidence: inspection.Evidence}).Error())
+			return
+		}
+		if inspection.State != LeaseStale && inspection.State != LeaseMissing {
+			refuse("launch_lease_unavailable")
+			return
+		}
 	}
 	if request.RebootGeneration != "" && (!hasBinding || request.RebootGeneration != binding.EffectiveGeneration()) {
 		refuse("binding_changed")
@@ -194,6 +196,16 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			attachSafe = attachSafe && !agent.write
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
+			seats, join, reason := reconcileLiveSeats(request, binding, planned)
+			result.Seats = seats
+			if reason != "" {
+				refuse(reason)
+				return
+			}
+			if join {
+				result.Outcome = OutcomeWouldCreate
+				return
+			}
 			if !attachSafe {
 				refuse("binding_present_without_resumable_conversation")
 				result.Remedy = liveJoinRemedy(request, binding)

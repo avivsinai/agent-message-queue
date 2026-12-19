@@ -93,10 +93,14 @@ type ReconcileRequest struct {
 	ApprovePi bool
 	// DryRun performs planning and read-only validation without leases,
 	// trust writes, journals, tickets, or backend creation.
-	DryRun       bool
-	Rebind       bool
-	HostIdentity string
-	CrashHook    func(string) error
+	DryRun bool
+	// AdmitUntrustedDryRun performs read-only join admission before reporting
+	// an untrusted digest. Seat declaration preview uses this to surface join
+	// refusals before the interactive trust decision.
+	AdmitUntrustedDryRun bool
+	Rebind               bool
+	HostIdentity         string
+	CrashHook            func(string) error
 	// TrustDeclaration covers the generated fresh and resume carriers of a project launch.
 	TrustDeclaration bool
 	// HeldLease lets Apply retain session authority across its lease-held
@@ -505,6 +509,23 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	if !trusted {
+		if request.DryRun {
+			if request.AdmitUntrustedDryRun {
+				result.AggregateCode = aggregateReconcileCode(result.Agents)
+				if err := reconcileDryRunAdmission(request, journal, hasJournal, nonce, planned, &result); err != nil {
+					return result, err
+				}
+				if result.AggregateCode != 0 {
+					return result, nil
+				}
+			}
+			markPlannedAgents(&result, planned, 6, "untrusted_config_digest")
+			result.AggregateCode = 6
+			result.Outcome = OutcomeActionRequired
+			result.Reason = "untrusted_config_digest"
+			result.Remedy = launchTrustRemedy
+			return result, nil
+		}
 		markPlannedAgents(&result, planned, 6, "untrusted_config_digest")
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
