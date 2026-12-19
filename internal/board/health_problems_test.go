@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// Review finding: enabled partial sources were incorrectly listed as lead problems.
 func TestBuildHealthProblems(t *testing.T) {
 	failed := func(names ...string) []SourceView {
 		sources := make([]SourceView, 0, len(names))
@@ -19,30 +20,18 @@ func TestBuildHealthProblems(t *testing.T) {
 		sources     []SourceView
 		wantVisible int
 		wantHidden  int
-		wantDot     int
-		wantState   string
-		wantDetail  string
 	}{
 		{name: "none"},
-		{name: "exactly five", sources: failed("a", "b", "c", "d", "e"), wantVisible: 5, wantDot: 1},
-		{name: "six keeps one hidden", sources: failed("f", "e", "d", "c", "b", "a"), wantVisible: 5, wantHidden: 1, wantDot: 1},
-		{name: "partly read enabled source", sources: []SourceView{{Name: "usage", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: "one file unread"}}}, wantVisible: 1, wantDot: 1, wantState: "partial", wantDetail: "one file unread"},
+		{name: "exactly five", sources: failed("a", "b", "c", "d", "e"), wantVisible: 5},
+		{name: "six keeps one hidden", sources: failed("f", "e", "d", "c", "b", "a"), wantVisible: 5, wantHidden: 1},
+		{name: "partly read enabled source stays in Sources", sources: []SourceView{{Name: "usage", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: "one file unread"}}}},
 		{name: "disabled partial source", sources: []SourceView{{Name: "usage", Status: StatusDisabled, Partial: true}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			model := healthProblemsFixture(row.sources, nil)
-			visible, hidden, needsLook := BuildHealthProblems(model)
+			visible, hidden := BuildHealthProblems(model)
 			if len(visible) != row.wantVisible || len(hidden) != row.wantHidden {
 				t.Fatalf("visible/hidden = %d/%d, want %d/%d: %#v %#v", len(visible), len(hidden), row.wantVisible, row.wantHidden, visible, hidden)
-			}
-			if needsLook != row.wantDot {
-				t.Fatalf("needsLook = %d, want %d", needsLook, row.wantDot)
-			}
-			if row.wantState != "" && visible[0].State != row.wantState {
-				t.Fatalf("state = %q, want %q", visible[0].State, row.wantState)
-			}
-			if row.wantDetail != "" && visible[0].Detail != row.wantDetail {
-				t.Fatalf("detail = %q, want %q", visible[0].Detail, row.wantDetail)
 			}
 			if names := healthProblemNames(append(append([]HealthProblem{}, visible...), hidden...)); !healthProblemNamesSorted(names) {
 				t.Fatalf("tied source problems are not stable: %v", names)
@@ -51,9 +40,9 @@ func TestBuildHealthProblems(t *testing.T) {
 	}
 }
 
-func TestBuildHealthProblemsUsesStationFieldsAndNeedsLookMeaning(t *testing.T) {
+func TestBuildHealthProblemsUsesStationFields(t *testing.T) {
 	model := healthProblemsFixture(nil, []Station{{Session: "team", Handle: "coder", State: StationStalled, StateWhy: "no recent activity"}})
-	visible, hidden, needsLook := BuildHealthProblems(model)
+	visible, hidden := BuildHealthProblems(model)
 	if len(visible) != 1 || len(hidden) != 0 {
 		t.Fatalf("station rows = %#v %#v", visible, hidden)
 	}
@@ -61,12 +50,21 @@ func TestBuildHealthProblemsUsesStationFieldsAndNeedsLookMeaning(t *testing.T) {
 	if row.Name != "team/coder" || row.State != string(ProblemSeatStalled) || !strings.Contains(row.Detail, "no recent activity") {
 		t.Fatalf("station row = %#v", row)
 	}
-	want := 0
-	if healthNeedsLook(model) {
-		want = 1
+}
+
+// Review finding: different problem kinds with equal severity kept builder order.
+func TestBuildHealthProblemsOrdersEqualSeverityByName(t *testing.T) {
+	model := healthProblemsFixture(nil, []Station{
+		{Session: "zeta", Handle: "worker", State: StationModelError, StateWhy: "model stopped"},
+		{Session: "alpha", Handle: "worker", State: StationLimit, Now: []string{"card-1"}},
+	})
+	visible, hidden := BuildHealthProblems(model)
+	if len(visible) != 2 || len(hidden) != 0 {
+		t.Fatalf("equal-severity rows = %#v %#v", visible, hidden)
 	}
-	if needsLook != want {
-		t.Fatalf("needsLook = %d, healthNeedsLook conversion = %d", needsLook, want)
+	if visible[0].Name != "alpha/worker" || visible[0].State != string(ProblemSeatAtLimit) ||
+		visible[1].Name != "zeta/worker" || visible[1].State != string(ProblemSeatModelError) {
+		t.Fatalf("equal-severity order = %#v", visible)
 	}
 }
 

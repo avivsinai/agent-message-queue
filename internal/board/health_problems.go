@@ -13,20 +13,27 @@ type HealthProblem struct {
 }
 
 // BuildHealthProblems keeps the existing Status problem order by severity,
-// then names tied rows for a deterministic split. Partial sources follow the
-// problems in source-name order. needsLook is the existing Health dot as 0/1.
-func BuildHealthProblems(m Model) (visible, hidden []HealthProblem, needsLook int) {
+// then name, kind and detail for a deterministic split. Partial sources stay
+// in the Sources table; they are not problems for a lead to fix.
+func BuildHealthProblems(m Model) (visible, hidden []HealthProblem) {
 	status := statusForModel(m)
-	rows := make([]HealthProblem, 0, len(status.Problems)+len(m.Sources))
+	rows := make([]HealthProblem, 0, len(status.Problems))
 	for _, problem := range status.Problems {
 		rows = append(rows, HealthProblem{Name: healthProblemName(problem), State: string(problem.Kind), Detail: problem.Text})
 	}
 	slices.SortStableFunc(rows, func(a, b HealthProblem) int {
+		severityA, severityB := problemSeverity(ProblemKind(a.State)), problemSeverity(ProblemKind(b.State))
+		if severityA != severityB {
+			return severityA - severityB
+		}
+		if a.Name != b.Name {
+			if a.Name < b.Name {
+				return -1
+			}
+			return 1
+		}
 		if a.State != b.State {
-			return problemSeverity(ProblemKind(a.State)) - problemSeverity(ProblemKind(b.State))
-		}
-		if a.Name != b.Name {
-			if a.Name < b.Name {
+			if a.State < b.State {
 				return -1
 			}
 			return 1
@@ -39,40 +46,10 @@ func BuildHealthProblems(m Model) (visible, hidden []HealthProblem, needsLook in
 		}
 		return 0
 	})
-	partial := make([]HealthProblem, 0)
-	for _, source := range m.Sources {
-		if !source.Partial || source.Status == StatusDisabled {
-			continue
-		}
-		detail := source.Coverage.Detail
-		if detail == "" {
-			detail = source.Detail
-		}
-		partial = append(partial, HealthProblem{Name: source.Name, State: "partial", Detail: detail})
-	}
-	slices.SortStableFunc(partial, func(a, b HealthProblem) int {
-		if a.Name != b.Name {
-			if a.Name < b.Name {
-				return -1
-			}
-			return 1
-		}
-		if a.Detail < b.Detail {
-			return -1
-		}
-		if a.Detail > b.Detail {
-			return 1
-		}
-		return 0
-	})
-	rows = append(rows, partial...)
-	if healthNeedsLook(m) {
-		needsLook = 1
-	}
 	if len(rows) <= healthProblemVisibleLimit {
-		return rows, []HealthProblem{}, needsLook
+		return rows, []HealthProblem{}
 	}
-	return rows[:healthProblemVisibleLimit], rows[healthProblemVisibleLimit:], needsLook
+	return rows[:healthProblemVisibleLimit], rows[healthProblemVisibleLimit:]
 }
 
 func healthProblemName(problem Problem) string {
