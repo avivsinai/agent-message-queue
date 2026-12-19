@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +117,7 @@ func TestLaunchSeatAddUnsafeModelRefusedBeforePrompt(t *testing.T) {
 			prompt.mutate = func() { promptReads++ }
 			launchIsTerminal = func() bool { return true }
 			launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
-			result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: tc.adapter, model: tc.model, approvePi: tc.adapter == "pi"})
+			result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: tc.adapter, model: tc.model})
 			after, readErr := os.ReadFile(declaration)
 			if GetExitCode(runErr) != ExitUsage || result.DeclarationWritten || promptReads != 0 || readErr != nil || string(after) != string(before) {
 				t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, runErr, promptReads)
@@ -226,16 +227,18 @@ func TestLaunchSeatAddNonTerminalAndDeclinedPromptWriteNothing(t *testing.T) {
 	}
 }
 
-// Review finding: a missing new-seat plan must report the adapter failure, not a trust remedy.
-func TestSeatAddPreviewFailureNamesAdapter(t *testing.T) {
-	preview := launch.ReconcileResult{
-		AggregateCode: ExitActionRequired,
-		Reason:        "untrusted_config_digest",
-		Remedy:        "run amq launch from a terminal",
-		Plan:          &launch.Plan{},
-	}
-	if reason := seatAddPreviewFailure(preview, "worker"); reason != "adapter_not_registered" {
-		t.Fatalf("reason = %q", reason)
+// Review finding: defensive preview fallbacks must keep adapter reasons and remedies stable.
+func TestSeatAddPreviewFailureFallbacks(t *testing.T) {
+	for _, preview := range []launch.ReconcileResult{
+		{AggregateCode: ExitActionRequired, Reason: "untrusted_config_digest", Remedy: "trust", Plan: &launch.Plan{}},
+		{AggregateCode: ExitActionRequired, Reason: "untrusted_config_digest", Remedy: "trust"},
+	} {
+		if reason := seatAddPreviewFailure(preview, "worker"); reason != "adapter_not_registered" {
+			t.Fatalf("reason = %q", reason)
+		}
+		if remedy := seatAddPreviewRemedy(preview, "adapter_not_registered"); !strings.Contains(remedy, "supported managed adapter") {
+			t.Fatalf("remedy = %q", remedy)
+		}
 	}
 }
 
@@ -350,7 +353,6 @@ func TestLaunchSeatAddRefusalsLeaveDeclarationUntouched(t *testing.T) {
 		{name: "commands", reason: "backend_join_unsupported", backend: launch.LauncherCommands, adapter: "claude"},
 		{name: "cmux", reason: "backend_join_unsupported", backend: launch.LauncherCMux, adapter: "claude"},
 		{name: "placement", reason: "placement_join_unsupported", adapter: "claude", layout: launch.LayoutMain},
-		{name: "pi approval", reason: "pi_approval_required", adapter: "pi"},
 		{name: "conflicting handle", reason: "declaration_conflict", adapter: "codex"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -438,8 +440,8 @@ func TestLaunchSeatAddExternalAndNumberedConsultantsRefuseBeforePrompt(t *testin
 	}
 }
 
-// Review finding: role model and approval flags must refuse even when the role file exists.
-func TestLaunchSeatAddRoleRejectsModelAndPiApproval(t *testing.T) {
+// Review finding: role model flags must refuse even when the role file exists.
+func TestLaunchSeatAddRoleRejectsModel(t *testing.T) {
 	project, declaration := prepareSeatAddCLI(t)
 	writeSeatAddReviewerRole(t, project)
 	before, err := os.ReadFile(declaration)
@@ -448,10 +450,6 @@ func TestLaunchSeatAddRoleRejectsModelAndPiApproval(t *testing.T) {
 	}
 	if runErr := runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--role", "reviewer", "--model", "x", "--dry-run"}); GetExitCode(runErr) != ExitUsage {
 		t.Fatalf("role model error = %v (%d)", runErr, GetExitCode(runErr))
-	}
-	result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", role: "reviewer", approvePi: true})
-	if GetExitCode(runErr) != ExitUsage || !strings.Contains(runErr.Error(), "--approve-pi requires --adapter pi") || result.DeclarationWritten {
-		t.Fatalf("role approval result = %+v, error=%v", result, runErr)
 	}
 	after, err := os.ReadFile(declaration)
 	if err != nil || string(after) != string(before) {
@@ -522,20 +520,57 @@ func TestLaunchSeatAddFlagErrorEmitsJSON(t *testing.T) {
 	}
 }
 
+// Review finding: --json after an earlier parse error must still select the JSON error object.
+func TestLaunchSeatAddRawJSONFlagEmitsErrorObject(t *testing.T) {
+	_, _ = prepareSeatAddCLI(t)
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--unknown", "--json"})
+	})
+	var result launchSeatAddResult
+	if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != ExitUsage || decodeErr != nil || result.Reason != "invalid_invocation" || result.ExitCode != ExitUsage {
+		t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, runErr, decodeErr, stdout)
+	}
+}
+
+// Review finding: raised errors must use the same reason codes as seat replace.
+func TestLaunchSeatAddErrorReasonCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		code         int
+		err          error
+	}{
+		{name: "not found", reason: "session_not_found", code: ExitNotFound, err: NotFoundError("missing")},
+		{name: "context", reason: "context_mismatch", code: ExitContextMismatch, err: WithExitCode(ExitContextMismatch, errors.New("context"))},
+		{name: "local", reason: "local_error", code: ExitError, err: errors.New("local")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = prepareSeatAddCLI(t)
+			stdout, _, runErr := captureEnvOutput(t, func() error {
+				return finishLaunchSeatAddResult(launchSeatAddOptions{json: true}, newLaunchSeatAddResult(launchSeatAddOptions{}), tc.err)
+			})
+			var result launchSeatAddResult
+			if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != tc.code || decodeErr != nil || result.Reason != tc.reason || result.ExitCode != tc.code {
+				t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, runErr, decodeErr, stdout)
+			}
+		})
+	}
+}
+
 // Review finding: session names and explicitly empty models must fail validation.
 func TestLaunchSeatAddRejectsInvalidSessionAndEmptyModel(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		args []string
+		name, reason string
+		code         int
+		args         []string
 	}{
-		{name: "session", args: []string{"seat", "add", "--session", "../x", "--handle", "worker", "--adapter", "claude", "--dry-run", "--json"}},
-		{name: "empty model", args: []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--model=", "--dry-run", "--json"}},
+		{name: "session", reason: "invalid_invocation", code: ExitUsage, args: []string{"seat", "add", "--session", "../x", "--handle", "worker", "--adapter", "claude", "--dry-run", "--json"}},
+		{name: "empty model", reason: "action_required", code: ExitActionRequired, args: []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--model=", "--dry-run", "--json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _ = prepareSeatAddCLI(t)
 			stdout, _, runErr := captureEnvOutput(t, func() error { return runLaunch(tc.args) })
 			var result launchSeatAddResult
-			if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != ExitUsage || decodeErr != nil || result.Reason != "invalid_invocation" || result.ExitCode != ExitUsage {
+			if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != tc.code || decodeErr != nil || result.Reason != tc.reason || result.ExitCode != tc.code {
 				t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, runErr, decodeErr, stdout)
 			}
 		})
@@ -560,21 +595,91 @@ func TestLaunchSeatAddGenerationInTextAndJSON(t *testing.T) {
 	}
 }
 
-// Review finding: --approve-pi must not change other providers' join requests.
-func TestLaunchSeatAddApprovePiRequiresPiAdapter(t *testing.T) {
+// Review finding: seat add follows ordinary launch and has no provider-specific approval flag.
+func TestLaunchSeatAddApprovePiFlagIsRejected(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	before, err := os.ReadFile(declaration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, runErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", approvePi: true, dry: true})
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--approve-pi", "--dry-run", "--json"})
+	})
+	var result launchSeatAddResult
 	after, readErr := os.ReadFile(declaration)
-	if GetExitCode(runErr) != ExitUsage || !strings.Contains(runErr.Error(), "--approve-pi requires --adapter pi") || result.DeclarationWritten || readErr != nil || string(after) != string(before) {
-		t.Fatalf("result = %+v, error=%v", result, runErr)
+	if decodeErr := json.Unmarshal([]byte(stdout), &result); GetExitCode(runErr) != ExitUsage || decodeErr != nil || result.Reason != "invalid_invocation" || !strings.Contains(result.Remedy, "flag provided but not defined") || result.DeclarationWritten || readErr != nil || string(after) != string(before) {
+		t.Fatalf("result = %+v, error=%v, decode=%v; output=%s", result, runErr, decodeErr, stdout)
 	}
 }
 
 // Review finding: a symlinked declaration must fail before trust and writes.
+// Review finding: role, path, case, and alias Pi seats must follow ordinary launch trust behavior.
+func TestLaunchSeatAddPiFormsMatchPlainLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name, adapter, role string
+	}{
+		{name: "role", role: "pirole"},
+		{name: "path", adapter: "/usr/local/bin/pi"},
+		{name: "case", adapter: "PI"},
+		{name: "alias", adapter: "mypi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, declaration := prepareSeatAddCLI(t)
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				adapters := map[string]launch.HarnessAdapter{"claude": launchFixtureAdapter{available: true}}
+				for _, name := range []string{"pi", "PI", "/usr/local/bin/pi", "mypi"} {
+					adapters[name] = launchFixtureAdapter{name: "pi", available: true}
+				}
+				return adapters, nil
+			}
+			if tc.role != "" {
+				dir := filepath.Join(project, ".amq", "roles")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				role := []byte(`{"schema":1,"adapter":"pi","command":["pi"],"resume_policy":"resume"}`)
+				if err := os.WriteFile(filepath.Join(dir, "pirole.json"), role, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.adapter == "mypi" {
+				dir := filepath.Join(os.Getenv("HOME"), ".amq")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "harnesses.json"), []byte(`{"aliases":{"mypi":"pi"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agentDir := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+			options := launchSeatAddOptions{session: "collab", handle: "worker", adapter: tc.adapter, role: tc.role, dry: true}
+			for _, savedApproval := range []bool{false, true} {
+				trust, err := json.Marshal(map[string]bool{project: savedApproval})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), trust, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				result, err := executeLaunchSeatAdd(options)
+				if err != nil || result.ExitCode != 0 || result.Reason == "pi_approval_required" {
+					t.Fatalf("dry-run with saved approval %t = %+v, error=%v", savedApproval, result, err)
+				}
+			}
+			launchIsTerminal = func() bool { return false }
+			options.dry = false
+			result, err := executeLaunchSeatAdd(options)
+			if err != nil || result.Reason != "untrusted_config_digest" || result.DeclarationWritten {
+				t.Fatalf("untrusted result = %+v, error=%v", result, err)
+			}
+			if data, readErr := os.ReadFile(declaration); readErr != nil || bytes.Contains(data, []byte(`"handle":"worker"`)) {
+				t.Fatalf("declaration changed: %s, %v", data, readErr)
+			}
+		})
+	}
+}
+
 func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	target := declaration + ".target"
@@ -675,7 +780,7 @@ func TestLaunchSeatAddMissingBindingReturnsErrorResult(t *testing.T) {
 					Reason   string `json:"reason"`
 					ExitCode int    `json:"exit_code"`
 				}
-				if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "error" || result.Reason == "" || result.ExitCode == 0 {
+				if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "error" || result.Reason != "session_not_found" || result.ExitCode == 0 {
 					t.Fatalf("JSON result = %+v, decode=%v; output=%s", result, err, stdout)
 				}
 			} else if strings.Contains(stdout, "Added worker") || strings.Contains(stdout, "Would add worker") {

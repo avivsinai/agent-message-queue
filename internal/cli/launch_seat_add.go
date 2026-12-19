@@ -36,11 +36,10 @@ func runLaunchSeatAdd(args []string) error {
 	fs.StringVar(&options.model, "model", "", "Provider model for a direct adapter")
 	fs.StringVar(&options.generation, "if-generation", "", "Required launch generation")
 	fs.BoolVar(&options.fresh, "fresh", false, "Start a fresh conversation")
-	fs.BoolVar(&options.approvePi, "approve-pi", false, "Allow the new pi seat to use --approve")
 	fs.BoolVar(&options.dry, "dry-run", false, "Preview the declaration and launch without writing state")
 	fs.BoolVar(&options.json, "json", false, "Emit JSON")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--approve-pi] [--if-generation TOKEN] [--dry-run] [--json]\n")
+		_, _ = fmt.Fprintf(fs.Output(), "Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]\n")
 		_, _ = fmt.Fprintln(fs.Output(), "Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use --root ROOT in place of --session SESSION to address a session root directly.")
 		_, _ = fmt.Fprintln(fs.Output(), "A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.")
@@ -77,13 +76,10 @@ func runLaunchSeatAdd(args []string) error {
 		return finish(UsageError("use exactly one of --adapter or --role"))
 	}
 	if flagWasVisited(fs, "model") && (options.model == "" || strings.TrimSpace(options.model) != options.model) {
-		return finish(UsageError("--model requires one non-empty value without surrounding whitespace"))
+		return finish(ActionRequiredError("--model requires one non-empty value without surrounding whitespace"))
 	}
 	if options.role != "" && options.model != "" {
 		return finish(UsageError("--model requires --adapter; role models belong in the role file"))
-	}
-	if options.approvePi && options.adapter != launch.PiProvider {
-		return finish(UsageError("--approve-pi requires --adapter pi"))
 	}
 	if flagWasVisited(fs, "if-generation") && strings.TrimSpace(options.generation) == "" {
 		return finish(UsageError("--if-generation requires a nonblank token"))
@@ -176,9 +172,6 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		options.session = filepath.Base(filepath.Clean(options.explicitRoot))
 	}
 	result := newLaunchSeatAddResult(options)
-	if options.approvePi && options.adapter != launch.PiProvider {
-		return result, UsageError("--approve-pi requires --adapter pi")
-	}
 	if options.session != "" {
 		if err := validateSessionName(options.session); err != nil {
 			return result, UsageError("%v", err)
@@ -265,17 +258,12 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.refuse(ExitActionRequired, "placement_join_unsupported", "remove the declared placement or close and relaunch the layout explicitly")
 		return result, nil
 	}
-	if seatAddUsesPi(updated, options.handle) && !options.approvePi {
-		result.refuse(ExitActionRequired, "pi_approval_required", "rerun from a terminal with --approve-pi to approve the new pi seat explicitly")
-		return result, nil
-	}
 
 	request, err := sessionLaunchRequest(projectRoot, sessionName, pinned, updated)
 	if err != nil {
 		return result, err
 	}
 	request.Fresh = options.fresh
-	request.ApprovePi = options.approvePi
 	request.OnLive = make(map[string]string, len(updated.Agents))
 	for _, agent := range updated.Agents {
 		request.OnLive[agent.Handle] = launch.OnLiveKeep
@@ -514,14 +502,4 @@ func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string) string 
 
 func seatAddBackendSupported(backend string) bool {
 	return backend == launch.LauncherTMux || backend == launch.LauncherRex || backend == launch.LauncherGhostty
-}
-
-func seatAddUsesPi(config launch.ProjectConfig, handle string) bool {
-	for _, agent := range config.Agents {
-		if agent.Handle == handle {
-			provider := launch.ProviderForExecutable(agent.Adapter)
-			return provider == launch.PiProvider || strings.EqualFold(agent.Adapter, launch.PiProvider)
-		}
-	}
-	return false
 }

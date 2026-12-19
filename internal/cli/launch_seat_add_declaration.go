@@ -17,7 +17,7 @@ type launchSeatAddOptions struct {
 	session, explicitRoot        string
 	handle, adapter, role, model string
 	generation                   string
-	fresh, approvePi             bool
+	fresh                        bool
 	dry, json                    bool
 }
 
@@ -67,9 +67,19 @@ func seatAddMinimumReader(options launchSeatAddOptions) string {
 	if err != nil {
 		return ""
 	}
+	if provider == launch.PiProvider && launch.ProviderForExecutable(options.adapter) == "" {
+		return "v0.175.0"
+	}
+	bareLowerName := options.adapter == filepath.Base(options.adapter) && options.adapter == strings.ToLower(options.adapter)
+	if !bareLowerName {
+		if provider == launch.AgyProvider {
+			return "v0.188.0"
+		}
+		return "v0.66.0"
+	}
 	switch provider {
 	case launch.CursorProvider:
-		if filepath.Base(options.adapter) == "cursor-agent" {
+		if options.adapter == "cursor-agent" {
 			return "v0.63.0"
 		}
 		return "v0.66.0"
@@ -106,9 +116,6 @@ func seatAddRetryCommand(options launchSeatAddOptions) string {
 	}
 	if options.fresh {
 		parts = append(parts, "--fresh")
-	}
-	if options.approvePi {
-		parts = append(parts, "--approve-pi")
 	}
 	if options.json {
 		parts = append(parts, "--json")

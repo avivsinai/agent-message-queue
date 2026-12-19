@@ -112,6 +112,14 @@ func TestBuildSeatAddDeclarationUsesReleasedEntryShapes(t *testing.T) {
 
 // Review finding: minimum readers must reflect released launch wiring for each adapter name.
 func TestSeatAddMinimumReader(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "harnesses.json"), []byte(`{"aliases":{"mypi":"pi"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		options launchSeatAddOptions
 		want    string
@@ -123,6 +131,10 @@ func TestSeatAddMinimumReader(t *testing.T) {
 		{options: launchSeatAddOptions{adapter: "agy"}, want: "v0.188.0"},
 		{options: launchSeatAddOptions{adapter: "cursor-agent"}, want: "v0.63.0"},
 		{options: launchSeatAddOptions{adapter: "agent"}, want: "v0.66.0"},
+		{options: launchSeatAddOptions{adapter: "/usr/local/bin/cursor-agent"}, want: "v0.66.0"},
+		{options: launchSeatAddOptions{adapter: "/usr/local/bin/claude"}, want: "v0.66.0"},
+		{options: launchSeatAddOptions{adapter: "PI"}, want: "v0.66.0"},
+		{options: launchSeatAddOptions{adapter: "mypi"}, want: "v0.175.0"},
 		{options: launchSeatAddOptions{adapter: "claude"}},
 	} {
 		if got := seatAddMinimumReader(tc.options); got != tc.want {
@@ -188,7 +200,7 @@ func TestBuildSeatAddDeclarationRefusesFlagLikeModels(t *testing.T) {
 // Review finding: Pi approval belongs to the request, not the committed declaration.
 func TestBuildSeatAddDeclarationPiApprovalStaysOutOfFile(t *testing.T) {
 	path, original, current := seatAddDeclarationFixture(t)
-	data, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "pi", approvePi: true})
+	data, _, _, err := buildSeatAddDeclaration(path, original, current, launchSeatAddOptions{handle: "worker", adapter: "pi"})
 	if err != nil {
 		t.Fatal(err)
 	}

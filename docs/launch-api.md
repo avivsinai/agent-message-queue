@@ -1130,13 +1130,13 @@ amq launch seat add --root "$AM_ROOT" --handle reviewer --adapter claude
 Use exactly one of `--adapter` or `--role`. `--root` is the session-root
 alternative to `--session`. `--if-generation` requires the current binding
 generation. `--model` belongs to a direct adapter entry; role files own role
-models. ACP declarations do not accept `--model`. Role entries reject both
-`--model` and `--approve-pi`. A direct `--fresh` entry persists
-`resume_policy: fresh`. Role entries
+models. ACP declarations do not accept `--model`. Role entries reject
+`--model`. A direct `--fresh` entry persists `resume_policy: fresh`. Role entries
 cannot carry that key under the released role grammar, so role `--fresh`
-applies to that invocation instead. ACP entries default to fresh. Pi requires
-explicit `--approve-pi`; approval and provider bypass arguments are never
-written into the declaration.
+applies to that invocation instead. ACP entries default to fresh. Seat add has
+no provider-specific approval flag: Pi seats follow the same saved trust and
+denial behavior as an ordinary `amq launch`. Approval and provider bypass
+arguments are never written into the declaration.
 
 Dry-run prints the new session declaration digest and writes no declaration,
 mailbox, trust record, ticket, journal, or terminal. Applying a changed
@@ -1185,12 +1185,14 @@ minimum reader, printed in text and returned as `minimum_reader`:
 | `--adapter cursor-agent` | v0.63.0 |
 | `--adapter agent` | v0.66.0 |
 | `--adapter grok` | v0.66.0 |
+| Pi user alias | v0.175.0 |
 | `--adapter acp` | v0.105.0 |
 | `--adapter agy` | v0.188.0 |
 | `--adapter pi` | v0.108.0 |
 
 Other direct entries add no reader floor beyond their adapter's existing
-launch support.
+launch support. Adapter paths and case variants require v0.66.0, or the
+adapter's later floor when it is higher.
 
 ## Seat replacement conversation retention
 

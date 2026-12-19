@@ -3712,14 +3712,12 @@ Options:
 
 ```text
 $ amq launch seat add --help
-Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--approve-pi] [--if-generation TOKEN] [--dry-run] [--json]
+Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]
 Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.
 Use --root ROOT in place of --session SESSION to address a session root directly.
 A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.
   -adapter string
         Provider adapter
-  -approve-pi
-        Allow the new pi seat to use --approve
   -dry-run
         Preview the declaration and launch without writing state
   -fresh
