@@ -36,14 +36,19 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	unknown := inboxBetweenRequest("unknown", inboxBetweenNow.Add(-3*time.Hour))
 	unknown.Message.Kind = "todo"
 	unknown.Recipients[0].Scoped = false
+	base := inboxBetweenRequest("base", inboxBetweenNow.Add(-4*time.Hour))
+	base.Message.Session = ""
 
-	gotOpen, gotReplied, gotUnknown := BuildInboxBetween([]Request{unknown, done, open}, inboxBetweenNow)
-	if !slices.Equal(inboxBetweenIDs(gotOpen), []string{"open"}) || !slices.Equal(inboxBetweenIDs(gotReplied), []string{"done"}) || !slices.Equal(inboxBetweenIDs(gotUnknown), []string{"unknown"}) {
+	gotOpen, gotReplied, gotUnknown := BuildInboxBetween([]Request{unknown, done, open, base}, inboxBetweenNow)
+	if !slices.Equal(inboxBetweenIDs(gotOpen), []string{"open", "base"}) || !slices.Equal(inboxBetweenIDs(gotReplied), []string{"done"}) || !slices.Equal(inboxBetweenIDs(gotUnknown), []string{"unknown"}) {
 		t.Fatalf("partitions = %v, %v, %v", inboxBetweenIDs(gotOpen), inboxBetweenIDs(gotReplied), inboxBetweenIDs(gotUnknown))
 	}
 	row := gotOpen[0]
 	if row.Title != "subject open" || row.Summary != "short summary" || row.Kind != "Question" || row.From != "coder-1" || row.To != "lead" || row.Session != "checkout-api" || row.TeamLink != "#team/checkout-api" || row.Status != "no reply yet" {
 		t.Fatalf("open row = %+v", row)
+	}
+	if gotOpen[1].TeamLink != "#team/base" {
+		t.Fatalf("base team link = %q", gotOpen[1].TeamLink)
 	}
 	if gotReplied[0].Kind != "Review" || gotReplied[0].Status != "replied" || gotReplied[0].Read != nil {
 		t.Fatalf("replied row = %+v", gotReplied[0])
