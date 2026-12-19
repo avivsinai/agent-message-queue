@@ -72,7 +72,7 @@ type signoffIssued struct {
 // signoffBody writes the browser's lowercase JSON fields.
 func signoffBody(wire signoffWire) []byte {
 	fields := map[string]string{"action": wire.Action, "item": wire.Item, "option": wire.Option}
-	for key, value := range map[string]string{"text": wire.Text, "nonce": wire.Nonce, "credential_id": wire.CredentialID,
+	for key, value := range map[string]string{"text": wire.Text, "expect": wire.Expect, "nonce": wire.Nonce, "credential_id": wire.CredentialID,
 		"client_data_json": wire.ClientData, "authenticator_data": wire.Authenticator, "signature": wire.Signature} {
 		if value != "" {
 			fields[key] = value

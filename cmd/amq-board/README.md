@@ -283,6 +283,11 @@ choice. Resume fills the default mission; a custom mission must be given again
 with `--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
 
+A schema-2 `consultant` row is reserved for the consultant writer. The shared
+create-request decoder refuses it with `consultant seats in a new team need
+the writer, which ships separately`. Team-record and board readers preserve
+launched consultant seats. A consultant is never treated as a coder.
+
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
 Each root entry has `name`, absolute `project_root`, optional `base`,
@@ -471,11 +476,22 @@ write-token, Host and Origin checks, then revalidates the open phase, exact
 action digest, which covers the request and binding, and exact option number
 before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
-are refused without a file until signed owner approval is available. "Answer
-in terminal" writes nothing. A corrupt request, answer or resolution is
-terminal-only and does not hide other dialogs. Board models omit tool input,
-private roots and raw request digests; permission cards show only fixed text and
-Deny. Mirrored posts show a fixed Board outcome without answer text.
+are refused without a file until signed owner approval is available. A
+terminal-channel gated permission can use `Allow once` with the passkey
+challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+request body and selected option before `RecordBoardApproval` writes owner
+evidence. The write-token page shows the tool name and full unredacted
+request text before the passkey prompt. Signed Allow requires complete,
+untruncated printable ASCII plus newlines. Redacted or otherwise ineligible
+text keeps Allow terminal-only. External approval
+keeps its owner-key signed Buzz reply, and
+permission-learning writes keep their separate passkey digest domain. "Answer
+in terminal" writes nothing. If answer publication fails after state
+recording, the state rolls back but any written dialog answer files remain;
+only the terminal can answer that dialog. A corrupt request, answer or
+resolution is terminal-only and does not hide other dialogs. Board models omit tool input,
+private roots and raw request digests. Mirrored posts show a fixed Board
+outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
 unreadable dialog directory adds an incomplete-reading notice instead of
@@ -576,11 +592,18 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
-closes the question. Board and terminal write proof has a released reader,
-but the local writer gate keeps Remember-and-write controls hidden and
-refused. When that gate opens, board write uses passkey signoff with a
-separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery.
+closes the question. `Remember and write user rule` uses passkey signoff with
+a separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+question, exact rule, settings path, link route, and file identity. An apply
+failure leaves the question open; fix settings and confirm again to retry.
+If a settings replacement blocks that retry, `Keep blocked` replaces the
+unapplied write and closes the question. An applied write cannot be replaced.
+If write intent exists or the rule may already be present, Block refuses and
+asks for passkey retry. Board passkey retry completes the same question and
+rule from any device, including a phone-recorded pending write. A mid-apply
+crash followed by an editor-style replace still needs a manual settings fix.
+Retry finishes only apply and close. The terminal keeps Block only.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence

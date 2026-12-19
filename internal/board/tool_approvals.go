@@ -41,6 +41,8 @@ type ToolApproval struct {
 	source           string
 	toolCallID       string
 	requestedChannel string
+	dialogBinding    string
+	dialogID         string
 }
 
 // ToolApprovals reads companion state at ReadAt, independently of message
@@ -85,6 +87,8 @@ func toolApprovalsFromState(records []actiongate.Request) []ToolApproval {
 			EvidenceChannel:  record.EvidenceChannel,
 			toolCallID:       record.ToolCallID,
 			requestedChannel: record.RequestedChannel,
+			dialogBinding:    record.DialogBinding,
+			dialogID:         record.DialogID,
 		}
 		if record.DecidedAt != nil {
 			item.DecidedAt = record.DecidedAt.UTC()

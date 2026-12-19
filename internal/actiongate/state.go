@@ -398,9 +398,23 @@ func (s State) Validate() error {
 		current, ok := ids[r.Attempt]
 		// Only a retry after recorded owner approval may give the current
 		// audit attempt a tool-call ID different from the original dialog call.
-		if r.Status == Approved && r.RequestedChannel != "external" && r.EvidenceChannel != "terminal" && (!digest(r.OwnerKeyDigest) || r.OwnerChannel == "" || len(r.OwnerChannel) > 160 ||
-			(r.OwnerProofBy != "buzz" && r.OwnerProofBy != "link") || r.OwnerProofBy == "link" && (!digest(r.LinkCredentialDigest) || !digest(r.LinkDocumentDigest))) {
-			return fmt.Errorf("approved request has no bound owner identity")
+		if r.Status == Approved && r.RequestedChannel != "external" && r.EvidenceChannel != "terminal" {
+			if !digest(r.OwnerKeyDigest) || r.OwnerChannel == "" || len(r.OwnerChannel) > 160 {
+				return fmt.Errorf("approved request has no bound owner identity")
+			}
+			switch r.OwnerProofBy {
+			case "buzz":
+			case "link":
+				if !digest(r.LinkCredentialDigest) || !digest(r.LinkDocumentDigest) {
+					return fmt.Errorf("approved request has no bound owner identity")
+				}
+			case "board":
+				if r.OwnerChannel != "board" || !r.PrivateDecision || r.LinkCredentialDigest != "" || r.LinkDocumentDigest != "" {
+					return fmt.Errorf("approved request has incomplete board owner identity")
+				}
+			default:
+				return fmt.Errorf("approved request has no bound owner identity")
+			}
 		}
 		if !ok || current.Request != r.ID || current.ToolCall != r.ToolCallID && (r.DecidedAt == nil || !validEvidenceChannel(r.EvidenceChannel)) || current.Actor != r.Actor ||
 			current.BaseRoot != r.BaseRoot || current.QueueSession != r.QueueSession || current.Harness != r.Harness || current.HarnessSession != r.HarnessSession || current.PermissionMode != r.PermissionMode || current.Fingerprint != r.Fingerprint {

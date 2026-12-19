@@ -34,6 +34,7 @@ type PrepareParticipantDetails struct {
 	Wrapper            *PrepareExecutableIdentity
 	ApprovalReviewer   string
 	TerminalOnlyReason string
+	BypassArgs         []string
 }
 
 type PrepareDetails struct {
@@ -51,7 +52,8 @@ func fromInternalPrepareDetails(result internallaunch.PrepareResult) PrepareDeta
 	for _, participant := range result.Participants {
 		details.Participants = append(details.Participants, PrepareParticipantDetails{Handle: participant.Handle,
 			Executable: cloneExecutable(participant.Executable), Wrapper: cloneExecutable(participant.Wrapper),
-			ApprovalReviewer: participant.ApprovalReviewer, TerminalOnlyReason: participant.TerminalOnlyReason})
+			ApprovalReviewer: participant.ApprovalReviewer, TerminalOnlyReason: participant.TerminalOnlyReason,
+			BypassArgs: slices.Clone(participant.BypassArgs)})
 	}
 	return details
 }

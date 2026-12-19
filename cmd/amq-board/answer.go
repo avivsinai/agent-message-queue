@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -42,7 +43,16 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	}
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
+	browserTeams := &teamNewBrowserAuthority{}
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+		if q.Action == board.ActionTeamCreatePreview || (q.Action == board.ActionTeamCreate && board.IsTeamCreateBrowserStartPayload(q.Payload)) {
+			ctx, cancel := context.WithTimeout(ctx, answerTimeout)
+			defer cancel()
+			if q.Action == board.ActionTeamCreatePreview {
+				return browserTeams.previewWithSnapshot(ctx, store, env, q)
+			}
+			return browserTeams.startWithProof(ctx, store, env, q)
+		}
 		if result, done := ownerAnswerPreflight(store, env, q); done {
 			return result
 		}
@@ -247,7 +257,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 	}
 	if q.Action == board.ActionPermlearnBlock || q.Action == board.ActionPermlearnWrite {
-		return submitPermlearnDecision(ctx, store, env, state, q, versionMatches)
+		return submitPermlearnDecision(ctx, store, env, state, q, claude.ApplyLearningAutoAllow, versionMatches)
 	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {

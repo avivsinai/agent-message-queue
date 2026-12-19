@@ -85,7 +85,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		}
 		return state.Project(board.DefaultConfig(), now, "test")
 	}
-	live := &board.Live{WriteToken: "fixture-write-authority", Dialogs: dialogCards, Dialog: ownerDialog(t.Context(), store, env, dialogCards), Now: env.Now, Ctx: t.Context(),
+	live := &board.Live{WriteToken: "fixture-write-authority", Dialogs: dialogCards, Dialog: ownerDialog(t.Context(), store, env, nil, dialogCards), Now: env.Now, Ctx: t.Context(),
 		Load: func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build: func(ctx context.Context, _ board.FileConfig) board.Model {
 			return build(ctx)

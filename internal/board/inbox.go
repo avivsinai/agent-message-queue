@@ -276,10 +276,8 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 		it.permissionLearning = true
 		it.permissionRoot = message.Root
 		it.Options = slices.DeleteFunc(it.Options, func(option OwnerOption) bool {
-			if option.Label == permlearn.WriteDecisionLabel() {
-				return !permlearn.LocalAutoAllowConsentEnabled()
-			}
-			return option.Label != permlearn.LabelBlock && option.Label != permlearn.DenyDecisionLabel()
+			return option.Label != permlearn.LabelBlock && option.Label != permlearn.DenyDecisionLabel() &&
+				option.Label != permlearn.WriteDecisionLabel()
 		})
 		if len(it.Options) == 0 {
 			it.NoAnswer = refusal

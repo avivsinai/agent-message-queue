@@ -1324,7 +1324,8 @@
     "Seat.Wrapper": false,
     "Seat.WrapperIdentity": false,
     "Seat.ApprovalReviewer": false,
-    "Seat.TerminalOnlyReason": false
+    "Seat.TerminalOnlyReason": false,
+    "Seat.BypassArgs": false
   },
   "version": 1
 }
