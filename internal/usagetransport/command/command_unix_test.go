@@ -17,6 +17,49 @@ import (
 // PR #1235 review: a child that exited normally left its descendants
 // running. The defect lives at the process boundary, so this runs a real
 // shell.
+func TestKillGroupRetriesEPERMUntilEmpty(t *testing.T) {
+	calls := 0
+	stubKillProcessGroup(t, func(int) error {
+		calls++
+		if calls == 1 {
+			return syscall.EPERM
+		}
+		return syscall.ESRCH
+	})
+	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
+	if reply.Failure != "" || calls != 2 {
+		t.Fatalf("EPERM then empty = failure %q, %v, calls %d; want success after two signals", reply.Failure, reply.Err, calls)
+	}
+}
+
+func TestKillGroupReportsPersistentEPERM(t *testing.T) {
+	calls := 0
+	stubKillProcessGroup(t, func(int) error {
+		calls++
+		return syscall.EPERM
+	})
+	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
+	if !errors.Is(reply.Err, ErrDescendantsNotKilled) || !errors.Is(reply.Err, syscall.EPERM) || calls != 20 {
+		t.Fatalf("persistent EPERM = failure %q, %v, calls %d; want sentinel and errno after 20 signals", reply.Failure, reply.Err, calls)
+	}
+}
+
+func TestRunReapsExitedProcessGroup(t *testing.T) {
+	// A reaped shell can leave only exiting group members when the final
+	// signal lands. That empty-after-reap window is not a live descendant.
+	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
+	if reply.Failure != "" {
+		t.Fatalf("exited process group = failure %q, %v", reply.Failure, reply.Err)
+	}
+}
+
+func stubKillProcessGroup(t *testing.T, signal func(int) error) {
+	t.Helper()
+	old := killProcessGroup
+	killProcessGroup = signal
+	t.Cleanup(func() { killProcessGroup = old })
+}
+
 func TestRunKillsDescendantsOfANormalExit(t *testing.T) {
 	reply := Run(context.Background(), edge.Command{
 		Path:   "sh",

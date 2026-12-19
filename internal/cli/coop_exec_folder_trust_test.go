@@ -632,8 +632,8 @@ func TestCoopFolderTrustPiParentDenialAtWriteTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed, err := writeFolderTrustJSON(path, piFolderTrustMutation(start), nil)
-	if err == nil || changed {
-		t.Fatalf("write-time Pi parent denial = changed %t, %v; want a refused write", changed, err)
+	if err == nil || changed || !strings.Contains(err.Error(), "saved denial") {
+		t.Fatalf("write-time Pi parent denial = changed %t, %v; want a saved-denial refusal", changed, err)
 	}
 	data, readErr := os.ReadFile(path)
 	if readErr != nil || !bytes.Equal(data, before) {

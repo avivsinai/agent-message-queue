@@ -86,7 +86,7 @@ func Run(parent context.Context, c edge.Command) edge.CommandReply {
 	}
 	switch {
 	case groupErr != nil:
-		reply.Failure, reply.Err = usage.FailExit, fmt.Errorf("%s: %w: %v", c.Path, ErrDescendantsNotKilled, groupErr)
+		reply.Failure, reply.Err = usage.FailExit, fmt.Errorf("%s: %w: %w", c.Path, ErrDescendantsNotKilled, groupErr)
 	case over:
 		reply.Failure, reply.Err = usage.FailOutputLimit, fmt.Errorf("%s: output over %d bytes", c.Path, c.MaxOut)
 	case done:
