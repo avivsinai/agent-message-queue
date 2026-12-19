@@ -337,6 +337,22 @@ func ValidateCommittedConfig(adapter HarnessAdapter, request CommittedConfigRequ
 	return validator.ValidateCommittedConfig(request)
 }
 
+type committedProviderGrammar struct {
+	envRules   func() map[string]valueRule
+	argRules   func() map[string]argumentRule
+	bypassArgs func() map[string]struct{}
+}
+
+var committedProviderGrammars = map[string]committedProviderGrammar{
+	ClaudeProvider: {envRules: seatStatusEnvRules, argRules: claudeArgRules, bypassArgs: claudeBypassArgs},
+	CodexProvider:  {envRules: commonCommittedEnvRules, argRules: codexArgRules, bypassArgs: codexBypassArgs},
+	CursorProvider: {envRules: commonCommittedEnvRules, argRules: cursorArgRules, bypassArgs: cursorBypassArgs},
+	GrokProvider:   {envRules: commonCommittedEnvRules, argRules: grokArgRules, bypassArgs: grokBypassArgs},
+	PiProvider:     {envRules: seatStatusEnvRules, argRules: piArgRules, bypassArgs: piBypassArgs},
+	AgyProvider:    {envRules: commonCommittedEnvRules, argRules: agyArgRules, bypassArgs: agyBypassArgs},
+	ACPProvider:    {envRules: commonCommittedEnvRules},
+}
+
 // ValidateStaticProviderInput validates caller-owned provider argv and
 // environment without resolving runtime identity or generating a plan. The
 // executable selects one built-in adapter by basename. Operator bypass flags
@@ -350,25 +366,11 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	if err != nil {
 		return "", err
 	}
-	var envRules map[string]valueRule
-	var argRules map[string]argumentRule
-	var bypassAllowed map[string]struct{}
-	switch provider {
-	case ClaudeProvider:
-		envRules, argRules, bypassAllowed = claudeEnvRules(), claudeArgRules(), claudeBypassArgs()
-	case CodexProvider:
-		envRules, argRules, bypassAllowed = codexEnvRules(), codexArgRules(), codexBypassArgs()
-	case CursorProvider:
-		envRules, argRules, bypassAllowed = cursorEnvRules(), cursorArgRules(), cursorBypassArgs()
-	case GrokProvider:
-		envRules, argRules, bypassAllowed = grokEnvRules(), grokArgRules(), grokBypassArgs()
-	case PiProvider:
-		envRules, argRules, bypassAllowed = piEnvRules(), piArgRules(), piBypassArgs()
-	case AgyProvider:
-		envRules, argRules, bypassAllowed = agyEnvRules(), agyArgRules(), agyBypassArgs()
-	default:
+	grammar, ok := committedProviderGrammars[provider]
+	if !ok || grammar.argRules == nil {
 		return "", fmt.Errorf("executable %q does not select an adapter-known provider", executable)
 	}
+	envRules, argRules, bypassAllowed := grammar.envRules(), grammar.argRules(), grammar.bypassArgs()
 	if err := validateSeatStatusProvider(env, provider); err != nil {
 		return "", err
 	}
@@ -419,27 +421,15 @@ func validateSingleStaticArgument(args []string, name string) error {
 // adapter's explicit operator-bypass arguments. Callers must first validate the
 // complete input with ValidateStaticProviderInput.
 func PartitionStaticProviderArgs(provider string, args []string) (committed, bypass []string, err error) {
-	var argRules map[string]argumentRule
-	var bypassAllowed map[string]struct{}
-	switch provider {
-	case ACPProvider:
+	if provider == ACPProvider {
 		// The agent argv has no AMQ grammar; the trust digest binds it.
 		return append([]string(nil), args...), nil, nil
-	case ClaudeProvider:
-		argRules, bypassAllowed = claudeArgRules(), claudeBypassArgs()
-	case CodexProvider:
-		argRules, bypassAllowed = codexArgRules(), codexBypassArgs()
-	case CursorProvider:
-		argRules, bypassAllowed = cursorArgRules(), cursorBypassArgs()
-	case GrokProvider:
-		argRules, bypassAllowed = grokArgRules(), grokBypassArgs()
-	case PiProvider:
-		argRules, bypassAllowed = piArgRules(), piBypassArgs()
-	case AgyProvider:
-		argRules, bypassAllowed = agyArgRules(), agyBypassArgs()
-	default:
+	}
+	grammar, ok := committedProviderGrammars[provider]
+	if !ok || grammar.argRules == nil {
 		return nil, nil, fmt.Errorf("unknown provider %q", provider)
 	}
+	argRules, bypassAllowed := grammar.argRules(), grammar.bypassArgs()
 	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
 		return nil, nil, err
 	}

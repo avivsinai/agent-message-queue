@@ -124,7 +124,9 @@ func (adapter *CursorAdapter) CaptureIdentity(request CaptureRequest) CaptureRes
 	return captureCursorIdentity(request)
 }
 
-func cursorEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func cursorEnvRules() map[string]valueRule {
+	return committedProviderGrammars[CursorProvider].envRules()
+}
 
 func cursorArgRules() map[string]argumentRule {
 	return map[string]argumentRule{"--model": {value: true, validate: safeArgumentValue}}
