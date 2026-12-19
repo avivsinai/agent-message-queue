@@ -25,6 +25,7 @@ type rebootFixtureBackend struct {
 	inspect         launch.InspectStatus
 	missing         []launch.GhosttySeatEvidence
 	focused         int
+	afterCreate     func(launch.CreateRequest)
 }
 
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
@@ -47,6 +48,9 @@ func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.Bindi
 }
 func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
 	b.created++
+	if b.afterCreate != nil {
+		b.afterCreate(r)
+	}
 	b.conversationIDs = append(b.conversationIDs, r.Plan.Agents[0].ConversationID)
 	d := b.Detect()
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: d.Profile.Identity(), Binding: launch.BindingRecord{
