@@ -23,6 +23,7 @@ const (
 	teamNewBrowserPreviewTTL       = 15 * time.Minute
 	teamNewBrowserFutureSkew       = time.Minute
 	teamNewBrowserPasskeyRefusal   = "team creation requires a passkey"
+	teamNewBrowserExpiredRefusal   = "team creation confirmation expired; preview again"
 	teamNewBrowserChangedRefusal   = "team creation confirmation is no longer valid; preview again"
 	teamNewBrowserUnsafeDisplayRef = "team creation preview contains unsafe display characters"
 )
@@ -230,6 +231,30 @@ func (authority *teamNewBrowserAuthority) previewWithSnapshot(ctx context.Contex
 	return result
 }
 
+func teamNewBrowserConfirmationTime(start board.TeamCreateBrowserStart, now time.Time) (time.Time, error) {
+	previewedAt, err := time.Parse(time.RFC3339Nano, start.PreviewedAt)
+	if err != nil || now.Before(previewedAt.Add(-teamNewBrowserFutureSkew)) {
+		return time.Time{}, errors.New(teamNewBrowserChangedRefusal)
+	}
+	if now.After(previewedAt.Add(teamNewBrowserPreviewTTL)) {
+		return time.Time{}, errors.New(teamNewBrowserExpiredRefusal)
+	}
+	return previewedAt, nil
+}
+
+func (authority *teamNewBrowserAuthority) verifyConfirmationDigest(start board.TeamCreateBrowserStart,
+	request board.TeamCreateRequest, trustToken string) error {
+	mission := sha256.Sum256([]byte(request.Mission))
+	expectedDigest, err := authority.confirmationDigest(teamNewBrowserConfirmation{Version: 1, ActionID: start.ActionID,
+		PreviewedAt: start.PreviewedAt, MissionFingerprint: "sha256:" + hex.EncodeToString(mission[:]), TrustToken: trustToken})
+	providedDigest, decodeErr := hex.DecodeString(start.ConfirmationDigest)
+	expectedRaw, expectedDecodeErr := hex.DecodeString(expectedDigest)
+	if err != nil || decodeErr != nil || expectedDecodeErr != nil || subtle.ConstantTimeCompare(expectedRaw, providedDigest) != 1 {
+		return errors.New(teamNewBrowserChangedRefusal)
+	}
+	return nil
+}
+
 func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board.Store, env board.Env, state board.Snapshot,
 	q board.AnswerRequest) board.AnswerResult {
 	start, err := board.DecodeTeamCreateBrowserStartPayload(q.Payload)
@@ -260,33 +285,18 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 		result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
 		return result
 	}
-	previewedAt, err := time.Parse(time.RFC3339Nano, start.PreviewedAt)
+	previewedAt, err := teamNewBrowserConfirmationTime(start, env.Now())
 	if err != nil {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
+		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
 	}
-	now := env.Now()
-	if now.After(previewedAt.Add(teamNewBrowserPreviewTTL)) {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: "team creation confirmation expired; preview again"}
-	}
-	if now.Before(previewedAt.Add(-teamNewBrowserFutureSkew)) {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
-	}
-	preview, created, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
-	passkeyRequired := preview.PasskeyRequired
+	_, created, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal, LogCause: teamCreateLogCause(err, teamNewBrowserChangedRefusal)}
 	}
-	mission := sha256.Sum256([]byte(request.Mission))
-	expectedDigest, err := authority.confirmationDigest(teamNewBrowserConfirmation{Version: 1, ActionID: start.ActionID,
-		PreviewedAt: start.PreviewedAt, MissionFingerprint: "sha256:" + hex.EncodeToString(mission[:]), TrustToken: created.TrustToken})
-	providedDigest, decodeErr := hex.DecodeString(start.ConfirmationDigest)
-	expectedRaw, expectedDecodeErr := hex.DecodeString(expectedDigest)
-	if err != nil || decodeErr != nil || expectedDecodeErr != nil || subtle.ConstantTimeCompare(expectedRaw, providedDigest) != 1 {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
+	if err := authority.verifyConfirmationDigest(start, request, created.TrustToken); err != nil {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
 	}
-	if passkeyRequired {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserPasskeyRefusal, PasskeyRequired: true}
-	}
+	created.browserConfirmationDigest = start.ConfirmationDigest
 	return submitTeamNewActionWithApply(ctx, store, env, created, q, authority.applyLaunch())
 }
 
@@ -300,4 +310,40 @@ func (authority *teamNewBrowserAuthority) startWithProof(ctx context.Context, st
 		return board.AnswerResult{ActionID: q.ActionID, Reason: "the published board is unavailable"}
 	}
 	return authority.start(ctx, store, env, state, q)
+}
+
+// signoffDigest verifies a fresh confirmation before the signoff route issues
+// a Start-time challenge. It performs no reservation or other owner mutation.
+func (authority *teamNewBrowserAuthority) signoffDigest(ctx context.Context, store board.Store, env board.Env,
+	q board.AnswerRequest, credentialID string) (string, error) {
+	start, err := board.DecodeTeamCreateBrowserStartPayload(q.Payload)
+	if q.Action != board.ActionTeamCreate || err != nil || q.ActionID != start.ActionID {
+		return "", errors.New("invalid browser team creation")
+	}
+	previewedAt, err := teamNewBrowserConfirmationTime(start, env.Now())
+	if err != nil {
+		return "", err
+	}
+	if result, done := ownerAnswerPreflight(store, env, q); done {
+		return "", errors.New(result.Reason)
+	}
+	request, err := board.DecodeTeamCreatePayload(start.Request)
+	if err != nil {
+		return "", errors.New(teamNewBrowserChangedRefusal)
+	}
+	state, err := store.ReadContext(ctx)
+	if err != nil {
+		return "", errors.New("the published board is unavailable")
+	}
+	preview, _, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
+	if err != nil {
+		return "", errors.New(teamNewBrowserChangedRefusal)
+	}
+	if err := authority.verifyConfirmationDigest(start, request, preview.TrustToken); err != nil {
+		return "", err
+	}
+	if !preview.PasskeyRequired {
+		return "", errors.New("team creation does not require a passkey")
+	}
+	return board.TeamCreateSignoffDigest(credentialID, start.ActionID, start.ConfirmationDigest), nil
 }
