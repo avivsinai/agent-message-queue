@@ -18,6 +18,21 @@ type WorkDoneRow struct {
 	Link       string
 }
 
+func (r WorkDoneRow) HasFinishedAt() bool { return !r.FinishedAt.IsZero() }
+func (r WorkDoneRow) HasUpdatedAt() bool  { return !r.UpdatedAt.IsZero() }
+func (r WorkDoneRow) FinishedText() string {
+	return clockWords(r.FinishedAt)
+}
+func (r WorkDoneRow) UpdatedText() string {
+	return clockWords(r.UpdatedAt)
+}
+func (r WorkDoneRow) TeamLink() string {
+	if r.Session == "" {
+		return ""
+	}
+	return "#" + teamSessionID(r.Session)
+}
+
 // BuildWorkDone projects historical cards by finish time, then last update,
 // newest first. ID ascending breaks ties. Missing times remain zero.
 func BuildWorkDone(m Model) []WorkDoneRow {

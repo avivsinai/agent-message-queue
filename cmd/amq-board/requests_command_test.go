@@ -103,8 +103,14 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	if err := board.WriteHTML(&page, f.model, "test"); err != nil {
 		t.Fatal(err)
 	}
+	document := page.String()
+	start := strings.Index(document, `id="inbox/between"`)
+	end := strings.Index(document, `id="teams"`)
+	if start < 0 || end < start {
+		t.Fatal("Between agents panel is missing")
+	}
 	var commands []string
-	for _, line := range strings.Split(page.String(), "\n") {
+	for _, line := range strings.Split(document[start:end], "\n") {
 		i := strings.Index(line, "amq thread --id ")
 		if i < 0 {
 			continue
@@ -147,7 +153,7 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
-			t.Fatalf("printed command failed: %v: %s", err, out)
+			t.Fatalf("printed command failed: %v: %s\ncommand: %s", err, out, command)
 		}
 		if !bytes.Contains(out, []byte(want)) || bytes.Contains(out, []byte(unwanted)) {
 			t.Fatalf("printed command selected the wrong thread: %s", out)

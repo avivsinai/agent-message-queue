@@ -175,13 +175,29 @@ commands.
 The HTML uses one navigation tree as a desktop sidebar at 861 px and above.
 Narrow screens use the board menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
-Machine faces keep their registered IDs. The HTML routes are Teams, Work,
-Rules, Health, and Usage; Floor and Cost remain machine-view IDs. An index inside the Teams page lists each declared team,
+Machine faces keep their registered IDs. The HTML routes are New team, Inbox,
+Teams, Work, Rules, Health, and Usage; Floor and Cost remain machine-view IDs. An index inside the Teams page lists each declared team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
 remains available through its index link. No tokenless path redirects to a
 token-bearing address. Print removes navigation and gives every view a
 full-width column.
+
+Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
+from other completed, cancelled, and no-longer-tracked work, and preserves the
+existing evidence and commands in closed details. Retro reads stored measured
+request and owner-wait facts. Its schedule runs on every second Monday at
+06:30 in the owner's time zone, on the first production sync or board read
+after the slot, when the last run is at least 13 days old. Static HTML never
+runs the scheduler. The authenticated **Run now** POST computes without sending
+mail and does not move the schedule anchor. A held claim reports `a retro run
+is in progress`. Corrupt schedule state and claims stay visible as sanitized
+errors.
+
+Rules includes applied rule-written Tool permissions and their existing Forget
+commands. Pending permission questions remain in Inbox. Health orders its
+sections as Problems, Sources, and This Mac. Only the status projection's lead
+problems appear in Problems; partial source reads stay in Sources.
 
 The Team page also shows a read-only chart from the same team records and
 seat projection. One recorded coordinator sits above every open team.

@@ -186,6 +186,10 @@ type Model struct {
 	// and attributed opinions, outside task and work counts.
 	Orders   []StandingOrder `json:"orders"`
 	Requests RequestView     `json:"requests"`
+	// Retro is the stored schedule result. It is loaded without running the
+	// scheduler and never changes machine-readable views.
+	Retro           *RetroScheduleData `json:"-"`
+	RetroRunEnabled bool               `json:"-"`
 	// Projects is optional companion data attached by a bound store after
 	// the pure snapshot projection. It is never inferred from queue messages.
 	Projects *ProjectSet `json:"projects,omitempty"`

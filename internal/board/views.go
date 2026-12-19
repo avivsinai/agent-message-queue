@@ -131,7 +131,7 @@ var boardViews = viewRegistry{
 	{
 		ID: "orders", Title: "Rules", route: "rules", nav: primaryNav,
 		page: func(_ *pageData, m Model) any {
-			return rulesViewPage{Orders: m.Orders, Instructions: buildInstructionPage(m)}
+			return rulesViewPage{Orders: m.Orders, Instructions: buildInstructionPage(m), Permissions: m.ToolPermissions}
 		},
 		text:    writeOrders,
 		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
@@ -318,6 +318,14 @@ func buildTeamHTMLViewPage(p *pageData, m Model) TeamViewPage {
 type rulesViewPage struct {
 	Orders       []StandingOrder
 	Instructions instructionViewPage
+	Permissions  *ToolPermissions
+}
+
+func (p rulesViewPage) PermissionCount(answer ToolPermissionAnswer) int {
+	if p.Permissions == nil {
+		return 0
+	}
+	return p.Permissions.Counts[answer]
 }
 
 type viewLink struct {

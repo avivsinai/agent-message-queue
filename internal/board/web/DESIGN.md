@@ -132,6 +132,12 @@ Inline disclosures reveal context in place. Source-quote line breaks and tabs ar
 - Flat surfaces, fine dividers, and restrained teal selection.
 - Native inline disclosures and visible keyboard focus.
 - Seven HTML routes: New team, Inbox, Teams, Work, Rules, Health, and Usage.
+- Work has three ordinary panels: Work, Done, and Retro. Done rows retain
+  evidence and commands inside closed disclosures. Retro places schedule and
+  Run now above measured rows; missing runs and errors remain written states.
+  Health is ordered Problems, Sources, This Mac. Rules separates standing
+  rules, owner instructions, and applied Tool permissions. Usage retains its
+  measurements without inferred totals.
 - Teal is reserved for actions, links, and navigation; amber marks blocking work and seats that need a look.
 - Stage marks that fill as work advances: an empty circle for Backlog, a quarter, half, and three quarters for Ready, In progress, and In review, a full disc for Shipped, and a square for Blocked.
 - Seat plates group by session, with a written state, evidence and activity. State glyphs accompany their labels.

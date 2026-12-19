@@ -1,6 +1,7 @@
 <section class="view" id="{{.Route}}" data-view="{{.Route}}" aria-labelledby="heading-{{.Route}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
   <div class="view-heading"><div><h1 id="heading-{{.Route}}">{{.Title}}</h1><p class="view-description">Standing rules apply all the time. One-time instructions are tracked until they are done.</p></div></div>
-  <h2>Standing rules</h2>
+  <h2 class="section">Standing rules <span class="aside">{{len .Data.Orders}}</span></h2>
+  <div class="explain"><div><p class="what">A standing rule is an instruction that every agent it names follows, every time, until you remove it.</p></div><div><p class="ex-label">Example</p><blockquote>“Run the full test suite before you push.”</blockquote></div></div>
   {{if .WriteToken}}<form data-add-order hidden><label>New standing rule<textarea name="text" rows="3" required></textarea></label> <label>Audience<select name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label>Role or session name<input name="audience_name" autocomplete="off"></label> <button type="submit">Add rule</button><p role="status"></p></form>{{end}}
   <div class="work-list">{{range .Data.Orders}}
     <article class="strip"><div class="item-main"><p class="order-body">{{.Body}}</p><p class="item-meta">{{.Audience}} · {{.Sender}} · <time datetime="{{.Created}}">{{.Created}}</time></p>
@@ -9,7 +10,8 @@
   {{else}}<div class="empty"><h2>No active standing rules.</h2></div>{{end}}</div>
 
   <section data-owner-instructions aria-labelledby="rules-instructions-heading">
-    <h2 id="rules-instructions-heading">One-time instructions</h2>
+    <h2 id="rules-instructions-heading" class="section">One-time instructions</h2>
+    <div class="explain"><div><p class="what">A one-time instruction is one thing you told a lead to do. The board tracks it until it is done or you drop it. If the lead does something else, it asks you in Inbox.</p></div><div><p class="ex-label">Example</p><blockquote>“Ship the refund check before Friday.”</blockquote></div></div>
     {{with .Data.Instructions}}
     <p class="item-meta">{{.UnrecordedText}}</p>
     {{if .HistoryUnread}}<p class="item-meta">Deviation history not read: it is too large to read.</p>{{end}}
@@ -47,4 +49,22 @@
     {{end}}
     {{end}}
   </section>
+  {{with .Data.Permissions}}<section aria-labelledby="rules-permissions-heading">
+    <h2 class="section" id="rules-permissions-heading">Tool permissions <span class="aside">{{len .Items}}</span></h2>
+    <div class="explain"><div><p class="what">When an agent asks to run a command, AMQ groups the request into a pattern and asks you once. Your answer applies to later requests that match.</p></div><div><p class="ex-label">Example</p><blockquote>“Push to a Git remote” covers <code class="code-inline">git push origin main</code> and <code class="code-inline">git push origin fix/retry</code>.</blockquote></div></div>
+    {{range .Errors}}<p class="read-error">Permission records for {{.Project}} could not be read ({{.Code}}).</p>{{end}}
+    <div class="filters" role="group" aria-label="Show permissions" data-permission-filters hidden>
+      <button type="button" class="chip" data-permission-filter="all" aria-pressed="false">All <span class="n">{{$.Data.PermissionCount "all"}}</span></button>
+      <button type="button" class="chip" data-permission-filter="rule" aria-pressed="false">Rule written <span class="n">{{$.Data.PermissionCount "rule"}}</span></button>
+      <button type="button" class="chip" data-permission-filter="remembered" aria-pressed="false">Remembered <span class="n">{{$.Data.PermissionCount "remembered"}}</span></button>
+      <button type="button" class="chip" data-permission-filter="blocked" aria-pressed="false">Blocked <span class="n">{{$.Data.PermissionCount "blocked"}}</span></button>
+    </div>
+    <div class="list" data-permission-empty hidden><div class="empty"><h2>No tool permissions match.</h2><p>Pick All to see every decided pattern.</p></div></div>
+    <div class="list">{{range .Items}}<article class="row" data-permission-kind="{{.Answer}}">
+      <p class="rule-text">{{.Pattern}}</p>
+      <p class="row-meta"><span class="state-tag{{if eq .Answer "blocked"}} is-warn{{else if eq .Answer "rule"}} is-good{{end}}">{{if eq .Answer "rule"}}Rule written{{else if eq .Answer "remembered"}}Remembered{{else}}Blocked{{end}}</span><span class="risk-tag">Risk: {{.Risk}}</span><span>Project: {{.Project}}</span><span>Last seen <time datetime="{{.LastSeen}}">{{.LastSeen}}</time></span></p>
+      {{with .Forget}}<div class="actions"><button type="button" class="btn ghost small copy" data-command="{{.Command}}">Copy forget command</button><details class="more"><summary>Details</summary><div class="more-body">{{template "cmd" .}}</div></details></div>{{end}}
+    </article>{{else}}<div class="empty"><h2>No tool permissions yet.</h2><p>Agents ask in your Inbox the first time they need a kind of command.</p></div>{{end}}</div>
+  </section>{{end}}
+  <p class="muted small">Permission questions that wait on you are in your <a href="#inbox">Inbox</a>.</p>
 </section>

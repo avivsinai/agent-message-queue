@@ -95,7 +95,7 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, unknow
 			replied = append(replied, row)
 			continue
 		}
-		row.Read = progressReadAction(message)
+		row.Read = request.read
 		open = append(open, row)
 	}
 	for _, rows := range [][]InboxBetweenRow{open, replied, unknown} {

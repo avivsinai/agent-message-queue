@@ -8,23 +8,6 @@ import (
 	"time"
 )
 
-type pageHistory struct {
-	Description, Empty string
-	Strips             []pageStrip
-}
-
-func buildHistoryPage(m Model, now time.Time, live map[[2]string]string) pageHistory {
-	history := pageHistory{Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
-	historical := newestCards(m.Historical)
-	if omitted := len(m.Historical) - len(historical); omitted > 0 {
-		history.Description += " Showing the " + strconv.Itoa(len(historical)) + " most recently updated of " + pluralize(len(m.Historical), "task") + "; " + jsonPointer + "."
-	}
-	for _, card := range historical {
-		history.Strips = append(history.Strips, buildStrip(card, now, live))
-	}
-	return history
-}
-
 // coverageGaps lists the sources a view rests on that were not fully read.
 func coverageGaps(sources []SourceView, relevant func(SourceView) bool) pageGaps {
 	var gaps pageGaps
@@ -42,7 +25,8 @@ type pageFlow struct {
 	Coverage pageGaps
 	Stages   []pageStage
 	Dispatch projectDispatchPage
-	History  pageHistory
+	Done     []pageWorkDoneRow
+	Retro    pageRetro
 	// Attention is the one line that says what waits on the owner and
 	// links to the Inbox; it replaces the Needs you tiles and the unread
 	// gates.
@@ -59,6 +43,11 @@ type pageAttention struct {
 	// View is the board view the link opens: every link to a view carries
 	// data-view-link so the navigation handler opens it at the top.
 	View string
+}
+
+type pageWorkDoneRow struct {
+	WorkDoneRow
+	Strip pageStrip
 }
 
 type pageStage struct {
@@ -79,7 +68,14 @@ var stageEmpty = map[Stage]string{
 // buildFlowPage renders Flow: one column per stage, with one attention line
 // that links to the Inbox, where what waits on the owner lives.
 func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
-	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), History: buildHistoryPage(m, now, live)}
+	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), Retro: buildRetroPage(m, now)}
+	historical := map[string]Card{}
+	for _, card := range m.Historical {
+		historical[card.ID] = card
+	}
+	for _, row := range BuildWorkDone(m) {
+		f.Done = append(f.Done, pageWorkDoneRow{WorkDoneRow: row, Strip: buildStrip(historical[row.ID], now, live)})
+	}
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		st := pageStage{ID: string(v.ID), Title: v.Title, Count: len(v.CardIDs) + v.Omitted, Empty: stageEmpty[v.ID]}

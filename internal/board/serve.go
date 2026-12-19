@@ -71,6 +71,8 @@ type Live struct {
 	// read face. Dialog resolves writes through the same fresh projection.
 	Dialogs func(context.Context, *Model, time.Time) error
 	Dialog  SubmitDialogAnswer
+	// RetroRun runs the scheduler's manual path under the same claim.
+	RetroRun func(context.Context) (bool, error)
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
 	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
 	// Load reads the configuration, as LoadConfig does.
@@ -509,6 +511,10 @@ func (l *Live) Handler(token, host string) http.Handler {
 		}
 		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
 			l.handleSignoffAnswer(w, r, host)
+			return
+		}
+		if rest == "retro/run" && r.URL.EscapedPath() == "/"+token+"/retro/run" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.RetroRun != nil {
+			l.handleRetroRun(w, r, r.Host)
 			return
 		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {

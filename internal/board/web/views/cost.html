@@ -2,12 +2,12 @@
 <section class="view view-cost" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
   <div class="view-heading"><div>
     <h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
-    <p class="view-description">Machine-wide usage and cost from local history, with project usage and plan limits below.</p>
+    <p class="view-description">How much of each plan your agents have used, what they cost, and which models deliver.</p>
   </div>{{template "machine-history-windows" .Machine}}</div>
+  <p class="lead-sub">Costs are estimates from token counts at list prices. A subscription plan does not charge per token.</p>
   {{template "machine-history" .Machine}}
-  {{with .ProjectSource}}<h2 class="cost-section-title">Project/fleet plan limits and usage</h2>{{end}}
+  <h2 class="section">Plan limits</h2>
   <section class="cost-summary{{if .ProjectSource}} plan-limits-card{{end}}">
-      {{if .ProjectSource}}<h3>Plan limits</h3>{{end}}
       {{with .WindowNotice}}<p class="cost-note">{{.}}</p>{{end}}
       {{if .ProjectSource}}<p class="cost-note project-facts-source">{{.ProjectSource}}</p>
         {{with .Headline}}<p class="cost-headline project-cost-line">{{.}}</p>{{end}}
@@ -39,6 +39,7 @@
     </section>
   {{if .HasUsage}}
   {{if and .Kinds (not .ProjectSource)}}{{template "cost-limits" .}}{{end}}
+  <h2 class="section">Cost by agent, {{.Window}}</h2>
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
@@ -55,7 +56,7 @@
   {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads.{{if $.HasView "health"}} <a href="#health" data-view-link="health">Health</a> says what this snapshot read.{{end}}</p></div></div>{{end}}
   <section id="usage-models" aria-labelledby="usage-models-heading">
     {{$page := .Outcomes}}
-    <h2 id="usage-models-heading">Models</h2>
+    <h2 id="usage-models-heading" class="section">Models</h2>
     <p class="view-description">Delivery outcomes and cost by model, team and task size. Rates use delivered tasks; unavailable is never zero.</p>
     {{if not $page.Available}}
     <p class="empty models-empty" data-availability="not_recorded">Model metrics are not recorded in this snapshot.</p>

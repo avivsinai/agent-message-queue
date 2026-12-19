@@ -156,7 +156,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	for _, want := range []string{"Fleet: 2 problems", "Stalled seat", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
+	for _, want := range []string{"2 problems are for a lead to fix", "Stalled seat", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Health misses %q", want)
 		}
@@ -166,7 +166,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 	if err := WriteHTML(&page, quiet, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Fleet: no problems", "No sources enabled; coverage is incomplete."} {
+	for _, want := range []string{"0 problems are for a lead to fix", "No sources enabled; coverage is incomplete."} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("quiet Health misses %q", want)
 		}

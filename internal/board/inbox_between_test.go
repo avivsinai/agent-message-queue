@@ -17,7 +17,7 @@ func inboxBetweenRequest(id string, created time.Time) Request {
 	}
 	return Request{Message: message, Summary: "short summary", Recipients: []RequestRecipient{{
 		Handle: "lead", Session: "checkout-api", Scoped: true, LaterAssessed: true, DirectReplies: []string{},
-	}}}
+	}}, read: &Action{Argv: []string{"amq", "thread", "--id", id}, Command: "amq thread --id " + id}}
 }
 
 func inboxBetweenIDs(rows []InboxBetweenRow) []string {

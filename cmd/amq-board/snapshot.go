@@ -237,7 +237,7 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, retroEnabled: true, retroRunner: env.Run}
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
@@ -309,6 +309,9 @@ type syncRun struct {
 	unrecordedHas          bool
 	unrecordedEvidenceRead bool
 	unrecordedMemo         unrecordedMemo
+	retroEnabled           bool
+	retro                  *retroScheduler
+	retroRunner            retroScheduleRunner
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -532,6 +535,18 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
+	}
+	if r.retroEnabled {
+		if r.retro == nil {
+			runner := r.retroRunner
+			if runner == nil {
+				runner = execRunner{}
+			}
+			r.retro = newProductionRetroScheduler(store, state, cfg, runner)
+		}
+		if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
+			r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+		}
 	}
 	nextUnrecordedMemo.generation = state.Generation
 	r.unrecordedMemo = nextUnrecordedMemo

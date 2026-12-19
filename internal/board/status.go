@@ -213,23 +213,6 @@ func statusMissingDetail(code string) string {
 	}
 }
 
-type statusTile struct {
-	Label, Value, Note, Link string
-	Hot                      bool
-}
-
-type statusTeam struct {
-	Name    string
-	Seats   []statusSeat
-	HasAsks bool
-}
-
-type statusSeat struct {
-	Handle, Role, State, Reason, Activity, Why string
-	Problem                                    bool
-	Asks                                       []Ask
-}
-
 type statusSource struct {
 	Name, Detail, State string
 	Alert, Partial      bool
@@ -253,24 +236,16 @@ type statusPage struct {
 	Board          statusSource
 	Wake           statusSource
 	Sources        []statusSource
-	Tiles          []statusTile
 	Missing        []statusMissingFact
-	Needs          []statusOwnerItem
-	NeedsEmpty     string
-	MoreNeeds      int
 	Problems       []pageProblem
 	More           []pageProblem
 	Empty          string
-	Teams          []statusTeam
-	Turns          []statusTurn
-	TurnsEmpty     string
-	TurnsNote      string
 	Releases       []UnreleasedSummary
 	BoardPublisher string
-}
-
-type statusOwnerItem struct {
-	Title, Kind, From, Link string
+	SourcesFull    int
+	SourcesTotal   int
+	ProblemCount   int
+	Limits         []pageCostLimit
 }
 
 func hasEnabledSources(sources []SourceView) bool {
@@ -289,7 +264,7 @@ func statusViewPage(page *pageData, m Model) any {
 	if page != nil {
 		health = page.Health
 	}
-	p := statusPage{Unavailable: v.Unavailable, Health: health, Problems: []pageProblem{}, Turns: statusTurnRows(m.Usage, m.GeneratedAt)}
+	p := statusPage{Unavailable: v.Unavailable, Health: health, Problems: []pageProblem{}}
 	for _, code := range v.Missing {
 		p.Missing = append(p.Missing, statusMissingFact{Code: code, Detail: statusMissingDetail(code)})
 	}
@@ -304,55 +279,19 @@ func statusViewPage(page *pageData, m Model) any {
 	} else {
 		p.Empty = "No check rule fired for this publication."
 	}
+	byRow := map[string]pageProblem{}
 	for _, problem := range v.Problems {
-		row := buildFloorProblem(m, problem, m.GeneratedAt)
-		if len(p.Problems) < 5 {
-			p.Problems = append(p.Problems, row)
-		} else {
-			p.More = append(p.More, row)
-		}
+		byRow[healthProblemName(problem)+"\x00"+string(problem.Kind)+"\x00"+problem.Text] = buildFloorProblem(m, problem, m.GeneratedAt)
 	}
-	problemCount, problemNote := statusProblemSummary(v)
-	teamsWorking, teamsNote := "-", "measurement incomplete"
-	if v.TeamsTotal == 0 {
-		teamsNote = "no declared team roles"
-	}
-	if v.TeamsWorking != nil {
-		teamsWorking = strconv.Itoa(*v.TeamsWorking)
-		teamsNote = fmt.Sprintf("of %d teams", v.TeamsTotal)
-	} else if v.Unavailable != "" {
-		teamsNote = "check unavailable"
-	}
-	codersWorking, codersNote := "-", "measurement incomplete"
-	if v.CodersTotal == 0 {
-		codersNote = "no declared coder roles"
-	}
-	if v.CodersWorking != nil {
-		codersWorking = strconv.Itoa(*v.CodersWorking)
-		codersNote = fmt.Sprintf("of %s", pluralize(v.CodersTotal, "coder"))
-	} else if v.Unavailable != "" {
-		codersNote = "check unavailable"
-	}
-	needsYou, needsNote := strconv.Itoa(len(v.NeedsYou)), "nothing waits"
-	if len(v.NeedsYou) > 0 {
-		needsNote = "in the Inbox"
-	}
-	if v.NeedsYouUnavailable != "" {
-		needsYou, needsNote = "-", "tool approvals unknown"
-	}
-	if v.Unavailable != "" {
-		needsYou, needsNote = "-", "check unavailable"
-	}
-	p.NeedsEmpty = "Nothing waits for you."
-	if v.NeedsYouUnavailable != "" {
-		p.NeedsEmpty = "Tool approval state is unknown; other requests may be missing."
-	}
-	openRequests, openNote := "-", "check unavailable"
-	if v.OpenRequests != nil {
-		openRequests = strconv.Itoa(*v.OpenRequests)
-		openNote = "open"
-		if v.OpenRequestsPartial {
-			openNote = fmt.Sprintf("at least %d open", *v.OpenRequests)
+	visible, hidden := BuildHealthProblems(m)
+	p.ProblemCount = len(visible) + len(hidden)
+	for _, rows := range []struct {
+		items []HealthProblem
+		to    *[]pageProblem
+	}{{visible, &p.Problems}, {hidden, &p.More}} {
+		for _, item := range rows.items {
+			key := item.Name + "\x00" + item.State + "\x00" + item.Detail
+			*rows.to = append(*rows.to, byRow[key])
 		}
 	}
 	if !m.PublishedAt.IsZero() {
@@ -360,71 +299,6 @@ func statusViewPage(page *pageData, m Model) any {
 		if age > 0 {
 			p.Age = "board " + windowForPeople(age) + " old"
 		}
-	}
-	p.Tiles = []statusTile{
-		{Label: "Needs you", Value: needsYou, Note: needsNote, Link: "#inbox", Hot: len(v.NeedsYou) > 0 && v.Unavailable == "" && v.NeedsYouUnavailable == ""},
-		{Label: "Teams working", Value: teamsWorking, Note: teamsNote},
-		{Label: "Coders working", Value: codersWorking, Note: codersNote},
-		{Label: "Problems", Value: problemCount, Note: problemNote, Hot: len(v.Problems) > 0},
-		{Label: "Open requests", Value: openRequests, Note: openNote},
-	}
-	for i, item := range v.NeedsYou {
-		if i == 5 {
-			p.MoreNeeds = len(v.NeedsYou) - i
-			break
-		}
-		href := ""
-		if page != nil && page.HasView("inbox") {
-			href = "#" + page.Inbox.link(item.ID)
-		}
-		p.Needs = append(p.Needs, statusOwnerItem{Title: cleanTitle(item.Title), Kind: clean(item.Kind), From: clean(item.From), Link: href})
-	}
-	cards := m.FlowCards()
-	bySeat := map[string]StatusSeat{}
-	for _, seat := range v.Seats {
-		bySeat[seat.Station.Session+"\x00"+seat.Station.Handle] = seat
-	}
-	addSeat := func(team *statusTeam, seat TeamSeat) {
-		key := seat.Session + "\x00" + seat.Handle
-		if seat.Role == "coordinator" {
-			return
-		}
-		role := clean(seat.Role)
-		if role == "" {
-			role = "unknown role"
-		}
-		station := Station{Session: seat.Session, Handle: seat.Handle, Harness: seat.Harness, State: seat.State, StateWhy: seat.StateWhy, HookActivity: seat.Activity}
-		var exact StatusSeat
-		if found, ok := bySeat[key]; ok {
-			exact = found
-			station = exact.Station
-		}
-		sum := summarizeStation(station, cards, m.Config, m.GeneratedAt)
-		team.HasAsks = team.HasAsks || len(exact.Asks) > 0
-		team.Seats = append(team.Seats, statusSeat{
-			Handle: clean(seat.Handle), Role: role, State: statusSeatState(seat.State),
-			Reason: clean(seat.StateWhy), Activity: clean(sum.HookLine),
-			Why: clean(sum.Older), Problem: len(exact.ProblemKinds) > 0, Asks: exact.Asks,
-		})
-	}
-	for _, group := range v.Teams {
-		if len(group.Agents) == 0 {
-			continue
-		}
-		team := statusTeam{Name: clean(sessionLabel(group.Session)), Seats: []statusSeat{}}
-		for _, seat := range group.Agents {
-			addSeat(&team, seat)
-		}
-		if len(team.Seats) > 0 {
-			p.Teams = append(p.Teams, team)
-		}
-	}
-	others := statusTeam{Name: "Not on a team", Seats: []statusSeat{}}
-	for _, seat := range v.NotOnTeam {
-		addSeat(&others, seat)
-	}
-	if len(others.Seats) > 0 {
-		p.Teams = append(p.Teams, others)
 	}
 	boardDetail := "published " + m.PublishedAt.UTC().Format(time.RFC3339)
 	if !m.ConfirmedAt.IsZero() {
@@ -451,6 +325,12 @@ func statusViewPage(page *pageData, m Model) any {
 		p.Wake.Partial = live < len(m.Stations)
 	}
 	for _, src := range v.Coverage {
+		if src.Status != StatusDisabled {
+			p.SourcesTotal++
+		}
+		if src.Status == StatusOK && !src.Partial && !src.ReadFailed {
+			p.SourcesFull++
+		}
 		state := clean(string(src.Status))
 		if src.ReadFailed {
 			state = "read failed"
@@ -463,19 +343,16 @@ func statusViewPage(page *pageData, m Model) any {
 			state = "not present"
 		}
 		p.Sources = append(p.Sources, statusSource{
-			Name:   "Source " + sourceDisplayName(src.Name),
+			Name:   sourceDisplayName(src.Name),
 			Detail: statusSourceDetail(src, m.Config, m.GeneratedAt),
 			State:  state, Alert: !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed), Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
 		})
 	}
-	if v.TurnsUnavailable != "" {
-		p.TurnsEmpty = v.TurnsUnavailable
-	} else if len(v.LeadTurns) == 0 {
-		p.TurnsEmpty = "The board has no turn counts yet."
-	}
-	p.TurnsNote = v.TurnsNote
 	p.Releases = v.Unreleased
 	p.BoardPublisher = v.BoardPublisher
+	if m.Usage != nil {
+		p.Limits = accountLimitPages(m.Usage, m.GeneratedAt)
+	}
 	return p
 }
 

@@ -178,7 +178,56 @@
     });
     applyInboxFilter(view, inboxFilter);
   }
+  function syncWorkTabs(view) {
+    if (!view || view.dataset.view !== "work") { return; }
+    var requested = "";
+    try { requested = decodeURIComponent(window.location.hash); } catch (e) { /* Board is the safe route. */ }
+    var selected = {"#work/done":"done", "#work/retro":"retro"}[requested] || "board";
+    Array.prototype.forEach.call(view.querySelectorAll("[data-work-panel]"), function (panel) { panel.hidden = panel.dataset.workPanel !== selected; });
+    Array.prototype.forEach.call(view.querySelectorAll("[data-work-tab]"), function (tab) {
+      if (tab.dataset.workTab === selected) { tab.setAttribute("aria-current", "page"); }
+      else { tab.removeAttribute("aria-current"); }
+    });
+  }
+  var permissionFilter = "all";
+  function applyPermissionFilter(view, kind) {
+    if (!view || view.dataset.view !== "rules") { return; }
+    var bar = view.querySelector("[data-permission-filters]");
+    if (!bar) { return; }
+    var buttons = Array.prototype.slice.call(bar.querySelectorAll("[data-permission-filter]"));
+    var valid = buttons.some(function (button) { return button.dataset.permissionFilter === kind; });
+    permissionFilter = valid ? kind : "all";
+    bar.hidden = false;
+    buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.dataset.permissionFilter === permissionFilter)); });
+    var shown = 0;
+    Array.prototype.forEach.call(view.querySelectorAll("[data-permission-kind]"), function (row) {
+      var visible = permissionFilter === "all" || row.dataset.permissionKind === permissionFilter;
+      row.hidden = !visible;
+      if (visible) { shown++; }
+    });
+    var empty = view.querySelector("[data-permission-empty]");
+    if (empty) { empty.hidden = shown !== 0; }
+  }
+  async function runRetro(button) {
+    var view = button.closest(".view"), result = view.querySelector("[data-retro-result]");
+    button.disabled = true; button.textContent = "Running…";
+    if (result) { result.textContent = ""; }
+    try {
+      var response = await fetch("retro/run", {method:"POST", headers:{"Content-Type":"application/json", "X-AMQ-Write-Token":view.dataset.writeToken}, body:"{}"});
+      var body = await response.json();
+      if (result) { result.textContent = body.reason || (response.ok ? "Retro run complete." : "Retro run failed."); }
+    } catch (error) {
+      if (result) { result.textContent = "Retro run could not be reached."; }
+    } finally {
+      button.disabled = false; button.textContent = "Run now";
+      check(false);
+    }
+  }
   document.addEventListener("click", function (event) {
+    var retro = event.target.closest && event.target.closest("[data-retro-run]");
+    if (retro) { event.preventDefault(); runRetro(retro); return; }
+    var permission = event.target.closest && event.target.closest("[data-permission-filter]");
+    if (permission) { event.preventDefault(); applyPermissionFilter(permission.closest(".view"), permission.dataset.permissionFilter); return; }
     var button = event.target.closest && event.target.closest("[data-inbox-filter]");
     if (!button) { return; }
     var view = button.closest(".view-inbox");
@@ -209,6 +258,8 @@
     if (content) { content.classList.toggle("is-wide", current === "teams" || current === "work"); }
     views.forEach(function (view) { view.hidden = view !== chosen; });
     if (current === "inbox") { syncInboxTabs(chosen); }
+    if (current === "work") { syncWorkTabs(chosen); }
+    if (current === "rules") { applyPermissionFilter(chosen, permissionFilter); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
       if (current === "teams" && link.dataset.viewLink === "teams") { return; }

@@ -46,6 +46,10 @@ type serveSnapshot struct {
 	historySnapshot      *boardusage.HistoryViewSnapshot
 	historyUnavailable   bool
 	historyProblem       string
+
+	retroEnabled bool
+	retro        *retroScheduler
+	retroRunner  retroScheduleRunner
 }
 
 type historyViewStamp struct {
@@ -277,6 +281,27 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.reportHistoryProblem(logf, historyErr)
 	}
 	ownerStateDegraded := err != nil || probeErr != nil
+	if c.retroEnabled {
+		if c.retro == nil {
+			runner := c.retroRunner
+			if runner == nil {
+				runner = execRunner{}
+			}
+			c.retro = newProductionRetroScheduler(*c.store, retained, cfg, runner)
+		}
+		_, _, retroErr := c.retro.Sync(ctx, at, time.Local)
+		if retroErr != nil {
+			log.Printf("amq-board: retro schedule: %q", retroErr.Error())
+			logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+		}
+		page, loadErr := loadRetroSchedulePage(*c.store)
+		model.Retro = page
+		model.RetroRunEnabled = true
+		if loadErr != nil {
+			log.Printf("amq-board: retro schedule state: %q", loadErr.Error())
+			logf("%s", board.PublicCommandDetail("Retro schedule state could not be read", loadErr))
+		}
+	}
 	model.OverlayRevision = ownerOverlayRevision(ownerRevision, ownerStateDegraded)
 	if ownerStateDegraded {
 		model.InstructionsRead = false

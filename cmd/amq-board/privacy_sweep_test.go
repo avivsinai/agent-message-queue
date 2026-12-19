@@ -930,6 +930,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 			Build: func(context.Context, board.FileConfig) board.Model { return sweep.model },
 			Now:   time.Now, Logf: func(string, ...any) {}, Ctx: t.Context(), WriteToken: "privacy-write-token",
+			RetroRun: func(context.Context) (bool, error) { return true, nil },
 			Submit: func(_ context.Context, request board.AnswerRequest) board.AnswerResult {
 				submitted <- request
 				return board.AnswerResult{OK: true, ID: "privacy-response"}
@@ -954,6 +955,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					// event must not expose a review from another source.
 					requestPath = "review?event=missing&session=source"
 					status = http.StatusNotFound
+				case "retro/run":
+					method, status = http.MethodPost, http.StatusOK
+					body = strings.NewReader(`{}`)
 				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
