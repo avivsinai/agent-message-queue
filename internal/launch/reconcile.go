@@ -1270,6 +1270,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
+		plan.Provider = adapter.Name()
 		if journal.ApprovePi && adapter.Name() == PiProvider {
 			_, bypassArgs, err := PartitionStaticProviderArgs(PiProvider, cfg.Command[1:])
 			if err != nil {
