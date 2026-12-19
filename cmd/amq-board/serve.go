@@ -38,6 +38,15 @@ Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 `
 
+func liveOwnerWriteRefusal(store board.Store, env board.Env) func() (string, bool) {
+	return func() (string, bool) {
+		if notice := ownerAnswerNotice(env); notice != "" {
+			return notice, true
+		}
+		return boardOwnerWriteRefusalWithEnv(store, env)
+	}
+}
+
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
 	log := boardServeLog(os.Stderr)
@@ -138,6 +147,7 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
+	live.OwnerWriteRefusal = liveOwnerWriteRefusal(store, pinned)
 	live.RetroRun = func(ctx context.Context) (bool, error) {
 		scheduler := newProductionRetroScheduler(store, dir, execRunner{amqExe: amq})
 		_, attempted, err := scheduler.RunNow(ctx, time.Now(), time.Local)

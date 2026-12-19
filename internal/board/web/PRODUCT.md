@@ -156,8 +156,9 @@ structured identity controls how source records are grouped.
   last stored run is at least 13 days old. Static HTML reads stored state
   without running it. Scheduled owner mail requires `retro_mail: true` and is
   off by default. Run now uses the authenticated POST path, sends no mail, and
-  leaves the schedule anchor unchanged. Seat-pinned boards hide it and refuse
-  direct POSTs. A busy run reports that a retro run is in progress. Corrupt
+  leaves the schedule anchor unchanged. Boards without full owner-write
+  authority hide it and refuse direct POSTs. A busy run reports that a retro
+  run is in progress. Corrupt
   state and claims remain visible as sanitized errors.
 - Rules → Tool permissions lists applied rule-written rows only. Pending
   permission questions stay in Inbox → Waiting. Forget uses the existing

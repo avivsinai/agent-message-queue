@@ -24,17 +24,19 @@ func TestRetroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
 		return r
 	}
 	for _, tc := range []struct {
-		name       string
-		attempted  bool
-		mutate     func(*http.Request)
-		wantStatus int
-		wantReason string
-		notice     string
-		wantCalls  int
+		name         string
+		attempted    bool
+		mutate       func(*http.Request)
+		wantStatus   int
+		wantReason   string
+		notice       string
+		ownerRefused bool
+		wantCalls    int
 	}{
 		{name: "success", attempted: true, wantStatus: http.StatusOK, wantReason: "Retro run complete.", wantCalls: 1},
 		{name: "already running", wantStatus: http.StatusConflict, wantReason: "a retro run is in progress", wantCalls: 1},
 		{name: "seat pinned", attempted: true, notice: "board pinned to seat coder", wantStatus: http.StatusForbidden, wantReason: "Retro Run now is disabled for this board"},
+		{name: "owner guard refused", attempted: true, ownerRefused: true, wantStatus: http.StatusForbidden, wantReason: "Retro Run now is disabled for this board"},
 		{name: "bad token", attempted: true, mutate: func(r *http.Request) { r.Header.Set("X-AMQ-Write-Token", "wrong") }, wantStatus: http.StatusForbidden},
 		{name: "get refused", attempted: true, mutate: func(r *http.Request) { r.Method = http.MethodGet }, wantStatus: http.StatusMethodNotAllowed},
 	} {
@@ -42,6 +44,10 @@ func TestRetroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
 			attempted = tc.attempted
 			calls = 0
 			live.AnswerNotice = tc.notice
+			live.OwnerWriteRefusal = nil
+			if tc.ownerRefused {
+				live.OwnerWriteRefusal = func() (string, bool) { return "owner write refused", true }
+			}
 			r := request(http.MethodPost)
 			if tc.mutate != nil {
 				tc.mutate(r)

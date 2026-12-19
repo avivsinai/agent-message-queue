@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,6 +125,74 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	_, attempted, err = scheduler.RunNow(context.Background(), third.Add(time.Hour), time.UTC)
 	if !attempted || err == nil {
 		t.Fatalf("broken project config run = attempted %t, %v", attempted, err)
+	}
+	if err := os.WriteFile(configPath, []byte(`{"obligation_max_age":"later"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, attempted, err = scheduler.RunNow(context.Background(), third.Add(2*time.Hour), time.UTC)
+	if !attempted || err == nil || !strings.Contains(err.Error(), "obligation_max_age") {
+		t.Fatalf("invalid Retro duration run = attempted %t, %v", attempted, err)
+	}
+}
+
+func TestRetroRunUsesFullOwnerWriteGuard(t *testing.T) {
+	store, _ := retroServeStore(t)
+	for _, test := range []struct {
+		name       string
+		agentEnv   bool
+		seatPinned bool
+		badRoot    bool
+		wantStatus int
+		wantCalls  int
+	}{
+		{name: "owner allowed", wantStatus: http.StatusOK, wantCalls: 1},
+		{name: "runner agent marker", agentEnv: true, wantStatus: http.StatusForbidden},
+		{name: "seat pinned", seatPinned: true, wantStatus: http.StatusForbidden},
+		{name: "owner guard root mismatch", badRoot: true, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearBoardOwnerIdentity(t)
+			runner := execRunner{}
+			if test.agentEnv {
+				runner.amqEnv = []string{"CLAUDECODE=1"}
+			}
+			if test.seatPinned {
+				runner.initialActor = "coder"
+			}
+			env := board.Env{Run: runner}
+			root := store.BaseRoot
+			if test.badRoot {
+				root = t.TempDir()
+			}
+			t.Setenv("AM_ROOT", root)
+			calls := 0
+			live := board.Live{
+				Ctx: t.Context(), Now: time.Now, WriteToken: "write-token",
+				AnswerNotice: ownerAnswerNotice(env), OwnerWriteRefusal: liveOwnerWriteRefusal(store, env),
+				RetroRun: func(context.Context) (bool, error) { calls++; return true, nil },
+				Load:     func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
+				Build: func(context.Context, board.FileConfig) board.Model {
+					return board.Model{Config: board.DefaultConfig(), RetroRunEnabled: true, Retro: &board.RetroScheduleData{View: &board.RetroView{}}}
+				},
+				Logf: func(string, ...any) {},
+			}
+			live.Refresh(t.Context())
+			handler := live.Handler("read", "localhost:8080")
+			page := httptest.NewRecorder()
+			handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://localhost:8080/read/", nil))
+			if button := strings.Contains(page.Body.String(), "data-retro-run>"); button != (test.wantStatus == http.StatusOK) {
+				t.Fatalf("Run now button = %t, want %t", button, test.wantStatus == http.StatusOK)
+			}
+			req := httptest.NewRequest(http.MethodPost, "http://localhost:8080/read/retro/run", strings.NewReader(`{}`))
+			req.Header.Set("Origin", "http://localhost:8080")
+			req.Header.Set("X-AMQ-Write-Token", "write-token")
+			req.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			if response.Code != test.wantStatus || calls != test.wantCalls {
+				t.Fatalf("POST status = %d, calls = %d; want %d, %d: %s", response.Code, calls, test.wantStatus, test.wantCalls, response.Body.String())
+			}
+		})
 	}
 }
 

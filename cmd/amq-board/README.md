@@ -194,8 +194,9 @@ request and owner-wait facts. Its schedule runs on every second Monday at
 after the slot, when the last run is at least 13 days old. Static HTML never
 runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
 the default is off. The authenticated **Run now** POST computes without sending
-mail and does not move the schedule anchor. A seat-pinned board hides Run now
-and refuses its direct POST before the run starts. A held claim reports `a retro
+mail and does not move the schedule anchor. A board without full owner-write
+authority, including a seat pin, agent environment, or failed owner guard, hides
+Run now and refuses its direct POST before the run starts. A held claim reports `a retro
 run is in progress`. Corrupt schedule state and claims stay visible as sanitized
 errors.
 

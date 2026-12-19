@@ -60,15 +60,18 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 }
 
 func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {
-	cfg, warnings := loadConfig(projectDir)
-	var own []string
-	for _, warning := range warnings {
-		if strings.Contains(warning, "using defaults") || strings.Contains(warning, "obligation_max_age") || strings.Contains(warning, "retro_mail") {
-			own = append(own, warning)
+	cfg, _ := loadConfig(projectDir)
+	if cfg.ReadFailed {
+		return cfg, errors.New("board configuration could not be read")
+	}
+	var refused []string
+	for _, key := range cfg.RejectedKeys {
+		if key == "obligation_max_age" || key == "retro_mail" {
+			refused = append(refused, key)
 		}
 	}
-	if len(own) > 0 {
-		return cfg, errors.New(strings.Join(own, "; "))
+	if len(refused) > 0 {
+		return cfg, fmt.Errorf("retro configuration keys refused: %s", strings.Join(refused, ", "))
 	}
 	return cfg, nil
 }

@@ -62,7 +62,9 @@ type Live struct {
 	// StoreDir is the server-owned board state directory used for trusted recents.
 	StoreDir     string
 	AnswerNotice string
-	Submit       SubmitAnswer
+	// OwnerWriteRefusal applies the server's current owner-write authority.
+	OwnerWriteRefusal func() (string, bool)
+	Submit            SubmitAnswer
 	// Gate handles only strict tool-approval decisions through the server's
 	// authenticated action-gate root and fleet-membership records.
 	Gate SubmitGateDecision
@@ -364,7 +366,7 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 		l.Logf("refresh: pane not encoded: %v", err)
 		return l.currentView()
 	}
-	m.RetroRunEnabled = m.RetroRunEnabled && l.RetroRun != nil
+	m.RetroRunEnabled = m.RetroRunEnabled && l.retroRunEnabled()
 	var page bytes.Buffer
 	if err := writeLiveHTML(&page, m, l.WriteToken, l.AnswerNotice); err != nil {
 		l.Logf("refresh: page not rendered: %v", err)

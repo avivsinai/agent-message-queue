@@ -13,8 +13,22 @@ type retroRunResult struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+func (l *Live) retroRunRefusal() (string, bool) {
+	if l.RetroRun == nil {
+		return "Retro Run now is unavailable", true
+	}
+	if l.AnswerNotice != "" {
+		return l.AnswerNotice, true
+	}
+	if l.OwnerWriteRefusal != nil {
+		return l.OwnerWriteRefusal()
+	}
+	return "", false
+}
+
 func (l *Live) retroRunEnabled() bool {
-	return l.RetroRun != nil && l.AnswerNotice == ""
+	_, refused := l.retroRunRefusal()
+	return !refused
 }
 
 func (l *Live) handleRetroRun(w http.ResponseWriter, r *http.Request, host string) {
