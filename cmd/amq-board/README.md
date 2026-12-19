@@ -2415,7 +2415,9 @@ binary differs from disk` and needs no action. Otherwise it says `restart
 needed: running binary differs from disk` and names `amq-board service
 restart`. An unreadable PID or image says `running binary unknown` and always
 names `amq-board service restart`. Neither case is reported as current. A
-stale unit definition keeps `amq-board service install` as its remedy. Text
+stale unit definition keeps `amq-board service install` as its remedy. On
+macOS, reinstalling also associates the unit with the signed `AMQ.app` used
+for the Login Items label; upgrades do not rewrite installed units. Text
 status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly

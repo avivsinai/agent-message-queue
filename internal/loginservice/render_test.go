@@ -104,6 +104,23 @@ func TestInstalledPathPreservesEmptyVersusAbsent(t *testing.T) {
 	}
 }
 
+func TestRenderLoginItemAssociationOnlyOnDarwin(t *testing.T) {
+	unit := Unit{Program: "amq-remote", Label: "test", Name: "test.service", Marker: "written by amq-remote", Exe: "/opt/homebrew/bin/amq-remote"}
+	for _, platform := range []string{"darwin", "linux"} {
+		raw, err := Render(platform, unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		associated := strings.Contains(string(raw), "<key>AssociatedBundleIdentifiers</key>\n\t<string>"+AssociatedBundleIdentifier+"</string>")
+		if associated != (platform == "darwin") {
+			t.Fatalf("%s association = %v:\n%s", platform, associated, raw)
+		}
+		if platform == "darwin" && strings.Index(string(raw), "AssociatedBundleIdentifiers") > strings.Index(string(raw), "ProgramArguments") {
+			t.Fatalf("association follows ProgramArguments:\n%s", raw)
+		}
+	}
+}
+
 func TestRenderRejectsStoredControlCharacter(t *testing.T) {
 	_, err := Render("linux", Unit{
 		Program: "amq-board", Label: "test", Name: "test.service", Marker: "written by amq-board",

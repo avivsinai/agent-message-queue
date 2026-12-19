@@ -289,9 +289,20 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 	}
 }
 
-// A changed Linux ExecStart made existing installs look stale during review.
-// These fixtures were rendered by amq-remote before the shared renderer moved.
-func TestServiceUnitPreservesInstalledBytes(t *testing.T) {
+func TestServiceUnitAssociatesLoginItem(t *testing.T) {
+	got, err := neutral.Render("darwin", serviceUnit("/opt/homebrew/bin/amq-remote", "/var/root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<key>AssociatedBundleIdentifiers</key>\n\t<string>io.github.avivsinai.amq.app</string>"
+	if !bytes.Contains(got, []byte(want)) {
+		t.Fatalf("Darwin login service does not name AMQ.app:\n%s", got)
+	}
+}
+
+// Linux fixtures preserve established bytes. Darwin fixtures add only the
+// bundle association while retaining the existing escaping and layout.
+func TestServiceUnitFixtures(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
 	}

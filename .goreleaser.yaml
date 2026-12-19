@@ -22,6 +22,7 @@ builds:
         # AMQ_CODESIGN_SCRIPT overrides the script when release.yml builds an
         # older tag with this config (goreleaser-config-from-workflow-ref).
         - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq" "{{ .Os }}"'
+        - './scripts/package-login-item-app.sh "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}"'
 
   - id: amq-keepalive
     main: ./cmd/amq-keepalive
@@ -171,7 +172,7 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
-    files: &board_files
+    files:
       # GoReleaser's default files, which a files list replaces.
       - license*
       - LICENSE*
@@ -183,6 +184,9 @@ archives:
       # license, whose notice ships with the binary.
       - third_party/codexbar/LICENSE
       - third_party/codexbar/NOTICE.md
+      # Only the main macOS archive carries the shared Login Items app.
+      # The glob is empty for Linux and all per-binary archives.
+      - packaging/{{ .Os }}/AMQ.app/**/*
 
   - id: amq-keepalive
     ids: [amq-keepalive]
@@ -216,7 +220,15 @@ archives:
     ids: [amq-board]
     formats: [tar.gz]
     name_template: "amq-board_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files: *board_files
+    files:
+      - license*
+      - LICENSE*
+      - readme*
+      - README*
+      - changelog*
+      - CHANGELOG*
+      - third_party/codexbar/LICENSE
+      - third_party/codexbar/NOTICE.md
 
   - id: amq-chatwatch
     ids: [amq-chatwatch]
@@ -255,6 +267,9 @@ brews:
       bin.install "amq-board"
       bin.install "amq-chatwatch"
       bin.install "amq-zap"
+      on_macos do
+        libexec.install "packaging/darwin/AMQ.app"
+      end
     test: |
       system "#{bin}/amq", "--version"
       system "#{bin}/amq-acp", "--version"

@@ -9,7 +9,12 @@ if [[ "$target_os" != "darwin" ]]; then
   exit 0
 fi
 
-if [[ ! -f "$binary_path" ]]; then
+if [[ "$binary_path" == *.app ]]; then
+  if [[ ! -d "$binary_path" ]]; then
+    echo "error: app bundle not found: $binary_path" >&2
+    exit 1
+  fi
+elif [[ ! -f "$binary_path" ]]; then
   echo "error: binary not found: $binary_path" >&2
   exit 1
 fi
@@ -17,6 +22,19 @@ fi
 if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 0
 fi
+
+write_apple_events_entitlements() {
+  cat >"$1" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+</dict>
+</plist>
+PLIST
+}
 
 # Release builds: sign with the Developer ID that release.yml imports, then
 # notarize.
@@ -43,16 +61,7 @@ if [[ -n "${AMQ_MACOS_TEAM_ID:-}" ]]; then
   # supervisor binary itself is the responsible process that TCC checks, so
   # every AMQ binary carries the entitlement, not only the one that runs
   # osascript.
-  cat >"$work_dir/entitlements.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>com.apple.security.automation.apple-events</key>
-	<true/>
-</dict>
-</plist>
-PLIST
+  write_apple_events_entitlements "$work_dir/entitlements.plist"
 
   codesign \
     --force \
@@ -70,8 +79,8 @@ PLIST
     exit 1
   fi
 
-  # notarytool takes a zip; a bare Mach-O cannot be stapled, so Gatekeeper
-  # checks the ticket online.
+  # notarytool takes a zip. A bare Mach-O cannot be stapled, so Gatekeeper
+  # checks its ticket online. An app can carry the stapled ticket.
   ditto -c -k --keepParent "$binary_path" "$work_dir/binary.zip"
   submit_rc=0
   xcrun notarytool submit "$work_dir/binary.zip" \
@@ -94,9 +103,22 @@ PLIST
     fi
     exit 1
   fi
+  if [[ "$binary_path" == *.app ]]; then
+    xcrun stapler staple "$binary_path"
+  fi
   exit 0
 fi
 
 # Local, fork and snapshot builds, and releases without the signing secrets:
-# sign ad-hoc with the stable identifier.
-codesign --force --sign - --identifier "$identifier" "$binary_path"
+# sign ad-hoc with the stable identifier. Exercise the same hardened-runtime
+# and Apple Events contract on the helper app as the release signature.
+if [[ "$binary_path" == *.app ]]; then
+  work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/amq-app-sign.XXXXXX")"
+  trap 'rm -rf "$work_dir"' EXIT
+  write_apple_events_entitlements "$work_dir/entitlements.plist"
+  codesign --force --options runtime \
+    --entitlements "$work_dir/entitlements.plist" \
+    --sign - --identifier "$identifier" "$binary_path"
+else
+  codesign --force --sign - --identifier "$identifier" "$binary_path"
+fi

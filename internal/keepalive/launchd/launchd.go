@@ -306,6 +306,7 @@ func buildPlist(opts Options, path string) []byte {
 	buf.WriteString(`<plist version="1.0">` + "\n")
 	buf.WriteString("<dict>\n")
 	writeKeyString(&buf, "Label", opts.Label)
+	writeKeyString(&buf, "AssociatedBundleIdentifiers", loginservice.AssociatedBundleIdentifier)
 	writeKeyArray(&buf, "ProgramArguments", args)
 	writeKeyBool(&buf, "RunAtLoad", true)
 	writeKeyBool(&buf, "KeepAlive", true)
