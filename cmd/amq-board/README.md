@@ -185,8 +185,10 @@ full-width column.
 
 The Team page also shows a read-only chart from the same team records and
 seat projection. A coop-exec session is admitted by an exact live current
-process record; all roster seats stay visible, seats without a live record
-are `Not measured`, and a Pi-only coop session has no admitting record. One recorded coordinator sits above every open team.
+process record; all roster seats stay visible. A seat with no live record
+and no other seat evidence is `Not measured`; presence and hook activity
+still show as on other teams, but never admit a session. A Pi-only coop
+session has no admitting record. One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below in one
 column. A single lead card contains its team name. Every card reports confirmed,
 unconfirmed, or unreported permission-marker evidence; missing evidence says

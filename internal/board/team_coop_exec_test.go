@@ -174,6 +174,29 @@ func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	}
 }
 
+func TestCoopExecNoRecordSeatKeepsPresenceState(t *testing.T) {
+	// Review finding: presence remains display evidence without admitting a session.
+	base := t.TempDir()
+	entry := coopExecTestEntry(t, base, "plain", "codex")
+	state := launch.LeaseValid
+	stubCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
+		{Session: "plain", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
+			{RosterEntry: RosterEntry{Session: "plain", Handle: "pi", Harness: "pi"}},
+		}},
+	}, Stations: []Station{{Session: "plain", Handle: "pi", State: StationWorking, StateWhy: "presence reports working"}}}
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 2 {
+		t.Fatalf("coop team with presence = %+v", model.TeamPage.Sessions)
+	}
+	for _, agent := range model.TeamPage.Sessions[0].Agents {
+		if agent.Handle == "pi" && (agent.State != string(StationWorking) || agent.Why != "presence reports working") {
+			t.Fatalf("no-record seat with presence = %+v", agent)
+		}
+	}
+}
+
 func TestDeclaredLaunchedTeamKeepsOffSeatState(t *testing.T) {
 	// Review finding: a live managed seat's exec record must not relabel dead declared seats.
 	for _, evidence := range []string{"declared-only", "ticket-only", "unreadable-ticket"} {
