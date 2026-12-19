@@ -389,7 +389,7 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 	provider := launch.ProviderForExecutable(binaryPath)
 	_, bypass, err := launch.PartitionStaticProviderArgs(provider, args)
-	return err == nil && len(bypass) > 0
+	return err != nil || len(bypass) > 0
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness

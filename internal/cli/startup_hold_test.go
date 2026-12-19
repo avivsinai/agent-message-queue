@@ -395,6 +395,7 @@ func TestStartupBypassMayShowScreenUsesAdapterArgs(t *testing.T) {
 	for _, args := range [][]string{
 		{"--dangerously-bypass-approvals-and-sandbox"},
 		{"--yolo"},
+		{"--yolo", "--some-other-flag"},
 	} {
 		if !startupBypassMayShowScreen("/usr/local/bin/codex", args) {
 			t.Errorf("Codex args %q did not select a bypass hold", args)
