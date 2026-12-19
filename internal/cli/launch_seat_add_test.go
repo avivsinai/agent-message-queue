@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,28 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
-
-type seatAddJoinBackend struct{ rebootFixtureBackend }
-
-func (b *seatAddJoinBackend) Create(request launch.CreateRequest) (launch.CreateResult, error) {
-	result, err := b.rebootFixtureBackend.Create(request)
-	seen := map[string]bool{}
-	var resources []launch.ResourceIdentity
-	if request.JoinBinding != nil {
-		for _, resource := range request.JoinBinding.Resources.Resources {
-			seen[resource.Agent] = true
-			resources = append(resources, resource)
-		}
-	}
-	for _, agent := range request.Plan.Agents {
-		if !seen[agent.Handle] {
-			resources = append(resources, launch.ResourceIdentity{Agent: agent.Handle, OpaqueID: fmt.Sprintf("tmux:v1:pane:%%%d", len(resources)+1)})
-			seen[agent.Handle] = true
-		}
-	}
-	result.Binding.Resources.Resources = resources
-	return result, err
-}
 
 type seatAddPromptReader struct {
 	mutate func()
@@ -53,23 +30,6 @@ func (r *seatAddPromptReader) Read(p []byte) (int, error) {
 		r.mutate()
 	}
 	return copy(p, "y\n"), nil
-}
-
-func seatAddDigestTrusted(t *testing.T, project, digest string) bool {
-	t.Helper()
-	stateDir, err := launchStateDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := launch.OpenSessionTrustStore(stateDir, project, "", filepath.Join(project, defaultCoopRoot, "collab"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, trusted, err := store.LoadForDigest(digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return trusted
 }
 
 func writeSeatAddReviewerRole(t *testing.T, project string) {
