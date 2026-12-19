@@ -245,6 +245,9 @@ func runPermissionsShow(args []string) error {
 }
 
 func runPermissionsDecide(args []string) error {
+	if len(args) == 2 && args[1] == string(permlearn.KindWrite) {
+		return UsageError("terminal permission writes are unavailable; use the phone question or board passkey")
+	}
 	if len(args) != 2 || args[1] != string(permlearn.KindBlock) {
 		return UsageError("usage: amq permissions decide <key> block")
 	}
