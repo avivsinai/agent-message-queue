@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // rexSharesTab reports whether the layout lives in the tab of the pane that
@@ -76,14 +75,21 @@ func rebindCloseLauncherRefusal(placement Placement, binding BindingRecord) erro
 	if placement.Target != PlacementTargetCurrentWindow || placement.LauncherPane == "" || binding.Backend != LauncherRex {
 		return nil
 	}
-	launcher := strings.TrimPrefix(placement.LauncherPane, "block:")
-	owned, _ := rexBoundBlocks(binding)
+	owned, err := rexBoundBlocks(binding)
+	if err != nil {
+		return err
+	}
+	launcher, err := parseRexID(placement.LauncherPane, "block")
+	if err != nil {
+		return err
+	}
 	if !slices.Contains(owned, launcher) {
 		return nil
 	}
 	return errors.New("the launcher pane belongs to the layout that --rebind closes; launch again from a pane outside the team")
 }
 
+// launcherPane names the Rex pane in which this process runs.
 func (b *RexBackend) launcherPane() (string, error) {
 	ctx, cancel := b.commandCallContext()
 	defer cancel()

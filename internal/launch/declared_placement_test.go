@@ -159,9 +159,15 @@ func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *te
 
 // rebindProfileBackend represents a changed launcher generation. It keeps the
 // concrete backend's create, inspect, close and launcher-pane implementations.
-type rebindProfileBackend struct{ Backend }
+type rebindProfileBackend struct {
+	Backend
+	launcher string
+}
 
 func (b rebindProfileBackend) launcherPane() (string, error) {
+	if b.launcher != "" {
+		return b.launcher, nil
+	}
 	return b.Backend.(launcherPaneFinder).launcherPane()
 }
 
@@ -174,37 +180,54 @@ func (b rebindProfileBackend) Detect() DetectResult {
 // Review of PR #2752: a rebind discarded the launcher pane admitted before
 // close, then failed to resolve it after closing the layout that contained it.
 func TestRexRebindRefusesBeforeClosingTheLaunchersLayout(t *testing.T) {
-	b, fake := newFakeRexBackend(t)
-	tab := fake.sessions[0].Windows[0]
-	req := rexReconcileRequest(t, b)
-	req.Placement = declaredCurrentWindow()
-	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
-		t.Fatalf("launch = %+v, %v", result, err)
-	}
-	before, err := LoadBinding(req.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	launcher := tab.Panes[len(tab.Panes)-1].ID
-	for i := range tab.Panes {
-		if tab.Panes[i].ID == launcher {
-			tab.Panes[0], tab.Panes[i] = tab.Panes[i], tab.Panes[0]
-			break
+	for _, uppercase := range []bool{false, true} {
+		name := "bound launcher pane"
+		if uppercase {
+			name = "uppercase launcher pane id"
 		}
-	}
-	req.Backends[LauncherRex] = rebindProfileBackend{Backend: b}
-	req.Rebind = true
-	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
-	result, err := Reconcile(req)
-	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil {
-		t.Fatalf("rebind = %+v, %v", result, err)
-	}
-	if !strings.Contains(result.Detail, "outside the team") || rexLaunchedTabs(fake) != 0 {
-		t.Fatalf("remedy = %q, tabs = %d", result.Detail, rexLaunchedTabs(fake))
-	}
-	after, err := LoadBinding(req.Root)
-	if err != nil || !reflect.DeepEqual(after, before) {
-		t.Fatalf("binding after refusal = %+v, want %+v, %v", after, before, err)
+		t.Run(name, func(t *testing.T) {
+			b, fake := newFakeRexBackend(t)
+			tab := fake.sessions[0].Windows[0]
+			req := rexReconcileRequest(t, b)
+			req.Placement = declaredCurrentWindow()
+			if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+				t.Fatalf("launch = %+v, %v", result, err)
+			}
+			before, err := LoadBinding(req.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher := tab.Panes[len(tab.Panes)-1].ID
+			for i := range tab.Panes {
+				if tab.Panes[i].ID == launcher {
+					tab.Panes[0], tab.Panes[i] = tab.Panes[i], tab.Panes[0]
+					break
+				}
+			}
+			storedBefore := before
+			if uppercase {
+				launcher = "block:" + strings.ToUpper(strings.TrimPrefix(launcher, "block:"))
+				tab.Panes[0].ID = launcher
+			}
+			rebind := rebindProfileBackend{Backend: b}
+			if uppercase {
+				rebind.launcher = launcher
+			}
+			req.Backends[LauncherRex] = rebind
+			req.Rebind = true
+			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			result, err := Reconcile(req)
+			if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil {
+				t.Fatalf("rebind = %+v, %v", result, err)
+			}
+			if !strings.Contains(result.Detail, "outside the team") || rexLaunchedTabs(fake) != 0 {
+				t.Fatalf("remedy = %q, tabs = %d", result.Detail, rexLaunchedTabs(fake))
+			}
+			after, err := LoadBinding(req.Root)
+			if err != nil || !reflect.DeepEqual(after, storedBefore) {
+				t.Fatalf("binding after refusal = %+v, want %+v, %v", after, storedBefore, err)
+			}
+		})
 	}
 }
 
