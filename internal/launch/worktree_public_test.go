@@ -37,6 +37,7 @@ func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 			fixture.request.Participants[0].Cwd = ""
 			fixture.request.Participants[0].Worktree = declared
 			backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+			children := attachApplyChildAcknowledgement(t, backend, true)
 			store, err := OpenSessionTrustStore(t.TempDir(), repo.Dir, "", fixture.request.Target.SessionRoot)
 			if err != nil {
 				t.Fatal(err)
@@ -64,6 +65,7 @@ func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 				request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 			}
 			applied, err := Apply(context.Background(), request, ApplyDependencies{PrepareDependencies: deps})
+			children.Wait()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,6 +73,25 @@ func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 				t.Fatalf("Apply outcome = %+v, creates = %d, err = %v", applied, backend.creates, err)
 			}
 			reprepared, err := Prepare(context.Background(), fixture.request, deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The real child acknowledgement changes the mint plan to resume.
+			// Authorize that new trust subject through public Apply, then verify
+			// the stable worktree plan does not ask for trust again.
+			resumeRequest := ApplyRequest{Prepare: fixture.request, SubjectDigest: reprepared.SubjectDigest}
+			for _, action := range reprepared.RequiredActions {
+				if action.Kind != ActionTrustConfirmation {
+					t.Fatalf("unexpected post-acknowledgement action: %+v", action)
+				}
+				resumeRequest.Decisions = append(resumeRequest.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
+			}
+			resumed, err := Apply(context.Background(), resumeRequest, ApplyDependencies{PrepareDependencies: deps})
+			children.Wait()
+			if err != nil || resumed.Outcome != ApplyOutcomeApplied || backend.creates != 2 {
+				t.Fatalf("resume Apply outcome = %+v, creates = %d, err = %v", resumed, backend.creates, err)
+			}
+			reprepared, err = Prepare(context.Background(), fixture.request, deps)
 			if err != nil {
 				t.Fatal(err)
 			}
