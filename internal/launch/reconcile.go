@@ -181,6 +181,7 @@ type ReconcileResult struct {
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
 	Plan           *Plan                  `json:"plan"`
+	Authority      []string               `json:"authority,omitempty"`
 	Placement      PlacementPreview       `json:"placement"`
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
@@ -491,6 +492,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	authority, err := PlanAuthorityLines(plan)
+	if err != nil {
+		return result, err
+	}
+	result.Authority = authority
 	if request.DryRun {
 		request.ConfirmTrust = nil
 		request.ConfirmRebind = nil
@@ -1284,6 +1290,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
+		plan.Provider = adapter.Name()
 		if journal.ApprovePi && adapter.Name() == PiProvider {
 			_, bypassArgs, err := PartitionStaticProviderArgs(PiProvider, cfg.Command[1:])
 			if err != nil {
@@ -2051,6 +2058,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		if claude, ok := adapter.(*ClaudeAdapter); ok && seatStatusPinned {
 			agentPlan.SeatStatusWarning = claude.warnLiveSeatStatusVersion(base, agentPlan.SeatStatusWarning, capabilities.ProviderVersion)
 		}
+		agentPlan.Provider = adapter.Name()
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)

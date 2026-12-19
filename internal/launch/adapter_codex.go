@@ -252,18 +252,22 @@ func (adapter *CodexAdapter) CaptureIdentity(request CaptureRequest) CaptureResu
 	return captureCodexIdentity(request)
 }
 
-func codexEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func codexEnvRules() map[string]valueRule {
+	return committedProviderGrammars[CodexProvider].envRules()
+}
 
 func codexArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
 		"-c":                 {value: true, validate: validCodexConfigOverride},
-		"--ask-for-approval": {value: true, validate: oneOf("on-request")},
+		"--ask-for-approval": {value: true, validate: oneOf(codexAskForApprovalValues...)},
 		"--model":            {value: true, validate: safeArgumentValue},
 		"--no-alt-screen":    {},
 		"--sandbox":          {value: true, validate: oneOf("read-only", "workspace-write")},
 		"--search":           {},
 	}
 }
+
+var codexAskForApprovalValues = []string{"on-request"}
 
 var codexReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh"}
 

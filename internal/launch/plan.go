@@ -98,8 +98,9 @@ type AgentPlan struct {
 	Execution    *PrepareExecutionOptions `json:"execution,omitempty"`
 	InitialInput *PlannedInitialInput     `json:"initial_input,omitempty"`
 	Wrapper      *Wrapper                 `json:"wrapper,omitempty"`
-	// SeatStatusWarning is runtime diagnostics only. It never enters a plan
-	// digest, execution ticket, or journal.
+	// Provider and SeatStatusWarning are runtime diagnostics only. They never
+	// enter JSON, a plan digest, an execution ticket, or a journal.
+	Provider          string `json:"-"`
 	SeatStatusWarning string `json:"-"`
 }
 

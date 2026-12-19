@@ -245,6 +245,7 @@ const (
 
 type RequiredActionV1 struct {
 	Detail           string               `json:"detail,omitempty"`
+	Authority        []string             `json:"authority,omitempty"`
 	ActionID         string               `json:"action_id"`
 	Kind             RequiredActionKindV1 `json:"kind"`
 	Handles          []string             `json:"handles,omitempty"`
@@ -281,6 +282,7 @@ type PreviewV1 struct {
 	Target       TargetV1                 `json:"target"`
 	Backend      string                   `json:"backend"`
 	Profile      string                   `json:"profile"`
+	Authority    []string                 `json:"authority,omitempty"`
 	Participants []ParticipantPreviewV1   `json:"participants"`
 	Roster       RosterDriftV1            `json:"roster"`
 	Capabilities []ProviderCapabilitiesV1 `json:"capabilities"`

@@ -231,7 +231,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 		RequiredActions: make([]RequiredActionV1, 0, len(result.RequiredActions)),
 		Preview: PreviewV1{
 			Target:  TargetV1{ProjectRoot: result.Target.ProjectRoot, BaseRoot: result.Target.BaseRoot, SessionRoot: result.Target.SessionRoot, Session: result.Target.Session},
-			Backend: result.Backend, Profile: result.Profile,
+			Backend: result.Backend, Profile: result.Profile, Authority: slices.Clone(result.Authority),
 			Participants: make([]ParticipantPreviewV1, 0, len(result.Participants)),
 			Roster: RosterDriftV1{
 				Desired: slices.Clone(result.Roster.Desired), Present: slices.Clone(result.Roster.Present),
@@ -258,6 +258,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			ActionID: action.ActionID, Kind: RequiredActionKindV1(action.Kind),
 			Handles: slices.Clone(action.Handles), Resources: slices.Clone(action.Resources),
 			AllowedDecisions: allowed, ReasonCode: action.ReasonCode, Detail: action.Detail,
+			Authority: slices.Clone(action.Authority),
 		})
 	}
 	for _, participant := range result.Participants {

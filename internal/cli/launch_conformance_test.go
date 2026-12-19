@@ -29,7 +29,7 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 	if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	role := `{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume","wrapper":{"executable":` + strconv.Quote(wrapperPath) + `,"args":["--profile","team-gateway"]}}`
+	role := `{"schema":1,"adapter":"claude","command":["claude","--permission-mode","bypassPermissions"],"resume_policy":"resume","wrapper":{"executable":` + strconv.Quote(wrapperPath) + `,"args":["--profile","team-gateway"]}}`
 	userRole := filepath.Join(home, "roles", "claude.json")
 	if err := os.MkdirAll(filepath.Dir(userRole), 0o700); err != nil {
 		t.Fatal(err)
@@ -107,6 +107,10 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 		preview.Agents[0].Wrapper.Executable != wrapperPath ||
 		!slices.Equal(preview.Agents[0].Wrapper.Args, []string{"--profile", "team-gateway"}) {
 		t.Fatalf("trust question did not name the user role wrapper: %s", stdout)
+	}
+	if !strings.Contains(stdout, "Authority:\n  claude: runs through wrapper "+wrapperPath+" with args [\"--profile\",\"team-gateway\"]") ||
+		!strings.Contains(stdout, "Trust this declaration and its fresh and resume commands") {
+		t.Fatalf("trust question did not name the granted authority: %s", stdout)
 	}
 	if !strings.Contains(stdout, "coop exec") {
 		t.Fatalf("plan_only launch did not emit coop exec: %s", stdout)

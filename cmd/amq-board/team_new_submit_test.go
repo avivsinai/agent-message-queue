@@ -132,6 +132,7 @@ func TestTeamNewRealPrepareMatchesAcrossSetupAndSubmit(t *testing.T) {
 	applyCalls := 0
 	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
 	operations.expectedTrust = &preview.Expected
+	operations.confirmedTrust = true
 	operations.prepareDetailed = launchapi.PrepareDetailed
 	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
@@ -234,6 +235,7 @@ func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
 	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
 	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	operations.expectedTrust = &preview.Expected
+	operations.confirmedTrust = true
 	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 		prepared, detailed, err := prepare(ctx, request)
 		if prepared.PlanDigest != preview.PlanDigest {
@@ -295,6 +297,7 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if confirms != 1 || refreshes != 1 || protects != 1 || submits != 1 || !strings.Contains(stdout.String(), "Team alpha launched") || !strings.Contains(stdout.String(), "Ctrl-C and SIGHUP are ignored until 2030-01-02") {
+
 		t.Fatalf("calls=%d/%d/%d/%d output=%q", confirms, refreshes, protects, submits, stdout.String())
 	}
 }
@@ -454,6 +457,13 @@ func TestTeamNewConfirmationPromptGrantsTrust(t *testing.T) {
 	input.trustConfirmation, input.trustSession = true, "alpha"
 	if prompt := teamNewConfirmationPrompt(input); !strings.Contains(prompt, "Enter to grant trust for alpha") {
 		t.Fatalf("prompt = %q", prompt)
+	}
+	preview := teamNewPreview{trustConfirmation: true, Prepared: launchapi.PrepareResultV1{RequiredActions: []launchapi.RequiredActionV1{{
+		Kind: launchapi.RequiredActionTrustConfirmation, Authority: []string{"alpha-lead: disables Claude Code permission prompts"},
+	}}}}
+	var output bytes.Buffer
+	if err := printTeamNewPreview(&output, preview); err != nil || !strings.Contains(output.String(), "Authority:\n  alpha-lead: disables Claude Code permission prompts") {
+		t.Fatalf("authority preview = %q, %v", output.String(), err)
 	}
 }
 

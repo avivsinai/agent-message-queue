@@ -473,6 +473,7 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 		action.Kind, action.ReasonCode = launchapi.RequiredActionUnsupportedCapability, "provider_capability_missing"
 		action.AllowedDecisions = []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}
 	}
+	var actions []launchapi.RequiredActionV1
 	return teamCreateOperations{
 		prepare: func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
 			if err := request.Validate(); err != nil {
@@ -485,9 +486,12 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 			if request.RecoverExitedSeats != expectedRecovery {
 				return launchapi.PrepareResultV1{}, errors.New("team launch changed the approved recovery value")
 			}
-			actions := []launchapi.RequiredActionV1{action}
+			actions = nil
+			if capability {
+				actions = []launchapi.RequiredActionV1{action}
+			}
 			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
-				Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
+				Outcome: teamTestPrepareOutcome(actions), SubjectDigest: "sha256:" + strings.Repeat("4", 64),
 				Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: actions}, nil
 		},
 		apply: func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -496,10 +500,10 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 				t.Fatalf("invalid fake apply request: %v", err)
 				return launchapi.ApplyResultV1{}, err
 			}
-			if request.SubjectDigest != "sha256:"+strings.Repeat("4", 64) || len(request.Decisions) != 1 || request.Decisions[0].ActionID != action.ActionID {
+			if request.SubjectDigest != "sha256:"+strings.Repeat("4", 64) || len(actions) > 0 && (len(request.Decisions) != 1 || request.Decisions[0].ActionID != action.ActionID) {
 				return launchapi.ApplyResultV1{}, errors.New("wrong subject or decision")
 			}
-			if request.Decisions[0].Choice != launchapi.DecisionTrustExactSubject && request.Decisions[0].Choice != launchapi.DecisionAcceptDegraded {
+			if len(actions) > 0 && request.Decisions[0].Choice != launchapi.DecisionTrustExactSubject && request.Decisions[0].Choice != launchapi.DecisionAcceptDegraded {
 				return launchapi.ApplyResultV1{}, errors.New("unauthorized launch choice")
 			}
 			var roster []string
@@ -518,6 +522,13 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}}, nil
 		},
 	}
+}
+
+func teamTestPrepareOutcome(actions []launchapi.RequiredActionV1) string {
+	if len(actions) > 0 {
+		return launchapi.PrepareOutcomeActionRequired
+	}
+	return launchapi.PrepareOutcomeReady
 }
 
 func TestTeamCreateOneStartAndReplay(t *testing.T) {
@@ -686,7 +697,17 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 		Submit: func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
 			var result board.AnswerResult
 			err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
-				result = submitTeamCreate(ctx, f.store, f.env, state, q, newTeamTestOperations(t, f.base, false, &f.applyCall), versionMatches)
+				operations := newTeamTestOperations(t, f.base, false, &f.applyCall)
+				prepare := operations.prepare
+				operations.prepare = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+					result, err := prepare(ctx, request)
+					result.Outcome = launchapi.PrepareOutcomeActionRequired
+					result.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+						ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject},
+						Authority: []string{"alpha-team-lead: disables Claude Code permission prompts (--dangerously-skip-permissions)"}}}
+					return result, err
+				}
+				result = submitTeamCreate(ctx, f.store, f.env, state, q, operations, versionMatches)
 			})
 			if err != nil {
 				return board.AnswerResult{Reason: "the published board or action lock is unavailable"}
@@ -729,13 +750,40 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		var result board.AnswerResult
-		if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != http.StatusOK || err != nil {
+		wantStatus := http.StatusOK
+		if attempt == 0 {
+			wantStatus = http.StatusConflict
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != wantStatus || err != nil {
 			t.Fatalf("Start attempt %d: status=%d, decode=%v, body=%s", attempt+1, response.Code, err, response.Body.String())
 		}
-		if result.ID != "message-one" || result.Reason != "" || result.Indeterminate {
+		if attempt == 0 && (len(result.Choices) != 1 || result.Choices[0].Kind != string(launchapi.RequiredActionTrustConfirmation) ||
+			!slices.Equal(result.Choices[0].Authority, []string{"alpha-team-lead: disables Claude Code permission prompts (--dangerously-skip-permissions)"}) || f.applyCall != 0) {
+			t.Fatalf("Start attempt 1 omitted the trust authority or applied without consent: %+v, applies=%d", result, f.applyCall)
+		}
+		if attempt > 0 && (result.ID != "message-one" || result.Reason != "" || result.Indeterminate) {
 			t.Fatalf("Start attempt %d: %+v", attempt+1, result)
 		}
 		if attempt == 0 {
+			choiceBody, err := json.Marshal(map[string]string{
+				"action": f.answer.Action, "action_id": f.answer.ActionID, "payload": f.answer.Payload,
+				"item": result.Choices[0].ActionID, "option": string(launchapi.DecisionTrustExactSubject),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			choiceRequest := httptest.NewRequest(http.MethodPost, "http://"+actionHost+"/"+readToken+"/actions", bytes.NewReader(choiceBody))
+			choiceRequest.Header.Set("Content-Type", "application/json")
+			choiceRequest.Header.Set("Origin", "http://"+actionHost)
+			choiceRequest.Header.Set("X-AMQ-Write-Token", live.WriteToken)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, choiceRequest)
+			if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != http.StatusOK || err != nil {
+				t.Fatalf("trusted Start: status=%d, decode=%v, body=%s", response.Code, err, response.Body.String())
+			}
+			if result.ID != "message-one" || result.Reason != "" || result.Indeterminate {
+				t.Fatalf("trusted Start: %+v", result)
+			}
 			first = result
 		}
 		if attempt == 1 && (!result.Replayed || result.ID != first.ID || result.ActionID != first.ActionID || result.Thread != first.Thread || result.Recipient != first.Recipient) {

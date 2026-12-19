@@ -410,6 +410,19 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 		if _, err := fmt.Fprintln(writer, "Trust: exact launch subject confirmation required"); err != nil {
 			return err
 		}
+		if _, err := fmt.Fprintln(writer, "Authority:"); err != nil {
+			return err
+		}
+		for _, action := range preview.Prepared.RequiredActions {
+			if action.Kind != launchapi.RequiredActionTrustConfirmation {
+				continue
+			}
+			for _, line := range action.Authority {
+				if _, err := fmt.Fprintf(writer, "  %s\n", line); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for _, seat := range preview.Seats {
 		if _, err := fmt.Fprintf(writer, "Seat %s %s: %s %s\n  command: %s\n", seat.Type, seat.Handle, seat.Harness, seat.Model, strings.Join(seat.Argv, " ")); err != nil {

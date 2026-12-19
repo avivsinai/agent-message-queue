@@ -327,6 +327,7 @@ type PrepareDependencies struct {
 
 type PrepareRequiredAction struct {
 	Detail           string             `json:"detail,omitempty"`
+	Authority        []string           `json:"-"`
 	ActionID         string             `json:"action_id"`
 	Kind             RequiredActionKind `json:"kind"`
 	Handles          []string           `json:"handles,omitempty"`
@@ -389,6 +390,7 @@ type PrepareResult struct {
 	SubjectDigest       string
 	PlanDigest          string
 	TrustDigest         string
+	Authority           []string
 	BaseAuthorityDigest string
 	PlannedWrites       []PlannedWrite
 	Target              PrepareTarget
@@ -711,6 +713,13 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		if participantErr != nil {
 			return PrepareResult{}, participantErr
 		}
+		if agentPlan != nil {
+			authority, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{*agentPlan}})
+			if err != nil {
+				return result, err
+			}
+			result.Authority = append(result.Authority, authority...)
+		}
 		if placementUnsupported && prepared.Runnable {
 			prepared.PlannedOutcome = "unsupported"
 		}
@@ -767,6 +776,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			action := PrepareRequiredAction{
 				Kind: ActionTrustConfirmation, Handles: handles, Resources: []string{result.TrustDigest},
 				AllowedDecisions: []string{"trust_exact_subject", "deny"}, ReasonCode: "untrusted_config_digest",
+				Authority: slices.Clone(result.Authority),
 			}
 			action.ActionID, err = prepareActionID(action)
 			if err != nil {
@@ -803,7 +813,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		Target: state.target, ProjectIdentity: state.projectIdentity, SessionIdentity: state.sessionIdentity,
 		BaseAuthority: baseAuthorityDigest,
 		Backend:       result.Backend, Profile: result.Profile, Detection: detect, Binding: bindingObservation, Roster: result.Roster,
-		Actions: result.RequiredActions, Participants: result.Participants, Observations: result.Observations,
+		Actions: prepareSubjectActions(result.RequiredActions), Participants: result.Participants, Observations: result.Observations,
 	}
 	if subjectSchema == SubjectSchemaV2 {
 		setPrepareSubjectV2Fields(&subject, result.PlannedWrites, result.Placement, request.CallerContext)
@@ -828,6 +838,16 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		state.mailboxConfig = nil
 	}
 	return result, nil
+}
+
+// Authority is a rendering of the plan already bound by the trust digest.
+// Keep display text out of the Apply authorization subject.
+func prepareSubjectActions(actions []PrepareRequiredAction) []PrepareRequiredAction {
+	cloned := slices.Clone(actions)
+	for i := range cloned {
+		cloned[i].Authority = nil
+	}
+	return cloned
 }
 
 func setPrepareSubjectV2Fields(subject *prepareSubject, plannedWrites []PlannedWrite, placement PlacementPreview, callerContext map[string]string) {
@@ -1344,6 +1364,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	if err != nil {
 		return prepared, observation, nil, actions, fmt.Errorf("wrapper for %s: %w", participant.Handle, err)
 	}
+	plan.Provider = participant.Provider
 	plan.Execution = clonePrepareExecutionOptions(&execution)
 	plan.Worktree = cloneWorktreePlan(worktree)
 	observation.Warning = plan.SeatStatusWarning
