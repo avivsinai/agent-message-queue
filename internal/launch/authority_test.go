@@ -197,6 +197,11 @@ func TestAuthorityGrammarCoverage(t *testing.T) {
 			t.Errorf("Codex approval policy %q has no authority classification", value)
 		}
 	}
+	for _, value := range codexSandboxValues {
+		if !slices.Contains([]string{"read-only", "workspace-write"}, value) {
+			t.Errorf("Codex sandbox %q has no authority classification", value)
+		}
+	}
 	overrides := map[string]struct{ authority, noAuthority []string }{
 		"approvals_reviewer":                     {authority: []string{"auto_review", "guardian_subagent"}, noAuthority: []string{"user"}},
 		"sandbox_workspace_write.network_access": {authority: []string{"true"}, noAuthority: []string{"false"}},
