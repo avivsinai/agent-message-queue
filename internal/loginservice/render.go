@@ -12,8 +12,7 @@ import (
 const AssociatedBundleIdentifier = "io.github.avivsinai.amq.app"
 
 // The unit renderers preserve the established service layout. The Darwin
-// bundle association is an intentional byte change; installed Darwin units
-// become stale until their documented reinstall.
+// bundle association is optional in an otherwise identical installed unit.
 
 // plist is the launchd user agent. It starts at load (login) and is
 // restarted only when the service exits with a failure. Optional working-
@@ -49,6 +48,17 @@ func (u Unit) plist(path string) []byte {
 	plistString(&b, "\t\t", "PATH", path)
 	b.WriteString("\t</dict>\n</dict>\n</plist>\n")
 	return b.Bytes()
+}
+
+// SameDefinition reports whether installed matches the current render. An
+// otherwise identical Darwin unit without the bundle association stays
+// current; every other difference remains stale.
+func SameDefinition(installed, rendered []byte) bool {
+	if bytes.Equal(installed, rendered) {
+		return true
+	}
+	association := []byte("\t<key>AssociatedBundleIdentifiers</key>\n\t<string>" + AssociatedBundleIdentifier + "</string>\n")
+	return bytes.Equal(installed, bytes.Replace(rendered, association, nil, 1))
 }
 
 func plistString(b *bytes.Buffer, indent, key, value string) {

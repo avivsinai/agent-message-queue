@@ -218,7 +218,7 @@ func TestDoctorNotesAMissingServiceForALinkedRoot(t *testing.T) {
 	}
 }
 
-func TestServiceStatusReportsStaleDefinitionAndReinstall(t *testing.T) {
+func TestServiceStatusDefinitionCompatibilityAndReinstall(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("launchd shape")
 	}
@@ -241,10 +241,24 @@ func TestServiceStatusReportsStaleDefinitionAndReinstall(t *testing.T) {
 	}
 	var out bytes.Buffer
 	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
-		t.Fatalf("stale status exit %d: %s", code, out.String())
+		t.Fatalf("pre-association status exit %d: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "runs amq-remote up") || strings.Contains(out.String(), "definition that differs") {
+		t.Fatalf("pre-association status = %q", out.String())
+	}
+	changed := bytes.Replace(old, []byte("\t<key>RunAtLoad</key>\n\t<true/>"), []byte("\t<key>RunAtLoad</key>\n\t<false/>"), 1)
+	if bytes.Equal(changed, old) {
+		t.Fatal("test did not change the installed definition")
+	}
+	if err := os.WriteFile(path, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("changed status exit %d: %s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "definition that differs from this version") || strings.Contains(out.String(), "another amq-remote binary") {
-		t.Fatalf("stale status reason = %q", out.String())
+		t.Fatalf("changed status reason = %q", out.String())
 	}
 	out.Reset()
 	if code := run([]string{"service", "install", "--root", root}, nil, &out, io.Discard); code != 0 {

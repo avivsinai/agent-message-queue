@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -210,7 +209,7 @@ func serviceUninstall(path string, asJSON bool, stdout io.Writer) (int, error) {
 
 // serviceStatus is the state of the login service for a root.
 type serviceStatus struct {
-	State   string // missing, current, stale (another binary), or other_root
+	State   string // missing, current, stale (different definition), or other_root
 	Root    string // the root the installed unit runs, when it names one
 	PathEnv string // the PATH stored in the installed unit
 }
@@ -239,7 +238,7 @@ func inspectService(root, path string) (serviceStatus, error) {
 		return serviceStatus{}, err
 	}
 	state := "stale"
-	if bytes.Equal(st.Raw, content) {
+	if loginservice.SameDefinition(st.Raw, content) {
 		state = "current"
 	}
 	return serviceStatus{State: state, Root: st.Root, PathEnv: st.PathEnv}, nil

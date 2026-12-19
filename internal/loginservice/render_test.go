@@ -121,6 +121,32 @@ func TestRenderLoginItemAssociationOnlyOnDarwin(t *testing.T) {
 	}
 }
 
+func TestSameDefinition(t *testing.T) {
+	unit := Unit{Program: "amq-remote", Label: "test", Name: "test.service", Marker: "written by amq-remote", Exe: "/opt/homebrew/bin/amq-remote"}
+	rendered, err := Render("darwin", unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	association := "\t<key>AssociatedBundleIdentifiers</key>\n\t<string>" + AssociatedBundleIdentifier + "</string>\n"
+	legacy := strings.Replace(string(rendered), association, "", 1)
+	changed := strings.Replace(legacy, unit.Exe, "/tmp/amq-remote", 1)
+	for _, tc := range []struct {
+		name      string
+		installed []byte
+		want      bool
+	}{
+		{name: "identical", installed: rendered, want: true},
+		{name: "only bundle association missing", installed: []byte(legacy), want: true},
+		{name: "another definition difference", installed: []byte(changed), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SameDefinition(tc.installed, rendered); got != tc.want {
+				t.Fatalf("SameDefinition = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRenderRejectsStoredControlCharacter(t *testing.T) {
 	_, err := Render("linux", Unit{
 		Program: "amq-board", Label: "test", Name: "test.service", Marker: "written by amq-board",

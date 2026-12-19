@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -902,7 +901,7 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	if err != nil {
 		return st, err
 	}
-	if bytes.Equal(inst.Raw, content) {
+	if loginservice.SameDefinition(inst.Raw, content) {
 		st.State = "current"
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install"
@@ -1003,7 +1002,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 	if err != nil {
 		return st, err
 	}
-	if bytes.Equal(inst.Raw, content) {
+	if loginservice.SameDefinition(inst.Raw, content) {
 		st.State = "current"
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"
