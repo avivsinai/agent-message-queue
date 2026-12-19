@@ -1167,7 +1167,10 @@ process; AMQ then selects the mapped executable by the recorded device and
 inode, and treats a process that does not map exactly that file as unproven.
 The wake's identity (lock, generation, process start, and owner) is proven
 separately and does not depend on its image path. On Homebrew or Scoop installs,
-`amq upgrade` delegates to the package manager.
+`amq upgrade` delegates to the package manager. A managed seat running a release
+that pinned its resolved Homebrew image needs one restart into a release with
+stable-locator recovery. Later `brew` upgrades follow the stable path without
+another restart.
 
 - **Candidates.** The wake reads the candidate's version from the recorded
   `-X main.version` linker assignment and never runs the candidate to discover

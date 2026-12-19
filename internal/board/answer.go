@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
@@ -77,6 +78,7 @@ type AnswerRequest struct {
 	signoffCredential string
 	signoffDeadline   time.Time
 	signoffGuard      func(context.Context) error
+	boardApproval     *passkey.BoardSignoff
 }
 
 // SetSignoffProof attaches the consumed challenge's action and credential.
@@ -115,6 +117,19 @@ func (q AnswerRequest) CheckSignoffGuard(ctx context.Context) error {
 	return q.signoffGuard(ctx)
 }
 
+// SetBoardApproval attaches verified approval proof after the Undo hold.
+func (q *AnswerRequest) SetBoardApproval(proof passkey.BoardSignoff) {
+	q.boardApproval = &proof
+}
+
+// BoardApproval returns server-only proof; browser fields cannot construct it.
+func (q AnswerRequest) BoardApproval() (passkey.BoardSignoff, bool) {
+	if q.boardApproval == nil {
+		return passkey.BoardSignoff{}, false
+	}
+	return *q.boardApproval, true
+}
+
 type AnswerResult struct {
 	Recipient            string             `json:"recipient,omitempty"`
 	Session              string             `json:"session,omitempty"`
@@ -134,6 +149,8 @@ type AnswerResult struct {
 	BusClosed            bool               `json:"bus_closed,omitempty"`
 	OK                   bool               `json:"ok,omitempty"`
 	Choices              []TeamCreateChoice `json:"choices,omitempty"`
+	Payload              json.RawMessage    `json:"payload,omitempty"`
+	PasskeyRequired      bool               `json:"passkey_required,omitempty"`
 	LogStep              string             `json:"-"`
 	LogCause             string             `json:"-"`
 	forbidden            bool
@@ -550,8 +567,17 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
 			return AnswerRequest{}, false
 		}
+		if start, err := DecodeTeamCreateBrowserStartPayload(q.Payload); err == nil {
+			return q, q.ActionID == start.ActionID && q.Item == "" && q.Option == ""
+		}
 		_, err := teamCreateFingerprint(q)
 		return q, err == nil
+	case ActionTeamCreatePreview:
+		if q.Item != "" || q.Option != "" || q.Text != "" || q.ActionID != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
+			return AnswerRequest{}, false
+		}
+		request, err := DecodeTeamCreatePayload(q.Payload)
+		return q, err == nil && request.SchemaVersion == teamCreateSchemaVersionTwo
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
 	case ActionRemoveCoder:

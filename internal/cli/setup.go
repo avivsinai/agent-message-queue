@@ -612,6 +612,9 @@ func printSetupPreview(preview setupPreview) error {
 	if err := writeStdout("Set up AMQ in %s\n\n", preview.ProjectRoot); err != nil {
 		return err
 	}
+	if err := printAuthorityBlock(projectAuthorityLines(launch.ProjectConfig{Agents: preview.Agents})); err != nil {
+		return err
+	}
 	if err := writeStdout("Agents:\n"); err != nil {
 		return err
 	}

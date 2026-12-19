@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -44,6 +45,7 @@ var (
 // Seat stores the declared handle, program, model and working directory.
 type Seat struct {
 	Handle   string      `json:"handle"`
+	Role     string      `json:"role,omitempty"`
 	Program  string      `json:"program"`
 	Model    string      `json:"model,omitempty"`
 	Models   []SeatModel `json:"models,omitempty"`
@@ -280,24 +282,49 @@ func (record Record) validate() error {
 	if !cleanAbsolute(record.Repo) {
 		return errors.New("repo must be a clean absolute path")
 	}
+	seats := record.seats()
+	roleAware := false
+	for _, seat := range seats {
+		roleAware = roleAware || seat.Role != ""
+	}
 	declaredHandles := map[string]struct{}{}
-	for i, seat := range record.seats() {
+	for i, seat := range seats {
 		var validHandle bool
+		validWorktree := cleanAbsolute(seat.Worktree)
 		if origin == OriginDeclared {
-			validHandle = fsq.ValidateHandle(seat.Handle) == nil && seat.Handle != thread.HumanHandle
+			validHandle = seat.Role == "" && fsq.ValidateHandle(seat.Handle) == nil && seat.Handle != thread.HumanHandle
 			if _, exists := declaredHandles[seat.Handle]; exists {
 				return fmt.Errorf("duplicate declared seat handle %q", seat.Handle)
 			}
 			declaredHandles[seat.Handle] = struct{}{}
-		} else {
+		} else if !roleAware {
 			want := fmt.Sprintf("%s-%d", record.Name, i)
 			if i == 0 {
 				want = record.Name + "-lead"
 			}
 			validHandle = seat.Handle == want
+		} else {
+			if _, exists := declaredHandles[seat.Handle]; exists {
+				return fmt.Errorf("duplicate launched seat handle %q", seat.Handle)
+			}
+			declaredHandles[seat.Handle] = struct{}{}
+			if i == 0 {
+				validHandle = seat.Handle == record.Name+"-lead" && seat.Role == ""
+				validWorktree = seat.Worktree == record.Repo
+			} else {
+				switch seat.Role {
+				case "":
+					number, ok := launchedSeatNumber(seat.Handle, record.Name+"-")
+					validHandle = ok
+					validWorktree = ok && seat.Worktree == filepath.Join(record.Repo, ".worktrees", fmt.Sprintf("%s-coder-%d", record.Name, number))
+				case "consultant":
+					number, ok := launchedSeatNumber(seat.Handle, record.Name+"-consultant-")
+					validHandle = ok && number <= 9999
+					validWorktree = seat.Worktree == record.Repo
+				}
+			}
 		}
-		if !validHandle || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) ||
-			!cleanAbsolute(seat.Worktree) {
+		if !validHandle || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) || !validWorktree {
 			return fmt.Errorf("invalid seat %d", i)
 		}
 		var previous time.Time
@@ -321,6 +348,15 @@ func (record Record) validateCurrentModels() error {
 		}
 	}
 	return nil
+}
+
+func launchedSeatNumber(handle, prefix string) (int, bool) {
+	if !strings.HasPrefix(handle, prefix) {
+		return 0, false
+	}
+	text := strings.TrimPrefix(handle, prefix)
+	number, err := strconv.Atoi(text)
+	return number, err == nil && number > 0 && strconv.Itoa(number) == text
 }
 
 func validName(name string) error {

@@ -22,6 +22,19 @@ const boardDialogFileMax = 256 << 10
 // DialogTerminalReason is the fixed public reason for a terminal-only card.
 const DialogTerminalReason = "answer in terminal"
 
+// signedDialogDisplayText limits signed approvals to text the owner can see exactly.
+func signedDialogDisplayText(text string) bool {
+	if text == "" {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		if text[index] != '\n' && (text[index] < 0x20 || text[index] > 0x7e) {
+			return false
+		}
+	}
+	return true
+}
+
 // DialogItem is server-only dialog evidence. It never enters a board JSON or
 // HTML model: AttachDialogs copies only the card facts and private write route.
 type DialogItem struct {
@@ -39,13 +52,21 @@ type DialogItem struct {
 // The browser receives only the card ID and an action digest covering the
 // request and binding in its POST form.
 type InboxDialog struct {
-	ID            string
-	Binding       string
-	Digest        string
-	Options       map[string]int
-	OptionNumbers []int
-	FreeText      bool
-	Permission    bool
+	ID              string
+	Binding         string
+	Digest          string
+	Options         map[string]int
+	OptionNumbers   []int
+	FreeText        bool
+	Permission      bool
+	ApprovalRequest string
+	ToolCallID      string
+	ApprovalOption  string
+	DenialOption    string
+	ApprovalLabel   string
+	ApprovalTool    string
+	ApprovalText    string
+	ApprovalRoute   *ToolApprovalRoute
 }
 
 // SelectDialog resolves one unique card from the freshly projected model.
@@ -60,6 +81,64 @@ func SelectDialog(m Model, item string) (InboxDialog, bool) {
 			return InboxDialog{}, false
 		}
 		selected, found = *owner.dialog, true
+	}
+	return selected, found
+}
+
+// SelectDialogApprovalReplay rereads the saved request for an exact approved
+// replay without making the resolved card actionable again.
+func SelectDialogApprovalReplay(m Model, requestID, toolCallID string) (InboxDialog, bool) {
+	var selected InboxDialog
+	found := false
+	if m.ToolApprovals == nil {
+		return selected, false
+	}
+	for _, record := range m.ToolApprovals.Records {
+		if record.ID != requestID || record.toolCallID != toolCallID || record.Status != "approved" ||
+			record.EvidenceChannel != "board" || record.Route == nil || record.requestedChannel == "external" {
+			continue
+		}
+		if found {
+			return InboxDialog{}, false
+		}
+		dir, err := dialog.DirRead(record.dialogBinding)
+		if err != nil {
+			return InboxDialog{}, false
+		}
+		phase, request, _, visible, err := dialog.Lookup(dir, record.dialogID)
+		if err != nil || phase != dialog.PhaseResolved || visible == nil || visible.Outcome != dialog.OutcomeAllowed ||
+			request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
+			return InboxDialog{}, false
+		}
+		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, "requests", record.dialogID+".json"), boardDialogFileMax)
+		if err != nil {
+			return InboxDialog{}, false
+		}
+		boardBinding, _, err := dialog.ReadBoardBinding(record.dialogBinding)
+		if err != nil {
+			return InboxDialog{}, false
+		}
+		selected = InboxDialog{ID: request.ID, Binding: record.dialogBinding,
+			Digest:  dialog.BoardActionDigest(dialog.RequestDigest(raw), boardBinding),
+			Options: map[string]int{}, Permission: true, ApprovalRequest: requestID, ToolCallID: toolCallID, ApprovalRoute: record.Route}
+		if request.Complete && !request.Truncated && signedDialogDisplayText(request.Tool) && signedDialogDisplayText(request.Text) {
+			selected.ApprovalTool, selected.ApprovalText = request.Tool, request.Text
+		}
+		for _, option := range request.Options {
+			number := strconv.Itoa(option.N)
+			if option.Deny {
+				selected.DenialOption = number
+			}
+			selected.Options[number] = option.N
+			selected.OptionNumbers = append(selected.OptionNumbers, option.N)
+			if !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" && selected.ApprovalText != "" && selected.ApprovalTool != "" {
+				if selected.ApprovalOption != "" {
+					return InboxDialog{}, false
+				}
+				selected.ApprovalOption, selected.ApprovalLabel = number, option.Label
+			}
+		}
+		found = selected.ApprovalOption != ""
 	}
 	return selected, found
 }
@@ -133,8 +212,18 @@ func AttachDialogs(m *Model, items []DialogItem) {
 	cards := make([]OwnerItem, 0, len(items))
 	replaceIDs := map[string]bool{}
 	for _, item := range items {
-		if dialog.External(item.Request) || item.Request.ToolCallID != "" {
-			continue
+		if dialog.External(item.Request) {
+			external := true
+			if m.ToolApprovals != nil {
+				for _, record := range m.ToolApprovals.Records {
+					if record.ID == item.Request.ApprovalRequest && record.toolCallID == item.Request.ToolCallID && record.requestedChannel != "external" {
+						external = false
+					}
+				}
+			}
+			if external {
+				continue
+			}
 		}
 		opened := item.Request.OpenedAt
 		if !opened.IsZero() && m.GeneratedAt.Sub(opened) <= m.Config.DialogWait {
@@ -143,7 +232,7 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		seat := "dialog/" + item.SeatSession + "/" + item.SeatHandle
 		seatPrompt, hasSeat := seatPrompts[seat]
 		exactSeat := item.SeatHandle != "" && hasSeat && seatPrompt != "" && item.Request.PromptID != "" && seatPrompt == item.Request.PromptID
-		card := dialogOwnerItemFromRequest(item)
+		card := dialogOwnerItemFromRequest(m, item)
 		if card.dialog == nil {
 			// A terminal-only dialog keeps every unmatched prompt card.
 			if exactSeat {
@@ -198,7 +287,7 @@ func FoldDialogOverlayRevision(m *Model) {
 	m.dialogOverlayBase, m.dialogOverlayFolded = previous, true
 }
 
-func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
+func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 	from := item.SeatHandle
 	if from == "" {
 		from = item.Request.Harness
@@ -217,11 +306,38 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 		return owner
 	}
 	req := item.Request
-	class := dialog.ClassifyBoardRequest(req)
-	if req.ID != item.ID || class == dialog.BoardAnswerTerminal {
-		return dialogOwnerItemFromRequest(DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
+	gated := req.ApprovalRequest != "" || req.ToolCallID != ""
+	validGated := req.ApprovalRequest != "" && req.ToolCallID != "" && req.Kind == dialog.HistoryKindPermission
+	classRequest := req
+	if validGated {
+		classRequest.ApprovalRequest, classRequest.ToolCallID = "", ""
+	}
+	class := dialog.ClassifyBoardRequest(classRequest)
+	if req.ID != item.ID || class == dialog.BoardAnswerTerminal || gated && !validGated {
+		return dialogOwnerItemFromRequest(m, DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
 	}
 	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: dialog.BoardActionDigest(item.Digest, item.Route), Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
+	if validGated {
+		route.ApprovalRequest, route.ToolCallID = req.ApprovalRequest, req.ToolCallID
+		if req.Complete && !req.Truncated && signedDialogDisplayText(req.Tool) && signedDialogDisplayText(req.Text) {
+			route.ApprovalTool, route.ApprovalText = req.Tool, req.Text
+		}
+		if m.ToolApprovals != nil {
+			for _, record := range m.ToolApprovals.Records {
+				if record.ID != req.ApprovalRequest || record.toolCallID != req.ToolCallID || record.Route == nil || record.Status != "pending" || record.requestedChannel == "external" {
+					continue
+				}
+				if route.ApprovalRoute != nil {
+					return dialogOwnerItemFromRequest(m, DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
+				}
+				value := *record.Route
+				route.ApprovalRoute = &value
+			}
+		}
+		if route.ApprovalRoute == nil {
+			return dialogOwnerItemFromRequest(m, DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
+		}
+	}
 	if class == dialog.BoardAnswerQuestion {
 		owner.Kind, owner.Title = "question", req.Text
 		owner.Summary = req.Text
@@ -234,13 +350,25 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 	} else {
 		owner.Kind, owner.Title = "permission", "Permission request"
 		owner.Summary = "Deny here or answer in the agent's terminal. Allow requires signed owner approval."
-		owner.NoAnswer = "Allow is not available on this board yet. Answer in terminal to inspect the full request."
+		owner.NoAnswer = "Allow requires the full request on this board. Answer in the terminal to inspect it."
 		for _, option := range req.Options {
-			route.Options[strconv.Itoa(option.N)] = option.N
-			if option.Deny {
-				owner.Options = []OwnerOption{{Label: "Deny"}}
-				route.OptionNumbers = []int{option.N}
+			if validGated && route.ApprovalText != "" && route.ApprovalTool != "" && !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" {
+				if route.ApprovalOption != "" {
+					return dialogOwnerItemFromRequest(m, DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
+				}
+				route.ApprovalOption, route.ApprovalLabel = strconv.Itoa(option.N), option.Label
+				owner.Options = append(owner.Options, OwnerOption{Label: option.Label})
+				route.OptionNumbers = append(route.OptionNumbers, option.N)
 			}
+			if option.Deny {
+				route.DenialOption = strconv.Itoa(option.N)
+				owner.Options = append(owner.Options, OwnerOption{Label: "Deny"})
+				route.OptionNumbers = append(route.OptionNumbers, option.N)
+			}
+			route.Options[strconv.Itoa(option.N)] = option.N
+		}
+		if validGated && route.ApprovalOption != "" {
+			owner.NoAnswer = ""
 		}
 	}
 	owner.dialog = route

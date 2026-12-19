@@ -41,12 +41,13 @@ type teamNewOptions struct {
 type teamNewDetailedPrepareFunc func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error)
 
 type teamNewSeatTrust struct {
-	Handle             string `json:"handle"`
-	ExecutableIdentity string `json:"executable_identity"`
-	Wrapper            string `json:"wrapper,omitempty"`
-	WrapperIdentity    string `json:"wrapper_identity,omitempty"`
-	ApprovalReviewer   string `json:"approval_reviewer,omitempty"`
-	TerminalOnlyReason string `json:"terminal_only_reason,omitempty"`
+	Handle             string   `json:"handle"`
+	ExecutableIdentity string   `json:"executable_identity"`
+	Wrapper            string   `json:"wrapper,omitempty"`
+	WrapperIdentity    string   `json:"wrapper_identity,omitempty"`
+	ApprovalReviewer   string   `json:"approval_reviewer,omitempty"`
+	TerminalOnlyReason string   `json:"terminal_only_reason,omitempty"`
+	BypassArgs         []string `json:"bypass_args,omitempty"`
 }
 
 type teamNewTrustAction struct {
@@ -89,6 +90,7 @@ type teamNewPreview struct {
 	Expected    teamNewExpectedTrust      `json:"-"`
 
 	trustConfirmation bool
+	prepareDetailed   teamNewDetailedPrepareFunc
 	afterCommit       func()
 	afterUndo         func()
 }
@@ -108,6 +110,7 @@ type teamNewSeatPreview struct {
 	WrapperIdentity    string   `json:"wrapper_identity,omitempty"`
 	ApprovalReviewer   string   `json:"approval_reviewer,omitempty"`
 	TerminalOnlyReason string   `json:"terminal_only_reason,omitempty"`
+	BypassArgs         []string `json:"bypass_args,omitempty"`
 }
 
 func teamNewRootsAddHint(path string) string {
@@ -285,7 +288,7 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 	}
 	preview := teamNewPreview{ActionID: actionID, Request: plan.Request, ProjectRoot: repository.ProjectRoot,
 		Launcher: plan.Launcher, PlanDigest: prepared.PlanDigest, TrustToken: trustToken, Outcome: prepared.Outcome, Reason: prepared.Reason,
-		Plan: plan, Prepared: prepared, Expected: expected, Seats: seats,
+		Plan: plan, Prepared: prepared, Expected: expected, Seats: seats, prepareDetailed: prepare,
 		trustConfirmation: slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
 			return action.Kind == launchapi.RequiredActionTrustConfirmation
 		})}
@@ -345,13 +348,19 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 		seat := teamNewSeatPreview{Type: request.Seats[i].Type, Handle: agent.Handle, Harness: request.Seats[i].Harness,
 			Model: request.Seats[i].Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
 			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys, ExecutableIdentity: string(detail.Executable.Identity),
-			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer, TerminalOnlyReason: detail.TerminalOnlyReason}
+			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer,
+			TerminalOnlyReason: detail.TerminalOnlyReason, BypassArgs: slices.Clone(detail.BypassArgs)}
+		if seat.ApprovalReviewer != "" || len(seat.BypassArgs) != 0 {
+			expected.TrustRequired = true
+			expected.TrustQuestionVersion = 2
+		}
 		if participant.Worktree != nil {
 			seat.Worktree = participant.Worktree.Path
 		}
 		seats = append(seats, seat)
 		expected.Seats = append(expected.Seats, teamNewSeatTrust{Handle: agent.Handle, ExecutableIdentity: seat.ExecutableIdentity,
-			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer, TerminalOnlyReason: detail.TerminalOnlyReason})
+			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer,
+			TerminalOnlyReason: detail.TerminalOnlyReason, BypassArgs: slices.Clone(detail.BypassArgs)})
 	}
 	return expected, seats, nil
 }
@@ -378,6 +387,9 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 	}
 	for i, before := range expected.Seats {
 		after := fresh.Seats[i]
+		if !reflect.DeepEqual(before.BypassArgs, after.BypassArgs) {
+			return fmt.Errorf("launch bypass arguments changed for %s", before.Handle)
+		}
 		if before.Handle != after.Handle {
 			return errors.New("launch seat order changed")
 		}
@@ -425,6 +437,11 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 		}
 		if seat.ApprovalReviewer != "" {
 			if _, err := fmt.Fprintf(writer, "  approvals reviewer: %s\n", seat.ApprovalReviewer); err != nil {
+				return err
+			}
+		}
+		if len(seat.BypassArgs) != 0 {
+			if _, err := fmt.Fprintf(writer, "  runs commands without asking: %s\n", strings.Join(seat.BypassArgs, " ")); err != nil {
 				return err
 			}
 		}
