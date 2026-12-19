@@ -197,6 +197,7 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 		}
 		for _, entry := range entries {
 			if scanned >= folderBrowserScanLimit {
+				sortFolderBrowserEntries(folders)
 				return folders, true, nil
 			}
 			scanned++
@@ -206,6 +207,7 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 				continue
 			}
 			if len(folders) >= folderBrowserResultLimit {
+				sortFolderBrowserEntries(folders)
 				return folders, true, nil
 			}
 			child := path.Join(rel, name)
@@ -221,10 +223,14 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 			break
 		}
 	}
+	sortFolderBrowserEntries(folders)
+	return folders, false, nil
+}
+
+func sortFolderBrowserEntries(folders []map[string]any) {
 	slices.SortFunc(folders, func(a, b map[string]any) int {
 		return strings.Compare(a["name"].(string), b["name"].(string))
 	})
-	return folders, false, nil
 }
 
 func folderBrowserPrefix(name, prefix string) bool {
@@ -361,12 +367,12 @@ func decodeFolderRecentTeam(raw json.RawMessage) (folderRecentTeam, bool) {
 func folderRepositoryAt(root *os.Root, projectRoot string) (folderRepository, bool) {
 	rel, err := folderBrowserRelative(root.Name(), projectRoot)
 	if err != nil {
-		if folderBrowserOutsideHome(root.Name(), projectRoot) {
-			return folderRepository{key: projectRoot, git: true}, true
+		if folderBrowserOutsideHome(root.Name(), projectRoot) || folderBrowserInsideHome(root.Name(), projectRoot) {
+			return folderRepository{key: projectRoot}, true
 		}
 		return folderRepository{}, false
 	}
-	repository := folderRepository{key: projectRoot, path: folderBrowserDisplayPath(rel), git: true}
+	repository := folderRepository{key: projectRoot, path: folderBrowserDisplayPath(rel)}
 	if folderMacOSPrivateFolders[strings.Split(rel, "/")[0]] {
 		return repository, true
 	}
@@ -379,6 +385,7 @@ func folderRepositoryAt(root *os.Root, projectRoot string) (folderRepository, bo
 	if err != nil || !info.IsDir() || !folderRepositoryGit(root, rel) {
 		return folderRepository{}, false
 	}
+	repository.git = true
 	return repository, true
 }
 
@@ -388,6 +395,14 @@ func folderBrowserOutsideHome(home, projectRoot string) bool {
 	}
 	rel, err := filepath.Rel(home, projectRoot)
 	return err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func folderBrowserInsideHome(home, projectRoot string) bool {
+	if !filepath.IsAbs(projectRoot) {
+		return false
+	}
+	rel, err := filepath.Rel(home, projectRoot)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func folderRepositoryGit(root *os.Root, rel string) bool {
@@ -406,7 +421,10 @@ func folderRepositoryJSON(repositories []folderRepository) []map[string]any {
 	items := make([]map[string]any, 0, len(repositories))
 	for _, repository := range repositories {
 		item := map[string]any{
-			"name": repository.name, "why": repository.why, "git": repository.git,
+			"name": repository.name, "why": repository.why,
+		}
+		if repository.git {
+			item["git"] = true
 		}
 		if repository.path != "" {
 			item["path"] = repository.path

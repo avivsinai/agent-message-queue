@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,9 +47,14 @@ func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 	if status != http.StatusForbidden {
 		t.Fatalf("wrong token with missing HOME status = %d", status)
 	}
-	status, _, _ = folderBrowserRequest(t, &Live{}, home, "~", "", "")
-	if status != http.StatusForbidden {
-		t.Fatalf("empty server token status = %d", status)
+	t.Setenv("HOME", home)
+	req = httptest.NewRequest(http.MethodGet, "http://localhost:1234/read/folders?path=~", nil)
+	req.Header.Set("X-AMQ-Write-Token", "")
+	response = httptest.NewRecorder()
+	emptyTokenLive := &Live{}
+	emptyTokenLive.handleFolderBrowser(response, req, "localhost:1234")
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("empty server token status = %d", response.Code)
 	}
 	req = httptest.NewRequest(http.MethodGet, "http://evil.example/read/folders?path=~", nil)
 	req.Header.Set("X-AMQ-Write-Token", "write-token")
@@ -147,9 +153,13 @@ func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 		}
 		return false
 	}
-	status, _, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
+	status, payload, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("home status = %d, body = %s", status, body)
+	}
+	items := folderObjects(t, payload, "repositories")
+	if len(items) != 1 || items[0]["git"] != nil {
+		t.Fatalf("unprobed privacy root claimed Git status: %#v", items)
 	}
 }
 
@@ -170,14 +180,14 @@ func TestFolderBrowserRefusesHiddenTypedPaths(t *testing.T) {
 	}
 }
 
-// Review finding: the result limit marked exact-fit listings as truncated.
+// Review finding: result limits were inexact and truncated lists were unsorted.
 func TestFolderBrowserResultLimitIsExact(t *testing.T) {
 	home := t.TempDir()
 	parent := filepath.Join(home, "many")
 	if err := os.Mkdir(parent, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for index := 0; index < folderBrowserResultLimit+1; index++ {
+	for index := folderBrowserResultLimit; index >= 0; index-- {
 		if err := os.Mkdir(filepath.Join(parent, fmt.Sprintf("f%03d", index)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -186,6 +196,9 @@ func TestFolderBrowserResultLimitIsExact(t *testing.T) {
 	status, payload, _ := folderBrowserRequest(t, live, home, "~/many", "", "write-token")
 	if status != http.StatusOK || len(folderObjects(t, payload, "folders")) != folderBrowserResultLimit || payload["truncated"] != true {
 		t.Fatalf("201-folder response = %#v", payload)
+	}
+	if names := folderStrings(t, payload, "folders", "name"); !slices.IsSorted(names) {
+		t.Fatalf("truncated folders are unsorted: %v", names)
 	}
 	if err := os.Remove(filepath.Join(parent, fmt.Sprintf("f%03d", folderBrowserResultLimit))); err != nil {
 		t.Fatal(err)
@@ -267,7 +280,7 @@ func TestFolderBrowserRefusesFilePath(t *testing.T) {
 	}
 }
 
-// Review finding: configured roots outside home and monorepo subfolders disappeared.
+// Review finding: roots disappeared, and unprobed outside roots claimed Git status.
 func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	home := t.TempDir()
 	configured := filepath.Join(home, "configured")
@@ -312,7 +325,7 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	if items[0]["path"] != "~/recent" || items[0]["used_at"] != usedAt.Format(time.RFC3339Nano) || items[0]["why"] != "Recent team" {
 		t.Fatalf("recent repository = %#v", items[0])
 	}
-	if items[1]["name"] != "outside" || items[1]["path"] != nil || strings.Contains(body, outside) {
+	if items[1]["name"] != "outside" || items[1]["path"] != nil || items[1]["git"] != nil || strings.Contains(body, outside) {
 		t.Fatalf("outside repository exposed a path: %#v", items[1])
 	}
 	if items[2]["path"] != "~/configured" || items[2]["why"] != "Configured" || items[2]["used_at"] != nil {
@@ -320,6 +333,24 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	}
 	if items[3]["path"] != "~/monorepo/service" || items[3]["git"] != true {
 		t.Fatalf("monorepo subfolder = %#v", items[3])
+	}
+}
+
+// Review finding: hidden configured roots disappeared from recent choices.
+func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
+	home := t.TempDir()
+	hidden := filepath.Join(home, ".local", "src", "repo")
+	if err := os.MkdirAll(filepath.Join(hidden, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live := &Live{WriteToken: "write-token", model: Model{Config: Config{TeamRoots: []TeamRepository{{Name: "hidden", ProjectRoot: hidden}}}}}
+	status, payload, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
+	if status != http.StatusOK {
+		t.Fatalf("hidden configured root status = %d, body = %s", status, body)
+	}
+	items := folderObjects(t, payload, "repositories")
+	if len(items) != 1 || items[0]["name"] != "hidden" || items[0]["path"] != nil || items[0]["git"] != nil || strings.Contains(body, hidden) {
+		t.Fatalf("hidden configured root = %#v", items)
 	}
 }
 
