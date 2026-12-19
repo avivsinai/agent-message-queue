@@ -9,22 +9,22 @@ import (
 // InboxBetweenRow is one request between agents. It is never counted as
 // owner work: the owner is absent from both the sender and every recipient.
 type InboxBetweenRow struct {
-	ID         string  `json:"id"`
-	Title      string  `json:"title"`
-	Summary    string  `json:"summary,omitempty"`
-	Kind       string  `json:"kind"`
-	From       string  `json:"from"`
-	To         string  `json:"to"`
-	Session    string  `json:"session"`
-	TeamLink   string  `json:"team_link,omitempty"`
-	Age        string  `json:"age"`
-	AgeAt      string  `json:"age_at,omitempty"`
-	Deadline   string  `json:"deadline,omitempty"`
-	DeadlineAt string  `json:"deadline_at,omitempty"`
-	DeadlineIn string  `json:"deadline_in,omitempty"`
-	Overdue    bool    `json:"overdue"`
-	Status     string  `json:"status"`
-	Read       *Action `json:"read,omitempty"`
+	ID         string
+	Title      string
+	Summary    string
+	Kind       string
+	From       string
+	To         string
+	Session    string
+	TeamLink   string
+	Age        string
+	AgeAt      string
+	Deadline   string
+	DeadlineAt string
+	DeadlineIn string
+	Overdue    bool
+	Status     string
+	Read       *Action
 	created    string
 	key        string
 }
