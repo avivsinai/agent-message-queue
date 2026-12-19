@@ -14,20 +14,23 @@ type WorkDoneRow struct {
 	State      string
 	Finished   string
 	FinishedAt time.Time
+	UpdatedAt  time.Time
 	Link       string
 }
 
-// BuildWorkDone projects historical cards newest first, with ID ascending
-// as the tie-break. A zero update time sorts last and remains unknown.
+// BuildWorkDone projects historical cards by finish time, then last update,
+// newest first. ID ascending breaks ties. Missing times remain zero.
 func BuildWorkDone(m Model) []WorkDoneRow {
 	rows := make([]WorkDoneRow, 0, len(m.Historical))
 	for _, card := range m.Historical {
+		finished, finishedAt := workDoneFinished(card)
 		row := WorkDoneRow{
 			ID:         card.ID,
 			Title:      card.Title,
 			State:      card.HistoryStatus,
-			Finished:   workDoneFinished(card),
-			FinishedAt: card.UpdatedAt,
+			Finished:   finished,
+			FinishedAt: finishedAt,
+			UpdatedAt:  card.UpdatedAt,
 			Link:       workDoneLink(card),
 		}
 		if len(card.Owners) > 0 {
@@ -41,33 +44,59 @@ func BuildWorkDone(m Model) []WorkDoneRow {
 		rows = append(rows, row)
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
-		if !rows[i].FinishedAt.Equal(rows[j].FinishedAt) {
-			return rows[i].FinishedAt.After(rows[j].FinishedAt)
+		a, b := rows[i], rows[j]
+		at, bt := a.FinishedAt, b.FinishedAt
+		if at.IsZero() {
+			at = a.UpdatedAt
 		}
-		return rows[i].ID < rows[j].ID
+		if bt.IsZero() {
+			bt = b.UpdatedAt
+		}
+		if !at.Equal(bt) {
+			return at.After(bt)
+		}
+		return a.ID < b.ID
 	})
 	return rows
 }
 
-func workDoneFinished(card Card) string {
+func workDoneFinished(card Card) (string, time.Time) {
 	switch {
 	case card.Cancelled || card.HistoryStatus == "owner-cancelled":
-		return "Cancelled"
+		return "Cancelled", time.Time{}
 	case card.HistoryStatus == "not reported":
-		return "No longer tracked"
-	case card.HistoryStatus == "completed":
-		return "Shipped"
-	default:
-		return ""
+		return "No longer tracked", time.Time{}
+	case card.HistoryStatus == "completed" && len(card.Items) > 0:
+		stage, finishedAt, ok := flowStage(card.Items[0], card.Items[1:], time.Time{})
+		if ok && stage == StageShipped {
+			return "Shipped", finishedAt
+		}
 	}
+	return card.HistoryStatus, time.Time{}
 }
 
 func workDoneLink(card Card) string {
 	for _, item := range card.Items {
-		for _, evidence := range item.Evidence {
-			if link := httpsOnly(evidence.URL); link != "" {
+		if item.Ref.String() == card.ID {
+			if link := workDoneItemLink(item); link != "" {
 				return link
 			}
+		}
+	}
+	for _, item := range card.Items {
+		if item.Ref.String() != card.ID {
+			if link := workDoneItemLink(item); link != "" {
+				return link
+			}
+		}
+	}
+	return ""
+}
+
+func workDoneItemLink(item Item) string {
+	for _, evidence := range item.Evidence {
+		if link := httpsOnly(evidence.URL); link != "" {
+			return link
 		}
 	}
 	return ""
