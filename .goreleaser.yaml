@@ -22,7 +22,7 @@ builds:
         # AMQ_CODESIGN_SCRIPT overrides the script when release.yml builds an
         # older tag with this config (goreleaser-config-from-workflow-ref).
         - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq" "{{ .Os }}"'
-        - './scripts/package-login-item-app.sh "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}"'
+        - '{{ envOrDefault "AMQ_LOGIN_ITEM_SCRIPT" "./scripts/package-login-item-app.sh" }} "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}"'
 
   - id: amq-keepalive
     main: ./cmd/amq-keepalive

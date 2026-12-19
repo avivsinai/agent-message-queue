@@ -14,19 +14,25 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 0
 fi
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# GoReleaser runs hooks from the project root. The script may itself live in
+# RUNNER_TEMP when an older tag is rebuilt with a newer packaging config.
+root="$(pwd)"
 app="$root/packaging/darwin/AMQ.app"
 work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/amq-login-item.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 
+# The helper is self-contained so rebuilding an older tag needs no helper
+# source in that tag's checkout.
+printf 'module amq.loginitem\n\ngo 1.22\n' >"$work_dir/go.mod"
+printf 'package main\n\nfunc main() {}\n' >"$work_dir/main.go"
 for arch in amd64 arm64; do
   (
-    cd "$root"
+    cd "$work_dir"
     GOOS=darwin GOARCH="$arch" CGO_ENABLED=0 \
       go build -trimpath -ldflags='-s -w' \
-      -o "$work_dir/amq-login-item-$arch" ./cmd/amq-login-item
+      -o "$work_dir/amq-login-item-$arch" .
   )
 done
 lipo -create \

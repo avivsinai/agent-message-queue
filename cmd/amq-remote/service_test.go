@@ -73,6 +73,9 @@ func serviceSandbox(t *testing.T) *[]string {
 			}
 			return "", errors.New("not loaded")
 		}
+		if strings.HasPrefix(call, "launchctl bootout ") {
+			started = false
+		}
 		if strings.HasPrefix(call, "launchctl bootstrap ") || call == "systemctl --user restart "+loginservice.Unit {
 			started = true
 		}
@@ -212,6 +215,48 @@ func TestDoctorNotesAMissingServiceForALinkedRoot(t *testing.T) {
 	}
 	if !noted {
 		t.Fatalf("doctor notes %+v; want a service note naming service install --root %s", notes, root)
+	}
+}
+
+func TestServiceStatusReportsStaleDefinitionAndReinstall(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd shape")
+	}
+	serviceSandbox(t)
+	root := canonicalTempDir(t)
+	if code := run([]string{"service", "install", "--root", root}, nil, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("service install exit %d", code)
+	}
+	path, err := loginservice.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(filepath.Join("testdata", "login-service", "darwin-plain.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old = bytes.ReplaceAll(old, []byte("/Users/a/proj"), []byte(root))
+	old = bytes.ReplaceAll(old, []byte("\t<key>AssociatedBundleIdentifiers</key>\n\t<string>io.github.avivsinai.amq.app</string>\n"), nil)
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("stale status exit %d: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "definition that differs from this version") || strings.Contains(out.String(), "another amq-remote binary") {
+		t.Fatalf("stale status reason = %q", out.String())
+	}
+	out.Reset()
+	if code := run([]string{"service", "install", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("reinstall exit %d: %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("current status exit %d: %s", code, out.String())
+	}
+	if strings.Contains(out.String(), "definition that differs") || !strings.Contains(out.String(), "runs amq-remote up") {
+		t.Fatalf("status after reinstall = %q", out.String())
 	}
 }
 
