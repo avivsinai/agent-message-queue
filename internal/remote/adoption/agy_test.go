@@ -93,12 +93,9 @@ func TestAgyWorkspaceMetadataRefusals(t *testing.T) {
 	}
 }
 
+// Real workspace rows often omit field 2; requiring it rejected adoptable conversations as unreadable.
 func TestAgyWorkspaceMetadataFieldShapes(t *testing.T) {
-	field := func(number int, value []byte) []byte {
-		encoded := binary.AppendUvarint(nil, uint64(number<<3|2))
-		encoded = binary.AppendUvarint(encoded, uint64(len(value)))
-		return append(encoded, value...)
-	}
+	field := agyTestField
 	type workspaceRow struct {
 		primary   string
 		secondary *string
@@ -421,25 +418,7 @@ func newAgyInspectorFixture(t *testing.T, boot time.Time) (*agyInspector, launch
 			t.Fatal(err)
 		}
 	}
-	cwd := ""
-	for index := 0; index < 100000; index++ {
-		candidate := fmt.Sprintf("/tmp/agy40-%024d", index)
-		err := os.Mkdir(candidate, 0o700)
-		if err == nil {
-			cwd = candidate
-			break
-		}
-		if !errors.Is(err, os.ErrExist) {
-			t.Fatal(err)
-		}
-	}
-	if cwd == "" {
-		t.Fatal("no unique test cwd")
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(cwd) })
-	if len(cwd) != len(agyFixtureCwd) {
-		t.Fatalf("test cwd length = %d, want %d", len(cwd), len(agyFixtureCwd))
-	}
+	cwd := t.TempDir()
 	resolvedCwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		t.Fatal(err)
@@ -462,14 +441,11 @@ func newAgyInspectorFixture(t *testing.T, boot time.Time) (*agyInspector, launch
 func rewriteAgyInspectorFixtureCwd(t *testing.T, request launch.NativeConversationInspection, boot time.Time) {
 	t.Helper()
 	db := filepath.Join(request.EnvOverlay["ANTIGRAVITY_APP_DATA_DIR"], "conversations", agyFixtureID+".db")
-	metadata, err := readAgyMetadata(context.Background(), db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	updated := bytes.ReplaceAll(metadata, []byte("file://"+agyFixtureCwd), []byte("file://"+request.Cwd))
-	if bytes.Equal(updated, metadata) {
-		t.Fatal("workspace URI sentinel missing")
-	}
+	uri := []byte("file://" + request.Cwd)
+	nested := agyTestField(1, uri)
+	nested = append(nested, agyTestField(3, []byte("opaque-non-uri"))...)
+	updated := agyTestField(1, nested)
+	updated = append(updated, agyTestField(7, uri)...)
 	sqlite, err := exec.LookPath("sqlite3")
 	if err != nil {
 		t.Fatal(err)
@@ -482,6 +458,12 @@ func rewriteAgyInspectorFixtureCwd(t *testing.T, request launch.NativeConversati
 	if err := os.Chtimes(db, old, old); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func agyTestField(number int, value []byte) []byte {
+	encoded := binary.AppendUvarint(nil, uint64(number<<3|2))
+	encoded = binary.AppendUvarint(encoded, uint64(len(value)))
+	return append(encoded, value...)
 }
 
 func agyFixturePaths(t *testing.T) (string, string) {
