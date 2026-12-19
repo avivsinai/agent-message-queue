@@ -19,6 +19,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+var applyLearningAutoAllow = claude.ApplyLearningAutoAllow
+
 type permlearnDigestDocument struct {
 	Domain         string
 	Item           string
@@ -157,7 +159,7 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		return result
 	}
 	if decision.Kind == permlearn.KindWrite && record.Decision != nil && record.Decision.AutoAllowForgotten {
-		return refuse("permission rule was forgotten; choose Keep blocked")
+		return refuse(permlearn.AutoAllowForgottenMessage)
 	}
 	sameDecision := false
 	if record.Decision != nil {
@@ -182,8 +184,11 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		}
 	}
 	if decision.Kind == permlearn.KindWrite {
-		if err := claude.ApplyLearningAutoAllow(learningStore.DeliveryRoot(), record.Question.ID); err != nil {
+		if err := applyLearningAutoAllow(learningStore.DeliveryRoot(), record.Question.ID); err != nil {
 			log.Printf("amq-board: permission write %s: apply auto-mode rule: %v", record.Question.ID, err)
+			if errors.Is(err, permlearn.ErrAutoAllowForgotten) {
+				return refuse(permlearn.AutoAllowForgottenMessage)
+			}
 			return refuse("Choice remembered. Auto-mode rule was not verified. Fix settings and retry with the board passkey, or choose Keep blocked.")
 		}
 	}

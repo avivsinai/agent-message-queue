@@ -27,6 +27,12 @@ const (
 
 var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+// AutoAllowForgottenMessage tells the owner the terminal answer for a forgotten rule.
+const AutoAllowForgottenMessage = "permission rule was forgotten; choose Keep blocked"
+
+// ErrAutoAllowForgotten refuses an apply after the rule was forgotten.
+var ErrAutoAllowForgotten = errors.New(AutoAllowForgottenMessage)
+
 // AutoAllowRule returns the exact prose shown in the owner question and, after
 // a verified allow answer, inserted into autoMode.allow. Part is the stored,
 // structurally masked command shape and ProjectRoot is the canonical full path;

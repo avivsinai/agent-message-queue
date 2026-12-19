@@ -10,10 +10,51 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
+
+// Review finding: a forgotten phone write must not tell the owner to fix unchanged settings.
+func TestLearningForgottenNotice(t *testing.T) {
+	f, root, event, _, claim := learningQuestion(t)
+	record := learningRecord(t, root, event)
+	answerID, err := format.NewMessageID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("e", 64),
+		permlearn.WriteDecisionLabel(), record.Question.Digest, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.BeginAutoAllow(root, record.Key, record.Question.AutoAllowRule, true); err != nil {
+		t.Fatal(err)
+	}
+	store := permlearn.StoreFromRoot(root)
+	if err := store.ForgetAutoAllow(record.Key, record.Question.AutoAllowRule); err != nil {
+		t.Fatal(err)
+	}
+	claim.LearningRecorded = true
+	claim.LearningFailed = true
+	claim.LearningApplyFailed = true
+	route, _ := f.s.channelRoute(machineChanA)
+	if !f.s.notifyLearningFailure(f.s.askDir(route.Name), record.Question.ID, claim) {
+		t.Fatal("forgotten notice was not sent")
+	}
+	forgotten, generic := 0, 0
+	for _, message := range f.agentMessages(machineChanA) {
+		if message.Content == permlearn.AutoAllowForgottenMessage {
+			forgotten++
+		}
+		if message.Content == "Choice remembered. Auto-mode rule was not verified." {
+			generic++
+		}
+	}
+	if forgotten != 1 || generic != 0 {
+		t.Fatalf("forgotten notices = %d, generic notices = %d", forgotten, generic)
+	}
+}
 
 func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)

@@ -15,7 +15,7 @@ func ApplyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 		return err
 	}
 	if application.Forgotten {
-		return fmt.Errorf("permission rule was forgotten; choose Keep blocked")
+		return fmt.Errorf("%w", permlearn.ErrAutoAllowForgotten)
 	}
 	if application.Rule == "" || application.Verified {
 		return nil
