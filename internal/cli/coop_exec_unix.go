@@ -103,8 +103,11 @@ type coopExecRun struct {
 	retainWakeHelperClaim        func()
 	cleanupWakeHelper            func(preservePersistedClaim bool) error
 	// wakeOwned is true once this launch's wake is ready and its claim is
-	// validated as this process's.
-	wakeOwned bool
+	// validated as this process's. wakeReused names an already-running wake
+	// that cannot receive this launch's startup-hold pipe.
+	wakeOwned      bool
+	wakeReused     bool
+	wakeMarkerOnly bool
 	// wakeStartupHold is the parent end of the wake's startup hold; closing
 	// it lets the wake admit input.
 	wakeStartupHold *os.File
@@ -965,6 +968,7 @@ func (c *coopExecRun) superviseWakeHelper(wakeCmd *exec.Cmd, readyPath string) e
 				return claimErr
 			}
 			if reused {
+				c.wakeReused = true
 				if cleanupErr := c.cleanupWakeHelper(true); cleanupErr != nil {
 					return fmt.Errorf(
 						"finish exact reused-wake startup helper: %w",
@@ -1074,24 +1078,45 @@ func (c *coopExecRun) execAgent() error {
 	// it. Only a launch whose wake owns the agent's wake keeps the marker:
 	// with --no-wake, or beside another owner's wake, the marker is not this
 	// launch's to change.
-	agyRelay := c.wakeOwned && c.managedLaunchNonce == "" &&
-		agyRelayPlan(c.binaryPath, env, term.IsTerminal(int(os.Stdin.Fd())))
+	agyRelay := c.wakeOwned && c.managedLaunchNonce == "" && agyRelayPlan(c.binaryPath, env, term.IsTerminal(int(os.Stdin.Fd())))
 	// The marker follows the final arguments, which determine the harness
 	// working directory. It changes only once this launch's wake holds the agent's wake
 	// lock, so a launch that loses the race touches no other owner's hold.
 	// That wake admits no input until the startup hold is released here, so
 	// no doorbell is typed before the marker exists: one typed before the
 	// harness starts would wait in the terminal and answer its first prompt.
+	startupHeld := false
 	if c.wakeOwned {
+		gate := func() error {
+			if !c.wakeReused {
+				return nil
+			}
+			return c.ensureReusedWakeStartupCapability()
+		}
+		publishHold := func(marker wakeDialogMarker, hold bool, guard string) error {
+			if hold {
+				if err := gate(); err != nil {
+					return err
+				}
+			}
+			return publishStartupDialogMarker(c.root, c.agentHandle, marker, hold, guard)
+		}
 		publish := func() error {
+			// An old reused wake still handles guarded markers. Only the new
+			// unguarded Codex and Pi evidence markers need marker-v1 semantics.
+			provider := launch.ProviderForExecutable(c.binaryPath)
+			if c.wakeReused && !wakeHasStartupMarkerSemantics(inspectWakeLock(c.root, c.agentHandle).Lock) &&
+				launchDialogGuard(c.binaryPath) == "" && (provider == launch.CodexProvider || provider == launch.PiProvider) {
+				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, "")
+			}
 			switch {
 			case c.nativeLaunch != nil:
 				marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.ClaudeProvider,
 					Kind: claudeNativeStartupKind, Cwd: c.nativeLaunch.Cwd, SessionID: c.nativeLaunch.SessionID,
 					Launch: &c.nativeLaunch.Launch}
-				return publishStartupDialogMarker(c.root, c.agentHandle, marker, true, launch.ClaudeProvider)
+				return publishHold(marker, true, launch.ClaudeProvider)
 			case codexDecided:
-				return publishStartupDialogMarker(c.root, c.agentHandle, codexMarker, codexHold, launchDecision.guard)
+				return publishHold(codexMarker, codexHold, launchDecision.guard)
 			case c.managedCodexDaemon:
 				// No hook releases a daemon seat's marker, and no startup
 				// screen can show: launch exec admits the seat on its bound
@@ -1102,11 +1127,17 @@ func (c *coopExecRun) execAgent() error {
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
 			case agyRelay:
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
+			case c.managedLaunchNonce != "":
+				return syncStartupDialogMarkerModeGated(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded, true, gate)
 			}
-			return syncStartupDialogMarker(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded)
+			return syncStartupDialogMarkerModeGated(c.root, c.agentHandle, c.binaryPath, c.agentArgs, recorded, false, gate)
 		}
 		if err := publish(); err != nil {
 			return cleanupAfterError(fmt.Errorf("record the startup prompt hold: %w", err))
+		}
+		_, startupHeld, err = currentStartupDialogMarker(c.root, c.agentHandle)
+		if err != nil {
+			return cleanupAfterError(fmt.Errorf("read Startup evidence: %w", err))
 		}
 	} else {
 		// A launch that owns no wake still prints the delivery line: with
@@ -1127,16 +1158,16 @@ func (c *coopExecRun) execAgent() error {
 			startNamer(c.root, c.agentHandle, createdChatID)
 		}
 	}
-	if c.wakeStartupHold != nil {
+	publishAgentIdentity(c.root, c.rootID, c.agentHandle, c.invocation)
+
+	// Managed plans carry their optional signal slots.
+	argv := []string{c.cmdName}
+	if c.wakeStartupHold != nil && (c.managedLaunchNonce == "" || !startupHeld || c.wakeMarkerOnly) {
 		if err := c.wakeStartupHold.Close(); err != nil {
 			return cleanupAfterError(fmt.Errorf("release the coop wake startup hold: %w", err))
 		}
 	}
-
-	publishAgentIdentity(c.root, c.rootID, c.agentHandle, c.invocation)
-
-	// Build argv: command name + agent args.
-	argv := append([]string{c.cmdName}, c.agentArgs...)
+	argv = append(argv, c.agentArgs...)
 
 	// Replace process. On success, this never returns.
 	// On failure, clean up the wake process.
@@ -1155,7 +1186,8 @@ func (c *coopExecRun) execAgent() error {
 		return cleanupAfterError(fmt.Errorf("encode final wake owner: %w", ownerErr))
 	}
 	env = setEnvVar(unsetEnvVar(env, envWakeOwner), envWakeOwner, encodedOwner)
-	env, ownerErr = withDirectSeatHostOwner(env, c.root, c.agentHandle, finalOwner, *c.noWakeFlag)
+	noWake := c.noWakeFlag != nil && *c.noWakeFlag
+	env, ownerErr = withDirectSeatHostOwner(env, c.root, c.agentHandle, finalOwner, noWake)
 	if ownerErr != nil {
 		return cleanupAfterError(fmt.Errorf("encode direct seat host owner: %w", ownerErr))
 	}
@@ -1174,6 +1206,12 @@ func (c *coopExecRun) execAgent() error {
 	var execErr error
 	switch {
 	case c.managedLaunchNonce != "":
+		if startupHeld && !c.wakeMarkerOnly {
+			env, err = carryLaunchStartupHold(env, c.wakeStartupHold)
+			if err != nil {
+				return cleanupAfterError(fmt.Errorf("carry the managed startup hold: %w", err))
+			}
+		}
 		execErr = reexecManagedLaunchWrapper(c.root, c.agentHandle, c.managedLaunchNonce, c.binaryPath, argv, env, c.executionOptions)
 	case agyRelay:
 		log, _ := openCoopWakeOutput(c.root, c.agentHandle)
@@ -1186,6 +1224,11 @@ func (c *coopExecRun) execAgent() error {
 		execErr = runAgyRelay(c.binaryPath, argv, agyRelayEnv(env), sink)
 		_ = sink.Close()
 	default:
+		if startupHeld {
+			if flushErr := flushStartupTerminalInput(); flushErr != nil {
+				_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+			}
+		}
 		execErr = coopExecProcess(c.binaryPath, argv, env)
 	}
 	if execErr == nil {

@@ -300,6 +300,10 @@ func TestCodex164MarkerIsNotReleasedByTheTrustRecord(t *testing.T) {
 	}
 }
 
+func emptyCodexHooksForTest() map[string]string {
+	return map[string]string{"": `{"id":2,"result":{"data":[]}}`}
+}
+
 // fakeCodexForTest writes a codex that reports version and answers
 // hooks/list, configRequirements/read and config/read on a stdio
 // app-server with the given reply lines (hooks by the requested cwd, ""
@@ -554,6 +558,27 @@ func TestCoopWakeTypesNothingBeforeTheStartupHoldIsReleased(t *testing.T) {
 	h.scan(h.cfg)
 	if got := h.rings(); got != 1 {
 		t.Fatalf("full doorbells after the startup hold was released = %d, want 1", got)
+	}
+}
+
+func TestCodexStartupHoldReleaseMatchesEvidence(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		rollout bool
+		want    string
+		reject  string
+	}{
+		{name: "prompt_hook", want: "Codex dialog hook", reject: "session_meta"},
+		{name: "rollout", rollout: true, want: "session_meta", reject: "Codex dialog hook"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			release := codexStartupHoldRelease(wakeDialogMarker{
+				Harness: "codex", Kind: wakeStartupKindReview, Cwd: "/work", RolloutEvidence: test.rollout,
+			})
+			if !strings.Contains(release, test.want) || strings.Contains(release, test.reject) {
+				t.Fatalf("release advice = %q, want %q without %q", release, test.want, test.reject)
+			}
+		})
 	}
 }
 
