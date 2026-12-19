@@ -1055,10 +1055,11 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 	if t.PiAlias() != "" {
 		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
 	}
-	if !reflect.DeepEqual(sent, t) {
+	holder := *t.RexSeat.Holder
+	sent, sameHolder := acceptExecAcknowledgement(sent, t, holder)
+	if !sameHolder || !reflect.DeepEqual(sent, t) {
 		return "", errors.New("replacement execution ticket changed")
 	}
-	holder := *t.RexSeat.Holder
 	if state, detail := InspectHolder(holder); state != LeaseValid {
 		return "", fmt.Errorf("replacement holder cannot be verified: %s", detail)
 	}
