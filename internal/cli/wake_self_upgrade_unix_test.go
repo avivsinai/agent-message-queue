@@ -145,7 +145,10 @@ func TestCoopWakeLaunchLocatorKeepsVersionStoreImagePinned(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("AMQ keeps its version store on Darwin")
 	}
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("TMPDIR", t.TempDir())
 	storeDir := filepath.Join(home, ".amq", "state", "versions", strings.Repeat("a", 64))
