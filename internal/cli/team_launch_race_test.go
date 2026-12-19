@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,7 +48,7 @@ func prepareTeamLaunchRace(t *testing.T) (string, string, team.Record) {
 	t.Helper()
 	project, _ := launchCLIFixture(t, "collab")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -108,6 +109,7 @@ func TestDeclareAndLaunchAreSerializedByTheSessionLease(t *testing.T) {
 			t.Fatal(err)
 		}
 		var children sync.WaitGroup
+		childCtx, cancelChild := context.WithCancel(t.Context())
 		inner.afterCreate = func(created launch.CreateRequest) {
 			children.Add(1)
 			go func() {
@@ -128,10 +130,10 @@ func TestDeclareAndLaunchAreSerializedByTheSessionLease(t *testing.T) {
 					args = append(args, "--"+managedExecutionOptionsFlag, encoded)
 				}
 				args = append(append(args, "--"), ticket.TargetArgv...)
-				provider := exec.Command(amq, args...)
+				provider := exec.CommandContext(childCtx, amq, args...)
 				provider.Dir = ticket.Cwd
 				provider.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1")
-				if _, runErr := provider.CombinedOutput(); runErr != nil {
+				if _, runErr := provider.CombinedOutput(); runErr != nil && childCtx.Err() == nil {
 					t.Errorf("run launch child: %v", runErr)
 				}
 			}()
@@ -139,6 +141,7 @@ func TestDeclareAndLaunchAreSerializedByTheSessionLease(t *testing.T) {
 		_, _, err = captureEnvOutput(t, func() error {
 			return runLaunch([]string{"--session", "collab", "--launcher", "tmux"})
 		})
+		cancelChild()
 		children.Wait()
 		if err != nil {
 			t.Fatalf("launch before declaration: %v", err)
