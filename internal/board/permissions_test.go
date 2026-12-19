@@ -103,6 +103,7 @@ func permissionModelForTest(base string, sessions ...SessionInfo) Model {
 	return model
 }
 
+// Review finding: an in-progress rule write is rule-written but cannot be forgotten.
 func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	base := permissionModelRoot(t)
 	alpha := permissionModelRoot(t)
@@ -134,11 +135,11 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	if set == nil || len(set.Items) != 4 {
 		t.Fatalf("tool permissions = %+v", set)
 	}
-	if set.Counts[ToolPermissionAll] != 4 || set.Counts[ToolPermissionRuleWritten] != 1 ||
-		set.Counts[ToolPermissionRemembered] != 2 || set.Counts[ToolPermissionBlocked] != 1 {
+	if set.Counts[ToolPermissionAll] != 4 || set.Counts[ToolPermissionRuleWritten] != 2 ||
+		set.Counts[ToolPermissionRemembered] != 1 || set.Counts[ToolPermissionBlocked] != 1 {
 		t.Fatalf("answer counts = %+v", set.Counts)
 	}
-	if len(set.Filter(ToolPermissionRuleWritten)) != 1 || len(set.Filter(ToolPermissionRemembered)) != 2 ||
+	if len(set.Filter(ToolPermissionRuleWritten)) != 2 || len(set.Filter(ToolPermissionRemembered)) != 1 ||
 		len(set.Filter(ToolPermissionBlocked)) != 1 || len(set.Filter(ToolPermissionAll)) != 4 {
 		t.Fatalf("filters did not select the decided answers: %+v", set.Items)
 	}
@@ -153,19 +154,19 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 			t.Fatalf("same pattern in two roots shares an id: %+v", set.Items)
 		}
 		ids[row.ID] = true
-		if row.Answer == ToolPermissionRuleWritten {
+		if row.Project == "alpha" {
 			rule = row
 		}
-		if row.Project == "owner" && row.Answer != ToolPermissionRemembered {
-			t.Fatalf("unapplied base-root write = %+v", row)
+		if row.Project == "owner" && (row.Answer != ToolPermissionRuleWritten || row.Forget != nil) {
+			t.Fatalf("in-progress base-root write = %+v", row)
 		}
-		if row.LastSeen.IsZero() || row.Pattern == "" || row.Example == "" || row.Risk == "" {
+		if row.LastSeen.IsZero() || row.Pattern == "" || row.Risk == "" {
 			t.Fatalf("row is missing display data: %+v", row)
 		}
 		if row.Answer == ToolPermissionBlocked && row.Risk != string(permlearn.RiskRemoteGit) {
 			t.Fatalf("blocked row lost its risk class: %+v", row)
 		}
-		if row.Answer != ToolPermissionRuleWritten && row.Forget != nil {
+		if row.Project != "alpha" && row.Forget != nil {
 			t.Fatalf("non-rule row has a forget action: %+v", row)
 		}
 	}
@@ -187,8 +188,36 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	}
 	item := model.Inbox.Items[1]
 	if item.Kind != "permission" || item.Permission == nil || item.Permission.Project != "beta" ||
-		item.Permission.Example != "npm test" || item.Permission.Rule == "" {
+		item.Permission.Pattern != "npm test" || item.Permission.Rule == "" {
 		t.Fatalf("inbox permission = %+v", item)
+	}
+}
+
+// Review finding: an unknown decision kind must not become a remembered permission.
+func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
+	path := permissionModelRoot(t)
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	event := permissionModelEvent("owner", "go test", time.Now())
+	record := permlearn.PatternState{Key: permlearn.Key(event), Event: event}
+	scope := toolPermissionRoot{path: path, label: "owner"}
+	record.Decision = &permlearn.Decision{Kind: permlearn.Kind("future")}
+	if _, ok := projectToolPermission(root, scope, record); ok {
+		t.Fatal("unknown decision kind produced a permission row")
+	}
+	for _, kind := range []permlearn.Kind{permlearn.KindAllow, permlearn.KindTool, permlearn.KindTeach, permlearn.Kind("remember")} {
+		record.Decision = &permlearn.Decision{Kind: kind}
+		item, ok := projectToolPermission(root, scope, record)
+		if !ok || item.Answer != ToolPermissionRemembered {
+			t.Fatalf("remember-only kind %q = %+v, %t", kind, item, ok)
+		}
 	}
 }
 

@@ -24,7 +24,6 @@ const (
 // PermissionQuestion is the learned-pattern detail on an Inbox Permission item.
 type PermissionQuestion struct {
 	Pattern string `json:"pattern"`
-	Example string `json:"example"`
 	Project string `json:"project"`
 	Risk    string `json:"risk"`
 	Rule    string `json:"rule,omitempty"`
@@ -34,7 +33,6 @@ type PermissionQuestion struct {
 type ToolPermission struct {
 	ID       string               `json:"id"`
 	Pattern  string               `json:"pattern"`
-	Example  string               `json:"example"`
 	Project  string               `json:"project"`
 	Risk     string               `json:"risk"`
 	Answer   ToolPermissionAnswer `json:"answer"`
@@ -93,13 +91,12 @@ func toolPermissionRoots(m *Model) ([]toolPermissionRoot, error) {
 	}
 	roots := []toolPermissionRoot{{path: base, label: label}}
 	seen := map[string]bool{filepath.Clean(base): true}
-	for i, approval := range approvals {
-		session := m.queueMembership.Sessions[i]
+	for _, approval := range approvals {
 		if seen[filepath.Clean(approval.Path)] {
 			continue
 		}
 		seen[filepath.Clean(approval.Path)] = true
-		roots = append(roots, toolPermissionRoot{path: approval.Path, label: session.Name, session: session.Name})
+		roots = append(roots, toolPermissionRoot{path: approval.Path, label: approval.Session, session: approval.Session})
 	}
 	return roots, nil
 }
@@ -109,17 +106,7 @@ func permissionPattern(event permlearn.Event) string {
 	if part == "" {
 		part = event.Tool
 	}
-	if event.Tool == "Bash" {
-		return "Run " + part
-	}
-	return strings.TrimSpace(event.Tool + " " + part)
-}
-
-func permissionExample(event permlearn.Event) string {
-	if event.Part != "" {
-		return event.Part
-	}
-	return event.Tool
+	return part
 }
 
 func permissionSource(sources []permlearn.Source) string {
@@ -136,8 +123,7 @@ func permissionSource(sources []permlearn.Source) string {
 }
 
 func permissionQuestion(record permlearn.PatternState, label string) PermissionQuestion {
-	question := PermissionQuestion{Pattern: permissionPattern(record.Event), Example: permissionExample(record.Event),
-		Project: label, Risk: string(permlearn.Class(record.Event))}
+	question := PermissionQuestion{Pattern: permissionPattern(record.Event), Project: label, Risk: string(permlearn.Class(record.Event))}
 	if record.Question != nil {
 		question.Rule = record.Question.AutoAllowRule
 	}
@@ -149,20 +135,25 @@ func projectToolPermission(root *fsq.DeliveryRoot, scope toolPermissionRoot, rec
 		return ToolPermission{}, false
 	}
 	decision := *record.Decision
-	answer := ToolPermissionRemembered
+	var answer ToolPermissionAnswer
 	switch decision.Kind {
+	case permlearn.KindAllow, permlearn.KindTool, permlearn.KindTeach, permlearn.Kind("remember"):
+		answer = ToolPermissionRemembered
 	case permlearn.KindBlock:
 		answer = ToolPermissionBlocked
 	case permlearn.KindWrite:
-		if decision.Applied && !decision.AutoAllowForgotten {
+		answer = ToolPermissionRemembered
+		if (decision.Applied || decision.RuleWritePending) && !decision.AutoAllowForgotten {
 			answer = ToolPermissionRuleWritten
 		}
+	default:
+		return ToolPermission{}, false
 	}
 	item := ToolPermission{ID: permlearn.SettingsRuleReference(root, record.Key), Pattern: permissionPattern(record.Event),
-		Example: permissionExample(record.Event), Project: scope.label, Risk: string(permlearn.Class(record.Event)),
+		Project: scope.label, Risk: string(permlearn.Class(record.Event)),
 		Answer: answer, Source: permissionSource(record.Sources), LastSeen: record.LastSeen.UTC(),
 		Root: scope.path, Session: scope.session}
-	if answer == ToolPermissionRuleWritten {
+	if decision.Kind == permlearn.KindWrite && decision.Applied && !decision.AutoAllowForgotten {
 		action := newProjectAction(scope.path, scope.session, reservedHuman, "Forget permission", "amq", "permissions", "forget", string(record.Key))
 		action.Purpose = ActionOwnerMutation
 		item.Forget = &action
