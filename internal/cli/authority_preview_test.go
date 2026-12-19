@@ -19,7 +19,7 @@ func TestPrintLaunchPlanAuthorityPrecedesJSON(t *testing.T) {
 		Handle: "coder", Adapter: launch.ClaudeProvider,
 		Command: []string{"claude", "--dangerously-skip-permissions"},
 	}}}
-	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Argv: []string{"claude", "--dangerously-skip-permissions"}}}}
+	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider, Argv: []string{"claude", "--dangerously-skip-permissions"}}}}
 	for _, dryRun := range []bool{false, true} {
 		output, err := captureStdout(t, func() error { return printLaunchPlan(plan, cfg, "sha256:test", dryRun) })
 		if err != nil {
@@ -164,7 +164,7 @@ func TestRunLaunchDryRunJSONHasNoAuthorityPrefix(t *testing.T) {
 
 func TestAuthorityBlockOmittedWithoutAuthority(t *testing.T) {
 	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--permission-mode", "plan"}}}}
-	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Argv: []string{"claude", "--permission-mode", "plan"}}}}
+	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider, Argv: []string{"claude", "--permission-mode", "plan"}}}}
 	output, err := captureStdout(t, func() error { return printLaunchPlan(plan, cfg, "sha256:test", true) })
 	if err != nil {
 		t.Fatal(err)
