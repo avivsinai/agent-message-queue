@@ -65,7 +65,9 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 			for _, action := range prepared.RequiredActions {
 				request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 			}
+			children := attachApplyChildAcknowledgement(t, dependencies.Backends["test"].(*reconcileBackend), true)
 			result, err := Apply(context.Background(), request, dependencies)
+			children.Wait()
 			if err != nil {
 				t.Fatal(err)
 			}

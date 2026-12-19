@@ -954,7 +954,7 @@ func releaseApplyLeaseAndReport(ctx context.Context, lease *Lease, root *fsq.Del
 	if releaseErr == nil && reconciled != nil && root != nil {
 		ReportExecutionOutcomes(ctx, root, reconciled, ExecutionOutcomeDeadline)
 		stampExecutionOutcomeObservations(result.Observations, *reconciled)
-		if reconciled.AggregateCode != 0 {
+		if reconciled.AggregateCode != 0 && result.ReasonCode != "post_commit_evidence_failed" {
 			result.Outcome = ApplyOutcomeActionRequired
 			result.ReasonCode = applyReconcileReasonCode(*reconciled)
 			result.FailureDetail = reconciled.Reason

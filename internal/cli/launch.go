@@ -271,6 +271,10 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if err != nil {
 		return launchCLIError(err)
 	}
+	if admission != nil {
+		admission.Release()
+		admission = nil
+	}
 	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired

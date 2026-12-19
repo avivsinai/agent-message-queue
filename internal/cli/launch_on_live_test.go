@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -18,8 +19,11 @@ import (
 // onLiveBackend opens one pane per planned seat beside the joined ones.
 type onLiveBackend struct {
 	*rebootFixtureBackend
-	opened []string
-	err    error
+	opened   []string
+	mu       sync.Mutex
+	err      error
+	children sync.WaitGroup
+	cleanup  []func()
 }
 
 func (b *onLiveBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
@@ -31,23 +35,51 @@ func (b *onLiveBackend) Create(r launch.CreateRequest) (launch.CreateResult, err
 	for _, agent := range r.Plan.Agents {
 		b.opened = append(b.opened, agent.Handle)
 		joined.Resources.Resources = append(joined.Resources.Resources, launch.ResourceIdentity{OpaqueID: "tmux:v1:pane:%2", Agent: agent.Handle})
+		b.children.Add(1)
 		go func() {
+			defer b.children.Done()
+			setErr := func(err error) {
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				if b.err == nil {
+					b.err = err
+				}
+			}
 			ticket, err := launch.LoadExecutionTicket(r.Root, agent.Handle)
 			if err != nil {
-				b.err = err
+				setErr(err)
 				return
 			}
 			amq, err := os.Executable()
 			if err != nil {
-				b.err = err
+				setErr(err)
 				return
 			}
-			args := []string{"__launch-exec", "--root", r.Root.Base(), "--handle", agent.Handle, "--nonce", ticket.LaunchNonce, "--target", ticket.ProviderExecutable, "--"}
+			args := []string{"__launch-exec", "--root", r.Root.Base(), "--handle", agent.Handle, "--nonce", ticket.LaunchNonce, "--target", ticket.ProviderExecutable}
+			if ticket.Execution != nil {
+				encoded, encErr := encodeManagedExecutionOptions(*ticket.Execution)
+				if encErr != nil {
+					setErr(encErr)
+					return
+				}
+				args = append(args, "--"+managedExecutionOptionsFlag, encoded)
+			}
+			args = append(args, "--")
 			args = append(args, ticket.TargetArgv...)
-			args = append(args, "30")
 			provider := exec.Command(amq, args...)
 			provider.Dir = ticket.Cwd
-			b.err = provider.Run()
+			provider.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1")
+			if err := provider.Start(); err != nil {
+				setErr(err)
+				return
+			}
+			b.mu.Lock()
+			b.cleanup = append(b.cleanup, func() {
+				_ = provider.Process.Kill()
+				_, _ = provider.Process.Wait()
+			})
+			b.mu.Unlock()
+			setErr(provider.Wait())
 		}()
 	}
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: joined.Profile, Binding: joined}, nil
@@ -59,13 +91,21 @@ func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 	if err := os.Remove(filepath.Join(bin, "claude")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("/bin/sleep", filepath.Join(bin, "claude")); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
 	}
 	backend := &onLiveBackend{rebootFixtureBackend: &rebootFixtureBackend{}}
+	t.Cleanup(func() {
+		backend.mu.Lock()
+		for _, cleanup := range backend.cleanup {
+			cleanup()
+		}
+		backend.mu.Unlock()
+		backend.children.Wait()
+	})
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 	prepareRebootSession(t, project, "collab", "current")
 	backend.inspect = launch.InspectPresent

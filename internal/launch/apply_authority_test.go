@@ -206,7 +206,7 @@ func TestApplyKeepsUnchangedAuthorizedIdentities(t *testing.T) {
 	writeExec(t, provider, "#!/bin/sh\necho one\n")
 	fixture.request.Participants[0].Executable = provider
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
-	children := attachApplyChildAcknowledgement(t, backend)
+	children := attachApplyChildAcknowledgement(t, backend, true)
 	var capabilityCalls atomic.Int32
 	adapter := countingApplyAdapter{
 		reconcileAdapter: reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true},

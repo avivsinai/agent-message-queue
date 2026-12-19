@@ -5,8 +5,10 @@ package cli
 import (
 	"bufio"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
@@ -101,9 +103,43 @@ func TestDeclareAndLaunchAreSerializedByTheSessionLease(t *testing.T) {
 			declareErr = team.EnsureRecord(base, declaration)
 		}}
 		launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
-		_, _, err := captureEnvOutput(t, func() error {
+		amq, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var children sync.WaitGroup
+		inner.afterCreate = func(created launch.CreateRequest) {
+			children.Add(1)
+			go func() {
+				defer children.Done()
+				agent := created.Plan.Agents[0]
+				ticket, loadErr := launch.LoadExecutionTicket(created.Root, agent.Handle)
+				if loadErr != nil {
+					t.Errorf("load launch ticket: %v", loadErr)
+					return
+				}
+				args := []string{"__launch-exec", "--root", created.Root.Base(), "--handle", agent.Handle, "--nonce", ticket.LaunchNonce, "--target", ticket.ProviderExecutable}
+				if ticket.Execution != nil {
+					encoded, encErr := encodeManagedExecutionOptions(*ticket.Execution)
+					if encErr != nil {
+						t.Errorf("encode execution: %v", encErr)
+						return
+					}
+					args = append(args, "--"+managedExecutionOptionsFlag, encoded)
+				}
+				args = append(append(args, "--"), ticket.TargetArgv...)
+				provider := exec.Command(amq, args...)
+				provider.Dir = ticket.Cwd
+				provider.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1")
+				if _, runErr := provider.CombinedOutput(); runErr != nil {
+					t.Errorf("run launch child: %v", runErr)
+				}
+			}()
+		}
+		_, _, err = captureEnvOutput(t, func() error {
 			return runLaunch([]string{"--session", "collab", "--launcher", "tmux"})
 		})
+		children.Wait()
 		if err != nil {
 			t.Fatalf("launch before declaration: %v", err)
 		}

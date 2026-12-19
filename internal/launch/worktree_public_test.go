@@ -37,7 +37,7 @@ func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 			fixture.request.Participants[0].Cwd = ""
 			fixture.request.Participants[0].Worktree = declared
 			backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
-			children := attachApplyChildAcknowledgement(t, backend)
+			children := attachApplyChildAcknowledgement(t, backend, true)
 			store, err := OpenSessionTrustStore(t.TempDir(), repo.Dir, "", fixture.request.Target.SessionRoot)
 			if err != nil {
 				t.Fatal(err)

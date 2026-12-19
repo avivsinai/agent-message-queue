@@ -758,6 +758,7 @@ func writeExecutionTicketMode(root *fsq.DeliveryRoot, lease *Lease, ticket Execu
 		if preserveProgress && current.LaunchNonce == ticket.LaunchNonce && current.State != ExecutionPending && ticket.State == ExecutionPending {
 			template := current
 			template.State, template.Reason = ExecutionPending, ""
+			template.ExecutionProcess, template.LauncherExecutableIdentity = nil, ""
 			template.TargetEnv = cloneExecutionEnv(template.TargetEnv)
 			template.EvidenceRefs = nil
 			if seat := template.seatExecution(); seat != nil {
@@ -928,6 +929,16 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	}
 	if next != ExecutionIdentityRequested && next != ExecutionIdentityAcquired && next != ExecutionSpawnAttempted && next != ExecutionAcknowledged && next != ExecutionPending {
 		return ticket, fmt.Errorf("invalid execution state %q", next)
+	}
+	if next == ExecutionAcknowledged {
+		proof, err := currentLauncherExecutionProof()
+		if err != nil {
+			return ticket, err
+		}
+		ticket.ExecutionProcess = &proof.holder
+		ticket.LauncherExecutableIdentity = proof.executableIdentity
+	} else if expected == ExecutionAcknowledged {
+		ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = nil, ""
 	}
 	validTransition := expected == ExecutionPending && next == ExecutionSpawnAttempted
 	validTransition = validTransition || expected == ExecutionPending && next == ExecutionIdentityRequested && ticket.Provider == CodexProvider && ticket.PreSpawnAcquire
@@ -1189,22 +1200,40 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	}
 }
 
-func acknowledgeProviderExec(root *fsq.DeliveryRoot, lease *Lease, handle string) (ExecutionTicket, error) {
+// acceptExecAcknowledgement adds only the fields the wrapper writes at its
+// final acknowledgement. Replacement proof still compares every other field.
+func acceptExecAcknowledgement(sent, acknowledged ExecutionTicket, holder HolderIdentity) (ExecutionTicket, bool) {
+	if acknowledged.ExecutionProcess == nil || !sameProcessHolder(*acknowledged.ExecutionProcess, holder) {
+		return sent, false
+	}
+	sent.ExecutionProcess = acknowledged.ExecutionProcess
+	sent.LauncherExecutableIdentity = acknowledged.LauncherExecutableIdentity
+	return sent, true
+}
+
+type launcherExecutionProof struct {
+	holder             HolderIdentity
+	executableIdentity string
+}
+
+func currentLauncherExecutionProof() (launcherExecutionProof, error) {
 	holder, err := HolderOf(os.Getpid())
 	if err != nil {
-		return ExecutionTicket{}, fmt.Errorf("identify acknowledging launcher: %w", err)
+		return launcherExecutionProof{}, fmt.Errorf("identify acknowledging launcher: %w", err)
 	}
 	launcher, err := os.Executable()
 	if err != nil {
-		return ExecutionTicket{}, fmt.Errorf("resolve acknowledging launcher: %w", err)
+		return launcherExecutionProof{}, fmt.Errorf("resolve acknowledging launcher: %w", err)
 	}
 	identity, err := probeExecutableIdentityJSON(launcher)
 	if err != nil {
-		return ExecutionTicket{}, fmt.Errorf("identify acknowledging launcher executable: %w", err)
+		return launcherExecutionProof{}, fmt.Errorf("identify acknowledging launcher executable: %w", err)
 	}
-	return compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", func(ticket *ExecutionTicket) {
-		ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = &holder, identity
-	})
+	return launcherExecutionProof{holder: holder, executableIdentity: identity}, nil
+}
+
+func acknowledgeProviderExec(root *fsq.DeliveryRoot, lease *Lease, handle string) (ExecutionTicket, error) {
+	return compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", nil)
 }
 
 func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket) (ExecutionTicket, error) {

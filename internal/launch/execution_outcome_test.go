@@ -9,6 +9,19 @@ import (
 )
 
 // k58q: only this run's matching ticket may settle a newly opened seat.
+func TestAcceptExecAcknowledgementRejectsAnotherHolder(t *testing.T) {
+	holder := HolderIdentity{PID: 42, ProcessStart: "start", BootID: "boot"}
+	acknowledged := ExecutionTicket{ExecutionProcess: &holder, LauncherExecutableIdentity: "launcher"}
+	other := holder
+	other.ProcessStart = "another holder"
+	if _, ok := acceptExecAcknowledgement(ExecutionTicket{}, acknowledged, other); ok {
+		t.Fatal("accepted an acknowledgement from another process incarnation")
+	}
+	if ticket, ok := acceptExecAcknowledgement(ExecutionTicket{}, acknowledged, holder); !ok || ticket.ExecutionProcess == nil || ticket.LauncherExecutableIdentity != "launcher" {
+		t.Fatalf("rejected the acknowledging holder: %+v, %t", ticket, ok)
+	}
+}
+
 func TestProviderExecConfirmed(t *testing.T) {
 	dir := t.TempDir()
 	launcher := filepath.Join(dir, "amq")
@@ -22,7 +35,7 @@ func TestProviderExecConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	providerID, err := probeExecutableIdentityJSON(provider)
+	_, providerID, err := canonicalFile(provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,17 +50,71 @@ func TestProviderExecConfirmed(t *testing.T) {
 	}
 	path := launcher
 	readProcessExecutable = func(int) (string, error) { return path, nil }
-	ticket := ExecutionTicket{ExecutionProcess: &holder, LauncherExecutableIdentity: launcherID, ProviderExecutableIdentity: providerID}
+	ticket := ExecutionTicket{ExecutionProcess: &holder, LauncherExecutableIdentity: launcherID, ProviderExecutableIdentity: providerID, AMQExecutable: launcher, AMQExecutableIdentity: launcherID}
 	if providerExecConfirmed(ticket) {
 		t.Fatal("still running the launcher image was accepted as provider execution")
 	}
+	// A different AMQ image is still the launcher, even if the older binary's
+	// file identity differs from this run's recorded identity.
+	path = filepath.Join(dir, "older-amq")
+	if err := os.WriteFile(path, []byte("older launcher"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ticket.AMQExecutable = path
+	if providerExecConfirmed(ticket) {
+		t.Fatal("the canonical AMQ launcher path was accepted after an image change")
+	}
+	ticket.AMQExecutable = launcher
 	path = provider
 	if !providerExecConfirmed(ticket) {
 		t.Fatal("provider image was not accepted")
 	}
-	ticket.ExecutionProcess = nil
+	path = "/bin/sleep"
+	if !providerExecConfirmed(ticket) {
+		t.Fatal("a later exec in the same provider process was not accepted")
+	}
+	ticket.Wrapper = &Wrapper{}
 	if providerExecConfirmed(ticket) {
-		t.Fatal("legacy ticket without process proof was accepted")
+		t.Fatal("wrapper ticket without wrapper identity was accepted")
+	}
+	ticket.Wrapper = nil
+	ticket.ExecutionProcess = nil
+	if providerExecConfirmed(ticket) || !executionProofCannotSettle(ticket) {
+		t.Fatal("legacy ticket without process proof did not settle unconfirmed")
+	}
+}
+
+func TestReportExecutionOutcomesRereadsEachSeatWithinOneDeadline(t *testing.T) {
+	dir, root := openTestRoot(t)
+	lease, err := AcquireLease(root, "11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: lease.LaunchNonce(), Mode: AdapterModeMint, Provider: ClaudeProvider,
+		ProjectRoot: dir, SessionRoot: dir, Cwd: dir, ProviderExecutable: "/bin/sh", AMQExecutable: "/bin/sh", TargetArgv: []string{"/bin/sh"},
+		State: ExecutionAcknowledged, Reason: "child_spawn_acknowledged",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	result := ReconcileResult{Outcome: OutcomeCreated, Backend: LauncherTMux, Agents: []AgentReconcileResult{{Handle: "claude"}}, ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "claude", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%1"}}}}
+	start := time.Now()
+	ReportExecutionOutcomes(context.Background(), root, &result, 40*time.Millisecond)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("single-seat reread took %v", elapsed)
+	}
+	if result.Agents[0].Code != 6 || result.Agents[0].Reason != "execution_unconfirmed" {
+		t.Fatalf("legacy proof result = %+v", result.Agents[0])
 	}
 }
 

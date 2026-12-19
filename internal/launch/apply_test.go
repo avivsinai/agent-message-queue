@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -95,7 +94,7 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	}
 	_, executable := testExecutable(t, ClaudeProvider)
 	backend := &reconcileBackend{name: LauncherGhostty, inspect: InspectAbsent}
-	children := attachApplyChildAcknowledgement(t, backend)
+	children := attachApplyChildAcknowledgement(t, backend, false)
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +396,7 @@ func TestApplyMapsUnsupportedCreateToActionRequiredAndSupportedCreateToApplied(t
 	}
 
 	supported := &reconcileBackend{name: "test", inspect: InspectAbsent}
-	children := attachApplyChildAcknowledgement(t, supported)
+	children := attachApplyChildAcknowledgement(t, supported, true)
 	supportedResult := applyF31Result(t, supported)
 	children.Wait()
 	if supportedResult.Outcome != ApplyOutcomeApplied {
@@ -497,7 +496,9 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 		if created.JoinBinding != nil {
 			bindingNonce = created.JoinBinding.LaunchNonce
 		}
-		go func() { done <- acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents) }()
+		go func() {
+			done <- acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, false)
+		}()
 	}
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
@@ -526,8 +527,10 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 	return request, dependencies, backend, done
 }
 
-func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend) *sync.WaitGroup {
+func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend, execProvider bool) *sync.WaitGroup {
 	t.Helper()
+	oldExecutable := readProcessExecutable
+	t.Cleanup(func() { readProcessExecutable = oldExecutable })
 	var children sync.WaitGroup
 	backend.afterCreate = func(created CreateRequest) {
 		bindingNonce := created.Plan.Agents[0].LaunchNonce
@@ -537,7 +540,7 @@ func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend) *s
 		children.Add(1)
 		go func() {
 			defer children.Done()
-			if err := acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents); err != nil {
+			if err := acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, execProvider); err != nil {
 				t.Errorf("fake child acknowledgement: %v", err)
 			}
 		}()
@@ -545,7 +548,15 @@ func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend) *s
 	return &children
 }
 
-func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPlan) error {
+func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPlan, providerExec bool) error {
+	launcher, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	launcherID, err := probeExecutableIdentityJSON(launcher)
+	if err != nil {
+		return err
+	}
 	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
 	if err != nil {
 		return fmt.Errorf("fake child snapshot: %w", err)
@@ -564,22 +575,32 @@ func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPl
 	for _, agent := range agents {
 		ticket, err := LoadExecutionTicket(root, agent.Handle)
 		if err == nil {
-			_, err = PrepareExecution(root, agent.Handle, ticket.LaunchNonce, ExecutionEnvelope{
+			environment := make([]string, 0, len(ticket.TargetEnv))
+			for key, value := range ticket.TargetEnv {
+				environment = append(environment, key+"="+value)
+			}
+			ticket, err = PrepareExecution(root, agent.Handle, ticket.LaunchNonce, ExecutionEnvelope{
 				Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-				ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+				ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: environment, Execution: ticket.Execution,
 			})
+
 		}
 		if err != nil {
 			return fmt.Errorf("fake child acknowledge %s: %w", agent.Handle, err)
 		}
+		provider := ticket.ProviderExecutable
+		path, _, err := canonicalFile(provider)
+		if err != nil {
+			return fmt.Errorf("fake child provider identity: %w", err)
+		}
+		readProcessExecutable = func(int) (string, error) {
+			if providerExec && ticket.LauncherExecutableIdentity == launcherID {
+				return path, nil
+			}
+			return launcher, nil
+		}
 	}
-	// The fake backend's child crosses the same exec boundary as a pane child;
-	// acknowledgement alone is not evidence that the provider image ran.
-	ticket, err := LoadExecutionTicket(root, agents[0].Handle)
-	if err != nil {
-		return fmt.Errorf("fake child provider %s: %w", agents[0].Handle, err)
-	}
-	return syscall.Exec(ticket.ProviderExecutable, ticket.TargetArgv, os.Environ())
+	return nil
 }
 
 // #1157: no backend reports Codex identity at create, so Apply must leave the
@@ -601,7 +622,7 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 	}
 	_, executable := testExecutable(t, CodexProvider)
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
-	children := attachApplyChildAcknowledgement(t, backend)
+	children := attachApplyChildAcknowledgement(t, backend, true)
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
