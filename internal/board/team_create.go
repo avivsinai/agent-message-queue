@@ -229,6 +229,9 @@ func decodeTeamCreateSeats(fields map[string]json.RawMessage, request *TeamCreat
 				return errors.New("invalid schema-2 seat text")
 			}
 		}
+		if i > 0 && seat.Type == "consultant" {
+			return errors.New("consultant seats in a new team need the writer, which ships separately")
+		}
 		wantType := "coder"
 		if i == 0 {
 			wantType = "lead"

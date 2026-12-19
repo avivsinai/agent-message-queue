@@ -47,6 +47,7 @@ func ownerAnswerWithTeamAuthority(ctx context.Context, store board.Store, env bo
 	}
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
+	browserTeams := &teamNewBrowserAuthority{}
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
 		if q.Action == board.ActionTeamCreatePreview || (q.Action == board.ActionTeamCreate && board.IsTeamCreateBrowserStartPayload(q.Payload)) {
 			ctx, cancel := context.WithTimeout(ctx, answerTimeout)

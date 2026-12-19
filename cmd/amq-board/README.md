@@ -251,6 +251,11 @@ choice. Resume fills the default mission; a custom mission must be given again
 with `--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
 
+A schema-2 `consultant` row is reserved for the consultant writer. The shared
+create-request decoder refuses it with `consultant seats in a new team need
+the writer, which ships separately`. Team-record and board readers preserve
+launched consultant seats. A consultant is never treated as a coder.
+
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
 Each root entry has `name`, absolute `project_root`, optional `base`,
