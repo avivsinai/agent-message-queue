@@ -358,6 +358,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 	detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"wrapper-id"`)}
 	detailed.Participants[0].ApprovalReviewer = "reviewer"
 	detailed.Participants[0].TerminalOnlyReason = "daemon seat"
+	detailed.Participants[0].BypassArgs = []string{"--dangerously-skip-permissions"}
 	prepared.Preview.Participants[0].Command.Argv = append(prepared.Preview.Participants[0].Command.Argv, "--dangerously-skip-permissions")
 	expected, seats, err := teamNewTrustFacts(plan, request, prepared, detailed)
 	if err != nil {
@@ -373,7 +374,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 		change func(*teamNewExpectedTrust)
 	}{
 		{name: "launcher", change: func(facts *teamNewExpectedTrust) { facts.Launcher = "commands" }},
-		{name: "trust requirement", change: func(facts *teamNewExpectedTrust) { facts.TrustRequired = true }},
+		{name: "trust requirement", change: func(facts *teamNewExpectedTrust) { facts.TrustRequired = !facts.TrustRequired }},
 		{name: "trust session", change: func(facts *teamNewExpectedTrust) { facts.TrustSession = "changed" }},
 		{name: "trust project", change: func(facts *teamNewExpectedTrust) { facts.TrustProjectRoot = "changed" }},
 		{name: "trust action kind", change: func(facts *teamNewExpectedTrust) {
@@ -384,6 +385,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 		{name: "wrapper identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].WrapperIdentity = "changed" }},
 		{name: "approvals reviewer", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].ApprovalReviewer = "changed" }},
 		{name: "terminal only", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].TerminalOnlyReason = "changed" }},
+		{name: "bypass arguments", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].BypassArgs = []string{"--changed"} }},
 	} {
 		t.Run("token covers "+test.name, func(t *testing.T) {
 			changed := expected
@@ -399,7 +401,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 	if err := printTeamNewPreview(&output, preview); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"/opt/team-wrapper --profile lead", "wrapper-id", "approvals reviewer: reviewer", "terminal only: daemon seat", "--dangerously-skip-permissions"} {
+	for _, text := range []string{"/opt/team-wrapper --profile lead", "wrapper-id", "approvals reviewer: reviewer", "terminal only: daemon seat", "runs commands without asking: --dangerously-skip-permissions", "--dangerously-skip-permissions"} {
 		if !strings.Contains(output.String(), text) {
 			t.Fatalf("preview omitted %q: %s", text, output.String())
 		}
@@ -431,6 +433,9 @@ func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
 		}},
 		{name: "terminal only reason", fact: "terminal-only reason", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
 			participant.TerminalOnlyReason = "changed"
+		}},
+		{name: "bypass arguments", fact: "bypass arguments", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
+			participant.BypassArgs = []string{"--changed"}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -467,6 +472,9 @@ func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			if test.name == "approvals reviewer" || test.name == "bypass arguments" {
+				preview.Expected.TrustQuestionVersion = 2
 			}
 			payload, err := json.Marshal(preview.Request)
 			if err != nil {

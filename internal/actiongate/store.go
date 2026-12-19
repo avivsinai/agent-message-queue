@@ -40,6 +40,7 @@ type Authorization struct {
 	Fingerprint string    `json:"fingerprint,omitempty"`
 	AttemptID   string    `json:"attempt_id,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at,omitempty"`
+	Replayed    bool      `json:"-"`
 }
 
 func denied(reason string) (Authorization, error) {
@@ -98,6 +99,9 @@ const (
 
 var errReadOnly = errors.New("read-only approval check")
 
+// errRollback discards every state change of the transaction and returns the error.
+var errRollback = errors.New("approval state change rolled back")
+
 // The transaction expiry and retention clocks are the caller's transaction
 // clock. This also ensures a board view and a live hook see the same TTL.
 func (s *Store) transaction(now time.Time, apply func(*State) error) error {
@@ -123,6 +127,9 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 		applyErr := apply(&state)
 		if errors.Is(applyErr, errReadOnly) {
 			return nil
+		}
+		if errors.Is(applyErr, errRollback) {
+			return applyErr
 		}
 		state.trim(now.Add(-7 * 24 * time.Hour))
 		saveErr := state.save(s.root)
@@ -681,7 +688,12 @@ func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, 
 	if r.RequestedChannel != "external" && !gate.PermissionModeAsks(r.PermissionMode) {
 		return denyNoPromptApproval(state, r, r.ToolCallID, now)
 	}
-	proof, err := readOwnerDecisionMode(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID, requirePrivate || r.PrivateDecision)
+	proof, err := readOwnerDecisionMode(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID, r.ToolDigest, r.OwnerKeyDigest, requirePrivate || r.PrivateDecision)
+	if err == nil && proof.Channel == "board" {
+		proof.OwnerKeyDigest = r.OwnerKeyDigest
+		proof.OwnerChannel = r.OwnerChannel
+		proof.OwnerProofBy = r.OwnerProofBy
+	}
 	if err == nil {
 		err = validateOwnerDecisionForRequest(proof, r)
 	}
@@ -695,6 +707,12 @@ func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, 
 	if err != nil {
 		return Authorization{}, err
 	}
+	return s.resolveOwnerProof(state, r, proof, now)
+}
+
+// resolveOwnerProof applies already validated dialog evidence. The caller
+// writes private proof before calling this and publishes visible proof after.
+func (s *Store) resolveOwnerProof(state *State, r Request, proof ownerDecision, now time.Time) (Authorization, error) {
 	if proof.Approved && r.RequestedChannel == "external" {
 		return Authorization{}, fmt.Errorf("external approval requires the signed retry path")
 	}

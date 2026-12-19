@@ -124,7 +124,9 @@ func (adapter *GrokAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
 }
 
-func grokEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func grokEnvRules() map[string]valueRule {
+	return committedProviderGrammars[GrokProvider].envRules()
+}
 
 func grokArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
