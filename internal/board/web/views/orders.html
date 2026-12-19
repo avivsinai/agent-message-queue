@@ -1,5 +1,4 @@
-<section class="view" id="view-{{.Route}}" data-view="{{.Route}}" aria-labelledby="heading-{{.Route}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
-  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
+<section class="view" id="{{.Route}}" data-view="{{.Route}}" aria-labelledby="heading-{{.Route}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
   <div class="view-heading"><div><h1 id="heading-{{.Route}}">{{.Title}}</h1><p class="view-description">Standing rules apply all the time. One-time instructions are tracked until they are done.</p></div></div>
   <h2>Standing rules</h2>
   {{if .WriteToken}}<form data-add-order hidden><label>New standing rule<textarea name="text" rows="3" required></textarea></label> <label>Audience<select name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label>Role or session name<input name="audience_name" autocomplete="off"></label> <button type="submit">Add rule</button><p role="status"></p></form>{{end}}

@@ -147,7 +147,7 @@
     var list = view.querySelector(".work-list");
     if (list) { list.hidden = !!query && matched === 0; }
   }
-  // A fragment names a view (#view-inbox) or a record inside one, such as
+  // A fragment names a view (#inbox) or a record inside one, such as
   // an Inbox item the Needs-you attention line links to; a record opens its view.
   function hashTarget() {
     var id = "";
@@ -441,7 +441,7 @@
   }
   tick(); window.setInterval(tick, 30000);
   function initializeNewTeam() {
-    var page = document.getElementById("view-new-team");
+    var page = document.getElementById("new-team");
     if (!page) { return; }
     var config = snapshot.newteam;
     if (!config || !config.available) { return; }
@@ -786,14 +786,14 @@
   function newActionId() {
     return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
   }
-  var orders = document.getElementById("view-rules");
+  var orders = document.getElementById("rules");
   if (orders && orders.dataset.writeToken) {
     orders.querySelectorAll("form").forEach(function (form) { form.hidden = false; });
   }
   if (writeAuthority) {
     document.addEventListener("submit", async function (event) {
       var form = event.target;
-      if (!form.matches || !form.closest("#view-rules")) { return; }
+      if (!form.matches || !form.closest("#rules")) { return; }
       event.preventDefault();
       var button = form.querySelector("button");
       var status = form.querySelector('[role="status"]');
@@ -1180,7 +1180,7 @@
             }
             report((payload.action === "resume.session" ? "Resume" : "Close") + " confirmed by AMQ. Updating the board…", false);
             await check(false);
-            report("AMQ confirmed the action. Try again if the new state is not shown.", false);
+            report("AMQ confirmed the action. The board will show the new state when its publication arrives.", false);
             return;
           }
           if (reply && reply.indeterminate) {
@@ -1398,10 +1398,10 @@
     });
   }
   }
-  var inbox = document.getElementById("view-inbox");
+  var inbox = document.getElementById("inbox");
   if (inbox && inbox.dataset.writeToken) {
     function awayResult(message, error) {
-      document.getElementById("view-inbox").querySelectorAll("[data-away-result]").forEach(function (node) {
+      document.getElementById("inbox").querySelectorAll("[data-away-result]").forEach(function (node) {
         node.textContent = message;
         node.classList.toggle("answer-error", error);
       });
@@ -1412,7 +1412,7 @@
       return value.getFullYear() + "-" + pad(value.getMonth() + 1) + "-" + pad(value.getDate()) + "T" + pad(value.getHours()) + ":" + pad(value.getMinutes());
     }
     function restoreAwayControls() {
-      var current = document.getElementById("view-inbox");
+      var current = document.getElementById("inbox");
       if (!current || typeof current.querySelector !== "function") { return; }
       var startButton = current.querySelector("[data-away-start]");
       var returnButton = current.querySelector("[data-away-return]");
@@ -1437,8 +1437,8 @@
       var starting = button.hasAttribute("data-away-start");
       var payload = {action: starting ? "away.start" : "away.return"};
       if (starting) {
-        var startValue = document.getElementById("view-inbox").querySelector("[data-away-start-at]").value;
-        var untilValue = document.getElementById("view-inbox").querySelector("[data-away-until]").value;
+        var startValue = document.getElementById("inbox").querySelector("[data-away-start-at]").value;
+        var untilValue = document.getElementById("inbox").querySelector("[data-away-until]").value;
         var startDate = new Date(startValue);
         var untilDate = new Date(untilValue);
         if (!startValue || !untilValue || !Number.isFinite(startDate.getTime()) || !Number.isFinite(untilDate.getTime())) {
@@ -1812,7 +1812,7 @@
     restoreReplacedInbox = function (focusIndex, armedAnswers, deliveryStates) {
       var currentRows = rows();
       var currentAnswerRows = new Map();
-      var currentInbox = document.getElementById("view-inbox");
+      var currentInbox = document.getElementById("inbox");
       var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
       // A settled card can disappear. Keep keyboard focus at the same position.
       var nextFocus = null;
@@ -1906,14 +1906,14 @@
     });
   }
   function restoreOrderControls() {
-    var currentOrders = document.getElementById("view-rules");
+    var currentOrders = document.getElementById("rules");
     if (currentOrders) { currentOrders.querySelectorAll("form").forEach(function (form) { form.hidden = false; }); }
   }
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
-    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
+    var cards = Array.prototype.slice.call(document.querySelectorAll("#inbox [data-question]"));
     var focusIndex = cards.indexOf(document.activeElement);
     var armedAnswers = new Map();
     var deliveryStates = captureAnswerDeliveries(cards);
@@ -2047,7 +2047,7 @@
   }
   function snapshotOwnerActionPending() {
     if (window.amqInboxKeys && window.amqInboxKeys.pending()) { return true; }
-    var rows = document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]");
+    var rows = document.querySelectorAll("#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]");
     if (Array.prototype.some.call(rows, function (row) {
       return row.dataset.armedOption || row.dataset.reselectRequired || row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
         (!row.dataset.delivery && !!row.querySelector('[data-audit-disposition][aria-pressed="true"]'));

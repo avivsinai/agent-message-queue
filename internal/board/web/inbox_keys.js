@@ -106,7 +106,7 @@
   }
 
   window.amqInboxKeys = {holdThenSend: holdThenSend, restoreOption: restoreOption, requireReselect: requireReselect, pending: function () { return holds.size > 0; }};
-  var inbox = document.getElementById("view-inbox");
+  var inbox = document.getElementById("inbox");
   var content = document.getElementById("content");
   if (!inbox || !inbox.dataset.writeToken || !content) { return; }
 
@@ -117,7 +117,7 @@
     held = held && holds.get(held);
     if ((event.key === "z" || event.key === "Escape") && held) { event.preventDefault(); held.cancel(); return; }
     var row = event.target.closest("[data-question]");
-    var currentInbox = document.getElementById("view-inbox");
+    var currentInbox = document.getElementById("inbox");
     if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
     var key = event.key;
     var hold = holds.get(row);

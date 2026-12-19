@@ -1,6 +1,5 @@
 {{with .Data}}
-<section class="view view-team" id="view-{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if .RecordReadError}} data-team-record-error{{end}}>
-  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
+<section class="view view-team" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if .RecordReadError}} data-team-record-error{{end}}>
   <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.Route}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
     {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
   </div></div></div>

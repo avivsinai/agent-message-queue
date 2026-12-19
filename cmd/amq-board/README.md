@@ -172,7 +172,7 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
+The HTML uses one navigation tree as a desktop sidebar at 861 px and above.
 Narrow screens use the board menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
 Machine faces keep their registered IDs. The HTML routes are Teams, Work,
@@ -610,8 +610,7 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 ## Decisions
 
-Run `amq-board --view decisions` for the read-only history, or run
-`amq-board --view decisions`.
+Run `amq-board --view decisions` for the read-only history.
 
 Decisions lists retained `kind: decision` records, including two-way
 and one-way records that are not eligible for the Inbox window. It excludes
@@ -2117,8 +2116,7 @@ projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
 armed or held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
-A deferred publication leaves an Update button and applies after the
-interaction ends. A hidden tab keeps only the newest publication and
+A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
 announcement per minute. Try again performs the same normal bounded read as
 automatic polling and adds no source read. A failed poll keeps the existing
@@ -2295,8 +2293,8 @@ quiet minutes. On watch passes, the directory check skips only the history
 listing. Both the fast path and the ten-minute reconciliation reuse immutable
 envelopes after admission. An in-place edit to an admitted mailbox file is
 therefore not reread. An inbox rename or newly delivered message changes the
-directory and triggers the normal listing. An open page never requests a pass: sources with no local
-event can appear up to ten minutes older until Try again runs the normal update check.
+directory and triggers the normal listing. An open page never requests a pass: sources with no local event can appear
+up to ten minutes older.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
@@ -2322,12 +2320,11 @@ current-option checks as a board answer. The popup does not bypass one-way
 door sign-off or any mailbox guard. Popup failures are logged and do not stop
 source refreshes.
 
-Reads never fork a source pass. An explicit update or a command read whose
+Reads never fork a source pass. A command read whose
 confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's
 added directory watch reacts to it while the root is reachable. This request
 file is evidence-free and does not change the viability contract. A fatal
-read-only error on a command still exits nonzero; an HTTP refresh returns
-asynchronously. The page meanwhile probes the written generation and renders
+read-only error on a command still exits nonzero. The page meanwhile probes the written generation and renders
 the current view. The panel retains its existing `pane.json` polls and runs
 no acquisition, initialization or worker.
 

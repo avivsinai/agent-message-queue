@@ -62,7 +62,7 @@
 </body>
 </html>
 {{end}}
-{{define "nav-link"}}<a class="nav-link" href="#{{.ID}}"{{if eq .ID "teams"}} data-primary-team{{end}} data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{else if .Warn}} needs a look{{end}}"{{end}}>{{template "nav-icon" .ID}}<span>{{.Title}}</span>{{if .Count}}<span class="count{{if .Warn}} is-warn{{end}}">{{.Count}}</span>{{end}}{{if .Dot}}<span class="state-dot" aria-hidden="true"></span><span class="sr-only">Needs a look</span>{{end}}</a>{{end}}
+{{define "nav-link"}}<a class="nav-link" href="#{{.ID}}"{{if eq .ID "teams"}} data-primary-team{{end}} data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{else if .Warn}}{{if eq .Count 1}} agent needs a look{{else}} agents need a look{{end}}{{end}}"{{end}}>{{template "nav-icon" .ID}}<span>{{.Title}}</span>{{if .Count}}<span class="count{{if .Warn}} is-warn{{end}}">{{.Count}}</span>{{end}}{{if .Dot}}<span class="state-dot" aria-hidden="true"></span><span class="sr-only">Needs a look</span>{{end}}</a>{{end}}
 
 {{define "strip"}}
 <article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">

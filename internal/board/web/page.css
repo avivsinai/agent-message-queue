@@ -52,7 +52,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .nav-group{margin-top:10px}
 .nav-label{margin:0 10px 4px;font-size:13px;font-weight:500;color:var(--on-pine-muted)}
 .nav-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
-.nav-link{display:flex;align-items:center;gap:10px;min-height:40px;padding:8px 10px;border-radius:var(--r-s);color:var(--on-pine);text-decoration:none;position:relative}
+.nav-link{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 10px;border-radius:var(--r-s);color:var(--on-pine);text-decoration:none;position:relative}
 .nav-link svg{width:18px;height:18px;flex:none;opacity:.85}
 .nav-link:hover{background:var(--pine-2);color:#fff}
 .nav-link[aria-current="page"]{background:var(--pine-3);color:#fff;font-weight:500}
@@ -595,7 +595,6 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 
 footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1.5rem; border-top: 1px solid var(--divider); padding-block: 1rem 2rem; color: var(--muted); font-size: .875rem; }
 /* Primary destinations keep a common left edge and a single leading fact. */
-.view-flow .view-heading { margin-bottom: 1.25rem; }
 .view-flow .view-heading { margin-bottom: .75rem; }
 .stage-backlog { --stage: var(--control); }
 .stage-ready { --stage: var(--muted); }
@@ -688,11 +687,11 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
    each session groups the plates under its name. */
 .is-stale-snapshot .station { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--surface); }
 /* One root class selects the entire pre-drawn stale view, including sheets. */
-.stale-only, .stale-facts, .no-js .current-only { display: none; }
+.stale-only, .stale-facts { display: none; }
 .is-stale-snapshot .stale-only { display: inline; }
 .is-stale-snapshot p.stale-only { display: block; }
 .is-stale-snapshot .stale-facts { display: block; }
-.is-stale-snapshot .current-only, .is-stale-snapshot .fleet-health, .is-stale-snapshot .current-facts { display: none; }
+.is-stale-snapshot .current-facts { display: none; }
 .station-model_error, .station-limit_reached { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--warning-bg); }
 .station-waits_on_dialog { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--selected); }
 .station-may_wait_on_prompt { --tone: var(--muted); --tone-ink: var(--muted); }
@@ -710,9 +709,6 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* Fleet health: the masthead line and the Floor's problem rows take the
    same warning ink as the stalled plate and the overdue words; the quiet
    state and the not-known note stay in the muted ink. */
-.fleet-health { font-size: .875rem; }
-.fleet-health a { color: var(--muted); font-weight: 600; }
-.fleet-health.has-problems a { color: var(--warning); }
 .floor-problems { list-style: none; padding: 0; margin: 0 0 1.5rem; display: grid; gap: 0; max-width: 78rem; padding: .25rem 1.25rem; border: 1px solid var(--line); background: var(--surface); border-radius: .875rem; }
 .floor-problems > li { padding-block: .75rem; overflow-wrap: anywhere; }
 .floor-problems > li + li { border-top: 1px solid var(--divider); }
@@ -769,12 +765,6 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .station .sheet-stage .station-word { font-size: .8125rem; }
 .station .detail-content h3 { font-size: 1rem; font-weight: 600; margin-bottom: .5rem; }
 .self-report q { font-style: italic; }
-@media (max-width: 959px) {
-  .view-heading { gap: 1rem; }
-  .search { width: 100%; }
-  .search-inline input { width: auto; flex: 1 1 auto; min-width: 0; }
-  h1 { font-size: 1.5rem; line-height: 1.25; }
-}
 @media (max-width: 600px) {
   .machine-card { padding: 1rem .875rem; }
   .machine-total { font-size: 2.25rem; }
@@ -997,7 +987,6 @@ a.projects-chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
 
 /* One top stale notice, padded with the page's same outer gutter. */
 .snapshot-stale { background: var(--warning-bg); padding: .5rem max(1rem, calc((100% - 120rem)/2 + 2rem)); font-size: .875rem; }
-@media (max-width: 959px) { .snapshot-stale { padding-inline: 1rem; } }
 
 .order-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 
