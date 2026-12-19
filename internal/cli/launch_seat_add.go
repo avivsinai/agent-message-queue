@@ -331,14 +331,8 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	request.DryRun = false
 	request.HeldLease = lease
 	request.CrashHook = seatAddReconcileCrashHook
-	guardPreflight := request.Preflight
-	request.Preflight = func() error {
-		if guardPreflight != nil {
-			if err := guardPreflight(); err != nil {
-				return err
-			}
-		}
-		seatAddCrashPoint("before_preflight", pinned, lease)
+	request.AfterAdmission = func() error {
+		seatAddCrashPoint("after_admission", pinned, lease)
 		if !hasJournal {
 			latestBinding, err := launch.LoadBinding(pinned)
 			if err != nil {

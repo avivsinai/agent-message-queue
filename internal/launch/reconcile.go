@@ -103,9 +103,12 @@ type ReconcileRequest struct {
 	// re-Prepare, roster provisioning, and the existing reconciliation crash
 	// contract. Reconcile validates but never releases a caller-owned lease.
 	HeldLease *Lease
-	// Preflight runs after session lease acquisition and admission, before any
-	// journal or terminal mutation, under the same lease as reconciliation.
+	// Preflight runs after session lease acquisition and before handle locks,
+	// binding mutation, or backend creation. The caller owns its policy.
 	Preflight func() error
+	// AfterAdmission runs under the same lease after live admission and before
+	// journal or terminal mutation. It is for caller-owned declaration writes.
+	AfterAdmission func() error
 	// AllowExternalCwd is set only by the public intent seam, whose cwd identity
 	// was already bound by lease-held Prepare.
 	AllowExternalCwd bool
@@ -573,6 +576,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, fmt.Errorf("held launch lease already has handle locks")
 		}
 	}
+	if request.Preflight != nil {
+		if err := request.Preflight(); err != nil {
+			return result, err
+		}
+	}
 	handles := make([]string, 0, len(planned))
 	for _, agent := range planned {
 		handles = append(handles, agent.plan.Handle)
@@ -882,8 +890,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		request.Placement = placement
 	}
-	if request.Preflight != nil {
-		if err := request.Preflight(); err != nil {
+	if request.AfterAdmission != nil {
+		if err := request.AfterAdmission(); err != nil {
 			return result, err
 		}
 	}
