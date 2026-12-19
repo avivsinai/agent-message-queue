@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,9 +309,21 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 	var result board.AnswerResult
 	err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
 		if err := q.CheckSignoffGuard(ctx); err != nil {
-			result = board.AnswerResult{Reason: err.Error()}
+			result = board.AnswerResult{Reason: err.Error(), PasskeyRequired: preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired}
 			result.MarkOwnerIdentityRefusal()
 			return
+		}
+		if preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired {
+			signedDigest, credential := q.SignoffProof()
+			expected := board.TeamCreateSignoffDigest(credential, q.ActionID, preview.browserConfirmationDigest)
+			if credential == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(signedDigest)) != 1 {
+				result = board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserPasskeyRefusal, PasskeyRequired: true}
+				return
+			}
+			if err := q.CheckSignoffDeadline(env.Now()); err != nil {
+				result = board.AnswerResult{ActionID: q.ActionID, Reason: err.Error(), PasskeyRequired: true}
+				return
+			}
 		}
 		result = submitTeamCreate(ctx, store, env, state, q, operations, versionMatches)
 	})

@@ -89,10 +89,11 @@ type teamNewPreview struct {
 	Prepared    launchapi.PrepareResultV1 `json:"-"`
 	Expected    teamNewExpectedTrust      `json:"-"`
 
-	trustConfirmation bool
-	prepareDetailed   teamNewDetailedPrepareFunc
-	afterCommit       func()
-	afterUndo         func()
+	trustConfirmation         bool
+	prepareDetailed           teamNewDetailedPrepareFunc
+	browserConfirmationDigest string
+	afterCommit               func()
+	afterUndo                 func()
 }
 
 type teamNewSeatPreview struct {

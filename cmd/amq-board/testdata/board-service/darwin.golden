@@ -5,6 +5,8 @@
 <dict>
 	<key>Label</key>
 	<string>io.github.avivsinai.amq-board.8dc00cb6</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>io.github.avivsinai.amq.app</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/opt/homebrew/bin/amq-board</string>

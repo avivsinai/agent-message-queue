@@ -5,6 +5,7 @@
   </div></div></div>
   {{if .Sessions}}<nav class="team-index" aria-label="Teams"><ul>{{range .Sessions}}<li><a href="#{{.ID}}" data-view-link="teams">{{.Name}}</a>{{if .Closed}}<span class="team-index-state">Closed</span>{{end}}</li>{{end}}</ul></nav>{{end}}
   {{if .ModelRequestReadError}}<p class="read-error">Model requests not read.</p>{{end}}
+  {{if .ExecStoreNotice}}<p class="read-error" data-team-exec-store-error>{{.ExecStoreNotice}}</p>{{end}}
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}No teams are available.{{end}}</p>
   <div class="team-org-workspace" data-team-workspace>{{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -75,7 +74,7 @@ func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) 
 		case "current":
 			say(stdout, "Login service %s runs amq-remote up --root %s (running: %v).", path, root, running)
 		case "stale":
-			say(stdout, "Login service %s runs another amq-remote binary for this root (running: %v). Run amq-remote service install --root %s again.", path, running, root)
+			say(stdout, "Login service %s has a definition that differs from this version (running: %v). Run amq-remote service install --root %s again.", path, running, root)
 		case "other_root":
 			say(stdout, "Login service %s is installed for root %s, not %s (running: %v). There is one login service per user; install it for the root whose links must stay up.", path, st.Root, root, running)
 		}
@@ -210,7 +209,7 @@ func serviceUninstall(path string, asJSON bool, stdout io.Writer) (int, error) {
 
 // serviceStatus is the state of the login service for a root.
 type serviceStatus struct {
-	State   string // missing, current, stale (another binary), or other_root
+	State   string // missing, current, stale (different definition), or other_root
 	Root    string // the root the installed unit runs, when it names one
 	PathEnv string // the PATH stored in the installed unit
 }
@@ -239,7 +238,7 @@ func inspectService(root, path string) (serviceStatus, error) {
 		return serviceStatus{}, err
 	}
 	state := "stale"
-	if bytes.Equal(st.Raw, content) {
+	if loginservice.SameDefinition(st.Raw, content) {
 		state = "current"
 	}
 	return serviceStatus{State: state, Root: st.Root, PathEnv: st.PathEnv}, nil
@@ -351,7 +350,7 @@ func noteNoService(note func(boundary, subject, detail, remedy string), root, st
 	case st.State == "missing":
 		note("service", "", "no login service restarts this root's endpoint after a reboot, so its links go offline", install)
 	case st.State == "stale":
-		note("service", path, "the login service runs another amq-remote binary for this root", install+" again")
+		note("service", path, "the login service definition differs from this version", install+" again")
 	case st.State == "other_root":
 		note("service", path, "the login service is installed for root "+st.Root+", so this root's links go offline after a reboot; there is one login service per user", install+" if this root's links must stay up")
 	}

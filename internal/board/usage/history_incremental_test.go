@@ -224,6 +224,35 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 			},
 		},
 		{
+			// An armed repeat's prior holder is selected and retained: a
+			// subagent repeating a full-merge or incrementally-added parent
+			// row, or a record appending a repeat of its own earlier row,
+			// arms without retaining per-row hashes between passes.
+			name: "selected holder repeat arms incrementally",
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30),
+			},
+			steps: []step{
+				{name: "append row 77 to parent", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.Rows = append(a.Rows, row(77, at+4, 2, 25))
+					save(*a)
+				}},
+				{name: "subagent repeats parent rows 1 and 77", fast: true, change: func(save func(...edge.HistoryRecord), _ map[string]*edge.HistoryRecord) {
+					sub := mergeRecord("/work/s1-sub.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at+5, 20)
+					sub.Rows[0].Line = 1
+					sub.Rows = append(sub.Rows, row(77, at+6, 2, 25))
+					save(sub)
+				}},
+				{name: "record appends repeat of its own row 2", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					b := records["/work/b.jsonl"]
+					b.Rows = append(b.Rows, row(2, at+7, 2, 30))
+					save(*b)
+				}},
+			},
+		},
+		{
 			// Review finding (NO-GO blocker 3): duplicate candidates beyond the
 			// in-memory limit must not leave the duplicate guard empty.
 			name: "duplicate candidates overflow",

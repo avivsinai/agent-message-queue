@@ -34,6 +34,10 @@ func ownerAnswerNotice(env board.Env) string {
 }
 
 func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.SubmitAnswer {
+	return ownerAnswerWithTeamAuthority(ctx, store, env, &teamNewBrowserAuthority{})
+}
+
+func ownerAnswerWithTeamAuthority(ctx context.Context, store board.Store, env board.Env, browserTeams *teamNewBrowserAuthority) board.SubmitAnswer {
 	installedVersion := func(ctx context.Context) string {
 		out, err := env.Run.Run(ctx, env.Dir, []string{"amq", "--version"})
 		if err != nil {
@@ -43,7 +47,6 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	}
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
-	browserTeams := &teamNewBrowserAuthority{}
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
 		if q.Action == board.ActionTeamCreatePreview || (q.Action == board.ActionTeamCreate && board.IsTeamCreateBrowserStartPayload(q.Payload)) {
 			ctx, cancel := context.WithTimeout(ctx, answerTimeout)
