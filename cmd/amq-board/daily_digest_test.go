@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -252,6 +253,57 @@ func TestDailyDigestOneShotSyncIgnoresTime(t *testing.T) {
 	}
 	if code := runSync(nil); code != 0 {
 		t.Fatalf("one-shot sync with daily_digest = %d, want 0", code)
+	}
+}
+
+func TestSyncWatchReturnsOnContextCancel(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	f := newAnswerFixtureMode(t, exe, "", false, true, "")
+	testenv.ClearSessionRouting()
+	t.Setenv("AM_ME", thread.HumanHandle)
+	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(f.projectDir)
+	before, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- runSyncWithContext(ctx, []string{"--watch", "--no-self-upgrade"}) }()
+	published := false
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for !published {
+		select {
+		case <-ticker.C:
+			state, err := f.store.ReadContext(t.Context())
+			if err == nil && (state.Generation != before.Generation || state.PublishedAt.After(before.PublishedAt)) {
+				published = true
+			}
+		case code := <-done:
+			t.Fatalf("watch exited before cancellation: %d", code)
+		case <-deadline.C:
+			cancel()
+			<-done
+			t.Fatal("watch did not publish within 30 seconds")
+		}
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("canceled watch exit = %d, want 0", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("canceled watch did not return within 10 seconds")
 	}
 }
 
