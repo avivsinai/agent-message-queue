@@ -2849,7 +2849,7 @@ removes it; for codex without AM_* the seat is the one amq coop exec recorded fo
 the hook's session_id.
 On macOS the Claude submit hook records the submitting host and closes the dialog.
 close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.
-Always exits 0 once the arguments parse and prints nothing.
+A late provider-token close exits 0 quietly; an unmatched operator close returns not found.
 
 Options:
   -harness string
