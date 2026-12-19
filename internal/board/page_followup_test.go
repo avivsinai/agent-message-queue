@@ -10,7 +10,7 @@ import (
 
 // x36b.24 / daily page audit: the timer selects the one server-drawn stale
 // view through the root class instead of separately repairing the Floor.
-func TestStaleSwitchIsServerDrawn(t *testing.T) {
+func staleSwitchIsServerDrawn(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	m := healthFixture(now)
 	fresh := renderClarityPage(t, m)

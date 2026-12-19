@@ -193,19 +193,28 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 	}
 }
 
+// A retired HTML page ID made the loader reject the whole page list.
 func TestLoadConfigMapsRetiredPages(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "board.json")
-	body := `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, warnings := LoadConfig(path, "")
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "retired page IDs") {
-		t.Fatalf("migration warnings = %v", warnings)
-	}
-	if strings.Join(cfg.Board.Pages, ",") != "inbox,team,flow,cost,status" || cfg.Board.LandingView != "inbox" || !cfg.Board.RetroMail {
-		t.Fatalf("migrated config = %+v", cfg.Board)
+	for _, test := range []struct {
+		name, body, pages, landing string
+		mail                       bool
+	}{
+		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,flow,cost,status", landing: "inbox", mail: true},
+		{name: "owner instructions", body: `{"pages":["inbox","instructions","orders"],"landing_view":"instructions"}`, pages: "inbox,orders", landing: "orders"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(path, "")
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "retired page IDs") {
+				t.Fatalf("migration warnings = %v", warnings)
+			}
+			if strings.Join(cfg.Board.Pages, ",") != test.pages || cfg.Board.LandingView != test.landing || cfg.Board.RetroMail != test.mail {
+				t.Fatalf("migrated config = %+v", cfg.Board)
+			}
+		})
 	}
 }
 

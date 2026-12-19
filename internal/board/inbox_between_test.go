@@ -28,7 +28,7 @@ func inboxBetweenIDs(rows []InboxBetweenRow) []string {
 	return ids
 }
 
-func TestBuildInboxBetweenPartitions(t *testing.T) {
+func buildInboxBetweenPartitions(t *testing.T) {
 	open := inboxBetweenRequest("open", inboxBetweenNow.Add(-time.Hour))
 	done := inboxBetweenRequest("done", inboxBetweenNow.Add(-2*time.Hour))
 	done.Message.Kind = "review_request"
@@ -64,12 +64,14 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	if gotReplied[0].Kind != "Review" || gotReplied[0].Status != "replied" || gotReplied[0].Read != nil {
 		t.Fatalf("replied row = %+v", gotReplied[0])
 	}
+	// A closed request without a direct reply appeared open or overdue.
 	if len(gotClosed) != 1 || gotClosed[0].Status != "closed" || gotClosed[0].Overdue || gotClosed[0].Read != nil {
 		t.Fatalf("closed row = %+v", gotClosed)
 	}
 	if gotUnknown[0].Kind != "To-do" || gotUnknown[0].Status != "reply state unknown" || gotUnknown[0].Read != nil {
 		t.Fatalf("unknown row = %+v", gotUnknown[0])
 	}
+	// Expiry appeared as closure, and a replied request left Replied when closed.
 	if gotUnknown[1].Status != "expired" || gotReplied[1].Status != "replied" {
 		t.Fatalf("expired or answered-closed rows = %+v, %+v", gotUnknown[1], gotReplied[1])
 	}
@@ -78,7 +80,24 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	}
 }
 
-func TestBuildInboxBetweenDeadlineAndAge(t *testing.T) {
+func TestBuildInboxBetween(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "deadline and age", run: buildInboxBetweenDeadlineAndAge},
+		{name: "empty", run: buildInboxBetweenEmpty},
+		{name: "multiple recipients", run: buildInboxBetweenMultipleRecipients},
+		{name: "partitions", run: buildInboxBetweenPartitions},
+		{name: "missing later assessment", run: buildInboxBetweenScopedWithoutLaterAssessmentIsOpen},
+		{name: "owner rows", run: buildInboxBetweenSkipsOwnerRows},
+		{name: "newest then key", run: buildInboxBetweenSortsNewestThenKey},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func buildInboxBetweenDeadlineAndAge(t *testing.T) {
 	overdue := inboxBetweenRequest("overdue", inboxBetweenNow.Add(-2*time.Hour))
 	overdue.ReplyBy = inboxBetweenNow.Add(-time.Hour)
 	later := inboxBetweenRequest("later", inboxBetweenNow.Add(-3*time.Hour))
@@ -107,7 +126,7 @@ func TestBuildInboxBetweenDeadlineAndAge(t *testing.T) {
 	}
 }
 
-func TestBuildInboxBetweenMultipleRecipients(t *testing.T) {
+func buildInboxBetweenMultipleRecipients(t *testing.T) {
 	request := inboxBetweenRequest("multi", inboxBetweenNow)
 	request.Recipients = append(request.Recipients, RequestRecipient{Handle: "reviewer", Session: "checkout-api", Scoped: true, LaterAssessed: true, DirectReplies: []string{"review"}})
 	open, _, _, _ := BuildInboxBetween([]Request{request}, inboxBetweenNow)
@@ -126,7 +145,8 @@ func TestBuildInboxBetweenMultipleRecipients(t *testing.T) {
 	}
 }
 
-func TestBuildInboxBetweenScopedWithoutLaterAssessmentIsOpen(t *testing.T) {
+// Missing later history erased direct-reply evidence.
+func buildInboxBetweenScopedWithoutLaterAssessmentIsOpen(t *testing.T) {
 	request := inboxBetweenRequest("no-thread", inboxBetweenNow)
 	request.Message.Thread = ""
 	request.Recipients[0].LaterAssessed = false
@@ -136,7 +156,7 @@ func TestBuildInboxBetweenScopedWithoutLaterAssessmentIsOpen(t *testing.T) {
 	}
 }
 
-func TestBuildInboxBetweenSkipsOwnerRows(t *testing.T) {
+func buildInboxBetweenSkipsOwnerRows(t *testing.T) {
 	ownerToOwner := inboxBetweenRequest("owner-owner", inboxBetweenNow)
 	ownerToOwner.Message.From = reservedHuman
 	ownerToOwner.Recipients[0].Handle = reservedHuman
@@ -150,7 +170,7 @@ func TestBuildInboxBetweenSkipsOwnerRows(t *testing.T) {
 	}
 }
 
-func TestBuildInboxBetweenSortsNewestThenKey(t *testing.T) {
+func buildInboxBetweenSortsNewestThenKey(t *testing.T) {
 	old := inboxBetweenRequest("old", inboxBetweenNow.Add(-time.Hour))
 	tieB := inboxBetweenRequest("b", inboxBetweenNow)
 	tieA := inboxBetweenRequest("a", inboxBetweenNow)
@@ -160,7 +180,7 @@ func TestBuildInboxBetweenSortsNewestThenKey(t *testing.T) {
 	}
 }
 
-func TestBuildInboxBetweenEmpty(t *testing.T) {
+func buildInboxBetweenEmpty(t *testing.T) {
 	open, replied, _, unknown := BuildInboxBetween(nil, inboxBetweenNow)
 	if open == nil || replied == nil || unknown == nil || len(open)+len(replied)+len(unknown) != 0 {
 		t.Fatalf("empty = %#v, %#v, %#v", open, replied, unknown)

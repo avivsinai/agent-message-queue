@@ -5,7 +5,20 @@ import (
 	"time"
 )
 
-func TestBuildWorkDoneFinishedStates(t *testing.T) {
+func TestBuildWorkDone(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "finished states", run: buildWorkDoneFinishedStates},
+		{name: "ordering and missing data", run: buildWorkDoneOrderingAndMissingData},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+// A source's last update appeared as the finish time.
+func buildWorkDoneFinishedStates(t *testing.T) {
 	at := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	finished := at.Add(-time.Minute)
 	tests := []struct {
@@ -25,11 +38,14 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 			Owners: []Owner{{Handle: "lead", Session: "beta"}}}, wantState: "owner-cancelled", wantFinished: "Cancelled"},
 		{name: "no longer tracked", card: Card{ID: "bead:demo-untracked", Title: "Pager", HistoryStatus: "not reported", UpdatedAt: at},
 			wantState: "not reported", wantFinished: "No longer tracked"},
+		// Hidden historical cards lost their recorded state label.
 		{name: "recorded state", card: Card{ID: "bead:demo-recorded", HistoryStatus: "recorded active", UpdatedAt: at},
 			wantState: "recorded active", wantFinished: "recorded active"},
+		// Completed work without a close time appeared Shipped.
 		{name: "completion time unknown", card: Card{ID: "bead:demo-no-close-time", HistoryStatus: "completed", UpdatedAt: at,
 			Items: []Item{{Ref: Ref{Kind: RefBead, ID: "demo-no-close-time"}, State: StateDone}}},
 			wantState: "completed", wantFinished: "Done"},
+		// A merge into a stack branch appeared as default-branch delivery.
 		{name: "stack merge", card: Card{ID: "github.com/demo/project#14", HistoryStatus: "completed", UpdatedAt: at,
 			Items: []Item{{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#14"}, State: StateDone, Reason: Reason{Since: finished},
 				Evidence: []Evidence{{Field: "default_base_merge", Value: "false"}}}}},
@@ -58,7 +74,8 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 	}
 }
 
-func TestBuildWorkDoneOrderingAndMissingData(t *testing.T) {
+// Rows ignored finish time and last update when ordering.
+func buildWorkDoneOrderingAndMissingData(t *testing.T) {
 	at := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name      string
@@ -82,6 +99,7 @@ func TestBuildWorkDoneOrderingAndMissingData(t *testing.T) {
 			cards: []Card{{ID: "linked", UpdatedAt: at, Items: []Item{{Evidence: []Evidence{
 				{URL: "javascript:alert(1)"}, {URL: "https://github.com/demo/project/pull/13"}}}}}},
 			wantIDs: []string{"linked"}, wantLinks: []string{"https://github.com/demo/project/pull/13"}},
+		// A secondary alias's CI link hid the card item's link.
 		{name: "card item link comes before secondary aliases",
 			cards: []Card{{ID: "bead:demo-linked", UpdatedAt: at, Items: []Item{
 				{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#99"}, Evidence: []Evidence{{URL: "https://github.com/demo/project/actions/runs/99"}}},

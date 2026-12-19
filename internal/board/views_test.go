@@ -85,7 +85,33 @@ func TestPageSetOmitsInboxAttentionArrow(t *testing.T) {
 	}
 }
 
-func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
+func TestNavigationUsesMeasuredStateAndCompleteIcons(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "Health dot", run: healthNavigationDotOnlyWithProblems},
+		{name: "owner and seat evidence", run: navigationCountsUseRealOwnerAndSeatEvidence},
+		{name: "icons for every route", run: navigationIconTemplatesCoverEveryHTMLRoute},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func TestPageShellLiveAndStaleStates(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "configured live header", run: configuredLiveHeader},
+		{name: "stale notice precedes app", run: staleNoticePrecedesApp},
+		{name: "server drawn stale switch", run: staleSwitchIsServerDrawn},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func healthNavigationDotOnlyWithProblems(t *testing.T) {
 	m := healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
@@ -110,7 +136,7 @@ func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
 	}
 }
 
-func TestNavigationCountsUseRealOwnerAndSeatEvidence(t *testing.T) {
+func navigationCountsUseRealOwnerAndSeatEvidence(t *testing.T) {
 	m := Model{Inbox: Inbox{Items: make([]OwnerItem, 2)}, Stations: []Station{
 		{State: StationWorking}, {State: StationLimit}, {State: StationStalled}, {State: StationQuiet},
 	}}
@@ -137,7 +163,7 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 	assertNoDanglingFragments(t, out.String())
 }
 
-func TestConfiguredLiveHeader(t *testing.T) {
+func configuredLiveHeader(t *testing.T) {
 	m := Model{Config: Config{Pages: []string{"flow"}, LandingView: "flow"}}
 	var out strings.Builder
 	if err := WriteLiveHTML(&out, m); err != nil {
@@ -172,7 +198,7 @@ func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
 	}
 }
 
-func TestStaleNoticePrecedesApp(t *testing.T) {
+func staleNoticePrecedesApp(t *testing.T) {
 	var out strings.Builder
 	if err := WriteHTML(&out, Model{Stale: true}, ""); err != nil {
 		t.Fatal(err)
@@ -185,7 +211,7 @@ func TestStaleNoticePrecedesApp(t *testing.T) {
 	}
 }
 
-func TestNavigationIconTemplatesCoverEveryHTMLRoute(t *testing.T) {
+func navigationIconTemplatesCoverEveryHTMLRoute(t *testing.T) {
 	for _, v := range boardViews {
 		if v.nav == cliOnly {
 			continue

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestFolderBrowserUsesRegisteredLiveRoute(t *testing.T) {
+func folderBrowserUsesRegisteredLiveRoute(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	live := &Live{WriteToken: "write-token"}

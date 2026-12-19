@@ -16,7 +16,47 @@ import (
 	"time"
 )
 
-func TestFolderBrowserRequiresWriteToken(t *testing.T) {
+func TestFolderBrowserHTTPAuthority(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "write token", run: folderBrowserRequiresWriteToken},
+		{name: "method and query", run: folderBrowserRefusesWrongMethodAndUnknownQuery},
+		{name: "registered live route", run: folderBrowserUsesRegisteredLiveRoute},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func TestFolderBrowserListings(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "folders and prefix completion", run: folderBrowserListsOnlyFoldersAndCompletesPrefix},
+		{name: "macOS privacy probes", run: folderBrowserHomeSkipsMacOSPrivacyProbes},
+		{name: "hidden configured root", run: folderBrowserHiddenConfiguredRootHasNameOnly},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func TestFolderBrowserRecentBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "trusted roots", run: folderBrowserRecentAndDetectedRepositories},
+		{name: "file cap", run: folderBrowserRecentFileCapCountsReads},
+		{name: "cancellation", run: folderBrowserRecentScanStopsOnCancellation},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+// Token checks could follow filesystem access or accept an empty server token.
+func folderBrowserRequiresWriteToken(t *testing.T) {
 	home := t.TempDir()
 	live := &Live{WriteToken: "write-token"}
 	for _, test := range []struct {
@@ -66,7 +106,8 @@ func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 	}
 }
 
-func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
+// Hidden and Library folders appeared in listings.
+func folderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	home := t.TempDir()
 	for _, path := range []string{"code/storefront", "code/docs-site", "code/sandbox", "code/.hidden", "Library", "library", "LIBRARY"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
@@ -136,7 +177,8 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	}
 }
 
-func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
+// Home listings probed privacy-guarded folders for Git metadata.
+func folderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 	home := t.TempDir()
 	for name := range folderMacOSPrivateFolders {
 		if err := os.Mkdir(filepath.Join(home, name), 0o700); err != nil {
@@ -162,6 +204,7 @@ func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 	}
 }
 
+// Result limits were inexact and truncated lists were unsorted.
 func TestFolderBrowserResultLimitIsExact(t *testing.T) {
 	home := t.TempDir()
 	parent := filepath.Join(home, "many")
@@ -205,6 +248,7 @@ func TestFolderBrowserAllowsSymlinkWithinHome(t *testing.T) {
 	}
 }
 
+// Typed paths exposed hidden folders and relative targets escaped the home boundary.
 func TestFolderBrowserRefusals(t *testing.T) {
 	home := t.TempDir()
 	for _, path := range []string{".ssh/keys", "Library/secret", "library/secret", "LIBRARY/secret", "visible/.config/secret", "code", "outside", "relative/path"} {
@@ -254,7 +298,8 @@ func TestFolderBrowserRefusals(t *testing.T) {
 	}
 }
 
-func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
+// Roots disappeared, and unprobed outside roots claimed Git status.
+func folderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	home := t.TempDir()
 	configured := filepath.Join(home, "configured")
 	recent := filepath.Join(home, "recent")
@@ -301,6 +346,7 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	if len(items) != 4 {
 		t.Fatalf("repositories = %#v", items)
 	}
+	// A configured alias did not validate a forged recent path.
 	for _, item := range items {
 		if item["path"] == "~/evil" {
 			t.Fatalf("forged recent path was accepted for a configured alias: %#v", item)
@@ -320,7 +366,8 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	}
 }
 
-func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
+// Hidden configured roots disappeared from recent choices.
+func folderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	home := t.TempDir()
 	hidden := filepath.Join(home, ".local", "src", "repo")
 	if err := os.MkdirAll(filepath.Join(hidden, ".git"), 0o700); err != nil {
@@ -337,7 +384,8 @@ func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	}
 }
 
-func TestFolderBrowserRecentFileCapCountsReads(t *testing.T) {
+// The recent scan cap ignored unrelated owner-action files.
+func folderBrowserRecentFileCapCountsReads(t *testing.T) {
 	home := t.TempDir()
 	completed := filepath.Join(home, "completed")
 	refused := filepath.Join(home, "refused")
@@ -384,7 +432,8 @@ func (c *folderCancelContext) Err() error {
 	return nil
 }
 
-func TestFolderBrowserRecentScanStopsOnCancellation(t *testing.T) {
+// Cancellation did not stop owner-action reads during the scan.
+func folderBrowserRecentScanStopsOnCancellation(t *testing.T) {
 	state := t.TempDir()
 	for index := 0; index < 8; index++ {
 		writeFolderTeamAction(t, state, fmt.Sprintf("A-%08x-%012x", index+1, index+1), filepath.Join("/home", "recent"), time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC))
@@ -396,7 +445,7 @@ func TestFolderBrowserRecentScanStopsOnCancellation(t *testing.T) {
 	}
 }
 
-func TestFolderBrowserRefusesWrongMethodAndUnknownQuery(t *testing.T) {
+func folderBrowserRefusesWrongMethodAndUnknownQuery(t *testing.T) {
 	live := &Live{WriteToken: "write-token"}
 	req := httptest.NewRequest(http.MethodPost, "/read/folders", nil)
 	req.Header.Set("X-AMQ-Write-Token", "write-token")

@@ -103,7 +103,20 @@ func permissionModelForTest(base string, sessions ...SessionInfo) Model {
 	return model
 }
 
-func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
+func TestAttachToolPermissions(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "roots answers and Inbox", run: attachToolPermissionsProjectsRootsAnswersAndInbox},
+		{name: "board membership", run: attachToolPermissionsRequiresBoardMembership},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+// An in-progress rule write appeared forgettable.
+func attachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	base := permissionModelRoot(t)
 	alpha := permissionModelRoot(t)
 	beta := permissionModelRoot(t)
@@ -192,6 +205,7 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	}
 }
 
+// An unknown decision kind became a remembered permission.
 func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
 	path := permissionModelRoot(t)
 	identity, err := fsq.SnapshotDeliveryRoot(path)
@@ -219,7 +233,7 @@ func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
 	}
 }
 
-func TestAttachToolPermissionsRequiresBoardMembership(t *testing.T) {
+func attachToolPermissionsRequiresBoardMembership(t *testing.T) {
 	model := Model{}
 	AttachToolPermissions(&model)
 	if model.ToolPermissions == nil || len(model.ToolPermissions.Errors) != 1 ||

@@ -7,7 +7,32 @@ import (
 	"time"
 )
 
-func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
+func TestInboxRoutesAndFallbacks(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "server fallback and request states", run: inboxTabsKeepServerFallbackAndRealRequestStates},
+		{name: "tab script", run: inboxTabScriptRoutesAndFilters},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func TestInboxFilters(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "overflow counts", run: inboxFilterCountsCoverItemsBeyondTheRowLimit},
+		{name: "overflow rows", run: inboxFilterRevealsEveryMatchingOverflowRow},
+		{name: "production item kinds", run: inboxFiltersUseProductionItemKinds},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func inboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey, Inbox: Inbox{
 		Items: []OwnerItem{
@@ -70,7 +95,8 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}
 }
 
-func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
+// Filter counts omitted kinds beyond the default row limit.
+func inboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	m := Model{GeneratedAt: requestNow, Config: DefaultConfig()}
 	for i := 0; i < viewLimit; i++ {
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "question-" + strconv.Itoa(i), Kind: "question", Since: requestNow})
@@ -83,6 +109,7 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if page.More == "" {
 		t.Fatal("default view lost its overflow count")
 	}
+	// A counted overflow kind did not appear under its filter.
 	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
 		t.Fatalf("overflow row = %+v", page.Items[viewLimit])
 	}
@@ -107,7 +134,7 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	}
 }
 
-func TestInboxFilterRevealsEveryMatchingOverflowRow(t *testing.T) {
+func inboxFilterRevealsEveryMatchingOverflowRow(t *testing.T) {
 	block := pageScriptBlock(t, "  function applyInboxFilter", "  function syncInboxTabs")
 	harness := `
 const vm = require("vm");
@@ -127,7 +154,8 @@ if(rows[0].hidden||!rows[1].hidden||more.hidden)throw new Error("All did not res
 	runPageScript(t, harness, block)
 }
 
-func TestInboxFiltersUseProductionItemKinds(t *testing.T) {
+// Filter chips did not use the Inbox projection's real item kinds.
+func inboxFiltersUseProductionItemKinds(t *testing.T) {
 	kinds := []string{"question", "todo", "review_request"}
 	var messages []Message
 	for _, kind := range kinds {
@@ -151,7 +179,7 @@ func TestInboxFiltersUseProductionItemKinds(t *testing.T) {
 	}
 }
 
-func TestInboxTabScriptRoutesAndFilters(t *testing.T) {
+func inboxTabScriptRoutesAndFilters(t *testing.T) {
 	block := pageScriptBlock(t, "  var inboxFilter", "\n  // A fragment names a view")
 	harness := `
 const vm = require("vm");

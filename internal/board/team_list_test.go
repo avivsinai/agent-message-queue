@@ -6,7 +6,20 @@ import (
 	"time"
 )
 
-func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
+func TestTeamList(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "measured state and non-team seats", run: teamListUsesMeasuredStateAndIncludesNonTeamSeats},
+		{name: "existing station facts and server rows", run: teamListUsesExistingStationFactsAndServerRows},
+		{name: "non-team panel opens and returns", run: teamListNonTeamPanelOpensAndReturns},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func teamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -35,9 +48,11 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	for _, row := range rows {
 		byHandle[row.Handle] = row
 	}
+	// Owner waits erased the measured stalled state.
 	if got := byHandle["coder"].Groups; got != "look you" {
 		t.Fatalf("stalled waiting coder groups = %q", got)
 	}
+	// Non-team stations disappeared from All and state filters instead of getting a real panel.
 	base := byHandle["base-coder"]
 	if base.Team != "Not on a team" || base.Groups != "working" || !base.StandalonePanel || base.PanelID == "" {
 		t.Fatalf("non-team List row = %+v", base)
@@ -64,7 +79,7 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	}
 }
 
-func TestTeamListNonTeamPanelOpensAndReturns(t *testing.T) {
+func teamListNonTeamPanelOpensAndReturns(t *testing.T) {
 	source := teamOrgJS
 	start := strings.Index(source, "  function teamPanelParts")
 	end := strings.Index(source, "  function teamPanelRouteArticle")
@@ -94,7 +109,7 @@ if(custom.parentElement!==home||!custom.hidden||!panel.hidden||alpha.hidden||!ba
 	runPageScript(t, harness, block)
 }
 
-func TestTeamListUsesExistingStationFactsAndServerRows(t *testing.T) {
+func teamListUsesExistingStationFactsAndServerRows(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	org := &TeamOrgPage{
 		Root: &TeamOrgNode{Session: "base", Handle: "coordinator", State: string(StationQuiet), StateWord: "idle"},

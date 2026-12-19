@@ -499,6 +499,7 @@ click(current.listFilters[1]);
 assert(current.listRows[0].hidden && !current.listRows[1].hidden && current.listFilters[1].getAttribute("aria-pressed") === "true", "Needs a look filter did not select its rows");
 click(current.listRows[1]);
 assert(current.panelBody.children.includes(current.article) && current.coderAgent.getAttribute("aria-current") === "true", "filtered coder row did not select the original coder in the same panel");
+// List opener state and Close focus moved to a hidden Canvas button.
 const listCoderButton = current.listRows[1].querySelector("[data-team-list-open]");
 assert(listCoderButton.getAttribute("aria-expanded") === "true", "List row left its visible button collapsed");
 click(current.close);

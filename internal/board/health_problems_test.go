@@ -7,6 +7,20 @@ import (
 )
 
 func TestBuildHealthProblems(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "lead problems", run: healthProblemLeadCases},
+		{name: "equal severity name order", run: buildHealthProblemsOrdersEqualSeverityByName},
+		{name: "station fields", run: buildHealthProblemsUsesStationFields},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+// Enabled partial sources appeared as lead problems.
+func healthProblemLeadCases(t *testing.T) {
 	failed := func(names ...string) []SourceView {
 		sources := make([]SourceView, 0, len(names))
 		for _, name := range names {
@@ -39,7 +53,7 @@ func TestBuildHealthProblems(t *testing.T) {
 	}
 }
 
-func TestBuildHealthProblemsUsesStationFields(t *testing.T) {
+func buildHealthProblemsUsesStationFields(t *testing.T) {
 	model := healthProblemsFixture(nil, []Station{{Session: "team", Handle: "coder", State: StationStalled, StateWhy: "no recent activity"}})
 	visible, hidden := BuildHealthProblems(model)
 	if len(visible) != 1 || len(hidden) != 0 {
@@ -51,7 +65,8 @@ func TestBuildHealthProblemsUsesStationFields(t *testing.T) {
 	}
 }
 
-func TestBuildHealthProblemsOrdersEqualSeverityByName(t *testing.T) {
+// Equal-severity problem kinds kept builder order instead of name order.
+func buildHealthProblemsOrdersEqualSeverityByName(t *testing.T) {
 	model := healthProblemsFixture(nil, []Station{
 		{Session: "zeta", Handle: "worker", State: StationModelError, StateWhy: "model stopped"},
 		{Session: "alpha", Handle: "worker", State: StationLimit, Now: []string{"card-1"}},

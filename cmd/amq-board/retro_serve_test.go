@@ -135,6 +135,7 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	}
 }
 
+// A seat-pinned board accepted retro/run with HTTP 200 instead of refusing it with 403.
 func TestRetroRunUsesFullOwnerWriteGuard(t *testing.T) {
 	store, _ := retroServeStore(t)
 	for _, test := range []struct {

@@ -2119,8 +2119,8 @@ lands on Inbox. `landing_view` must name a listed HTML view. The old `nav_layout
 key is ignored as an unknown key, with no warning or stored behavior. Retired
 `pages` and `landing_view` IDs migrate with one warning per file: `home`,
 `decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;
-`projects`, `roadmap`, and `history` become `flow`; `models` becomes `cost`;
-`sources` becomes `status`. Duplicate mapped IDs are removed in their original
+`projects`, `roadmap`, and `history` become `flow`; `instructions` becomes
+`orders`; `models` becomes `cost`; `sources` becomes `status`. Duplicate mapped IDs are removed in their original
 order. Desktop always uses the sidebar, while narrow screens keep the compact
 layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or

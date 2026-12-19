@@ -533,7 +533,7 @@ var retiredPageViewIDs = map[string]string{
 	"home": "inbox", "decisions": "inbox", "requests": "inbox",
 	"coders": "team", "floor": "team",
 	"projects": "flow", "roadmap": "flow", "history": "flow",
-	"models": "cost", "sources": "status",
+	"instructions": "orders", "models": "cost", "sources": "status",
 }
 
 func migrateRetiredPage(id string) (string, bool) {

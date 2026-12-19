@@ -7,7 +7,32 @@ import (
 	"testing"
 )
 
-func TestRedesignShellRoutesAndRemovals(t *testing.T) {
+func TestRedesignShellAndMachineCompatibility(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "routes and removals", run: redesignShellRoutesAndRemovals},
+		{name: "links on every page set", run: redesignLinksResolveOnEveryPageSet},
+		{name: "documented machine views", run: redesignKeepsDocumentedMachineViews},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func TestBoardRoutesKeepFocusAndServerDestinations(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "New team Cancel", run: newTeamCancelKeepsServerRoute},
+		{name: "Inbox heading focus", run: pageScriptRouteFocusesInboxHeading},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
+func redesignShellRoutesAndRemovals(t *testing.T) {
 	var out strings.Builder
 	if err := WriteLiveHTML(&out, Model{}); err != nil {
 		t.Fatal(err)
@@ -44,7 +69,8 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 	}
 }
 
-func TestNewTeamCancelKeepsServerRoute(t *testing.T) {
+// New team Cancel rewrote its server-rendered Inbox destination.
+func newTeamCancelKeepsServerRoute(t *testing.T) {
 	script, err := os.ReadFile("web/page.js")
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +80,7 @@ func TestNewTeamCancelKeepsServerRoute(t *testing.T) {
 	}
 }
 
-func TestRedesignLinksResolveOnEveryPageSet(t *testing.T) {
+func redesignLinksResolveOnEveryPageSet(t *testing.T) {
 	for _, pages := range [][]string{nil, {"flow"}, {"status"}, {"inbox", "flow"}} {
 		var out strings.Builder
 		if err := WriteLiveHTML(&out, Model{Config: Config{Pages: pages}}); err != nil {
@@ -67,7 +93,7 @@ func TestRedesignLinksResolveOnEveryPageSet(t *testing.T) {
 	}
 }
 
-func TestPageScriptRouteFocusesInboxHeading(t *testing.T) {
+func pageScriptRouteFocusesInboxHeading(t *testing.T) {
 	block := pageScriptBlock(t, "  var inboxFilter", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
@@ -88,13 +114,14 @@ vm.createContext(context);
 vm.runInContext(SOURCE, context);
 context.selectView(true);
 if (context.focused !== heading) throw new Error("Inbox route did not focus its h1");
+// Answered focused a heading inside closed details.
 context.window.location.hash = "#inbox/answered"; context.selectView(true);
 if (!details.open || context.focused !== answeredHeading) throw new Error("Answered heading stayed inside closed details");
 `
 	runPageScript(t, harness, block)
 }
 
-func TestRedesignKeepsDocumentedMachineViews(t *testing.T) {
+func redesignKeepsDocumentedMachineViews(t *testing.T) {
 	names := ViewNames()
 	for _, name := range []string{
 		"newteam", "inbox", "home", "decisions", "flow", "coders", "floor", "team",
