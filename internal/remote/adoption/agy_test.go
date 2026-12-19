@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -90,6 +91,57 @@ func TestAgyWorkspaceMetadataRefusals(t *testing.T) {
 			assertNativeRefusalCode(t, err, tc.code)
 		})
 	}
+}
+
+func TestAgyWorkspaceMetadataFieldShapes(t *testing.T) {
+	field := func(number int, value []byte) []byte {
+		encoded := binary.AppendUvarint(nil, uint64(number<<3|2))
+		encoded = binary.AppendUvarint(encoded, uint64(len(value)))
+		return append(encoded, value...)
+	}
+	type workspaceRow struct {
+		primary   string
+		secondary *string
+	}
+	metadata := func(rows ...workspaceRow) []byte {
+		var encoded []byte
+		for _, row := range rows {
+			nested := field(1, []byte(row.primary))
+			if row.secondary != nil {
+				nested = append(nested, field(2, []byte(*row.secondary))...)
+			}
+			nested = append(nested, field(3, []byte("opaque-non-uri"))...)
+			nested = append(nested, field(4, []byte("opaque-metadata"))...)
+			encoded = append(encoded, field(1, nested)...)
+			encoded = append(encoded, field(7, []byte(row.primary))...)
+		}
+		return encoded
+	}
+	primary := "file:///tmp/agy-workspace-a"
+
+	t.Run("field two is optional", func(t *testing.T) {
+		cwd, err := parseAgyWorkspaceMetadata(metadata(workspaceRow{primary: primary}), agyFixtureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cwd != "/tmp/agy-workspace-a" {
+			t.Fatalf("adopted cwd = %q", cwd)
+		}
+	})
+
+	t.Run("field two must equal field one", func(t *testing.T) {
+		secondary := primary + "/."
+		_, err := parseAgyWorkspaceMetadata(metadata(workspaceRow{primary: primary, secondary: &secondary}), agyFixtureID)
+		assertNativeRefusalCode(t, err, launch.NativeAdoptionCwdMismatch)
+	})
+
+	t.Run("different rows are more than one workspace", func(t *testing.T) {
+		_, err := parseAgyWorkspaceMetadata(metadata(
+			workspaceRow{primary: primary},
+			workspaceRow{primary: "file:///tmp/agy-workspace-b"},
+		), agyFixtureID)
+		assertNativeRefusalCode(t, err, launch.NativeAdoptionCwdMismatch)
+	})
 }
 
 func TestAgyInspectorRejectsMismatchedCwd(t *testing.T) {

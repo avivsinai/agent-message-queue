@@ -358,30 +358,48 @@ func parseAgyWorkspaceMetadata(data []byte, nativeID string) (string, error) {
 	if !agyidentity.ValidConversationID(nativeID) {
 		return "", refuse(launch.NativeAdoptionInvalidID, errors.New("invalid agy conversation UUID"))
 	}
-	var primary []string
+	type workspaceRow struct {
+		primary   string
+		secondary *string
+	}
+	var rows []workspaceRow
+	var workspaceFields []string
 	var linked []string
-	metadataRows := 0
-	workspaceFields := 0
 	err := walkAgyProtobuf(data, func(field int, wire int, value []byte) error {
 		switch field {
 		case 1:
 			if wire != 2 {
 				return errors.New("agy metadata workspace field is not a message")
 			}
-			metadataRows++
-			var nested []string
+			var row workspaceRow
 			if err := walkAgyProtobuf(value, func(nestedField int, nestedWire int, nestedValue []byte) error {
-				if nestedWire == 2 && (nestedField == 1 || nestedField == 2) {
-					nested = append(nested, string(nestedValue))
+				if nestedWire != 2 {
+					return nil
+				}
+				switch nestedField {
+				case 1:
+					if row.primary != "" {
+						return errors.New("agy metadata has a duplicate primary workspace field")
+					}
+					row.primary = string(nestedValue)
+				case 2:
+					if row.secondary != nil {
+						return errors.New("agy metadata has a duplicate secondary workspace field")
+					}
+					secondary := string(nestedValue)
+					row.secondary = &secondary
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			if len(nested) != 2 {
-				return errors.New("agy metadata needs both primary workspace fields")
+			if row.primary == "" {
+				return errors.New("agy metadata needs a primary workspace field")
 			}
-			primary = append(primary, nested...)
+			if row.secondary != nil && *row.secondary != row.primary {
+				return refuse(launch.NativeAdoptionCwdMismatch, errors.New("agy primary workspace fields differ"))
+			}
+			rows = append(rows, row)
 		case 5, 6:
 			if wire != 2 {
 				return errors.New("agy parent/root link is not a string")
@@ -391,11 +409,7 @@ func parseAgyWorkspaceMetadata(data []byte, nativeID string) (string, error) {
 			if wire != 2 {
 				return errors.New("agy secondary workspace field is not a string")
 			}
-			workspaceFields++
-			if workspaceFields > 1 {
-				return errors.New("agy metadata has a duplicate secondary workspace field")
-			}
-			primary = append(primary, string(value))
+			workspaceFields = append(workspaceFields, string(value))
 		}
 		return nil
 	})
@@ -406,8 +420,15 @@ func parseAgyWorkspaceMetadata(data []byte, nativeID string) (string, error) {
 		}
 		return "", refuse(launch.NativeAdoptionSourceUnreadable, errors.New("invalid agy workspace protobuf metadata"))
 	}
-	if metadataRows != 1 || len(primary) != 3 {
+	if len(rows) == 0 || len(rows) != len(workspaceFields) {
 		return "", refuse(launch.NativeAdoptionSourceUnreadable, errors.New("invalid agy workspace protobuf metadata"))
+	}
+	var primary []string
+	for index, row := range rows {
+		if row.primary != workspaceFields[index] {
+			return "", refuse(launch.NativeAdoptionCwdMismatch, errors.New("agy conversation names more than one workspace"))
+		}
+		primary = append(primary, row.primary)
 	}
 	for _, link := range linked {
 		if link == "" || link == zeroUUID || link == nativeID {
