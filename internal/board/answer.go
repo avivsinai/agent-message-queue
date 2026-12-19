@@ -134,6 +134,8 @@ type AnswerResult struct {
 	BusClosed            bool               `json:"bus_closed,omitempty"`
 	OK                   bool               `json:"ok,omitempty"`
 	Choices              []TeamCreateChoice `json:"choices,omitempty"`
+	Payload              json.RawMessage    `json:"payload,omitempty"`
+	PasskeyRequired      bool               `json:"passkey_required,omitempty"`
 	LogStep              string             `json:"-"`
 	LogCause             string             `json:"-"`
 	forbidden            bool
@@ -550,8 +552,17 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
 			return AnswerRequest{}, false
 		}
+		if start, err := DecodeTeamCreateBrowserStartPayload(q.Payload); err == nil {
+			return q, q.ActionID == start.ActionID && q.Item == "" && q.Option == ""
+		}
 		_, err := teamCreateFingerprint(q)
 		return q, err == nil
+	case ActionTeamCreatePreview:
+		if q.Item != "" || q.Option != "" || q.Text != "" || q.ActionID != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
+			return AnswerRequest{}, false
+		}
+		request, err := DecodeTeamCreatePayload(q.Payload)
+		return q, err == nil && request.SchemaVersion == teamCreateSchemaVersionTwo
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
 	case ActionRemoveCoder:
