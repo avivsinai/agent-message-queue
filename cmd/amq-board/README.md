@@ -176,7 +176,7 @@ The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
 Narrow screens keep the compact bar and dismissible More menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
 Every face keeps the Floor and Cost names. Teams sits in the main navigation;
-Floor sits under More. An index inside the Teams page lists each declared team,
+Floor sits under More. An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
 remains available through its index link. No tokenless path redirects to a
@@ -184,7 +184,13 @@ token-bearing address. Print removes navigation and gives every view a
 full-width column.
 
 The Team page also shows a read-only chart from the same team records and
-seat projection. One recorded coordinator sits above every open team.
+seat projection. A coop-exec session is admitted by an exact live current
+process record; all roster seats stay visible. A seat with no live record
+and no other seat evidence is `Not measured`; presence and hook activity
+still show as on other teams, but never admit a session. A Pi-only coop
+session has no admitting record. Unreadable exec evidence or unverified
+liveness keeps every readable team visible and adds a Teams warning that some
+coop teams may be missing. One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below in one
 column. A single lead card contains its team name. Every card reports confirmed,
 unconfirmed, or unreported permission-marker evidence; missing evidence says
