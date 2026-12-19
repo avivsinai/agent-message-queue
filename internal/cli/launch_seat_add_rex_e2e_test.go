@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -205,13 +206,16 @@ func writeSeatAddFakeRex(t *testing.T, binDir string) string {
 	return filepath.Join(binDir, "rex-processes")
 }
 
-// Review finding: the Rex backend requires macOS, so this real-binary test must skip other systems.
+// Rex coverage exercises join deltas and REX_BLOCK assignment through the real hook handlers.
 func TestLaunchSeatAddRealRexDirectAndRoleHooks(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the Rex launcher requires macOS")
 	}
 	if testing.Short() {
 		t.Skip("builds and executes the real amq binary")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is required for the fake Rex CLI")
 	}
 	repo, err := cliTestRepoRoot()
 	if err != nil {

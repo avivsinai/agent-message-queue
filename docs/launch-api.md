@@ -1143,18 +1143,19 @@ mailbox, trust record, ticket, journal, or terminal. Applying a changed
 declaration requires the same terminal trust prompt as `amq launch`. Seat add
 needs a person to approve the changed declaration; scripted adds use the
 launch API `trust_exact_subject` decision. Non-interactive or JSON application
-of an untrusted digest refuses before writing and names that API. Dry-run and
-interactive application report join refusals before the trust decision. An
-already trusted digest can be applied with `--json`. Trust is scoped to the project and
-session, so copying the edited declaration to another project does not copy
-approval.
+of an untrusted digest refuses before writing and names that API. Dry-run
+reports join refusals without changing trust. Application revalidates
+admission before writing. An already trusted digest can be applied with
+`--json`. Trust is scoped to the project and session, so copying the edited
+declaration to another project does not copy approval.
 
-The command holds the session launch lease across its original-bytes compare,
-second preview, trust recording, atomic declaration write, reload, plan-digest
-check, and join. The byte-span append preserves unrelated declaration bytes
-and the file mode. Symlinks and other non-regular declaration files refuse
-before the trust prompt. A concurrent edit returns `declaration_changed`; a generation change returns
-`generation_mismatch`. Cmux, commands, and declared placements that the bound
+The command uses the ordinary launch trust decision and holds the session
+launch lease across its original-bytes compare, atomic declaration write,
+roster registration, reload, and join. Live-join admission is revalidated
+under that lease before the declaration write. The byte-span append preserves
+unrelated declaration bytes and the file mode. Symlinks and other non-regular
+declaration files refuse before the trust prompt. A concurrent edit returns
+`declaration_changed`; a generation change returns `generation_mismatch`. Cmux, commands, and declared placements that the bound
 backend cannot join refuse before writing. No team record, worktree, numbered
 consultant, positional identity, or provider argument list is created.
 

@@ -55,6 +55,7 @@ esac
 	return pids
 }
 
+// Ghostty coverage exercises terminal-only join evidence and pseudo-terminal dispatch through real hooks.
 func TestLaunchSeatAddRealGhosttyDirectAndRoleHooks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and executes the real amq binary")

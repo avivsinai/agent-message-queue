@@ -10,19 +10,26 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // seatAddCrashHook is a named crash-point seam. It is nil in production.
-var seatAddCrashHook func(string, *fsq.DeliveryRoot, *launch.Lease, *string)
+var seatAddCrashHook func(string, *fsq.DeliveryRoot, *launch.Lease)
+var seatAddReconcileCrashHook func(string) error
 
-func seatAddCrashPoint(point string, root *fsq.DeliveryRoot, lease *launch.Lease, digest *string) {
+func seatAddCrashPoint(point string, root *fsq.DeliveryRoot, lease *launch.Lease) {
 	if seatAddCrashHook != nil {
-		seatAddCrashHook(point, root, lease, digest)
+		seatAddCrashHook(point, root, lease)
 	}
 }
+
+var (
+	errSeatAddDeclarationChanged = errors.New("declaration changed after preview")
+	errSeatAddGenerationMismatch = errors.New("launch generation changed after preview")
+)
 
 func runLaunchSeatAdd(args []string) error {
 	fs := flag.NewFlagSet("amq launch seat add", flag.ContinueOnError)
@@ -242,14 +249,6 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.refuse(ExitActionRequired, "generation_mismatch", "inspect the running generation and retry with its token")
 		return result, nil
 	}
-	if alreadyPresent {
-		for _, resource := range binding.Resources.Resources {
-			if resource.Agent == options.handle {
-				result.Outcome = string(launch.OutcomeNoAction)
-				return result, nil
-			}
-		}
-	}
 	if !seatAddBackendSupported(binding.Backend) {
 		result.refuse(ExitActionRequired, "backend_join_unsupported", "use tmux, rex, or ghostty; edit the declaration and launch separately on this backend")
 		return result, nil
@@ -269,7 +268,6 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		request.OnLive[agent.Handle] = launch.OnLiveKeep
 	}
 	request.DryRun = true
-	request.AdmitUntrustedDryRun = true
 	preview, err := launch.Reconcile(request)
 	if err != nil {
 		return result, err
@@ -290,144 +288,111 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	defer func() { admission.Release() }()
-	trustPending := false
-	if request.TrustStore != nil {
-		_, trusted, loadErr := request.TrustStore.LoadForDigest(preview.SemanticDigest)
-		if loadErr != nil {
-			result.refuse(ExitActionRequired, "trust_state_unreadable", loadErr.Error())
-			return result, nil
-		}
-		if !trusted {
-			if options.json || !launchIsTerminal() {
-				result.refuse(ExitActionRequired, "untrusted_config_digest", "a person must approve the changed declaration from a terminal; scripted adds use the launch API trust_exact_subject decision")
-				return result, nil
-			}
-			if preview.Plan == nil {
-				return result, errors.New("seat add trust preview has no plan")
-			}
-			planJSON, marshalErr := json.MarshalIndent(trustPlanWithRoles(*preview.Plan, updated), "", "  ")
+	interactive := !options.json && launchIsTerminal()
+	request.Interactive = interactive
+	if interactive {
+		reader := launchInput()
+		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			planJSON, marshalErr := json.MarshalIndent(trustPlanWithRoles(plan, updated), "", "  ")
 			if marshalErr != nil {
-				return result, marshalErr
+				return false, marshalErr
 			}
-			if err := writeStdout("Launch plan (%s):\n%s\n", preview.SemanticDigest, planJSON); err != nil {
-				return result, err
+			if err := writeStdout("Launch plan (%s):\n%s\n", digest, planJSON); err != nil {
+				return false, err
 			}
 			admission.Release()
-			confirmed, confirmErr := setupConfirm(launchInput(), "Trust this declaration and its fresh and resume commands for this session?")
+			confirmed, confirmErr := setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
 			admission, err = admitZapGate(pinned.Base())
-			if err != nil {
-				return result, err
-			}
 			if confirmErr != nil {
-				result.refuse(ExitActionRequired, "trust_confirmation_unavailable", "retry from a terminal; scripted adds use the launch API trust_exact_subject decision")
-				return result, nil
+				return false, confirmErr
 			}
-			if !confirmed {
-				result.refuse(ExitActionRequired, "untrusted_config_digest", "a person must approve the changed declaration from a terminal; scripted adds use the launch API")
-				return result, nil
-			}
-			trustPending = true
+			return confirmed, err
 		}
 	}
 
-	lease, err := launch.AcquireLease(pinned, "")
+	nonce := binding.EffectiveGeneration()
+	journal, journalErr := launch.LoadJournal(pinned)
+	hasJournal := journalErr == nil
+	if errors.Is(journalErr, os.ErrNotExist) {
+		journalErr = nil
+	} else if journalErr == nil {
+		nonce = journal.LaunchNonce
+	}
+	if journalErr != nil {
+		return result, journalErr
+	}
+	lease, err := launch.AcquireLease(pinned, nonce)
 	if err != nil {
 		return result, err
 	}
 	defer func() { _ = lease.Release() }()
-	seatAddCrashPoint("after_lease", pinned, lease, nil)
-	latest, err := os.ReadFile(declarationPath)
-	if err != nil {
-		return result, err
+	seatAddCrashPoint("after_lease", pinned, lease)
+
+	request.DryRun = false
+	request.HeldLease = lease
+	request.CrashHook = seatAddReconcileCrashHook
+	guardPreflight := request.Preflight
+	request.Preflight = func() error {
+		if guardPreflight != nil {
+			if err := guardPreflight(); err != nil {
+				return err
+			}
+		}
+		seatAddCrashPoint("before_preflight", pinned, lease)
+		if !hasJournal {
+			latestBinding, err := launch.LoadBinding(pinned)
+			if err != nil {
+				return err
+			}
+			result.Generation = latestBinding.EffectiveGeneration()
+			if latestBinding.LaunchNonce == "" || latestBinding.EffectiveGeneration() != binding.EffectiveGeneration() {
+				return errSeatAddGenerationMismatch
+			}
+		}
+		seatAddCrashPoint("before_declaration_write", pinned, lease)
+		latest, err := os.ReadFile(declarationPath)
+		if err != nil {
+			return err
+		}
+		if string(latest) != string(original) {
+			return errSeatAddDeclarationChanged
+		}
+		if !alreadyPresent {
+			written, writeErr := setupWriteAtomicIfChanged(projectRoot, setupConfigPath, updatedData, declarationMode)
+			if writeErr != nil {
+				return writeErr
+			}
+			result.DeclarationWritten = written
+			result.CommitRequired = written
+		}
+		seatAddCrashPoint("after_write", pinned, lease)
+		reloadedData, err := os.ReadFile(declarationPath)
+		if err != nil {
+			return err
+		}
+		if string(reloadedData) != string(updatedData) {
+			return errSeatAddDeclarationChanged
+		}
+		reloaded, err := launch.ParseProjectConfig(declarationPath, reloadedData)
+		if err != nil {
+			return err
+		}
+		request.Config = reloaded
+		result.RetryCommand = seatAddRetryCommand(options)
+		_, err = config.AddAgents(pinned.Base(), []string{options.handle}, func(root *fsq.DeliveryRoot, _ func(string) bool) error {
+			return fsq.EnsureAgentDirs(root.Base(), options.handle)
+		})
+		return err
 	}
-	if string(latest) != string(original) {
+	launched, err := launch.Reconcile(request)
+	if errors.Is(err, errSeatAddDeclarationChanged) {
 		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
 		return result, nil
 	}
-	latestBinding, err := launch.LoadBinding(pinned)
-	if err != nil {
-		return result, err
-	}
-	result.Generation = latestBinding.EffectiveGeneration()
-	if latestBinding.LaunchNonce == "" || latestBinding.EffectiveGeneration() != binding.EffectiveGeneration() {
+	if errors.Is(err, errSeatAddGenerationMismatch) {
 		result.refuse(ExitActionRequired, "generation_mismatch", "inspect the running generation and retry with its token")
 		return result, nil
 	}
-	request.HeldLease = lease
-	preview, err = launch.Reconcile(request)
-	if err != nil {
-		return result, err
-	}
-	if preview.SemanticDigest != result.DeclarationDigest {
-		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
-		return result, nil
-	}
-	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
-		result.Detail = preview.Detail
-		result.Evidence = preview.Evidence
-		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason))
-		return result, nil
-	}
-	if trustPending {
-		if err := request.TrustStore.Replace(launch.TrustRecord{SemanticDigest: preview.SemanticDigest}); err != nil {
-			result.refuse(ExitActionRequired, "trust_state_unreadable", err.Error())
-			return result, nil
-		}
-	}
-	if !alreadyPresent {
-		written, writeErr := setupWriteAtomicIfChanged(projectRoot, setupConfigPath, updatedData, declarationMode)
-		if writeErr != nil {
-			return result, writeErr
-		}
-		result.DeclarationWritten = written
-		result.CommitRequired = written
-	}
-	seatAddCrashPoint("after_write", pinned, lease, &preview.SemanticDigest)
-	reloadedData, err := os.ReadFile(declarationPath)
-	if err != nil {
-		return result, err
-	}
-	if string(reloadedData) != string(updatedData) {
-		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
-		return result, nil
-	}
-	reloaded, err := launch.ParseProjectConfig(declarationPath, reloadedData)
-	if err != nil {
-		return result, err
-	}
-	request.Config = reloaded
-	result.RetryCommand = seatAddRetryCommand(options)
-	if err := fsq.EnsureAgentDirs(pinned.Base(), options.handle); err != nil {
-		return result, err
-	}
-	request.DryRun = false
-	request.HeldLease = lease
-	request.ConfirmTrust = nil
-	request.ValidatePlan = func(plan launch.Plan) error {
-		digest, err := launch.ReconcileDeclarationTrustDigest(request, plan)
-		if err != nil {
-			return fmt.Errorf("seat add trust digest: %w", err)
-		}
-		if digest != preview.SemanticDigest {
-			return errors.New("launch plan changed after the declaration write")
-		}
-		return nil
-	}
-	request.Preflight = func() error {
-		seatAddCrashPoint("before_preflight", pinned, lease, nil)
-		if err := guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), sessionName); err != nil {
-			return err
-		}
-		currentData, err := os.ReadFile(declarationPath)
-		if err != nil {
-			return err
-		}
-		if string(currentData) != string(updatedData) {
-			return errors.New("declaration changed after the seat add preview")
-		}
-		return nil
-	}
-	launched, err := launch.Reconcile(request)
 	result.Backend = launched.Backend
 	if err != nil {
 		result.ExitCode = GetExitCode(err)
@@ -441,6 +406,12 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	result.applyLaunchOutcome(launched)
+	if alreadyPresent && result.ExitCode == 0 && launched.Outcome == launch.OutcomeAttached {
+		result.Outcome = string(launch.OutcomeNoAction)
+	}
+	if result.Reason == "untrusted_config_digest" {
+		result.Remedy = "a person must approve the changed declaration from a terminal; scripted adds use the launch API trust_exact_subject decision"
+	}
 	return result, err
 }
 
@@ -482,15 +453,7 @@ func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string
 			return agent.Reason
 		}
 	}
-	if preview.Plan == nil {
-		return "adapter_not_registered"
-	}
-	for _, agent := range preview.Plan.Agents {
-		if agent.Handle == handle {
-			return ""
-		}
-	}
-	return "adapter_not_registered"
+	return ""
 }
 
 func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string) string {
