@@ -162,6 +162,27 @@ func TestRunLaunchDryRunJSONHasNoAuthorityPrefix(t *testing.T) {
 	}
 }
 
+func TestPlanAuthorityLinesDeclarationCheck(t *testing.T) {
+	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--dangerously-skip-permissions"}}}}
+	known := launch.AgentPlan{Handle: "coder", Argv: []string{"claude", "--dangerously-skip-permissions"}}
+	for _, test := range []struct {
+		name        string
+		agents      []launch.AgentPlan
+		wantLines   int
+		wantErrCode int
+	}{
+		{name: "declared", agents: []launch.AgentPlan{known}, wantLines: 1},
+		{name: "unknown_plan_agent", agents: []launch.AgentPlan{known, {Handle: "intruder"}}, wantErrCode: ExitActionRequired},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines, err := planAuthorityLines(launch.Plan{Agents: test.agents}, cfg)
+			if GetExitCode(err) != test.wantErrCode || len(lines) != test.wantLines {
+				t.Fatalf("planAuthorityLines = %q, error=%v; want %d lines and exit %d", lines, err, test.wantLines, test.wantErrCode)
+			}
+		})
+	}
+}
+
 func TestAuthorityBlockOmittedWithoutAuthority(t *testing.T) {
 	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--permission-mode", "plan"}}}}
 	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Argv: []string{"claude", "--permission-mode", "plan"}}}}
