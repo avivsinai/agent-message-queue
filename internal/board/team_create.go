@@ -187,11 +187,14 @@ func decodeTeamCreateSeats(fields map[string]json.RawMessage, request *TeamCreat
 				return errors.New("invalid schema-2 seat text")
 			}
 		}
-		validType := seat.Type == "coder" || seat.Type == "consultant"
-		if i == 0 {
-			validType = seat.Type == "lead"
+		if i > 0 && seat.Type == "consultant" {
+			return errors.New("consultant seats in a new team need the writer, which ships separately")
 		}
-		if !validType || seat.Harness != "claude" && seat.Harness != "codex" && seat.Harness != "pi" && seat.Harness != "agy" || !newTeamModelPattern.MatchString(seat.Model) {
+		wantType := "coder"
+		if i == 0 {
+			wantType = "lead"
+		}
+		if seat.Type != wantType || seat.Harness != "claude" && seat.Harness != "codex" && seat.Harness != "pi" && seat.Harness != "agy" || !newTeamModelPattern.MatchString(seat.Model) {
 			return errors.New("invalid schema-2 seat")
 		}
 		request.Seats = append(request.Seats, seat)

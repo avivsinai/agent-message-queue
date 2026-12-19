@@ -261,9 +261,6 @@ func previewSavedTeamCreate(ctx context.Context, store board.Store, env board.En
 	if err := decoder.Decode(&decoded); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return teamNewPreview{}, errors.New("invalid saved team launch plan")
 	}
-	if err := teamCreateWriterRequired(decoded.Request); err != nil {
-		return teamNewPreview{}, err
-	}
 	plan, err := decodeTeamCreatePlan(record.Payload, decoded.Request, store)
 	if err != nil {
 		return teamNewPreview{}, err
