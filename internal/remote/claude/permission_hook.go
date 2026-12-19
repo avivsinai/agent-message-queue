@@ -905,6 +905,14 @@ func dialogTextCut(tool string, cwd string, input json.RawMessage) (text string,
 	var b strings.Builder
 	switch {
 	case tool == "Bash" && in.Command != "":
+		// The one complete shape (ruling 2026-11-23, tightened 2026-11-24):
+		// the Bash tool input is exactly command and an optional
+		// description — unknown, case-variant and duplicated keys refused —
+		// and the text is built from every field of that struct. An Edit's
+		// file_path on a Bash decision, a timeout, a background flag: none
+		// of that decodes here, so the dialog stays machine-answered. The
+		// working directory line shows on every Bash dialog; only the
+		// complete mark stays strict.
 		text, complete = dialog.BashPermissionText(cwd, input)
 		b.WriteString(text)
 	case tool == "Edit" && in.FilePath != "":

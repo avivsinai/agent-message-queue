@@ -149,6 +149,7 @@ func requireDialogRefusedWithoutAnswer(t *testing.T, f *signedDialogFixture, ter
 }
 
 func TestDialogSignedAllowAndExactReplay(t *testing.T) {
+	// Review finding: exact replay must accept the real multiline signed request.
 	f := newSignedDialogFixture(t)
 	q := f.signedRequest(t)
 	result := f.dialogLive.Dialog(t.Context(), q)

@@ -42,8 +42,11 @@ func BashPermissionText(cwd string, input json.RawMessage) (text string, complet
 	return b.String(), complete
 }
 
-// strictBashKeys rejects case-variant and duplicate keys that the struct
-// decoder would otherwise accept, keeping the displayed command exact.
+// strictBashKeys reports whether input is one JSON object whose keys are
+// exactly "command" and, at most once, "description" — matched
+// case-sensitively and never duplicated. The plain decoder matches keys
+// case-insensitively and keeps the last of duplicates, so without this walk
+// a text built from the decoded struct may not be the command that runs.
 func strictBashKeys(input json.RawMessage) bool {
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	token, err := decoder.Token()
