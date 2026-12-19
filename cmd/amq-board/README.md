@@ -539,11 +539,18 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
-closes the question. Board and terminal write proof has a released reader,
-but the local writer gate keeps Remember-and-write controls hidden and
-refused. When that gate opens, board write uses passkey signoff with a
-separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery.
+closes the question. `Remember and write user rule` uses passkey signoff with
+a separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+question, exact rule, settings path, link route, and file identity. An apply
+failure leaves the question open; fix settings and confirm again to retry.
+If a settings replacement blocks that retry, `Keep blocked` replaces the
+unapplied write and closes the question. An applied write cannot be replaced.
+If write intent exists or the rule may already be present, Block refuses and
+asks for passkey retry. Board passkey retry completes the same question and
+rule from any device, including a phone-recorded pending write. A mid-apply
+crash followed by an editor-style replace still needs a manual settings fix.
+Retry finishes only apply and close. The terminal keeps Block only.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence

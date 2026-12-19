@@ -193,7 +193,11 @@ func validateClaudeSettingsArg(raw string) error {
 	return seatstatus.ValidateClaudeSettingsJSON(raw)
 }
 
-func claudeEnvRules() map[string]valueRule { return seatStatusEnvRules() }
+func claudeEnvRules() map[string]valueRule {
+	return committedProviderGrammars[ClaudeProvider].envRules()
+}
+
+var claudePermissionModeValues = []string{"acceptEdits", "auto", "manual", "dontAsk", "plan"}
 
 func claudeArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
@@ -203,7 +207,7 @@ func claudeArgRules() map[string]argumentRule {
 		"-n":                {value: true, validate: validSessionLabel},
 		"--name":            {value: true, validate: validSessionLabel},
 		"--no-chrome":       {},
-		"--permission-mode": {value: true, validate: oneOf("acceptEdits", "auto", "manual", "dontAsk", "plan")},
+		"--permission-mode": {value: true, validate: oneOf(claudePermissionModeValues...)},
 		"--safe-mode":       {},
 		"--verbose":         {},
 	}
