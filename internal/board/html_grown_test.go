@@ -57,14 +57,13 @@ func TestWriteHTMLExecutesEveryGrowingShape(t *testing.T) {
 		t.Error("the reached-now limit line is missing from the page")
 	}
 	var groups int
-	more := strings.Count(html, `class="request-more"`)
 	for _, g := range buildRequestsPage(m, now).Groups {
 		if len(g.Rows) > requestsShown || len(g.Rows)+len(g.MoreRows) > requestsShown+requestsDisclosed {
 			t.Errorf("group %q shows %d+%d rows, want at most %d open and %d disclosed", g.ID, len(g.Rows), len(g.MoreRows), requestsShown, requestsDisclosed)
 		}
 		groups++
 	}
-	if more != 1 || groups != 1 {
-		t.Errorf("request-more disclosures = %d, groups = %d, want one disclosure for the one addressee", more, groups)
+	if groups != 1 {
+		t.Errorf("request groups = %d, want one addressee", groups)
 	}
 }

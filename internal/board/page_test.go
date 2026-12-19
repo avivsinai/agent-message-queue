@@ -273,7 +273,7 @@ func TestHomeTextSeparatesDecisionsAndNamesEmptyGroups(t *testing.T) {
 	}
 }
 
-func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
+func TestHTMLKeepsInboxFirstAndEscapesOwnerText(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{
 		Items:   []OwnerItem{{ID: "hostile", Title: `<img src=x onerror="bad">`, Kind: "question", Since: now}},
@@ -288,24 +288,16 @@ func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
 		t.Fatal("Home changed the Inbox landing view")
 	}
 	inboxAt := strings.Index(html, `id="view-inbox"`)
-	homeAt := strings.Index(html, `id="view-home"`)
-	flowAt := strings.Index(html, `id="view-flow"`)
-	if inboxAt < 0 || homeAt <= inboxAt || flowAt <= homeAt {
-		t.Fatalf("view order is not Inbox, Home, Flow: %d, %d, %d", inboxAt, homeAt, flowAt)
+	flowAt := strings.Index(html, `id="view-work"`)
+	if inboxAt < 0 || flowAt <= inboxAt {
+		t.Fatalf("view order is not Inbox, Work: %d, %d", inboxAt, flowAt)
 	}
-	home := html[homeAt:flowAt]
-	// The intro and Needs-you section use the same group spacing as the
-	// later Home sections.
-	if !strings.Contains(home, `<p class="view-description request-group">`) {
-		t.Error("Home intro does not give Needs you the standard section spacing")
+	inbox := html[inboxAt:flowAt]
+	if strings.Contains(inbox, `<img src=x`) || !strings.Contains(inbox, `&lt;img src=x`) {
+		t.Fatal("Inbox did not escape projected text")
 	}
-	if strings.Contains(home, `<img src=x`) || !strings.Contains(home, `&lt;img src=x`) {
-		t.Fatal("Home did not escape projected text")
-	}
-	for _, want := range []string{"Needs you", "Decided without you", "Open Flow", "Open Floor"} {
-		if !strings.Contains(home, want) {
-			t.Errorf("Home lacks %q", want)
-		}
+	if !strings.Contains(inbox, `class="inbox-layout"`) {
+		t.Error("Inbox lacks its owner-item layout")
 	}
 }
 

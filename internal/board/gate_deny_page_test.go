@@ -19,7 +19,7 @@ func TestGateDenyRequiresConfirmationAndReusesJournalID(t *testing.T) {
 	}
 	source := string(raw)
 	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
-	end := strings.Index(source[start:], "\n  var states =")
+	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("tool-denial script block not found")
 	}
