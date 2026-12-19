@@ -833,15 +833,23 @@ fleet file or from the declaration it rewrites.
   names the missing value. Rex is not an available launcher outside a Rex
   pane.
 - A backend that cannot place the target refuses with `placement_unsupported`
-  and exit `6` before it writes or creates anything, and `--dry-run` reports
-  the same refusal. It does not use another target in its place. With
+  and exit `6` before it writes a journal or a ticket, opens a terminal, or
+  closes a running layout for `--rebind`. A trust confirmation is recorded
+  first. The backend does not use another target in its place. With
   `layout.type` `main`, only cmux places `current_window`, in its ordinary
   columns layout.
+- `--dry-run` reports the same refusal, except over a running layout that
+  another launcher or profile opened: a preview does not carry out a rebind,
+  so with or without `--rebind` it refuses `present_binding_incompatible`.
+- The `commands` launcher with consultants ignores the target, as it ignores
+  the layout.
 - A retry after an interrupted launch stays in the recorded window whichever
   pane runs it. A journal that moved from another host names no pane of this
   host, so that launch finds its own pane.
 - A Rex join with `--on-live keep` stays in the bound tab. A tmux or Ghostty
-  join refuses any declared target with `placement_unsupported`.
+  join refuses any declared target with `placement_unsupported`, and the
+  remedy names the field. It refuses a team with consultants the same way,
+  and that remedy is to close the layout and launch again.
 - `amq launch resume` does not choose a pane. For a `current_window` team on
   tmux or Rex it refuses with `placement_unsupported`; run `amq launch` in
   the pane to open the team beside.
