@@ -1,5 +1,6 @@
 {{with .Data}}
 <section class="view view-cost" id="view-{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
+  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
   <div class="view-heading"><div>
     <h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
     <p class="view-description">Machine-wide usage and cost from local history, with project usage and plan limits below.</p>

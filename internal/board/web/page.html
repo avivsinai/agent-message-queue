@@ -42,7 +42,7 @@
       <button type="button" class="btn small menu-btn" id="menu-btn" aria-expanded="false" aria-controls="sidebar" data-menu-toggle{{if .Inbox.Count}} aria-label="Menu, {{.Inbox.Count}} waiting in Inbox"{{end}}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg><span>Menu</span><span class="mcount" id="menu-count" aria-hidden="true">{{if .Inbox.Count}}{{.Inbox.Count}}{{end}}</span>
       </button>
-      <a class="top-brand" href="#inbox" aria-label="AMQ board, Inbox"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7"/><path d="M7 9.5h14M7 14h10M7 18.5h6"/></svg><span>AMQ board</span></a>
+      <a class="top-brand" href="#{{.BrandView}}" aria-label="AMQ board"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7"/><path d="M7 9.5h14M7 14h10M7 18.5h6"/></svg><span>AMQ board</span></a>
       <span class="spacer"></span>
       <time id="live-time" class="sr-only"{{if .Generated}} datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}{{end}}>{{.Clock}}</time>
       {{if .Live}}<p class="live" id="live"><span class="live-dot" aria-hidden="true"></span><span id="live-text">Live</span></p>

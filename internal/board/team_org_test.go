@@ -136,8 +136,8 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if org.Root.WaitingCount != waiting.WaitingCount || (org.Root.Target == "") != (waiting.Target == "") {
 		t.Fatalf("coordinator and seat wait rules differ: coordinator=%+v seat=%+v", org.Root, waiting)
 	}
-	if alpha.Leads[0].Target != stationPlateID("alpha", "alpha-lead") {
-		t.Fatalf("team lead target = %q", alpha.Leads[0].Target)
+	if alpha.Leads[0].Target != "" {
+		t.Fatalf("team lead acquired a removed Floor target = %q", alpha.Leads[0].Target)
 	}
 	before, err := json.Marshal(buildTeamOrg(m))
 	if err != nil {
@@ -200,7 +200,7 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if org == nil || len(org.Teams) != 2 {
 		t.Fatalf("chart = %+v", org)
 	}
-	if org.Root == nil || org.Root.Handle != "hub" || org.Root.Target != stationPlateID("", "hub") {
+	if org.Root == nil || org.Root.Handle != "hub" || org.Root.Target != "" {
 		t.Fatalf("shared root = %+v", org.Root)
 	}
 	m.TeamPage.Org = org
@@ -213,10 +213,8 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
 		t.Fatal("server-rendered coordinator section is missing")
 	}
-	// #2682 review: the server keeps the coordinator reachable without Canvas.
-	floorLink := `<a href="#` + org.Root.Target + `">Open Floor</a>`
-	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
-	if strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
+	// The coordinator remains server-visible without Canvas; no Floor link remains.
+	if strings.Contains(html, `data-team-coordinator hidden`) || strings.Contains(html, "Open Floor") || strings.Contains(html, "Open Inbox") {
 		t.Fatal("coordinator server visibility or Floor target is wrong")
 	}
 	if !strings.Contains(html, "at least 0 waiting questions") {
@@ -229,11 +227,13 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 		t.Fatal("no-JavaScript markup contains a dead panel button")
 	}
 	org.Root.WaitingCount = 1
+	org.Root.Target = inboxAnchor("q1")
+	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
 	page.Reset()
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), floorLink) {
+	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), "Open Floor") {
 		t.Fatal("coordinator waiting target is labelled Floor")
 	}
 }
@@ -486,8 +486,8 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			}
 			continue
 		}
-		if seat.Target != stationPlateID("omega", seat.Handle) {
-			t.Fatalf("role-less seat target = %+v", seat)
+		if seat.Target != "" {
+			t.Fatalf("role-less seat acquired a removed Floor target = %+v", seat)
 		}
 	}
 	var text strings.Builder

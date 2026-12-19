@@ -8,7 +8,7 @@
   </header>
   {{if or (eq $set.State "refused") (eq $set.State "unavailable")}}
   <p class="read-error" data-state="{{$set.State}}">{{projectSetWhy $set}}</p>
-  <p class="roadmap-sub">See <a data-view-link="health" href="#health">Health</a> for board readiness.</p>
+  {{if $.HasView "health"}}<p class="roadmap-sub">See <a data-view-link="health" href="#health">Health</a> for board readiness.</p>{{end}}
   {{else if eq $set.State "empty"}}
     {{if not (or $page.Ready $page.InProgress)}}
   <p class="empty" data-availability="not_recorded">No projects are configured.</p>

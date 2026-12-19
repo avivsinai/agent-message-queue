@@ -574,7 +574,7 @@ func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
 	handler := live.Handler(token, host)
 	for _, face := range []struct{ path, want string }{
 		{path: "model.json", want: `"schema": 1`},
-		{path: "", want: `class="view view-models"`},
+		{path: "", want: `id="usage-models"`},
 	} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+"/"+face.path, nil))

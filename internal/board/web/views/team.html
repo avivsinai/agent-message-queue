@@ -1,5 +1,6 @@
 {{with .Data}}
 <section class="view view-team" id="view-{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if .RecordReadError}} data-team-record-error{{end}}>
+  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
   <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.Route}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
     {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
   </div></div></div>
@@ -42,7 +43,7 @@
     </div>
     <div class="team-org-legend" data-team-org-legend></div>
   </section>{{end}}<section class="team-detail" aria-labelledby="team-detail-title" data-team-detail hidden><div class="team-detail-bar"><h2 id="team-detail-title">Details</h2></div><div data-team-detail-body></div></section></div>
-  {{with .Org}}{{with .Root}}<section class="team-coordinator-detail" id="team-coordinator" data-team-coordinator><h2>Coordinator</h2><p>Head of the fleet · {{.Handle}} · {{if .Model}}{{.Model}}{{else}}model not recorded{{end}} · {{.Session}} · {{.StateWord}}</p><p>{{if $.Data.Org.QuestionNote}}at least {{end}}{{.WaitingCount}} waiting question{{if ne .WaitingCount 1}}s{{end}} · {{.PromptNote}}</p>{{if .Questions}}<ol>{{range .Questions}}<li>{{.ID}} — {{.Title}}</li>{{end}}</ol>{{end}}{{if .Target}}<a href="#{{.Target}}">{{if .WaitingCount}}Open Inbox{{else}}Open Floor{{end}}</a>{{end}}</section>{{end}}{{end}}
+  {{with .Org}}{{with .Root}}<section class="team-coordinator-detail" id="team-coordinator" data-team-coordinator><h2>Coordinator</h2><p>Head of the fleet · {{.Handle}} · {{if .Model}}{{.Model}}{{else}}model not recorded{{end}} · {{.Session}} · {{.StateWord}}</p><p>{{if $.Data.Org.QuestionNote}}at least {{end}}{{.WaitingCount}} waiting question{{if ne .WaitingCount 1}}s{{end}} · {{.PromptNote}}</p>{{if .Questions}}<ol>{{range .Questions}}<li>{{.ID}} — {{.Title}}</li>{{end}}</ol>{{end}}{{if .Target}}<a href="#{{.Target}}">Open Inbox</a>{{end}}</section>{{end}}{{end}}
   {{range $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}">
     <h2 class="team-session-heading">{{$team.Name}} {{with teamState $team}}<span class="station-word station-{{.State}}"><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}</h2>
@@ -104,7 +105,7 @@
             </article>{{else}}{{with .Question}}<article class="team-question{{if .Waiting}} waits{{end}}">
               <div class="team-q-head">{{.ID}} · {{.By}} asked in the Inbox · <time datetime="{{.Created}}">{{.When}}</time></div>
               <div class="team-q-title">{{.Title}}</div>
-              <div class="team-q-state">{{.StateLabel}}{{if and .Waiting ($.HasView "inbox")}} · <a href="#view-inbox">Answer in the Inbox</a>{{end}}</div>
+              <div class="team-q-state">{{.StateLabel}}{{if and .Waiting ($.HasView "inbox")}} · <a href="#inbox">Answer in the Inbox</a>{{end}}</div>
             </article>{{end}}{{end}}{{end}}
           </div>
         </div>
@@ -129,6 +130,10 @@
       </form></details>{{end}}
     </article>{{end}}
   </section>{{end}}
+  {{if .UsageRoster}}<details class="item-details team-usage"><summary>Seat usage</summary><div class="detail-content">{{range .UsageRoster}}{{template "crew" .}}{{end}}</div></details>{{end}}
+  {{if .RemovableWorktrees}}<details class="item-details removable-worktrees"><summary>Removable worktrees</summary><div class="detail-content"><p>Only merged, clean worktrees are listed. Check the branch before running a command.</p>
+    <ul class="removable-worktrees">{{range .RemovableWorktrees}}<li><span class="worktree-path">{{.Label}}</span> · <span class="worktree-seat">{{if .Seat}}added by {{.Seat}}{{else}}seat unknown{{end}}</span> · {{if .Command}}<code class="worktree-cmd">{{.Command}}</code> <span class="worktree-seat">(Run from the project folder)</span> <button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy remove command for {{.Label}}">Copy</button>{{else}}<span class="worktree-note">{{.Reason}}</span>{{end}}</li>{{end}}</ul>
+  </div></details>{{end}}
 </section>
 {{end}}
 

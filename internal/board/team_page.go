@@ -29,10 +29,13 @@ var teamPageFuncs = template.FuncMap{
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.
 type TeamViewPage struct {
-	Org                   *TeamOrgPage      `json:"org,omitempty"`
-	Sessions              []TeamSessionPage `json:"sessions"`
-	RecordReadError       bool              `json:"record_read_error,omitempty"`
-	ModelRequestReadError bool              `json:"model_request_read_error,omitempty"`
+	Org                   *TeamOrgPage            `json:"org,omitempty"`
+	Sessions              []TeamSessionPage       `json:"sessions"`
+	RecordReadError       bool                    `json:"record_read_error,omitempty"`
+	ModelRequestReadError bool                    `json:"model_request_read_error,omitempty"`
+	OwnerSeats            []pageStation           `json:"-"`
+	UsageRoster           []pageSession           `json:"-"`
+	RemovableWorktrees    []pageRemovableWorktree `json:"-"`
 	recordsPresent        bool
 }
 

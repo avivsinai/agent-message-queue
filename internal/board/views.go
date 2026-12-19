@@ -106,7 +106,7 @@ var boardViews = viewRegistry{
 	{
 		ID: "team", Title: "Teams", route: "teams", nav: primaryNav,
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
-		page:    func(_ *pageData, m Model) any { return buildTeamHTMLViewPage(m) },
+		page:    func(p *pageData, m Model) any { return buildTeamHTMLViewPage(p, m) },
 		text:    func(b *strings.Builder, m Model) { writeTeam(b, m.TeamPage) },
 		fields:  teamViewFields,
 	},
@@ -300,14 +300,13 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 	return out
 }
 
-type teamHTMLViewPage struct {
-	TeamViewPage
-	OwnerSeats []pageStation
-}
-
-func buildTeamHTMLViewPage(m Model) teamHTMLViewPage {
-	page := teamHTMLViewPage{TeamViewPage: m.TeamPage}
+func buildTeamHTMLViewPage(p *pageData, m Model) TeamViewPage {
+	page := m.TeamPage
+	if p != nil {
+		page.UsageRoster = append(append([]pageSession{}, p.Roster...), p.QuietRoster...)
+	}
 	floor := buildFloorPage(m, m.GeneratedAt)
+	page.RemovableWorktrees = floor.RemovableWorktrees
 	for _, session := range floor.Sessions {
 		for _, station := range session.Stations {
 			if station.OwnerSend {
@@ -350,6 +349,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			continue
 		}
 		p.views[v.ID] = true
+		p.views[v.routeID()] = true
 		switch v.navHook {
 		case "new-team":
 			p.NewTeamHook = true

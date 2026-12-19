@@ -14,13 +14,17 @@ type pageHistory struct {
 }
 
 func historyPage(p *pageData, m Model) any {
+	return buildHistoryPage(m, m.GeneratedAt, p.live)
+}
+
+func buildHistoryPage(m Model, now time.Time, live map[[2]string]string) pageHistory {
 	history := pageHistory{Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
 	historical := newestCards(m.Historical)
 	if omitted := len(m.Historical) - len(historical); omitted > 0 {
 		history.Description += " Showing the " + strconv.Itoa(len(historical)) + " most recently updated of " + pluralize(len(m.Historical), "task") + "; " + jsonPointer + "."
 	}
 	for _, card := range historical {
-		history.Strips = append(history.Strips, buildStrip(card, m.GeneratedAt, p.live))
+		history.Strips = append(history.Strips, buildStrip(card, now, live))
 	}
 	return history
 }
@@ -42,6 +46,7 @@ type pageFlow struct {
 	Coverage pageGaps
 	Stages   []pageStage
 	Dispatch projectDispatchPage
+	History  pageHistory
 	// Attention is the one line that says what waits on the owner and
 	// links to the Inbox; it replaces the Needs you tiles and the unread
 	// gates.
@@ -78,7 +83,7 @@ var stageEmpty = map[Stage]string{
 // buildFlowPage renders Flow: one column per stage, with one attention line
 // that links to the Inbox, where what waits on the owner lives.
 func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
-	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m)}
+	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), History: buildHistoryPage(m, now, live)}
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		st := pageStage{ID: string(v.ID), Title: v.Title, Count: len(v.CardIDs) + v.Omitted, Empty: stageEmpty[v.ID]}

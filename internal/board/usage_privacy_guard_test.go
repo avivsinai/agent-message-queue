@@ -558,7 +558,7 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 	if err := WriteHTML(&html, valid, "fixture"); err != nil {
 		t.Fatalf("render Status privacy HTML: %v", err)
 	}
-	if !strings.Contains(html.String(), `id="view-status"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
+	if !strings.Contains(html.String(), `id="view-health"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
 		t.Fatal("Status HTML privacy fixture is missing its seat")
 	}
 	pane, err := PaneJSON(valid)

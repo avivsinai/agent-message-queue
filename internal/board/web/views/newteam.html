@@ -1,5 +1,6 @@
 {{with .Data}}
 <section class="view" id="view-{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}}>
+  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
   <div class="view-heading"><div><h1 id="heading-{{$.Route}}">{{$.Title}}</h1><p class="view-description">Your words go to the team lead. Start launches the team lead and its coders.</p></div></div>
   {{if not .Available}}<p class="read-error">The form is off: {{.Reason}}</p>
   {{else}}{{with .Coordinator}}<p class="newteam-note" data-newteam-coordinator>Coordinator: {{.Handle}}{{if .Session}} in session {{.Session}}{{end}}. Relay qualifying direct owner messages upward.</p>{{else}}<p class="newteam-note" data-newteam-coordinator>No coordinator is published. The lead brief has no upward relay command.</p>{{end}}

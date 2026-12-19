@@ -1,5 +1,6 @@
 {{with .Data}}
 <section class="view view-inbox" id="view-{{$.Route}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
+  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
   <div class="view-heading"><div><h1 id="heading-{{$.Route}}">{{$.Title}}</h1><p class="view-headline">{{.Headline}}</p>{{if $.WriteToken}}<button type="button" class="copy" id="enable-owner-notices" hidden>Enable blocking notices</button>{{end}}</div></div>
   {{if .GateWarning}}<p class="request-note tool-approval-warning">{{.GateWarning}}</p>{{end}}
   {{if .DialogWarning}}<p class="request-note dialog-reading-warning">{{.DialogWarning}}</p>{{end}}

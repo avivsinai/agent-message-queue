@@ -1,5 +1,6 @@
 {{$section := .}}{{with .Data}}
 <section class="view view-flow" id="view-{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
+  <span id="{{$.Route}}" class="route-anchor" aria-hidden="true"></span>
   <div class="view-heading"><div><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
     <p class="flow-counts">{{$hasWork := false}}{{range .Stages}}{{if .Count}}{{$hasWork = true}}<span>{{.Count}} <span class="stage-name">{{.Title}}</span></span> {{end}}{{end}}{{if not $hasWork}}<span>No work recorded.</span>{{end}}</p>
   </div></div>
@@ -32,6 +33,9 @@
   {{template "dispatch-work" (dispatchWorkArgs "work" .Dispatch $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
   {{template "work-projects" $section}}
   {{template "work-roadmap" $section}}
+  <section class="work-done" id="work-done" aria-labelledby="heading-done"><div class="view-heading"><div><h2 id="heading-done">Done</h2><p class="view-description">{{.History.Description}}</p></div></div>
+    <div class="work-list">{{range $i, $s := .History.Strips}}{{template "strip" (stripArgs "history" $s)}}{{else}}<div class="empty"><h3>{{.History.Empty}}</h3></div>{{end}}</div>
+  </section>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}

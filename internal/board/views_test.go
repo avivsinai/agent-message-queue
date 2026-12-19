@@ -32,6 +32,7 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
+	markup := withoutEmbeddedAssets(html)
 	for _, want := range []string{
 		`data-default-view="work"`, `class="brand" href="#inbox"`,
 		`aria-label="Inbox, 2 waiting"`, `data-view="work"`, `data-view="inbox"`, `data-view="rules"`,
@@ -41,7 +42,7 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"new-team", "teams", "usage", "health"} {
-		if strings.Contains(html, `data-view="`+id+`"`) {
+		if strings.Contains(markup, `data-view="`+id+`"`) {
 			t.Errorf("unlisted HTML route %s remains rendered", id)
 		}
 	}
@@ -189,8 +190,14 @@ func TestNavigationIconTemplatesCoverEveryHTMLRoute(t *testing.T) {
 	}
 }
 
+func withoutEmbeddedAssets(page string) string {
+	page = regexp.MustCompile(`(?s)<script\b[^>]*>.*?</script>`).ReplaceAllString(page, "")
+	return regexp.MustCompile(`(?s)<style\b[^>]*>.*?</style>`).ReplaceAllString(page, "")
+}
+
 func assertNoDanglingFragments(t *testing.T, page string) {
 	t.Helper()
+	page = withoutEmbeddedAssets(page)
 	ids := map[string]bool{}
 	for _, match := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatch(page, -1) {
 		ids[stdhtml.UnescapeString(match[1])] = true

@@ -467,13 +467,13 @@ func TestStatusOnlyPageSetHasNoCrossViewLinks(t *testing.T) {
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	page := html.String()
-	start := strings.Index(page, `id="view-status"`)
+	page := withoutEmbeddedAssets(html.String())
+	start := strings.Index(page, `id="view-health"`)
 	if start < 0 {
 		t.Fatal("Status-only page set has no Status section")
 	}
 	status := page[start:]
-	for _, link := range []string{`href="#view-inbox"`, `href="#view-floor"`, `href="#view-sources"`, `data-view-link="inbox"`, `class="status-tile" href=`} {
+	for _, link := range []string{`href="#inbox"`, `href="#teams"`, `data-view-link="inbox"`, `data-view-link="teams"`, `class="status-tile" href=`} {
 		if strings.Contains(status, link) {
 			t.Errorf("Status-only page set retains cross-view link %q", link)
 		}
@@ -529,12 +529,12 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 
 func statusVisibleText(t *testing.T, document string) string {
 	t.Helper()
-	start := strings.Index(document, `id="view-status"`)
+	start := strings.Index(document, `id="view-health"`)
 	if start < 0 {
 		t.Fatal("Status view is absent")
 	}
 	document = document[start:]
-	if end := strings.Index(document, `id="view-requests"`); end >= 0 {
+	if end := strings.Index(document, `id="view-rules"`); end >= 0 {
 		document = document[:end]
 	}
 	text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(document, " ")
