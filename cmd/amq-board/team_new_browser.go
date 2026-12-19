@@ -261,10 +261,6 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 	if q.Action != board.ActionTeamCreate || err != nil || q.ActionID != start.ActionID {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: "invalid browser team creation"}
 	}
-	previewedAt, err := teamNewBrowserConfirmationTime(start, env.Now())
-	if err != nil {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
-	}
 	request, err := board.DecodeTeamCreatePayload(start.Request)
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
@@ -281,13 +277,19 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 		if replay, ok := teamReplay(saved, request); ok {
 			return replay
 		}
+		reason := saved.Result.Reason
+		if reason == "" {
+			reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+		}
+		result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
+		result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
+		return result
 	}
-	var created teamNewPreview
-	if found {
-		created, err = previewSavedTeamCreate(ctx, store, env, start.ActionID, request.Mission, authority.prepare())
-	} else {
-		_, created, err = authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
+	previewedAt, err := teamNewBrowserConfirmationTime(start, env.Now())
+	if err != nil {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
 	}
+	_, created, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal, LogCause: teamCreateLogCause(err, teamNewBrowserChangedRefusal)}
 	}

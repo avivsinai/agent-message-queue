@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -40,8 +41,9 @@ func TestPermissionsTerminalWriteRefused(t *testing.T) {
 	if err != nil || record.Question == nil || record.Question.AutoAllowRule == "" {
 		t.Fatalf("published write question = %+v, %v", record.Question, err)
 	}
-	if err := runPermissions([]string{"decide", string(record.Key), "write"}); err == nil {
-		t.Fatal("terminal write was accepted")
+	err = runPermissions([]string{"decide", string(record.Key), "write"})
+	if err == nil || !strings.Contains(err.Error(), "use the phone question or board passkey") {
+		t.Fatalf("terminal write refusal = %v", err)
 	}
 	after, err := os.ReadFile(settings)
 	if err != nil || !bytes.Equal(after, before) {
