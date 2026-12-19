@@ -126,8 +126,6 @@ func authorityProviderLines(handle, provider string, args []string, reviewer str
 						add("auto-accepts Claude Code file edits (--permission-mode acceptEdits)")
 					case "auto":
 						add("lets Claude Code auto mode approve aligned actions (--permission-mode auto)")
-					case "dontAsk":
-						add("auto-denies Claude Code actions that would otherwise prompt (--permission-mode dontAsk)")
 					}
 				}
 			}
@@ -138,8 +136,8 @@ func authorityProviderLines(handle, provider string, args []string, reviewer str
 			case "--search":
 				add("enables Codex web search (--search)")
 			case "--sandbox":
-				if sandbox, ok := value(); ok {
-					add("sets the Codex sandbox to %s", sandbox)
+				if sandbox, ok := value(); ok && sandbox == "workspace-write" {
+					add("grants Codex workspace write access (--sandbox workspace-write)")
 				}
 			case "-c":
 				override, ok := value()
@@ -184,7 +182,7 @@ func authorityProviderLines(handle, provider string, args []string, reviewer str
 		case GrokProvider:
 			switch arg {
 			case "--sandbox":
-				if sandbox, ok := value(); ok {
+				if sandbox, ok := value(); ok && sandbox != "read-only" {
 					add("sets the Grok sandbox to %s", sandbox)
 				}
 			case "--tools":

@@ -987,8 +987,7 @@ func teamChoice(action launchapi.RequiredActionV1) board.TeamCreateChoice {
 	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, Authority: slices.Clone(action.Authority), AllowedDecisions: allowed}
 }
 
-func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest, confirmedTrust ...bool) ([]launchapi.DecisionV1, bool, error) {
-	confirmed := len(confirmedTrust) == 1 && confirmedTrust[0]
+func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest, confirmed bool) ([]launchapi.DecisionV1, bool, error) {
 	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
 	for _, action := range prepared.RequiredActions {
 		if action.Kind == launchapi.RequiredActionTrustConfirmation {
