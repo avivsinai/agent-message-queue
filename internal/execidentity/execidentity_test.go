@@ -12,7 +12,7 @@ import (
 
 // A current marker written by an AMQ before markers were keyed by the
 // persisted root key still marks its process current (audit 2026-11-10).
-func TestListCurrentReadsOnlyMarkerReferencedRecords(t *testing.T) {
+func TestListCurrentForReadsOnlyMarkerReferencedRecords(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	base := Record{
@@ -36,7 +36,7 @@ func TestListCurrentReadsOnlyMarkerReferencedRecords(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".amq", storeName, "records", processKey(old)+".json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := ListCurrent()
+	entries, err := ListCurrentFor([]CurrentRoot{{Root: base.Root, RootID: base.RootID, Handles: []string{"alpha", "beta"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,28 @@ func TestListCurrentReadsOnlyMarkerReferencedRecords(t *testing.T) {
 	}
 	if len(entries) != 2 || !got[processKey(current)] || !got[processKey(other)] || got[processKey(old)] {
 		t.Fatalf("current entries = %+v", entries)
+	}
+}
+
+func TestListCurrentForSelectsPinnedRootBeforeRecords(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	first := Record{
+		Harness: launch.CodexProvider, Holder: launch.HolderIdentity{PID: 4242, ProcessStart: "first", BootID: "boot"}, StartUnix: 1,
+		Root: filepath.Join(home, "first"), BaseRoot: home, Me: "alpha", RootID: "v1:first:1:2", BaseRootID: "v1:home:1:2",
+	}
+	second := first
+	second.Root = filepath.Join(home, "second")
+	second.RootID = "v1:second:1:2"
+	second.Holder = launch.HolderIdentity{PID: 4243, ProcessStart: "second", BootID: "boot"}
+	for _, record := range []Record{first, second} {
+		if err := Publish(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := ListCurrentFor([]CurrentRoot{{Root: first.Root, RootID: first.RootID, Handles: []string{"alpha"}}})
+	if err != nil || len(entries) != 1 || entries[0].Record.RootID != first.RootID {
+		t.Fatalf("pinned current entries = %+v, err %v", entries, err)
 	}
 }
 
@@ -75,7 +97,7 @@ func TestListReadsCurrentMarkerUnderLegacyKey(t *testing.T) {
 	if len(entries) != 1 || !entries[0].Current {
 		t.Fatalf("entries = %+v, want one current entry", entries)
 	}
-	currentEntries, err := ListCurrent()
+	currentEntries, err := ListCurrentFor([]CurrentRoot{{Root: r.Root, RootID: r.RootID, Handles: []string{r.Me}}})
 	if err != nil || len(currentEntries) != 1 || !currentEntries[0].Current {
 		t.Fatalf("current-only entries = %+v, err %v", currentEntries, err)
 	}

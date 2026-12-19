@@ -55,6 +55,13 @@ type Entry struct {
 	Current bool
 }
 
+// CurrentRoot selects current markers for exact root and handle identities.
+type CurrentRoot struct {
+	Root    string
+	RootID  string
+	Handles []string
+}
+
 const (
 	schema   = 1
 	maxBytes = 4096
@@ -129,31 +136,35 @@ func List() ([]Entry, error) {
 	return entries, nil
 }
 
-// ListCurrent reads current markers first, then only the records they name.
-// Historical records are never opened. Marker precedence stays identical to
-// List when both a current and a legacy marker exist for one handle.
-func ListCurrent() ([]Entry, error) {
+// ListCurrentFor reads only markers for the supplied roots and handles, then
+// only the records those markers name. Unrelated roots are never opened.
+// Current and legacy marker precedence stays identical to List.
+func ListCurrentFor(roots []CurrentRoot) ([]Entry, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	return listCurrent(roots)
+}
+
+func listCurrent(roots []CurrentRoot) ([]Entry, error) {
 	dir, err := storeDir(false)
 	if err != nil || dir == "" {
 		return nil, err
 	}
-	names, err := os.ReadDir(filepath.Join(dir, "current"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	candidates := make(map[string]bool)
-	for _, name := range names {
-		if _, ok := strings.CutSuffix(name.Name(), ".json"); !ok {
-			continue
-		}
+	readMarker := func(path string) {
 		var cur currentRecord
-		if _, err := readStrict(filepath.Join(dir, "current", name.Name()), &cur); err != nil || cur.Schema != schema || !validProcessKey(cur.Process) {
-			continue
+		if _, err := readStrict(path, &cur); err != nil || cur.Schema != schema || !validProcessKey(cur.Process) {
+			return
 		}
 		candidates[cur.Process] = true
+	}
+	for _, root := range roots {
+		for _, handle := range root.Handles {
+			record := Record{Root: root.Root, RootID: root.RootID, Me: handle}
+			readMarker(filepath.Join(dir, "current", currentKey(record)+".json"))
+			readMarker(filepath.Join(dir, "current", legacyCurrentKey(record)+".json"))
+		}
 	}
 	keys := make([]string, 0, len(candidates))
 	for key := range candidates {
@@ -163,7 +174,7 @@ func ListCurrent() ([]Entry, error) {
 	entries := make([]Entry, 0, len(keys))
 	for _, key := range keys {
 		entry, ok := readEntry(dir, key)
-		if !ok {
+		if !ok || !matchesCurrentRoot(entry.Record, roots) {
 			continue
 		}
 		var cur currentRecord
@@ -174,6 +185,20 @@ func ListCurrent() ([]Entry, error) {
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func matchesCurrentRoot(record Record, roots []CurrentRoot) bool {
+	for _, root := range roots {
+		if fsq.PersistedTreeKey(record.Root, record.RootID) != fsq.PersistedTreeKey(root.Root, root.RootID) {
+			continue
+		}
+		for _, handle := range root.Handles {
+			if record.Me == handle {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func readEntry(dir, key string) (Entry, bool) {
@@ -227,13 +252,17 @@ func currentKey(r Record) string {
 
 // readCurrent reads the current-process record of r's handle, or the one an
 // earlier AMQ named by the raw root token while no record has the new name.
+func legacyCurrentKey(r Record) string {
+	sum := sha256.Sum256([]byte(r.RootID + "\x00" + r.Me))
+	return hex.EncodeToString(sum[:16])
+}
+
 func readCurrent(dir string, r Record, cur *currentRecord) error {
 	_, err := readStrict(filepath.Join(dir, "current", currentKey(r)+".json"), cur)
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	sum := sha256.Sum256([]byte(r.RootID + "\x00" + r.Me))
-	_, err = readStrict(filepath.Join(dir, "current", hex.EncodeToString(sum[:16])+".json"), cur)
+	_, err = readStrict(filepath.Join(dir, "current", legacyCurrentKey(r)+".json"), cur)
 	return err
 }
 

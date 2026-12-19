@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	listCurrentExecRecords = execidentity.ListCurrent
+	listCurrentExecRecords = execidentity.ListCurrentFor
 	inspectTeamExecHolder  = launch.InspectHolder
 )
 
@@ -47,28 +47,39 @@ func (a teamAdmission) rosterOnly(session string, recorded bool) bool {
 	return !recorded && !a.launched[session] && !a.coopExec[session]
 }
 
+func (a teamAdmission) coopOnly(session string, recorded bool) bool {
+	return !recorded && !a.launched[session] && !a.launchUnreadable[session] && a.coopExec[session]
+}
+
 // coopExecAdmission requires one exact current live process for a session.
 // Once admitted, fillTeam retains every roster seat; seats without their own
 // live record are marked not measured rather than dropped.
 func coopExecAdmission(baseRoot string, roster []RosterSession) (map[string]bool, map[usagefacts.RosterKey]bool) {
 	sessions := make(map[string]bool)
 	seats := make(map[usagefacts.RosterKey]bool)
-	entries, err := listCurrentExecRecords()
-	if err != nil || len(entries) == 0 || baseRoot == "" {
+	if baseRoot == "" {
 		return sessions, seats
 	}
 	baseID, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
 		return sessions, seats
 	}
+	type rosterRoot struct {
+		session, path, id string
+		handles           map[string]bool
+	}
+	var roots []rosterRoot
+	var selectors []execidentity.CurrentRoot
 	for _, group := range roster {
 		if group.Session == "" || fsq.ValidateHandle(group.Session) != nil {
 			continue
 		}
 		handles := make(map[string]bool)
+		var names []string
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
-			if !agent.Human && agent.Role != "coordinator" {
+			if !agent.Human && agent.Role != "coordinator" && !handles[agent.Handle] {
 				handles[agent.Handle] = true
+				names = append(names, agent.Handle)
 			}
 		}
 		if len(handles) == 0 {
@@ -79,18 +90,26 @@ func coopExecAdmission(baseRoot string, roster []RosterSession) (map[string]bool
 		if err != nil {
 			continue
 		}
+		roots = append(roots, rosterRoot{session: group.Session, path: rootPath, id: rootID, handles: handles})
+		selectors = append(selectors, execidentity.CurrentRoot{Root: rootPath, RootID: rootID, Handles: names})
+	}
+	entries, err := listCurrentExecRecords(selectors)
+	if err != nil {
+		return sessions, seats
+	}
+	for _, group := range roots {
 		for _, entry := range entries {
 			record := entry.Record
-			if !entry.Current || record.Session != group.Session || !handles[record.Me] ||
+			if !entry.Current || record.Session != group.session || !group.handles[record.Me] ||
 				!sameTeamRoot(record.BaseRoot, baseRoot) || !fsq.SamePersistedTreeIdentity(record.BaseRootID, baseID) ||
-				!sameTeamRoot(record.Root, rootPath) || !fsq.SamePersistedTreeIdentity(record.RootID, rootID) {
+				!sameTeamRoot(record.Root, group.path) || !fsq.SamePersistedTreeIdentity(record.RootID, group.id) {
 				continue
 			}
 			state, _ := inspectTeamExecHolder(record.Holder)
 			if state != launch.LeaseValid {
 				continue
 			}
-			sessions[group.Session] = true
+			sessions[group.session] = true
 			seats[usagefacts.RosterKey{Session: record.Session, Handle: record.Me}] = true
 		}
 	}

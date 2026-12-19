@@ -37,11 +37,28 @@ func coopExecTestEntry(t *testing.T, base, session, handle string) execidentity.
 func stubCoopExecAdmission(t *testing.T, entries []execidentity.Entry, state *launch.LeaseState) {
 	t.Helper()
 	oldList, oldInspect := listCurrentExecRecords, inspectTeamExecHolder
-	listCurrentExecRecords = func() ([]execidentity.Entry, error) {
+	listCurrentExecRecords = func([]execidentity.CurrentRoot) ([]execidentity.Entry, error) {
 		return append([]execidentity.Entry(nil), entries...), nil
 	}
 	inspectTeamExecHolder = func(launch.HolderIdentity) (launch.LeaseState, string) {
 		return *state, "fake process state"
+	}
+	t.Cleanup(func() {
+		listCurrentExecRecords, inspectTeamExecHolder = oldList, oldInspect
+	})
+}
+
+func stubCoopExecAdmissionStates(t *testing.T, entries []execidentity.Entry, states map[int]launch.LeaseState) {
+	t.Helper()
+	oldList, oldInspect := listCurrentExecRecords, inspectTeamExecHolder
+	listCurrentExecRecords = func([]execidentity.CurrentRoot) ([]execidentity.Entry, error) {
+		return append([]execidentity.Entry(nil), entries...), nil
+	}
+	inspectTeamExecHolder = func(holder launch.HolderIdentity) (launch.LeaseState, string) {
+		if state, ok := states[holder.PID]; ok {
+			return state, "fake process state"
+		}
+		return states[0], "fake process state"
 	}
 	t.Cleanup(func() {
 		listCurrentExecRecords, inspectTeamExecHolder = oldList, oldInspect
@@ -97,6 +114,76 @@ func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	sessions, seats := coopExecAdmission(base, roster)
 	if len(sessions) != 0 || len(seats) != 0 {
 		t.Fatalf("wrong root identity admitted a team: %+v, %+v", sessions, seats)
+	}
+}
+
+func TestDeclaredLaunchedTeamKeepsOffSeatState(t *testing.T) {
+	// Review finding: a live managed seat's exec record must not relabel dead declared seats.
+	base := t.TempDir()
+	roster := []RosterSession{{Session: "managed", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-lead", Role: "lead", Harness: "codex"}},
+		{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-1", Role: "coder", Harness: "codex"}},
+	}}}
+	writeLaunchedTeamTicketsForModel(t, base, Model{Roster: roster})
+	writeTeamRecordAt(t, base, "managed", "", "2026-12-01T09:00:00Z")
+	entry := coopExecTestEntry(t, base, "managed", "managed-lead")
+	state := launch.LeaseValid
+	stubCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: roster}
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 2 {
+		t.Fatalf("managed teams = %+v", model.TeamPage.Sessions)
+	}
+	for _, agent := range model.TeamPage.Sessions[0].Agents {
+		if agent.Handle == "managed-1" && (agent.State != string(StationOff) || agent.Why != "no recent seat evidence") {
+			t.Fatalf("dead declared seat = %+v", agent)
+		}
+	}
+}
+
+func TestCoopExecSeatExitRefreshesLiveSeatSet(t *testing.T) {
+	// Review finding: one seat's process exit must refresh its label while its team stays admitted.
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	build := l.Build
+	base := t.TempDir()
+	first := coopExecTestEntry(t, base, "plain", "codex")
+	second := coopExecTestEntry(t, base, "plain", "agy")
+	second.Record.Holder.PID = 4243
+	second.Record.Holder.ProcessStart = "second"
+	states := map[int]launch.LeaseState{4242: launch.LeaseValid, 4243: launch.LeaseValid}
+	stubCoopExecAdmissionStates(t, []execidentity.Entry{first, second}, states)
+	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
+		{RosterEntry: RosterEntry{Session: "plain", Handle: "agy", Harness: "agy"}},
+	}}}
+	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
+		model := build(ctx, cfg, force)
+		model.BaseRoot = base
+		model.Roster = roster
+		(Snapshot{BaseRoot: base}).fillTeam(&model)
+		return model
+	}
+	l.ReadRequests()
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
+	l.Refresh(context.Background(), true)
+	if len(l.model.TeamPage.Sessions) != 1 || len(l.model.TeamPage.Sessions[0].Agents) != 2 || !l.teamRecordsReady() {
+		t.Fatalf("two live coop seats were not admitted: %+v", l.model.TeamPage.Sessions)
+	}
+	start := builds
+	states[4243] = launch.LeaseStale
+	if l.teamRecordsReady() {
+		t.Fatal("one dead coop seat left the cached seat set current")
+	}
+	l.Refresh(context.Background(), false)
+	if builds != start+1 || len(l.model.TeamPage.Sessions) != 1 || !l.teamRecordsReady() {
+		t.Fatalf("seat exit builds = %d, teams = %+v", builds-start, l.model.TeamPage.Sessions)
+	}
+	for _, agent := range l.model.TeamPage.Sessions[0].Agents {
+		if agent.Handle == "agy" && agent.State != string(StationNotMeasured) {
+			t.Fatalf("dead seat after refresh = %+v", agent)
+		}
 	}
 }
 

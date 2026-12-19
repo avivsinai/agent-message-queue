@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
@@ -34,6 +35,7 @@ type TeamViewPage struct {
 	RecordReadError       bool              `json:"record_read_error,omitempty"`
 	ModelRequestReadError bool              `json:"model_request_read_error,omitempty"`
 	recordsPresent        bool
+	coopExecSeats         map[usagefacts.RosterKey]bool
 }
 
 type TeamSessionPage struct {

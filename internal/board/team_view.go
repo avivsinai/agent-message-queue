@@ -180,7 +180,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 	}
-	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0}
+	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0, coopExecSeats: admission.coopExecSeats}
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out
@@ -198,7 +198,8 @@ func (s Snapshot) fillTeam(m *Model) {
 	for _, group := range seats.Sessions {
 		for i, seat := range group.Agents {
 			key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
-			if admission.coopExec[seat.Session] && !admission.coopExecSeats[key] && seat.State == StationOff && seat.StateWhy == "no recent seat evidence" {
+			_, recorded := records[seat.Session]
+			if admission.coopOnly(seat.Session, recorded) && !admission.coopExecSeats[key] && seat.State == StationOff && seat.StateWhy == "no recent seat evidence" {
 				group.Agents[i].State = StationNotMeasured
 				group.Agents[i].StateWhy = "no live coop exec record"
 			}

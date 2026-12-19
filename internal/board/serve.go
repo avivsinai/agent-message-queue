@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
@@ -296,6 +297,9 @@ func (l *Live) teamRecordsReady() bool {
 		if record, recorded := records[session]; recorded && record.closed && !listedClosed[session] {
 			delete(expected, session)
 		}
+	}
+	if !maps.Equal(page.coopExecSeats, admission.coopExecSeats) {
+		return false
 	}
 	if len(expected) != len(page.Sessions) {
 		return false
