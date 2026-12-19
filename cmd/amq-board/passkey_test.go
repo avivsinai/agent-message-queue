@@ -993,6 +993,62 @@ func TestPasskeyMutationLockFailsFastBeforeRead(t *testing.T) {
 	}
 }
 
+// Review finding: passkey status must reject a direct folder that is not a session.
+func TestPasskeyStatusSessionLayout(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		root      func(*testing.T) string
+		wantLoads int
+	}{
+		{name: "missing agents", root: func(t *testing.T) string {
+			root := filepath.Join(t.TempDir(), "crew")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}},
+		{name: "real session", root: func(t *testing.T) string {
+			root := filepath.Join(t.TempDir(), "crew")
+			if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}, wantLoads: 1},
+		{name: "symlinked session", root: func(t *testing.T) string {
+			base := t.TempDir()
+			target := filepath.Join(base, "target")
+			if err := os.MkdirAll(filepath.Join(target, "agents"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(base, "crew")
+			if err := os.Symlink(target, root); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearPasskeyOwnerEnv(t)
+			root := test.root(t)
+			raw, err := json.Marshal(map[string]string{"root": root, "root_id": "root", "base_root": filepath.Dir(root),
+				"base_root_id": "base", "session_name": "crew", "me": "user"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := passkeyTestEnv(t)
+			env.Run = ownerSendFunc(func([]string) ([]byte, error) { return raw, nil })
+			store := &fakePasskeyStore{err: passkey.ErrNoKey}
+			_, err = runPasskeyWithEnv(context.Background(), []string{"status", "--session", "crew"}, strings.NewReader(""), ioDiscard{}, store, env)
+			if store.loads != test.wantLoads || (test.wantLoads == 0) != (err != nil) {
+				t.Fatalf("status: err=%v loads=%d, want loads=%d", err, store.loads, test.wantLoads)
+			}
+			if test.wantLoads == 0 && !strings.Contains(err.Error(), "no session named") {
+				t.Fatalf("refusal = %v", err)
+			}
+		})
+	}
+}
+
 func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	baseRoot := t.TempDir()
@@ -1001,8 +1057,12 @@ func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
+	sessionRoot := filepath.Join(baseRoot, "crew")
+	if err := os.MkdirAll(filepath.Join(sessionRoot, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	env := passkeyTestEnv(t)
-	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
+	raw := `{"root":"` + sessionRoot + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
 	var routeArgs []string
 	env.Run = ownerSendFunc(func(args []string) ([]byte, error) { routeArgs = args; return []byte(raw), nil })
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}

@@ -30,6 +30,7 @@ import (
 	passkeylock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
+	amqroute "github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"golang.org/x/term"
 )
@@ -191,7 +192,14 @@ func passkeyRoute(ctx context.Context, env board.Env, session string) (boardCont
 		runner.amqExe = amq
 		env.Run = runner
 	}
-	return readBoardRoute(ctx, env, session)
+	selected, err := readBoardRoute(ctx, env, session)
+	if err != nil || session == "" {
+		return selected, err
+	}
+	if err := amqroute.ValidateSessionRoot(selected.Root); err != nil {
+		return boardContext{}, exitcode.NotFoundError("no session named %q in this project", session)
+	}
+	return selected, nil
 }
 
 func requirePasskeyConsent(word string, stdin io.Reader, stdout io.Writer) error {

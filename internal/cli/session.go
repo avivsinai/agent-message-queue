@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 func runSession(args []string) error {
@@ -370,9 +371,7 @@ func classifySessionChild(base, name string) (sessionListEntry, sessionSkipEntry
 	if !info.IsDir() {
 		return skip("not_a_directory")
 	}
-	agentsDir := filepath.Join(path, "agents")
-	agentsInfo, err := os.Lstat(agentsDir)
-	if err != nil || !agentsInfo.IsDir() || agentsInfo.Mode()&os.ModeSymlink != 0 {
+	if err := route.ValidateSessionRoot(path); err != nil {
 		return skip("not_a_session")
 	}
 
