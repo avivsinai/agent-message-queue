@@ -28,6 +28,9 @@ type historyRetainedFile struct {
 	// digest covers the sorted row hashes, so a rewritten or removed row is
 	// detected even when it keeps its line number.
 	digest [32]byte
+	// hashes are the record's sorted unique row hashes: the exact holder set
+	// a later pass needs to prove that a repeated new row is fully selected.
+	hashes []uint64
 }
 
 // historyRetained is the compact state of the last verified merge. It never
@@ -98,7 +101,9 @@ func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) histor
 		facts.maxLine = max(facts.maxLine, row.Line)
 	}
 	facts.rows = len(unique)
+	slices.Sort(hashes)
 	facts.digest = historyHashDigest(hashes)
+	facts.hashes = hashes
 	return facts
 }
 
@@ -183,13 +188,25 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 	}
 	selected := make(map[string]struct{}, len(changed))
 	sessions := map[SessionRef]struct{}{}
-	loaded := make(map[string]edge.HistoryRecord, len(changed))
+	// Facts are computed while each changed record is loaded and the record
+	// itself is dropped: the merge re-loads every selected record one at a
+	// time, so holding decoded records here would keep the whole changed set
+	// resident (bead 2677: 104-108 MiB live on one store).
+	factsByPath := make(map[string]historyRetainedFile, len(changed))
+	preparedNewHashes := make(map[string][]uint64, len(changed))
 	selectPath := func(path string) {
 		selected[path] = struct{}{}
 		for _, ref := range state.files[path].sessions {
 			sessions[ref] = struct{}{}
 		}
 	}
+	// pendingRepeats holds genuinely new rows that repeat a row hash seen
+	// since the last full merge without a confirmed duplicate link. The
+	// exact retained hashes decide after the closure grows: the merge is
+	// safe only when every record holding such a hash is selected, because
+	// rows repeated across selected records are deduplicated by the merge,
+	// while an unselected holder would double-count the row.
+	pendingRepeats := map[uint64]struct{}{}
 	for path := range changed {
 		record, found, err := m.store.LoadRecord(path)
 		if err != nil {
@@ -198,8 +215,9 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 		if !found {
 			return false, nil
 		}
-		loaded[path] = record
 		selectPath(path)
+		old, existed := state.files[path]
+		var kept []uint64
 		for _, row := range record.Rows {
 			sessions[historyRowSession(record, row)] = struct{}{}
 			// A changed record that now repeats a known duplicate brings
@@ -209,7 +227,22 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 					selectPath(holder)
 				}
 			}
+			if existed && row.Line <= old.maxLine {
+				kept = append(kept, row.Hash)
+				continue
+			}
+			// A new row may repeat a known hash only when every record
+			// holding that hash is selected; the closure below proves it
+			// from the exact retained hashes.
+			if _, linked := state.dupHashes[row.Hash]; !linked && state.seen.has(row.Hash) {
+				pendingRepeats[row.Hash] = struct{}{}
+			}
+			preparedNewHashes[path] = append(preparedNewHashes[path], row.Hash)
 		}
+		if existed && historyHashDigest(kept) != old.digest {
+			return false, nil
+		}
+		factsByPath[path] = historyRecordFacts(index.Files[path], record)
 	}
 	// Close the selection over sessions and duplicate links: an added record
 	// can carry rows of a further session or a further repeated row.
@@ -234,35 +267,34 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			}
 		}
 	}
+	for hash := range pendingRepeats {
+		held := false
+		for path, facts := range state.files {
+			if _, ok := slices.BinarySearch(facts.hashes, hash); !ok {
+				continue
+			}
+			held = true
+			if _, ok := selected[path]; !ok {
+				return false, nil
+			}
+		}
+		// A Bloom hit with no retained holder means the hash came from a
+		// row that left the retained set; only a full merge can resolve it.
+		if !held {
+			return false, nil
+		}
+	}
 	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, sessions: sessions,
 		retained: state, selectedFiles: make(map[string]edge.HistoryFile, len(selected)),
 		selectedState: make(map[string]historyRetainedFile, len(selected))}
 	for path := range selected {
-		old, existed := state.files[path]
-		result.oldRows += old.rows
+		result.oldRows += state.files[path].rows
 		result.selectedFiles[path] = index.Files[path]
-		record, isChanged := loaded[path]
-		if !isChanged {
-			// An unchanged record keeps its retained facts.
-			continue
+		if facts, isChanged := factsByPath[path]; isChanged {
+			result.selectedState[path] = facts
+			result.newHashes = append(result.newHashes, preparedNewHashes[path]...)
 		}
-		var kept []uint64
-		for _, row := range record.Rows {
-			if existed && row.Line <= old.maxLine {
-				kept = append(kept, row.Hash)
-				continue
-			}
-			// A new row may repeat only a duplicate whose holders are all
-			// selected; any other possible repeat needs a full merge.
-			if _, linked := state.dupHashes[row.Hash]; !linked && state.seen.has(row.Hash) {
-				return false, nil
-			}
-			result.newHashes = append(result.newHashes, row.Hash)
-		}
-		if existed && historyHashDigest(kept) != old.digest {
-			return false, nil
-		}
-		result.selectedState[path] = historyRecordFacts(index.Files[path], record)
+		// An unchanged record keeps its retained facts.
 	}
 	// Rows repeated across selected records were counted once per record.
 	for _, holders := range state.dupHashes {

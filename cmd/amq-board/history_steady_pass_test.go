@@ -1,0 +1,141 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+)
+
+// steadyCountingStore forwards the streaming view methods the publisher's
+// splice path needs, and counts record loads.
+type steadyCountingStore struct {
+	edge.HistoryViewPersistence
+	recordLoads int
+}
+
+func (s *steadyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.recordLoads++
+	return s.HistoryViewPersistence.LoadRecord(path)
+}
+
+func (s *steadyCountingStore) SaveHistoryViewStream(w func(io.Writer) error) ([32]byte, error) {
+	type streamer interface {
+		SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
+	}
+	if st, ok := s.HistoryViewPersistence.(streamer); ok {
+		return st.SaveHistoryViewStream(w)
+	}
+	return [32]byte{}, errors.New("stream save unsupported")
+}
+
+func (s *steadyCountingStore) OpenHistoryView() (io.ReadCloser, error) {
+	type opener interface {
+		OpenHistoryView() (io.ReadCloser, error)
+	}
+	if st, ok := s.HistoryViewPersistence.(opener); ok {
+		return st.OpenHistoryView()
+	}
+	return nil, errors.New("open view unsupported")
+}
+
+// TestHistoryPublicationSteadyPassesAvoidFullMerge: bead 2677 slice A. Steady passes over a
+// large store — one transcript that grows, and a subagent transcript that
+// repeats a parent row — must arm the incremental merge and load a bounded
+// number of records, not rescan the store.
+func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := history.(edge.HistoryViewPersistence)
+	at := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	source := filepath.Join(home, "transcripts")
+	const n = 120
+	line := func(i int) string {
+		return fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s%03d","cwd":"/work/demo","version":"2.1.300","requestId":"r%03d","message":{"id":"m%03d","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":100}}}`+"\n",
+			at.Add(time.Duration(i)*time.Second).UTC().Format(time.RFC3339Nano), i, i, i)
+	}
+	for i := 0; i < n; i++ {
+		path := filepath.Join(source, "projects", "projA", fmt.Sprintf("s%03d.jsonl", i))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(line(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &steadyCountingStore{HistoryViewPersistence: base}
+	fx := edge.Effects{Clock: func() time.Time { return at }, Command: func(context.Context, edge.Command) edge.CommandReply { return edge.CommandReply{} },
+		Store: root, History: boardusage.NewHistoryDecoder()}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	publisher := &historyPublisher{}
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	// Steady pass: grow one transcript; the collector rewrites its record.
+	parentPath := filepath.Join(source, "projects", "projA", "s005.jsonl")
+	extra := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s005","cwd":"/work/demo","version":"2.1.300","requestId":"r9000","message":{"id":"m9000","model":"claude-sonnet-4-6","usage":{"input_tokens":1100,"output_tokens":100}}}`+"\n",
+		at.Add(6*time.Minute).UTC().Format(time.RFC3339Nano))
+	f, err := os.OpenFile(parentPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(6 * time.Minute)
+	store.recordLoads = 0
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("steady pass record loads: %d for %d records", store.recordLoads, n)
+	if store.recordLoads > 12 {
+		t.Fatalf("steady pass loaded %d records; a full merge would load %d", store.recordLoads, n)
+	}
+	// Field repetition: a subagent transcript repeats the parent's row
+	// verbatim. Its holder (the parent, same session) is inside the
+	// incremental selection, so the pass must still arm.
+	sub := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s005","cwd":"/work/demo","version":"2.1.300","requestId":"r005","message":{"id":"m005","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":100}}}`+"\n",
+		at.Add(5*time.Second).UTC().Format(time.RFC3339Nano))
+	subPath := filepath.Join(source, "projects", "projA", "s005", "subagents", "agent-abc123.jsonl")
+	if err := os.MkdirAll(filepath.Dir(subPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subPath, []byte(sub), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(6 * time.Minute)
+	store.recordLoads = 0
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("subagent-copy pass record loads: %d for %d records", store.recordLoads, n)
+	if store.recordLoads > 12 {
+		t.Fatalf("subagent-copy pass loaded %d records; a full merge would load %d", store.recordLoads, n)
+	}
+	view, err := loadHistoryView(base)
+	if err != nil || view == nil || view.Merge.Stats.Rows != n+1 {
+		t.Fatalf("view rows after both passes = %d, %v", view.Merge.Stats.Rows, err)
+	}
+}
