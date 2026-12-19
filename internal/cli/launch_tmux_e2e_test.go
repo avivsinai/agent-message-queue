@@ -57,7 +57,7 @@ case "$1" in
   --help) echo "--session-id <uuid> --resume [value]"; exit 0 ;;
 esac
 printf '%%s\n' "$*" >> %s
-while :; do /bin/sleep 60; done
+exec /bin/sleep 60
 `, shellQuoteArg(providerLog))
 	if err := os.WriteFile(provider, []byte(providerScript), 0o700); err != nil {
 		t.Fatal(err)

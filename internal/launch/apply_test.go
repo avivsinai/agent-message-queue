@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -490,6 +491,13 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 	}
 	_, executable := testExecutable(t, ClaudeProvider)
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	var providerPath atomic.Pointer[string]
+	path, _, err := canonicalFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerPath.Store(&path)
+	installApplyExecutableObservation(t, &providerPath, false)
 	done := make(chan error, 1)
 	backend.afterCreate = func(created CreateRequest) {
 		bindingNonce := created.Plan.Agents[0].LaunchNonce
@@ -497,7 +505,7 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 			bindingNonce = created.JoinBinding.LaunchNonce
 		}
 		go func() {
-			done <- acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, false)
+			done <- acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, &providerPath, false)
 		}()
 	}
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
@@ -529,8 +537,8 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 
 func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend, execProvider bool) *sync.WaitGroup {
 	t.Helper()
-	oldExecutable := readProcessExecutable
-	t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	var providerPath atomic.Pointer[string]
+	installApplyExecutableObservation(t, &providerPath, execProvider)
 	var children sync.WaitGroup
 	backend.afterCreate = func(created CreateRequest) {
 		bindingNonce := created.Plan.Agents[0].LaunchNonce
@@ -540,7 +548,7 @@ func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend, ex
 		children.Add(1)
 		go func() {
 			defer children.Done()
-			if err := acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, execProvider); err != nil {
+			if err := acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, &providerPath, execProvider); err != nil {
 				t.Errorf("fake child acknowledgement: %v", err)
 			}
 		}()
@@ -548,15 +556,23 @@ func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend, ex
 	return &children
 }
 
-func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPlan, providerExec bool) error {
+func installApplyExecutableObservation(t *testing.T, providerPath *atomic.Pointer[string], providerExec bool) {
+	t.Helper()
 	launcher, err := os.Executable()
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
-	launcherID, err := probeExecutableIdentityJSON(launcher)
-	if err != nil {
-		return err
+	oldExecutable := readProcessExecutable
+	t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	readProcessExecutable = func(int) (string, error) {
+		if path := providerPath.Load(); providerExec && path != nil {
+			return *path, nil
+		}
+		return launcher, nil
 	}
+}
+
+func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPlan, providerPath *atomic.Pointer[string], providerExec bool) error {
 	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
 	if err != nil {
 		return fmt.Errorf("fake child snapshot: %w", err)
@@ -588,16 +604,12 @@ func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPl
 		if err != nil {
 			return fmt.Errorf("fake child acknowledge %s: %w", agent.Handle, err)
 		}
-		provider := ticket.ProviderExecutable
-		path, _, err := canonicalFile(provider)
-		if err != nil {
-			return fmt.Errorf("fake child provider identity: %w", err)
-		}
-		readProcessExecutable = func(int) (string, error) {
-			if providerExec && ticket.LauncherExecutableIdentity == launcherID {
-				return path, nil
+		if providerExec {
+			path, _, err := canonicalFile(ticket.ProviderExecutable)
+			if err != nil {
+				return fmt.Errorf("fake child provider identity: %w", err)
 			}
-			return launcher, nil
+			providerPath.Store(&path)
 		}
 	}
 	return nil

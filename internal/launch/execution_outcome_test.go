@@ -35,6 +35,10 @@ func TestProviderExecConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, amqID, err := canonicalFile(launcher)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, providerID, err := canonicalFile(provider)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +54,7 @@ func TestProviderExecConfirmed(t *testing.T) {
 	}
 	path := launcher
 	readProcessExecutable = func(int) (string, error) { return path, nil }
-	ticket := ExecutionTicket{ExecutionProcess: &holder, LauncherExecutableIdentity: launcherID, ProviderExecutableIdentity: providerID, AMQExecutable: launcher, AMQExecutableIdentity: launcherID}
+	ticket := ExecutionTicket{ExecutionProcess: &holder, LauncherExecutableIdentity: launcherID, ProviderExecutableIdentity: providerID, AMQExecutable: launcher, AMQExecutableIdentity: amqID}
 	if providerExecConfirmed(ticket) {
 		t.Fatal("still running the launcher image was accepted as provider execution")
 	}
@@ -90,7 +94,7 @@ func TestReportExecutionOutcomesRereadsEachSeatWithinOneDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.LockHandles("claude"); err != nil {
+	if err := lease.LockHandles("claude", "codex"); err != nil {
 		t.Fatal(err)
 	}
 	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
@@ -104,17 +108,24 @@ func TestReportExecutionOutcomesRereadsEachSeatWithinOneDeadline(t *testing.T) {
 	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
+	result := ReconcileResult{Outcome: OutcomeCreated, Backend: LauncherTMux, Agents: []AgentReconcileResult{{Handle: "claude"}, {Handle: "codex"}}, ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "claude", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%1"}, {Handle: "codex", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%2"}}}}
+	codex := ticket
+	codex.Handle = "codex"
+	if err := WriteExecutionTicket(root, lease, codex); err != nil {
+		t.Fatal(err)
+	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	result := ReconcileResult{Outcome: OutcomeCreated, Backend: LauncherTMux, Agents: []AgentReconcileResult{{Handle: "claude"}}, ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "claude", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%1"}}}}
 	start := time.Now()
-	ReportExecutionOutcomes(context.Background(), root, &result, 40*time.Millisecond)
+	ReportExecutionOutcomes(context.Background(), root, &result, 2*time.Second)
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("single-seat reread took %v", elapsed)
+		t.Fatalf("two-seat reread took %v", elapsed)
 	}
-	if result.Agents[0].Code != 6 || result.Agents[0].Reason != "execution_unconfirmed" {
-		t.Fatalf("legacy proof result = %+v", result.Agents[0])
+	for _, agent := range result.Agents {
+		if agent.Code != 6 || agent.Reason != "execution_unconfirmed" {
+			t.Fatalf("legacy proof result = %+v", agent)
+		}
 	}
 }
 

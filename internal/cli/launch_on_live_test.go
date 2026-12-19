@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,7 @@ type onLiveBackend struct {
 	mu       sync.Mutex
 	err      error
 	children sync.WaitGroup
-	cleanup  []func()
+	ctx      context.Context
 }
 
 func (b *onLiveBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
@@ -66,23 +67,23 @@ func (b *onLiveBackend) Create(r launch.CreateRequest) (launch.CreateResult, err
 			}
 			args = append(args, "--")
 			args = append(args, ticket.TargetArgv...)
-			provider := exec.Command(amq, args...)
+			provider := exec.CommandContext(b.ctx, amq, args...)
 			provider.Dir = ticket.Cwd
 			provider.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1")
 			if err := provider.Start(); err != nil {
 				setErr(err)
 				return
 			}
-			b.mu.Lock()
-			b.cleanup = append(b.cleanup, func() {
-				_ = provider.Process.Kill()
-				_, _ = provider.Process.Wait()
-			})
-			b.mu.Unlock()
 			setErr(provider.Wait())
 		}()
 	}
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: joined.Profile, Binding: joined}, nil
+}
+
+func (b *onLiveBackend) childErr() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err
 }
 
 func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
@@ -98,12 +99,10 @@ func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
 	}
 	backend := &onLiveBackend{rebootFixtureBackend: &rebootFixtureBackend{}}
+	var cancel context.CancelFunc
+	backend.ctx, cancel = context.WithCancel(t.Context())
 	t.Cleanup(func() {
-		backend.mu.Lock()
-		for _, cleanup := range backend.cleanup {
-			cleanup()
-		}
-		backend.mu.Unlock()
+		cancel()
 		backend.children.Wait()
 	})
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
@@ -136,8 +135,8 @@ func TestLaunchOnLiveKeepOpensNewlyDeclaredSeatInRunningLayout(t *testing.T) {
 	if _, err := run(); err == nil || !strings.Contains(err.Error(), "amq launch --session collab --on-live keep") {
 		t.Fatalf("plain launch = %v", err)
 	}
-	if out, err := run("--on-live", "keep"); err != nil || backend.err != nil || !slices.Equal(backend.opened, []string{"tester"}) ||
+	if out, err := run("--on-live", "keep"); err != nil || backend.childErr() != nil || !slices.Equal(backend.opened, []string{"tester"}) ||
 		!strings.Contains(out, "claude: resumed, kept\n") || !strings.Contains(out, "tester: fresh, created\n") {
-		t.Fatalf("launch = %v, fake child = %v, opened %v\n%s", err, backend.err, backend.opened, out)
+		t.Fatalf("launch = %v, fake child = %v, opened %v\n%s", err, backend.childErr(), backend.opened, out)
 	}
 }
