@@ -112,8 +112,8 @@ func runServe(args []string) int {
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
-		Build: func(ctx context.Context, cfg board.FileConfig, force bool) board.Model {
-			model := build(ctx, cfg, force)
+		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
+			model := build(ctx, cfg)
 			status := passkeyStatus
 			model.Passkey = &status
 			if signoffReason != "" {
@@ -121,7 +121,7 @@ func runServe(args []string) int {
 			}
 			return model
 		},
-		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
+		ReadyBytes: cache.ready,
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
 	if live.AnswerNotice != "" {
@@ -241,7 +241,7 @@ func runServe(args []string) int {
 		signoffReason = board.SignoffIPv4OnlyReason
 	}
 	live.ReadRequests()
-	live.Refresh(ctx, false)
+	live.Refresh(ctx)
 	if ctx.Err() != nil {
 		return 0
 	}

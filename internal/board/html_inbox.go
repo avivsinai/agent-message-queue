@@ -339,7 +339,7 @@ func (p pageInbox) link(id string) string {
 	if anchor := inboxAnchor(id); p.shown[anchor] {
 		return anchor
 	}
-	return "view-inbox"
+	return "inbox"
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {

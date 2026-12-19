@@ -37,7 +37,7 @@ func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 	builds := 0
 	live := &Live{
 		Load: func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model {
+		Build: func(context.Context, FileConfig) Model {
 			builds++
 			model := Model{labelKey: testLabelKey, Generation: 3, Config: DefaultFileConfig().Board, GeneratedAt: now, PublishedAt: now, Dir: "/work/project", Project: "project"}
 			model.MachineHistoryData = &doc

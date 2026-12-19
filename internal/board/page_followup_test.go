@@ -35,8 +35,8 @@ func TestStaleSwitchIsServerDrawn(t *testing.T) {
 			t.Errorf("the timer patches a seat element or secondary root: %q", forbidden)
 		}
 	}
-	if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-only, .is-stale-snapshot .fleet-health`) {
-		t.Error("the root selects plate tone and current alarm visibility together")
+	if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-facts {`) {
+		t.Error("the root selects last-known seat tone and current facts together")
 	}
 
 	m.PublishedAt, m.Stale = m.PublishedAt.Add(-2*time.Hour), true
@@ -169,7 +169,7 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 
 		// Health caps the top list at 5 and puts the rest in one closed disclosure.
 		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="view-rules"`)]
+		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
 		topStart := before(floor, `<ul class="floor-problems status-problems"`)
 		topEnd := topStart + before(floor[topStart:], `</ul>`)
 		topList := floor[topStart:topEnd]
@@ -233,7 +233,7 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 			}},
 		}
 		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="view-rules"`)]
+		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
 		rowStart := before(floor, `<li class="problem problem-source_failed">`)
 		if rowStart < 0 {
 			t.Fatalf("missing source_failed problem row")

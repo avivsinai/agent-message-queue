@@ -287,8 +287,8 @@ func TestHTMLKeepsInboxFirstAndEscapesOwnerText(t *testing.T) {
 	if !strings.Contains(html, `data-default-view="inbox"`) {
 		t.Fatal("Home changed the Inbox landing view")
 	}
-	inboxAt := strings.Index(html, `id="view-inbox"`)
-	flowAt := strings.Index(html, `id="view-work"`)
+	inboxAt := strings.Index(html, `id="inbox"`)
+	flowAt := strings.Index(html, `id="work"`)
 	if inboxAt < 0 || flowAt <= inboxAt {
 		t.Fatalf("view order is not Inbox, Work: %d, %d", inboxAt, flowAt)
 	}
@@ -307,14 +307,14 @@ func TestLiveUpdateReloadsRegisteredPage(t *testing.T) {
 	model := Model{Generation: 1, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{ID: "q", Title: "First reading", Kind: "question", Since: now}}}}
 	live := &Live{
 		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model { return model },
+		Build: func(context.Context, FileConfig) Model { return model },
 		Now:   func() time.Time { return now }, Logf: func(string, ...any) {}, Ctx: context.Background(),
 	}
 	live.ReadyBytes = func(_ context.Context, _ Config, generation uint64, _ int64) bool {
 		return generation == model.Generation
 	}
 	live.ReadRequests()
-	live.Refresh(context.Background(), false)
+	live.Refresh(context.Background())
 	handler := live.Handler(token, host)
 	get := func(path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()

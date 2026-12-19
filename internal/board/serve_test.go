@@ -28,7 +28,7 @@ func liveFixture(t *testing.T, userPath string, logs *[]string, builds *int) *Li
 	}
 	return &Live{
 		Load: func() (FileConfig, []string) { return LoadConfig(userPath, "") },
-		Build: func(_ context.Context, cfg FileConfig, _ bool) Model {
+		Build: func(_ context.Context, cfg FileConfig) Model {
 			*builds++
 			model := Build(Input{Results: []NamedResult{{Name: "amq", Result: amq}}, Config: cfg.Board, Now: now, Dir: "/work/proj"})
 			model.Generation = 1
@@ -68,20 +68,20 @@ func TestLiveReloadsConfigAndKeepsLastGoodOnRefusedEdit(t *testing.T) {
 	ctx := context.Background()
 
 	write(`{"liveness_window": "30m"}`)
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	if got := liveness(l.model); got != "quiet" {
 		t.Fatalf("30m window: alpha is %s, want quiet", got)
 	}
 
 	write(`{"liveness_window": "1h"}`)
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	if got := liveness(l.model); got != "recent" {
 		t.Fatalf("after the edit to 1h: alpha is %s, want recent", got)
 	}
 
 	write(`{"liveness_window": "1h",`)
-	l.Refresh(ctx, false)
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
+	l.Refresh(ctx)
 	if got := liveness(l.model); got != "recent" {
 		t.Fatalf("after a refused edit: alpha is %s, want recent (the last good 1h, not the 30m default)", got)
 	}
@@ -218,7 +218,7 @@ func TestLiveRoutesNeedTheToken(t *testing.T) {
 	var logs []string
 	var builds int
 	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	h := l.Handler(token, host)
 
 	for _, tc := range []struct {
@@ -297,40 +297,6 @@ func TestLiveRoutesNeedTheToken(t *testing.T) {
 	}
 }
 
-// Codex review of PR #1215: a refresh a press started ran on
-// context.Background, so Ctrl-C neither cancelled its source commands nor
-// waited for them. It runs under the view's context, and Wait returns once
-// it has ended.
-func TestLivePressedRefreshEndsWithTheView(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	started := make(chan struct{})
-	cancelled := false
-	l := &Live{
-		Load: func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(c context.Context, _ FileConfig, _ bool) Model {
-			close(started)
-			select {
-			case <-c.Done():
-				cancelled = true
-			case <-time.After(2 * time.Second):
-			}
-			return Model{}
-		},
-		Now:  time.Now,
-		Logf: func(string, ...any) {},
-		Ctx:  ctx,
-	}
-	if got := l.Request(); got != "started" {
-		t.Fatalf("Request = %q, want started", got)
-	}
-	<-started
-	cancel()
-	l.Wait()
-	if !cancelled {
-		t.Fatal("the pressed refresh did not see the view end")
-	}
-}
-
 // The request-driven serve: a read rebuilds on a new generation or a later
 // clock bucket, and an unchanged key serves the retained bytes (x36b.16).
 func TestLiveRequestDrivenReadHonoursTheBuildKey(t *testing.T) {
@@ -345,7 +311,7 @@ func TestLiveRequestDrivenReadHonoursTheBuildKey(t *testing.T) {
 		return generation == l.model.Generation && bucket == l.Now().Unix()/int64(ServeEvery/time.Second)
 	}
 	l.ReadRequests()
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	h := l.Handler(token, host)
 	get := func(path string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

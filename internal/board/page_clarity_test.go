@@ -118,7 +118,7 @@ func TestPageClarityRoundTwo(t *testing.T) {
 	}
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
 	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: time.Now(), Coverage: Coverage{Detail: detail}}}})
-	health := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="view-rules"`)]
+	health := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
 	if strings.Count(health, detail) != 1 {
 		t.Fatalf("Health does not name the source gap exactly once: count=%d", strings.Count(health, detail))
 	}

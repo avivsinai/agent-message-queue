@@ -95,6 +95,13 @@ func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
 		t.Error("Health does not mark a problem that needs a look")
 	}
 	out.Reset()
+	if err := WriteHTML(&out, Model{Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true}}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `class="state-dot"`) {
+		t.Error("Health does not mark a partly read source")
+	}
+	out.Reset()
 	if err := WriteHTML(&out, Model{}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +119,7 @@ func TestNavigationCountsUseRealOwnerAndSeatEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	for _, want := range []string{`aria-label="Inbox, 2 waiting"`, `aria-label="Teams, 2 needs a look"`, `class="count is-warn">2</span>`} {
+	for _, want := range []string{`aria-label="Inbox, 2 waiting"`, `aria-label="Teams, 2 agents need a look"`, `class="count is-warn">2</span>`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("navigation lacks real count %q", want)
 		}
@@ -199,11 +206,18 @@ func assertNoDanglingFragments(t *testing.T, page string) {
 	t.Helper()
 	page = withoutEmbeddedAssets(page)
 	ids := map[string]bool{}
-	for _, match := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatch(page, -1) {
-		ids[stdhtml.UnescapeString(match[1])] = true
+	firstView := strings.Index(page, `<section class="view`)
+	for _, match := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatchIndex(page, -1) {
+		if firstView < 0 || match[0] < firstView {
+			continue
+		}
+		ids[stdhtml.UnescapeString(page[match[2]:match[3]])] = true
 	}
 	for _, match := range regexp.MustCompile(`\bhref="#([^"]+)"`).FindAllStringSubmatch(page, -1) {
 		fragment := stdhtml.UnescapeString(match[1])
+		if fragment == "content" {
+			continue
+		}
 		if !ids[fragment] {
 			t.Errorf("fragment #%s has no target", fragment)
 		}

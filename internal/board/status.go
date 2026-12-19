@@ -362,7 +362,7 @@ func statusViewPage(page *pageData, m Model) any {
 		}
 	}
 	p.Tiles = []statusTile{
-		{Label: "Needs you", Value: needsYou, Note: needsNote, Link: "#view-inbox", Hot: len(v.NeedsYou) > 0 && v.Unavailable == "" && v.NeedsYouUnavailable == ""},
+		{Label: "Needs you", Value: needsYou, Note: needsNote, Link: "#inbox", Hot: len(v.NeedsYou) > 0 && v.Unavailable == "" && v.NeedsYouUnavailable == ""},
 		{Label: "Teams working", Value: teamsWorking, Note: teamsNote},
 		{Label: "Coders working", Value: codersWorking, Note: codersNote},
 		{Label: "Problems", Value: problemCount, Note: problemNote, Hot: len(v.Problems) > 0},

@@ -410,7 +410,7 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := html.String()
-	for _, text := range []string{"Needs you", "Teams working", "Coders working", "Problems", "Open requests", "Problems the lead owns", "Machine", "Lead turns", "seat_silent_on_work", "idle,", "2 more", "one unreadable task", "1 of 3 live", `<a class="status-tile hot" href="#view-inbox" data-view-link="inbox">`} {
+	for _, text := range []string{"Needs you", "Teams working", "Coders working", "Problems", "Open requests", "Problems the lead owns", "Machine", "Lead turns", "seat_silent_on_work", "idle,", "2 more", "one unreadable task", "1 of 3 live", `<a class="status-tile hot" href="#inbox" data-view-link="inbox">`} {
 		if !strings.Contains(page, text) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
@@ -468,7 +468,7 @@ func TestStatusOnlyPageSetHasNoCrossViewLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := withoutEmbeddedAssets(html.String())
-	start := strings.Index(page, `id="view-health"`)
+	start := strings.Index(page, `id="health"`)
 	if start < 0 {
 		t.Fatal("Status-only page set has no Status section")
 	}
@@ -529,12 +529,12 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 
 func statusVisibleText(t *testing.T, document string) string {
 	t.Helper()
-	start := strings.Index(document, `id="view-health"`)
+	start := strings.Index(document, `id="health"`)
 	if start < 0 {
 		t.Fatal("Status view is absent")
 	}
 	document = document[start:]
-	if end := strings.Index(document, `id="view-rules"`); end >= 0 {
+	if end := strings.Index(document, `id="rules"`); end >= 0 {
 		document = document[:end]
 	}
 	text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(document, " ")

@@ -76,7 +76,7 @@ vm.runInContext(SCRIPT, context);
   await reopen.handlers.click();
   body = JSON.parse(requests[1].init.body);
   if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Resume payload");
-  if (context.checkAutomatic !== false || !/Resume confirmed/.test(context.confirmationMessage) || !/Try again/.test(output.textContent)) throw new Error("Resume result used the Close label or skipped the normal update check");
+  if (context.checkAutomatic !== false || !/Resume confirmed/.test(context.confirmationMessage) || !/publication arrives/.test(output.textContent)) throw new Error("Resume result used the Close label or skipped the normal update check");
   if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Resume did not clear the saved close request without Ask rendered");
   stored.set("test:close-ask:vacant", "A-00000003-0123456789ab");
   row.dataset.closeOutcome = "already_closed";

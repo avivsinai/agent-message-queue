@@ -98,7 +98,7 @@ func TestWorkDispatchControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := liveOut.String()
-	for _, viewID := range []string{"view-work"} {
+	for _, viewID := range []string{"work"} {
 		start := strings.Index(html, `id="`+viewID+`"`)
 		if start < 0 {
 			t.Fatalf("missing section %s", viewID)
@@ -135,8 +135,8 @@ func TestWorkDispatchControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	staticHTML := staticOut.String()
-	start := strings.Index(staticHTML, `id="view-work"`)
-	end := strings.Index(staticHTML[start:], `id="view-teams"`)
+	start := strings.Index(staticHTML, `id="work"`)
+	end := strings.Index(staticHTML[start:], `id="teams"`)
 	if start < 0 || end < 0 {
 		t.Fatal("missing Work bounds in static HTML")
 	}
@@ -331,8 +331,8 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	start := strings.Index(html, `id="view-work"`)
-	end := strings.Index(html[start:], `id="view-teams"`)
+	start := strings.Index(html, `id="work"`)
+	end := strings.Index(html[start:], `id="teams"`)
 	section := html[start : start+end]
 
 	itemSlice := func(id string) string {

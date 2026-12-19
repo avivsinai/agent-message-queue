@@ -14,7 +14,6 @@ type navPlacement uint8
 
 const (
 	primaryNav navPlacement = iota
-	secondaryNav
 	cliOnly
 )
 
@@ -25,7 +24,6 @@ type ViewSpec struct {
 	ID, Title       string
 	route           string
 	nav             navPlacement
-	navHook         string
 	badge           func(Model) int
 	page            func(*pageData, Model) any
 	text            func(*strings.Builder, Model)
@@ -53,14 +51,12 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "home", Title: "Home", nav: cliOnly,
-		page:   homeViewPage,
 		text:   writeHome,
 		fields: homeViewFields,
 	},
 	{
 		ID: "decisions", Title: "Decisions", nav: cliOnly,
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
-		page:    func(_ *pageData, m Model) any { return buildDecisionsPage(m) },
 		text:    writeDecisions,
 		fields:  decisionFields,
 	},
@@ -72,11 +68,6 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "coders", Title: "Coders", nav: cliOnly,
-		page: func(p *pageData, m Model) any {
-			view := codersForFace(m)
-			linkCoders(&view, p.HasView)
-			return view
-		},
 		text: func(b *strings.Builder, m Model) { writeCoders(b, codersForFace(m)) },
 		fields: func(m Model) map[string]any {
 			view := codersForFace(m)
@@ -89,7 +80,7 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.prepareCoders(m); return nil },
 	},
 	{
-		ID: "floor", Title: "Floor", nav: cliOnly, page: floorViewPage,
+		ID: "floor", Title: "Floor", nav: cliOnly,
 		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
 			s.AttachRemovableWorktrees(ctx, m)
 			return nil
@@ -123,13 +114,11 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "models", Title: "Models", nav: cliOnly,
-		page:   func(_ *pageData, m Model) any { return modelsViewPage(m) },
 		text:   writeModelsText,
 		fields: modelsViewFields,
 	},
 	{
 		ID: "requests", Title: "Requests", nav: cliOnly,
-		page: func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
 		text: func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
 		fields: func(m Model) map[string]any {
 			out := map[string]any{"requests": requestSummary(m.Requests)}
@@ -150,7 +139,6 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "instructions", Title: "Owner instructions", nav: cliOnly,
-		page: func(_ *pageData, m Model) any { return buildInstructionPage(m) },
 		text: writeInstructions,
 		fields: func(m Model) map[string]any {
 			return map[string]any{"instructions": m.Instructions, "instructions_read": m.InstructionsRead,
@@ -160,7 +148,6 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "projects", Title: "Projects", nav: cliOnly,
-		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"projects": projectMachineFields(m.Projects)}
 		},
@@ -172,7 +159,6 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "roadmap", Title: "Roadmap", nav: cliOnly,
-		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"projects": projectMachineFields(m.Projects)}
 		},
@@ -183,12 +169,12 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
-		ID: "history", Title: "History", nav: cliOnly, page: historyPage, text: writeHistory,
+		ID: "history", Title: "History", nav: cliOnly, text: writeHistory,
 		fields: func(m Model) map[string]any { return map[string]any{"historical": m.Historical} },
 	},
 	{
 		ID: "sources", Title: "Sources", nav: cliOnly,
-		page: func(p *pageData, _ Model) any { return p }, text: writeSources, includesSources: true,
+		text: writeSources, includesSources: true,
 		fields: func(m Model) map[string]any { return map[string]any{"sources": m.Sources} },
 	},
 	{
@@ -216,18 +202,9 @@ func viewsForConfig(cfg Config) viewRegistry {
 			continue
 		}
 		v.nav = primaryNav
-		if v.badge == nil {
-			v.badge = pageSetBadges[v.ID]
-		}
 		views = append(views, v)
 	}
 	return views
-}
-
-var pageSetBadges = map[string]func(Model) int{
-	"decisions": func(m Model) int { return m.Decisions.Total },
-	"requests":  openRequestCount,
-	"orders":    func(m Model) int { return len(m.Orders) },
 }
 
 func openRequestCount(m Model) int {
@@ -240,6 +217,18 @@ func openRequestCount(m Model) int {
 		}
 	}
 	return n
+}
+
+func healthNeedsLook(m Model) bool {
+	if len(statusForModel(m).Problems) > 0 {
+		return true
+	}
+	for _, source := range m.Sources {
+		if source.Partial && source.Status != StatusDisabled {
+			return true
+		}
+	}
+	return false
 }
 
 func (v ViewSpec) routeID() string {
@@ -324,8 +313,6 @@ type rulesViewPage struct {
 
 type viewLink struct {
 	ID, Title string
-	Icon      bool
-	PageSet   bool
 	Count     int
 	Waiting   bool
 	Warn      bool
@@ -341,8 +328,6 @@ type viewSection struct {
 // Render each partial at an HTML text boundary. html/template owns escaping
 // from the original model through to the writer, including live write tokens.
 func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template.Template) error {
-	p.PageSet = len(m.Config.Pages) > 0
-	p.Navigation = "sidebar"
 	p.views = map[string]bool{}
 	for _, v := range views {
 		if v.nav == cliOnly {
@@ -350,27 +335,10 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		}
 		p.views[v.ID] = true
 		p.views[v.routeID()] = true
-		switch v.navHook {
-		case "new-team":
-			p.NewTeamHook = true
-		case "teams":
-			p.TeamsHook = true
-		}
 		if v.nav == primaryNav && v.ID != "newteam" && p.DefaultView == "" {
 			p.DefaultView = v.routeID()
 		}
-		if v.navHook != "" {
-			continue
-		}
-		link := viewLink{ID: v.routeID(), Title: v.Title, Waiting: v.ID == "inbox", PageSet: p.PageSet}
-		if len(m.Config.Pages) > 0 {
-			link.Icon = true
-		} else {
-			switch v.ID {
-			case "inbox", "flow", "floor", "cost", "team":
-				link.Icon = true
-			}
-		}
+		link := viewLink{ID: v.routeID(), Title: v.Title, Waiting: v.ID == "inbox"}
 		if v.badge != nil {
 			link.Count = v.badge(m)
 		}
@@ -379,13 +347,9 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			link.Warn = link.Count > 0
 		}
 		if v.routeID() == "health" {
-			link.Dot = p.Health != "" && p.Health != "Fleet: no problems"
+			link.Dot = healthNeedsLook(m)
 		}
-		if v.nav == primaryNav {
-			p.PrimaryNav = append(p.PrimaryNav, link)
-		} else {
-			p.SecondaryNav = append(p.SecondaryNav, link)
-		}
+		p.PrimaryNav = append(p.PrimaryNav, link)
 	}
 	if landing, err := views.lookup(m.Config.LandingView); err == nil && landing.nav != cliOnly {
 		p.DefaultView = landing.routeID()
@@ -425,13 +389,6 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		return err
 	}
 	return out.Flush()
-}
-
-func floorViewPage(p *pageData, m Model) any {
-	floor := buildFloorPage(m, m.GeneratedAt)
-	floor.Roster, floor.QuietRoster = p.Roster, p.QuietRoster
-	floor.QuietTitle, floor.RosterNote = p.QuietTitle, p.RosterNote
-	return floor
 }
 
 func writeHistory(b *strings.Builder, m Model) {

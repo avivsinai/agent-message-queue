@@ -19,7 +19,7 @@ func TestDialogDenyRequiresConfirmationAndClearsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
 	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("dialog script block not found")
@@ -42,7 +42,7 @@ const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn)
 let failed = true;
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
-  document:{getElementById(s){return s === "view-inbox" ? inbox : s === "content" ? content : null;}},
+  document:{getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
   window:{setInterval(){}},
   async fetch(url, init){requests.push({url, init}); if(failed) return {status:500, ok:false, json:async()=>({})}; return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};
 context.globalThis = context;
@@ -91,7 +91,7 @@ func TestDialogUndoHoldPostsClickTimeDigestAfterRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
 	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("dialog script block not found")
@@ -119,7 +119,7 @@ const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}, contain
 const content = {addEventListener(name, fn){if (listeners[name]) listeners[name].push(fn);}, querySelectorAll(){return [row];}};
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}, Event:function(type){this.type = type;},
-  document:{body:{dataset:{answerHoldMs:"15000"}}, getElementById(s){return s === "view-inbox" ? inbox : s === "content" ? content : null;},
+  document:{body:{dataset:{answerHoldMs:"15000"}}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;},
     createElement:element, createTextNode(text){return {textContent:text};}},
   window:{setInterval(){}, addEventListener(){}, dispatchEvent(){}, setTimeout(fn){const id = nextTimer++; timers.set(id, fn); return id;}, clearTimeout(id){timers.delete(id);}},
   async fetch(url, init){requests.push({url, init}); return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};

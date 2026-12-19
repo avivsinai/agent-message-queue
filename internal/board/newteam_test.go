@@ -85,7 +85,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	start, end := strings.Index(html, `id="view-new-team"`), strings.Index(html, `id="view-inbox"`)
+	start, end := strings.Index(html, `id="new-team"`), strings.Index(html, `id="inbox"`)
 	if start < 0 || end <= start {
 		t.Fatal("New team view is missing from the registered page")
 	}

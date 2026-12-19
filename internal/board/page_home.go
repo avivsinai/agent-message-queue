@@ -35,11 +35,6 @@ type homeStage struct {
 	Count int    `json:"count"`
 }
 
-func homeViewPage(p *pageData, m Model) any {
-	m.Stale = p.Stale
-	return readHomePage(m)
-}
-
 func readHomePage(m Model) homePage {
 	now := m.GeneratedAt
 	inbox := buildInboxPage(m.Inbox, now)

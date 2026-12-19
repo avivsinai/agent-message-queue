@@ -586,7 +586,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	}}
 	snapshot.fillTeam(&m)
 	org := m.TeamPage.Org
-	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "view-inbox" {
+	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "inbox" {
 		t.Fatalf("root question or bounded Inbox link = %+v", org)
 	}
 	for _, team := range m.TeamPage.Sessions {
@@ -759,8 +759,8 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 	}
 	waitPillRule := string(teamCSS)[selectorAt:]
 	waitPillRule = waitPillRule[:strings.Index(waitPillRule, "}")]
-	if !strings.Contains(waitPillRule, "color: #fff") || !strings.Contains(waitPillRule, "background: var(--wait)") {
-		t.Fatal("Team wait pill lost its readable white-on-wait rule")
+	if !strings.Contains(waitPillRule, "color: var(--amber-ink)") || !strings.Contains(waitPillRule, "background: var(--amber-wash)") {
+		t.Fatal("Team wait pill lost its readable amber-on-wash rule")
 	}
 	media := strings.Index(compact, "@media (max-width: 600px)")
 	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||

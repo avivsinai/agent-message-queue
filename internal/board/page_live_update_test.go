@@ -114,7 +114,7 @@ newView.send.dataset.handle = "different-reviewer";
 const row = inboxRow();
 function inboxView(rows) {
   let node;
-  node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
+  node = element({id:"inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
     querySelectorAll(s){if (s === "[data-question]") return rows.filter(row => row.dataset.question); return s.includes("[data-question]") ? rows : [];},
     replaceWith(next){if (activeElement && activeElement.closest && activeElement.closest(".view") === node) activeElement = document.body; currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
@@ -137,7 +137,7 @@ const nextDocument = {
   body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
   querySelector(s){return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
-  getElementById(id){if (id === "live-time") return nextTime; if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
+  getElementById(id){if (id === "live-time") return nextTime; if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
   title:"demo · AMQ",
@@ -154,8 +154,8 @@ const document = {
   },
   querySelectorAll(s){
     if (s === ".view" || s === "main#content > section.view") return currentViews;
-    if (s === "#view-inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
-    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]") return currentViews[1].rows;
+    if (s === "#inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
+    if (s === "#inbox [data-question], #inbox [data-overrule]" || s === "#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval]" || s === "#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]") return currentViews[1].rows;
     if (s === ".view-search") return [currentViews[0].search];
     if (s === "#refresh, #sidebar-refresh") return [refresh];
     if (s === "#live-state, #sidebar-live-state") return [liveState];
@@ -176,7 +176,7 @@ const document = {
     if (id === "menu-btn") return menuButton;
     if (id === "content") return currentContent;
     if (id === "view-flow") return currentViews[0];
-    if (id === "view-inbox") return currentViews[1];
+    if (id === "inbox") return currentViews[1];
     if (id === "flow-search" || id === "search-flow") return currentViews[0].search;
     if (id === "card-action") return currentViews[0].button;
     if (id === "record-details") return currentViews[0].details;
@@ -484,7 +484,7 @@ const assert = require("assert");
   const inbox = {querySelectorAll(){return [next];}};
   const context = {
     saved:{focus:"leaving"}, rows(){return [];}, restoreAwayControls(){},
-    document:{getElementById(id){return id === "view-inbox" ? inbox : null;}},
+    document:{getElementById(id){return id === "inbox" ? inbox : null;}},
     window:{amqInboxKeys:{requireReselect(row){
       reselected++; delete row.dataset.armedOption; row.dataset.reselectRequired = "true";
     }}}

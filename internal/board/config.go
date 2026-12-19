@@ -82,7 +82,6 @@ func DefaultFileConfig() FileConfig {
 type rawConfig struct {
 	Pages       *[]string `json:"pages"`
 	LandingView *string   `json:"landing_view"`
-	NavLayout   *string   `json:"nav_layout"`
 	Title       *string   `json:"title"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
@@ -431,15 +430,6 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
 		} else {
 			cfg.Board.LandingView = *raw.LandingView
-		}
-	}
-	if raw.NavLayout != nil {
-		cfg.Deprecations = append(cfg.Deprecations, path+": nav_layout is deprecated; the sidebar is always used")
-		switch *raw.NavLayout {
-		case "top", "sidebar":
-			// Accepted for compatibility; no stored setting remains.
-		default:
-			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
 		}
 	}
 	setDuration := func(name string, v *string, dst *time.Duration) {

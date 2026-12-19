@@ -24,6 +24,10 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 			t.Errorf("redesign shell does not contain %q", want)
 		}
 	}
+	if strings.Contains(html, `href="#view-`) {
+		t.Error("a rendered page retains a legacy view-prefixed link")
+	}
+	assertNoDanglingFragments(t, html)
 	for _, unwanted := range []string{
 		`id="refresh"`, `id="sidebar-refresh"`, `id="appearance"`, `What changed`,
 		`href="#view-home"`, `href="#view-decisions"`, `href="#view-coders"`,
@@ -37,6 +41,41 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 			t.Errorf("old board UI remains at %q", unwanted)
 		}
 	}
+}
+
+func TestRedesignLinksResolveOnEveryPageSet(t *testing.T) {
+	for _, pages := range [][]string{nil, {"flow"}, {"status"}, {"inbox", "flow"}} {
+		var out strings.Builder
+		if err := WriteLiveHTML(&out, Model{Config: Config{Pages: pages}}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), `href="#view-`) {
+			t.Errorf("page set %v retains a legacy view-prefixed link", pages)
+		}
+		assertNoDanglingFragments(t, out.String())
+	}
+}
+
+func TestPageScriptRouteFocusesInboxHeading(t *testing.T) {
+	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
+	harness := `
+const vm = require("vm");
+const heading = {tabIndex:0, setAttribute(){}, removeAttribute(){}, addEventListener(){}, focus(){context.focused = this;}};
+const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(selector){return selector === "h1" ? heading : null;}};
+const work = {dataset:{view:"work"}, hidden:false, querySelector(){return null;}};
+const root = {setAttribute(){}};
+const context = {
+  views:[inbox, work], links:[], root, current:undefined, keyboardNav:true, olderToggle:null, olderGroup:null,
+  document:{body:{dataset:{defaultView:"inbox"}}, activeElement:null, getElementById(){return null;}},
+  window:{location:{hash:"#inbox"}, sessionStorage:{setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
+  saved:{}, hashTarget(){return null;}, filter(){}, save(){}, say(){}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+context.selectView(true);
+if (context.focused !== heading) throw new Error("Inbox route did not focus its h1");
+`
+	runPageScript(t, harness, block)
 }
 
 func TestRedesignKeepsDocumentedMachineViews(t *testing.T) {

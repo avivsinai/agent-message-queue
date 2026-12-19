@@ -82,7 +82,11 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
 		{"CLI-only landing is refused", `{"liveness_window":"5m","landing_view":"next"}`, oneBadKeyChecks("landing_view")},
 		{"landing must be listed", `{"liveness_window":"5m","pages":["inbox"],"landing_view":"flow"}`, oneBadKeyChecks("landing_view")},
-		{"navigation layout is validated", `{"liveness_window":"5m","nav_layout":"rail"}`, oneBadKeyChecks("nav_layout")},
+		{"navigation layout is ignored", `{"liveness_window":"5m","nav_layout":"rail"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if len(warnings) != 0 {
+				t.Fatalf("retired nav_layout warned: %v", warnings)
+			}
+		}},
 		{"valid page selection", `{"pages":["flow","orders","inbox"],"landing_view":"flow","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if len(warnings) != 0 {
 				t.Fatalf("valid page settings warned: %v", warnings)

@@ -105,7 +105,7 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 		ReadyBytes: cache.ready,
 	}
 	l.ReadRequests()
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	h := l.Handler("token", "host")
 	get := func() board.Model {
 		w := httptest.NewRecorder()
@@ -166,7 +166,7 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	h := l.Handler("token", "host")
 	get := func() board.Model {
 		w := httptest.NewRecorder()
@@ -292,7 +292,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		lastOverlay = model.OverlayRevision
 	}
 	first := pass(true, initial)
-	l.Refresh(t.Context(), false)
+	l.Refresh(t.Context())
 	assertRows(true, 1)
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, httptest.NewRequest("GET", "http://host/token/", nil))
@@ -562,12 +562,12 @@ func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 	now := start
 	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, state: initial}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
 	cfg := board.DefaultFileConfig()
-	first := build(ctx, cfg, false)
+	first := build(ctx, cfg)
 	if len(first.Stations) != 1 {
 		t.Fatalf("stations = %d, want 1", len(first.Stations))
 	}
 	now = start.Add(6 * time.Minute)
-	later := build(ctx, cfg, false)
+	later := build(ctx, cfg)
 	if later.Stations[0].State != board.StationStalled {
 		t.Fatalf("state = %s, want stalled at the current projection time", later.Stations[0].State)
 	}

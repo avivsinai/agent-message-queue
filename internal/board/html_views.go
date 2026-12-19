@@ -13,10 +13,6 @@ type pageHistory struct {
 	Strips             []pageStrip
 }
 
-func historyPage(p *pageData, m Model) any {
-	return buildHistoryPage(m, m.GeneratedAt, p.live)
-}
-
 func buildHistoryPage(m Model, now time.Time, live map[[2]string]string) pageHistory {
 	history := pageHistory{Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
 	historical := newestCards(m.Historical)

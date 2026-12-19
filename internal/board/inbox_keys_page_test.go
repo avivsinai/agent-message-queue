@@ -144,7 +144,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(page)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
 	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("Inbox answer script block not found")
@@ -217,7 +217,7 @@ let inbox = {dataset:{writeToken:"token"},
 const content = {querySelectorAll(){return inbox.rows;},
   addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn; if (name === "focusin") focusin = fn;}};
 const document = {body:{dataset:{answerHoldMs:"15000"}},
-  getElementById(id){if (id === "view-inbox") return inbox; if (id === "content") return content; return null;},
+  getElementById(id){if (id === "inbox") return inbox; if (id === "content") return content; return null;},
   createElement(){return node();}, createTextNode(value){return node(value);}};
 const window = {
   setTimeout(fn, ms){const timer = {fn:fn, at:now + ms, done:false}; timers.push(timer); return timer;},

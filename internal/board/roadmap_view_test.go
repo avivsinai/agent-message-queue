@@ -16,7 +16,7 @@ func roadmapSection(t *testing.T, model Model) string {
 	if start < 0 {
 		t.Fatal("Work Roadmap section is missing")
 	}
-	end := strings.Index(html[start:], `id="view-teams"`)
+	end := strings.Index(html[start:], `id="teams"`)
 	if end < 0 {
 		t.Fatal("Roadmap has no Teams boundary")
 	}

@@ -284,7 +284,7 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 	for _, path := range []string{"", "model.json", "pane.json"} {
 		faces["served/"+path] = get(path)
 	}
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	live.Wait()
 	faces["served/model-after-check.json"] = get("model.json")
 	return faces

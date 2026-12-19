@@ -696,7 +696,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 		Load: func() (board.FileConfig, []string) {
 			return loadConfig(f.project)
 		},
-		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			state, err := f.store.ReadContext(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -706,7 +706,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 		Now:  f.env.Now,
 		Logf: func(string, ...any) {},
 	}
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	const readToken = "fixture-read-authority"
 	handler := live.Handler(readToken, actionHost)
 	page := httptest.NewRecorder()

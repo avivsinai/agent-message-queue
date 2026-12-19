@@ -194,7 +194,7 @@ func TestLiveDialogOverlayDoesNotMutateCachedBase(t *testing.T) {
 	}}}
 	live := &Live{Ctx: t.Context(), Now: func() time.Time { return now }, Logf: func(string, ...any) {},
 		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model { return base },
+		Build: func(context.Context, FileConfig) Model { return base },
 		Dialogs: func(_ context.Context, model *Model, _ time.Time) error {
 			if !open {
 				AttachDialogs(model, nil)
@@ -206,7 +206,7 @@ func TestLiveDialogOverlayDoesNotMutateCachedBase(t *testing.T) {
 			return nil
 		}}
 	for request := 0; request < 2; request++ {
-		live.Refresh(t.Context(), false)
+		live.Refresh(t.Context())
 		if len(base.Inbox.Items) != 2 || base.Inbox.Items[0].Title != "agent waits on a prompt" || base.Inbox.Items[1].Title != "keep this row" {
 			t.Fatalf("request %d mutated cached base: %+v", request+1, base.Inbox.Items)
 		}
@@ -216,7 +216,7 @@ func TestLiveDialogOverlayDoesNotMutateCachedBase(t *testing.T) {
 	}
 	openRevision := live.model.OverlayRevision
 	open = false
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	if openRevision == "" || live.model.OverlayRevision == openRevision {
 		t.Fatalf("closed dialog did not change overlay revision: %q -> %q", openRevision, live.model.OverlayRevision)
 	}

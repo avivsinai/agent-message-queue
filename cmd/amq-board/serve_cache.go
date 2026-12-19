@@ -141,15 +141,6 @@ func logSnapshotEvidence(logf func(string, ...any), err error) {
 	logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", err))
 }
 
-func requestFromServe(cache *serveSnapshot) func(board.Model) error {
-	return func(model board.Model) error {
-		now := cache.now()
-		if !NeedsRequest(model, now) {
-			return nil
-		}
-		return requestRefresh(cache.store, model.Generation, now)
-	}
-}
 func ownerOverlayRevision(revision string, degraded bool) string {
 	if revision == "" && !degraded {
 		return ""
@@ -161,8 +152,8 @@ func ownerOverlayRevision(revision string, degraded bool) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig, bool) board.Model {
-	return func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig) board.Model {
+	return func(ctx context.Context, cfg board.FileConfig) board.Model {
 		cache.now = now
 		return cache.load(ctx, cfg, logf, stop)
 	}

@@ -82,11 +82,11 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 		Now:  func() time.Time { return model.GeneratedAt },
 		Logf: func(string, ...any) {},
 		Load: func() (FileConfig, []string) { return FileConfig{Board: DefaultConfig()}, nil },
-		Build: func(context.Context, FileConfig, bool) Model {
+		Build: func(context.Context, FileConfig) Model {
 			return model
 		},
 	}
-	if !live.Refresh(context.Background(), false) {
+	if !live.Refresh(context.Background()) {
 		panic("native-face fixture refresh did not run")
 	}
 	handler := live.Handler("fixture-read-token", "board.example")
@@ -558,7 +558,7 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 	if err := WriteHTML(&html, valid, "fixture"); err != nil {
 		t.Fatalf("render Status privacy HTML: %v", err)
 	}
-	if !strings.Contains(html.String(), `id="view-health"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
+	if !strings.Contains(html.String(), `id="health"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
 		t.Fatal("Status HTML privacy fixture is missing its seat")
 	}
 	pane, err := PaneJSON(valid)

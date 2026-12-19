@@ -18,7 +18,7 @@ func TestGateDenyRequiresConfirmationAndReusesJournalID(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
 	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("tool-denial script block not found")
@@ -41,7 +41,7 @@ const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn)
 let failed = true;
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(value){return value === id;}, newActionId(){return id;},
-  document:{getElementById(s){return s === "view-inbox" ? inbox : s === "content" ? content : null;}},
+  document:{getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
   window:{setInterval(){}},
   async fetch(url, init){requests.push({url, init}); if(failed) return {status:500, ok:false, json:async()=>({})}; return {status:200, ok:true, json:async()=>({id:requestID})};}};
 context.globalThis = context;
