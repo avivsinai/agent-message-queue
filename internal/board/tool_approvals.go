@@ -212,6 +212,31 @@ func toolApprovalOrigin(r ToolApproval) string {
 	return origin
 }
 
+func toolApprovalStatusLabel(record ToolApproval) string {
+	if record.Status == "expired" && !record.DecidedAt.IsZero() && record.SpentAt.IsZero() {
+		// SHORTCUT: expiry text cannot tell never-ran from ran-and-failed until Store.List exposes the attempt outcome.
+		return "Approved, expired before a successful run"
+	}
+	switch record.Status {
+	case "pending":
+		return "Pending"
+	case "approved":
+		return "Approved"
+	case "denied":
+		return "Denied"
+	case "expired":
+		return "Expired"
+	case "spent":
+		return "Spent"
+	default:
+		return "State unavailable"
+	}
+}
+
+func toolApprovalsUnavailableNotice() string {
+	return "Tool approval state could not be read. Pending requests may be missing. Use the tool's real owner channel; the gate still fails closed."
+}
+
 func toolApprovalStateWords(r ToolApproval) string {
 	switch r.Status {
 	case "pending":
