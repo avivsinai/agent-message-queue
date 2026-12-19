@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
@@ -77,6 +78,7 @@ type AnswerRequest struct {
 	signoffCredential string
 	signoffDeadline   time.Time
 	signoffGuard      func(context.Context) error
+	boardApproval     *passkey.BoardSignoff
 }
 
 // SetSignoffProof attaches the consumed challenge's action and credential.
@@ -113,6 +115,19 @@ func (q AnswerRequest) CheckSignoffGuard(ctx context.Context) error {
 		return nil
 	}
 	return q.signoffGuard(ctx)
+}
+
+// SetBoardApproval attaches verified approval proof after the Undo hold.
+func (q *AnswerRequest) SetBoardApproval(proof passkey.BoardSignoff) {
+	q.boardApproval = &proof
+}
+
+// BoardApproval returns server-only proof; browser fields cannot construct it.
+func (q AnswerRequest) BoardApproval() (passkey.BoardSignoff, bool) {
+	if q.boardApproval == nil {
+		return passkey.BoardSignoff{}, false
+	}
+	return *q.boardApproval, true
 }
 
 type AnswerResult struct {
