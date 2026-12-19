@@ -231,11 +231,10 @@ func TestServiceStatusReportsStaleDefinitionAndReinstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := os.ReadFile(filepath.Join("testdata", "login-service", "darwin-plain.plist"))
+	old, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	old = bytes.ReplaceAll(old, []byte("/Users/a/proj"), []byte(root))
 	old = bytes.ReplaceAll(old, []byte("\t<key>AssociatedBundleIdentifiers</key>\n\t<string>io.github.avivsinai.amq.app</string>\n"), nil)
 	if err := os.WriteFile(path, old, 0o600); err != nil {
 		t.Fatal(err)
