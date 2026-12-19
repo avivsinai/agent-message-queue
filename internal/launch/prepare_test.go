@@ -73,6 +73,8 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	if err := os.Remove(ConversationPath(fixture.sessionRoot, "claude")); err != nil {
 		t.Fatal(err)
 	}
+	_, executable := testExecutable(t, ClaudeProvider)
+	fixture.request.Participants[0].Executable = executable
 	dependencies := fixture.dependencies(&prepareTestBackend{})
 	dependencies.AdapterFor = func(provider, executable string) HarnessAdapter { return NewClaudeAdapter(executable) }
 	trust, err := Prepare(context.Background(), fixture.request, dependencies)
