@@ -913,27 +913,8 @@ func dialogTextCut(tool string, cwd string, input json.RawMessage) (text string,
 		// of that decodes here, so the dialog stays machine-answered. The
 		// working directory line shows on every Bash dialog; only the
 		// complete mark stays strict.
-		var bash struct {
-			Command     string `json:"command"`
-			Description string `json:"description"`
-		}
-		bashDec := json.NewDecoder(bytes.NewReader(input))
-		bashDec.DisallowUnknownFields()
-		if bashDec.Decode(&bash) == nil && strictBashKeys(input) && strings.TrimSpace(bash.Command) != "" {
-			b.WriteString("$ " + gate.Redact(bash.Command))
-			if bash.Description != "" {
-				b.WriteString("\n(" + gate.Redact(bash.Description) + ")")
-			}
-			complete = true
-		} else {
-			b.WriteString("$ " + gate.Redact(in.Command))
-			if in.Description != "" {
-				b.WriteString("\n(" + gate.Redact(in.Description) + ")")
-			}
-		}
-		if cwd != "" {
-			b.WriteString("\nin " + cwd)
-		}
+		text, complete = dialog.BashPermissionText(cwd, input)
+		b.WriteString(text)
 	case tool == "Edit" && in.FilePath != "":
 		b.WriteString(in.FilePath + "\n")
 		writeDiff(&b, in.OldString, in.NewString, in.ReplaceAll)
@@ -998,53 +979,6 @@ func dialogTextCut(tool string, cwd string, input json.RawMessage) (text string,
 		complete = false
 	}
 	return text, complete, truncated
-}
-
-// strictBashKeys reports whether input is one JSON object whose keys are
-// exactly "command" and, at most once, "description" — matched
-// case-sensitively and never duplicated. The plain decoder matches keys
-// case-insensitively and keeps the last of duplicates, so without this walk
-// a text built from the decoded struct may not be the command that runs.
-func strictBashKeys(input json.RawMessage) bool {
-	dec := json.NewDecoder(bytes.NewReader(input))
-	tok, err := dec.Token()
-	if err != nil {
-		return false
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return false
-	}
-	command, description := 0, 0
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		key, ok := tok.(string)
-		if !ok {
-			return false
-		}
-		switch key {
-		case "command":
-			command++
-		case "description":
-			description++
-		default:
-			return false
-		}
-		// Skip the value.
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return false
-		}
-	}
-	if _, err := dec.Token(); err != nil { // the closing brace
-		return false
-	}
-	if _, err := dec.Token(); err != io.EOF { // and nothing after it
-		return false
-	}
-	return command == 1 && description <= 1
 }
 
 // writeDiff writes old and new as removed and added lines.

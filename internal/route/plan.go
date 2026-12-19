@@ -60,6 +60,25 @@ func (w Walker) ResolveSessionRoot(base, session string) (string, error) {
 	return target, nil
 }
 
+// ValidateSessionRoot checks the on-disk layout of one AMQ session.
+func ValidateSessionRoot(root string) error {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("session root is not a direct directory")
+	}
+	agents, err := os.Lstat(filepath.Join(root, "agents"))
+	if err != nil {
+		return err
+	}
+	if !agents.IsDir() || agents.Mode()&os.ModeSymlink != 0 {
+		return errors.New("session agents is not a direct directory")
+	}
+	return nil
+}
+
 // NormalizeHandle trims raw and validates it as a handle.
 func NormalizeHandle(raw string) (string, error) {
 	handle := strings.TrimSpace(raw)

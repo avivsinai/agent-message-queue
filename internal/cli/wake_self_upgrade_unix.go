@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"golang.org/x/sys/unix"
@@ -195,6 +196,16 @@ var (
 func coopWakeLaunchLocator(argv0 string) string {
 	if locator, err := exec.LookPath(strings.TrimSpace(argv0)); err == nil {
 		if filepath.IsAbs(locator) && filepath.Clean(locator) == locator {
+			info, statErr := os.Lstat(locator)
+			if statErr == nil && info.Mode().IsRegular() {
+				if selfupgrade.InStore(locator) {
+					return locator
+				}
+				stable, warning, stableErr := loginservice.StableBinary(locator, "amq")
+				if stableErr == nil && warning == "" && filepath.IsAbs(stable) && filepath.Clean(stable) == stable {
+					return stable
+				}
+			}
 			return locator
 		}
 	}

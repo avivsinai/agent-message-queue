@@ -939,6 +939,7 @@
     "Snapshot.Tasks.value[\"task-00000000000000000000000000000002\"].OwnerFact.Title": false,
     "Snapshot.Tasks.value[\"task-00000000000000000000000000000002\"].RedirectTo": true,
     "Snapshot.Tasks.value[\"task-00000000000000000000000000000002\"].Title": false,
+    "Snapshot.TeamPage.ExecStoreReadError": true,
     "Snapshot.TeamPage.Org.CoordinatorNote": true,
     "Snapshot.TeamPage.Org.QuestionNote": false,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Handle": true,
@@ -1300,7 +1301,8 @@
     "Seat.Wrapper": false,
     "Seat.WrapperIdentity": false,
     "Seat.ApprovalReviewer": false,
-    "Seat.TerminalOnlyReason": false
+    "Seat.TerminalOnlyReason": false,
+    "Seat.BypassArgs": false
   },
   "version": 1
 }
