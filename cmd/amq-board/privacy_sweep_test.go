@@ -468,7 +468,7 @@ func expectPrivacyProjectHeader(t *testing.T, sweep privacySweep, output []byte)
 	if label == "" || strings.Contains(label, string(filepath.Separator)) {
 		t.Fatalf("public project label = %q", label)
 	}
-	if got := strings.Count(string(output), `<span class="project">`+label+`</span>`); got == 0 {
+	if got := strings.Count(string(output), `<strong>AMQ board</strong><span>`+label+`</span>`); got == 0 {
 		t.Fatalf("public project header is missing label %q", label)
 	}
 }

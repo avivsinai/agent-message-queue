@@ -711,7 +711,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 	handler := live.Handler(readToken, actionHost)
 	page := httptest.NewRecorder()
 	handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/"+readToken+"/", nil))
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="view-newteam"`) || !strings.Contains(page.Body.String(), `data-new-team-start`) {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="new-team"`) || !strings.Contains(page.Body.String(), `data-new-team-start`) {
 		t.Fatalf("New team page status = %d, body has Start = %t", page.Code, strings.Contains(page.Body.String(), `data-new-team-start`))
 	}
 	requestBody, err := json.Marshal(map[string]string{
