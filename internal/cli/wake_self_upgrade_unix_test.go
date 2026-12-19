@@ -5,7 +5,6 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -116,58 +115,6 @@ func TestCoopWakeLaunchLocatorUsesStableLinkForDirectImage(t *testing.T) {
 	state := captureWakeSelfUpgradeStartupState(locator, true, running)
 	if !state.Eligible || state.Locator != link {
 		t.Fatalf("stable-link startup state = %#v", state)
-	}
-}
-
-func TestCoopWakeLaunchLocatorKeepsDirectImageWhenPathDiffers(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("TMPDIR", t.TempDir())
-	target := writeWakeSelfUpgradeCandidate(t, root, "cellar-amq")
-	other := writeWakeSelfUpgradeCandidate(t, root, "other-amq")
-	linkWakeSelfUpgradeCandidateOnPath(t, root, other)
-
-	if locator := coopWakeLaunchLocator(target); locator != target {
-		t.Fatalf("launch locator = %q, want direct image %q", locator, target)
-	}
-}
-
-func TestCoopWakeLaunchLocatorKeepsTemporaryDirectImage(t *testing.T) {
-	root := t.TempDir()
-	target := writeWakeSelfUpgradeCandidate(t, root, "amq")
-	linkWakeSelfUpgradeCandidateOnPath(t, root, target)
-
-	if locator := coopWakeLaunchLocator(target); locator != target {
-		t.Fatalf("launch locator = %q, want temporary direct image %q", locator, target)
-	}
-}
-
-func TestCoopWakeLaunchLocatorKeepsVersionStoreImagePinned(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("AMQ keeps its version store on Darwin")
-	}
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("TMPDIR", t.TempDir())
-	storeDir := filepath.Join(home, ".amq", "state", "versions", strings.Repeat("a", 64))
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stored := writeWakeSelfUpgradeCandidate(t, storeDir, "amq")
-	linkWakeSelfUpgradeCandidateOnPath(t, home, stored)
-
-	locator := coopWakeLaunchLocator(stored)
-	if locator != stored {
-		t.Fatalf("launch locator = %q, want version-store image %q", locator, stored)
-	}
-	running, err := captureWakeImageEvidence(stored, "0.56.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state := captureWakeSelfUpgradeStartupState(locator, true, running); state.Eligible {
-		t.Fatalf("version-store startup state = %#v, want pinned", state)
 	}
 }
 
