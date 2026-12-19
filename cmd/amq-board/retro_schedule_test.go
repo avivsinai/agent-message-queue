@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 type retroScheduleFakeMail struct {
@@ -47,8 +51,8 @@ func (m *retroScheduleFakeMail) sent() []string {
 
 func retroScheduleTestScheduler(store retroScheduleStore, mail retroScheduleMailbox, compute retroScheduleCompute) *retroScheduler {
 	if compute == nil {
-		compute = func(_ context.Context, now time.Time) (board.RetroView, error) {
-			return board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Requests: 1, Seats: []board.RetroSeat{}}, nil
+		compute = func(_ context.Context, now time.Time) (retroDocument, error) {
+			return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Requests: 1, Seats: []board.RetroSeat{}}}, nil
 		}
 	}
 	return &retroScheduler{store: store, compute: compute, mail: mail}
@@ -132,14 +136,15 @@ func TestRetroDueSlotFirstMissedAndFutureCases(t *testing.T) {
 }
 
 func TestRetroDueSlotLargeMoveEastRunsOnce(t *testing.T) {
-	losAngeles := retroScheduleLocation(t, "America/Los_Angeles")
-	last := time.Date(2026, 12, 7, 6, 30, 0, 0, losAngeles).UTC()
+	// Review finding: local calendar dates must run this slot although its
+	// instant is less than 13 elapsed days after the stored slot.
+	west := retroScheduleLocation(t, "Etc/GMT+12")
+	last := time.Date(2026, 12, 7, 6, 30, 0, 0, west).UTC()
 	kiritimati := retroScheduleLocation(t, "Pacific/Kiritimati")
-	before := time.Date(2026, 12, 20, 6, 30, 0, 0, kiritimati)
-	if _, due := retroDueSlot(&last, before, kiritimati); due {
-		t.Fatal("the moved zone ran before local day 13")
-	}
 	now := time.Date(2026, 12, 21, 6, 30, 0, 0, kiritimati)
+	if elapsed := now.UTC().Sub(last); elapsed != 12*24*time.Hour+22*time.Hour {
+		t.Fatalf("test slot interval = %s, want 12 days 22 hours", elapsed)
+	}
 	slot, due := retroDueSlot(&last, now, kiritimati)
 	if !due || !slot.Equal(now.UTC()) {
 		t.Fatalf("large eastward move skipped the local slot: %s, %t", slot, due)
@@ -155,11 +160,11 @@ func TestRetroSchedulerConcurrentRunsComputeOnce(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	calls := 0
-	scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (board.RetroView, error) {
+	scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (retroDocument, error) {
 		calls++
 		close(started)
 		<-release
-		return board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}, nil
+		return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
 	})
 	now := time.Date(2026, 12, 7, 6, 30, 0, 0, time.UTC)
 	type outcome struct {
@@ -219,9 +224,9 @@ func TestRetroSchedulerCrashAfterMailRecoversWithoutDuplicate(t *testing.T) {
 	mail := &retroScheduleFakeMail{}
 	mail.afterSend = func() { _ = os.Chmod(dir, 0o500) }
 	calls := 0
-	scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (board.RetroView, error) {
+	scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (retroDocument, error) {
 		calls++
-		return board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}, nil
+		return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
 	})
 	now := time.Date(2026, 12, 7, 6, 30, 0, 0, time.UTC)
 	if _, attempted, err := scheduler.Sync(context.Background(), now, time.UTC); !attempted || err == nil {
@@ -244,12 +249,12 @@ func TestRetroSchedulerFailureRetriesAfterOneHour(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	mail := &retroScheduleFakeMail{}
 	calls := 0
-	scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (board.RetroView, error) {
+	scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (retroDocument, error) {
 		calls++
 		if calls == 1 {
-			return board.RetroView{}, errors.New("compute failed")
+			return retroDocument{}, errors.New("compute failed")
 		}
-		return board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}, nil
+		return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
 	})
 	now := time.Date(2026, 12, 7, 6, 30, 0, 0, time.UTC)
 	state, attempted, err := scheduler.Sync(context.Background(), now, time.UTC)
@@ -273,9 +278,9 @@ func TestRetroSchedulerIgnoresFutureFailureTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, func(_ context.Context, now time.Time) (board.RetroView, error) {
+	scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, func(_ context.Context, now time.Time) (retroDocument, error) {
 		calls++
-		return board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}, nil
+		return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
 	})
 	if _, attempted, err := scheduler.Sync(context.Background(), now, time.UTC); err != nil || !attempted || calls != 1 {
 		t.Fatalf("future failure throttled the run: attempted %t, err %v, calls %d", attempted, err, calls)
@@ -300,14 +305,259 @@ func TestRetroSchedulerRunNowLeavesAnchorAndSendsNoMail(t *testing.T) {
 	}
 }
 
+type retroScheduleBlockingMail struct {
+	started   chan struct{}
+	release   chan struct{}
+	startOnce sync.Once
+	mu        sync.Mutex
+	sends     int
+}
+
+func (m *retroScheduleBlockingMail) HasSlot(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func (m *retroScheduleBlockingMail) SendRetro(ctx context.Context, _ string) error {
+	m.startOnce.Do(func() { close(m.started) })
+	select {
+	case <-m.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	m.mu.Lock()
+	m.sends++
+	m.mu.Unlock()
+	return nil
+}
+
+type retroScheduleRunResult struct {
+	state     retroScheduleState
+	attempted bool
+	err       error
+}
+
+func retroScheduleAwaitRun(t *testing.T, result <-chan retroScheduleRunResult) retroScheduleRunResult {
+	t.Helper()
+	select {
+	case got := <-result:
+		return got
+	case <-time.After(2 * time.Second):
+		t.Fatal("retro schedule run did not finish")
+		return retroScheduleRunResult{}
+	}
+}
+
+func TestRetroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
+	for _, second := range []string{"scheduled", "manual"} {
+		t.Run(second, func(t *testing.T) {
+			// Review finding: a run that waits for mail completion must not use
+			// state loaded before its claim to compute again or restore an old anchor.
+			store := newRetroScheduleStore(t.TempDir())
+			mail := &retroScheduleBlockingMail{started: make(chan struct{}), release: make(chan struct{})}
+			var mu sync.Mutex
+			calls := 0
+			scheduler := retroScheduleTestScheduler(store, mail, func(_ context.Context, now time.Time) (retroDocument, error) {
+				mu.Lock()
+				calls++
+				mu.Unlock()
+				return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
+			})
+			now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
+			firstResult := make(chan retroScheduleRunResult, 1)
+			go func() {
+				state, attempted, err := scheduler.Sync(context.Background(), now, time.UTC)
+				firstResult <- retroScheduleRunResult{state: state, attempted: attempted, err: err}
+			}()
+			select {
+			case <-mail.started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("first run did not reach mail")
+			}
+
+			enteredAcquire := make(chan struct{})
+			continueAcquire := make(chan struct{})
+			scheduler.store.beforeAcquire = func() {
+				close(enteredAcquire)
+				<-continueAcquire
+			}
+			secondResult := make(chan retroScheduleRunResult, 1)
+			go func() {
+				var state retroScheduleState
+				var attempted bool
+				var err error
+				if second == "manual" {
+					state, attempted, err = scheduler.RunNow(context.Background(), now, time.UTC)
+				} else {
+					state, attempted, err = scheduler.Sync(context.Background(), now, time.UTC)
+				}
+				secondResult <- retroScheduleRunResult{state: state, attempted: attempted, err: err}
+			}()
+			select {
+			case <-enteredAcquire:
+			case <-time.After(2 * time.Second):
+				t.Fatal("second run did not reach the claim boundary")
+			}
+			close(continueAcquire)
+			close(mail.release)
+			first := retroScheduleAwaitRun(t, firstResult)
+			secondRun := retroScheduleAwaitRun(t, secondResult)
+			if first.err != nil || !first.attempted || secondRun.err != nil {
+				t.Fatalf("first = %+v, second = %+v", first, secondRun)
+			}
+			wantCalls, wantAttempted := 1, false
+			if second == "manual" {
+				wantCalls, wantAttempted = 2, true
+			}
+			mu.Lock()
+			gotCalls := calls
+			mu.Unlock()
+			if gotCalls != wantCalls || secondRun.attempted != wantAttempted {
+				t.Fatalf("second run calls = %d, attempted %t; want %d, %t", gotCalls, secondRun.attempted, wantCalls, wantAttempted)
+			}
+			stored, err := store.Load()
+			if err != nil || stored.LastSlot == nil || !stored.LastSlot.Equal(now) {
+				t.Fatalf("stored anchor = %+v, err %v; want %s", stored.LastSlot, err, now)
+			}
+			mail.mu.Lock()
+			sends := mail.sends
+			mail.mu.Unlock()
+			if sends != 1 {
+				t.Fatalf("mail sends = %d, want 1", sends)
+			}
+		})
+	}
+}
+
+type retroScheduleDeadlineMail struct{}
+
+func (retroScheduleDeadlineMail) HasSlot(ctx context.Context, _ string) (bool, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		return false, errors.New("mail context has no deadline")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return false, errors.New("mail context was not canceled")
+}
+
+func (retroScheduleDeadlineMail) SendRetro(context.Context, string) error {
+	return errors.New("canceled mail called SendRetro")
+}
+
+func TestRetroSchedulerMailHasDeadlineAndReleasesClaim(t *testing.T) {
+	// Review finding: canceled mail must not leave the repository lock or claim
+	// blocking the next run.
+	store := newRetroScheduleStore(t.TempDir())
+	scheduler := retroScheduleTestScheduler(store, retroScheduleDeadlineMail{}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
+	if _, attempted, err := scheduler.Sync(ctx, now, time.UTC); !attempted || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled mail attempted %t, err %v", attempted, err)
+	}
+	if _, attempted, err := scheduler.RunNow(context.Background(), now.Add(time.Minute), time.UTC); !attempted || err != nil {
+		t.Fatalf("run after canceled mail attempted %t, err %v", attempted, err)
+	}
+}
+
+func TestRetroSchedulerRunNowPreservesScheduledFailure(t *testing.T) {
+	for _, computeFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("compute_fails_%t", computeFails), func(t *testing.T) {
+			// Review finding: a manual result must not move or clear scheduled back-off.
+			store := newRetroScheduleStore(t.TempDir())
+			now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
+			anchor := now.AddDate(0, 0, -14)
+			failure := now.Add(-30 * time.Minute)
+			if err := writeRetroScheduleJSON(store.statePath(), retroScheduleState{Schema: retroScheduleSchema, LastSlot: &anchor, LastFailure: &failure}); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, func(_ context.Context, now time.Time) (retroDocument, error) {
+				calls++
+				if computeFails {
+					return retroDocument{}, errors.New("manual compute failed")
+				}
+				return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
+			})
+			_, attempted, err := scheduler.RunNow(context.Background(), now, time.UTC)
+			if !attempted || (err != nil) != computeFails {
+				t.Fatalf("RunNow attempted %t, err %v", attempted, err)
+			}
+			stored, loadErr := store.Load()
+			if loadErr != nil || stored.LastFailure == nil || !stored.LastFailure.Equal(failure) {
+				t.Fatalf("scheduled failure = %v, err %v; want %s", stored.LastFailure, loadErr, failure)
+			}
+			if _, attempted, err := scheduler.Sync(context.Background(), now.Add(10*time.Minute), time.UTC); attempted || err != nil || calls != 1 {
+				t.Fatalf("scheduled retry attempted %t, calls %d, err %v", attempted, calls, err)
+			}
+		})
+	}
+}
+
+func TestRetroSchedulerFutureClaimIsStale(t *testing.T) {
+	// Review finding: a future claim timestamp must not block a clock correction.
+	store := newRetroScheduleStore(t.TempDir())
+	now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
+	claim := retroScheduleClaim{Schema: retroScheduleClaimSchema, Token: "future", ClaimedAt: now.Add(24 * time.Hour)}
+	if err := writeRetroScheduleJSON(store.claimPath(), claim); err != nil {
+		t.Fatal(err)
+	}
+	got, acquired, err := store.acquire(now)
+	if err != nil || !acquired || got.Token == claim.Token || !got.ClaimedAt.Equal(now) {
+		t.Fatalf("future claim acquire = %+v, %t, %v", got, acquired, err)
+	}
+}
+
+func TestRetroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
+	// Review finding: a newer nested retro document must remain readable after downgrade.
+	store := newRetroScheduleStore(t.TempDir())
+	raw := []byte(`{"schema":"amq/board-retro-schedule/v1","result":{"ran_at":"2026-12-21T06:30:00Z","view":{"since":"2026-12-07T06:30:00Z","requests":7,"future_retro_field":{"value":1}}}}`)
+	if err := os.WriteFile(store.statePath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Load()
+	if err != nil || state.Result == nil || state.Result.View == nil || state.Result.View.Requests != 7 {
+		t.Fatalf("forward-compatible state = %+v, err %v", state, err)
+	}
+}
+
 func TestRetroScheduleViewMatchesFourteenDayWindow(t *testing.T) {
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	state := board.Snapshot{Generation: 1, PublishedAt: now, Input: board.Input{Config: board.DefaultConfig()}}
-	view, err := retroScheduleView(state, board.FileConfig{Board: board.DefaultConfig()}, now)
+	// Review finding: the stored result must equal the complete CLI JSON document.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AMQ_GLOBAL_ROOT", t.TempDir())
+	t.Setenv("AM_ROOT", t.TempDir())
+	now := ownerAuditCommandNow
+	state := ownerAuditCommandState()
+	ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+	ownerAuditCommandMessage(&state, "batch", "audit", format.KindQuestion, now.Add(-time.Hour), []string{board.OwnerAuditLabel})
+	ownerAuditCommandMessage(&state, "answer", "audit", format.KindDecision, now.Add(-30*time.Minute), []string{"done"}, "batch")
+	cfg := board.DefaultFileConfig()
+	view, err := retroScheduleView(state, cfg, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !view.Since.Equal(now.Add(-14 * 24 * time.Hour)) {
-		t.Fatalf("retro since = %s", view.Since)
+	if !view.Since.Equal(now.Add(-14*24*time.Hour)) || len(view.OwnerAudits) == 0 {
+		t.Fatalf("retro since = %s, owner audits = %d", view.Since, len(view.OwnerAudits))
+	}
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(state, cfg, "14d", true, false, false, board.Freshness{}, now)
+	})
+	var command struct {
+		retroDocument
+	}
+	if code != 0 || json.Unmarshal([]byte(output), &command) != nil {
+		t.Fatalf("retro JSON exit = %d, output = %s", code, output)
+	}
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored retroDocument
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored, command.retroDocument) {
+		t.Fatalf("scheduled document = %#v, command document = %#v", stored, command.retroDocument)
 	}
 }

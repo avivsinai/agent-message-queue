@@ -168,44 +168,33 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 		}
 		return 0
 	}
-	view := state.Retro(now.Add(-period), now, cfg.Board)
-	askRoutes := retroAskRoutes(state, view.Since, now)
+	document, documentErr := buildRetroDocument(state, cfg, since, reviews, now)
+	if documentErr != nil {
+		fmt.Fprintln(os.Stderr, "amq-board retro:", documentErr)
+		return exitGeneral
+	}
 	if asJSON {
-		view.OwnerAudits = state.ProjectOwnerAudits()
-		if reviews {
-			report, ok := reviewFor(view.Since, now)
-			if !ok {
-				return exitGeneral
-			}
-			view.Reviews = &report
-		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(struct {
 			Schema      string    `json:"schema"`
 			GeneratedAt time.Time `json:"generated_at"`
 			PublishedAt time.Time `json:"published_at"`
-			board.RetroView
-			AskRoutes     []retroAskRouteSeat `json:"ask_routes"`
-			AskRouteFacts retroAskRouteFacts  `json:"ask_route_facts"`
+			retroDocument
 		}{
 			Schema: board.RetroSchema, GeneratedAt: now, PublishedAt: state.SourceObservedAt(fresh),
-			RetroView: view, AskRoutes: askRoutes.routes, AskRouteFacts: askRoutes.facts,
+			retroDocument: document,
 		})
 	} else {
-		err = state.WriteRetroText(os.Stdout, view, since)
+		err = state.WriteRetroText(os.Stdout, document.RetroView, since)
 		if err == nil {
-			err = board.WriteRetroFixReports(os.Stdout, state.RetroFixReports(view.Since, now, cfg.Board, now))
+			err = board.WriteRetroFixReports(os.Stdout, state.RetroFixReports(document.Since, now, cfg.Board, now))
 		}
 		if err == nil {
-			err = writeRetroAskRoutes(os.Stdout, askRoutes, "Ask routes:")
+			err = writeRetroAskRoutes(os.Stdout, retroAskRouteResult{routes: document.AskRoutes, facts: document.AskRouteFacts}, "Ask routes:")
 		}
 		if reviews && err == nil {
-			report, ok := reviewFor(view.Since, now)
-			if !ok {
-				return exitGeneral
-			}
-			err = board.WriteRetroReviewText(os.Stdout, report)
+			err = board.WriteRetroReviewText(os.Stdout, *document.Reviews)
 		}
 	}
 	if err != nil {

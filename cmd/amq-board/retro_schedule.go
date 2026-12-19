@@ -8,19 +8,23 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-const retroScheduleRetryDelay = time.Hour
+const (
+	retroScheduleRetryDelay  = time.Hour
+	retroScheduleMailTimeout = 30 * time.Second
+)
 
 type retroScheduleResult struct {
-	Slot   *time.Time       `json:"slot,omitempty"`
-	RanAt  time.Time        `json:"ran_at"`
-	Manual bool             `json:"manual,omitempty"`
-	View   *board.RetroView `json:"view,omitempty"`
-	Error  string           `json:"error,omitempty"`
+	Slot   *time.Time     `json:"slot,omitempty"`
+	RanAt  time.Time      `json:"ran_at"`
+	Manual bool           `json:"manual,omitempty"`
+	View   *retroDocument `json:"view,omitempty"`
+	Error  string         `json:"error,omitempty"`
 }
 
-type retroScheduleCompute func(context.Context, time.Time) (board.RetroView, error)
+type retroScheduleCompute func(context.Context, time.Time) (retroDocument, error)
 
 type retroScheduleMailbox interface {
+	// HasSlot checks new, current, and archived owner mailbox messages.
 	HasSlot(context.Context, string) (bool, error)
 	// SendRetro sends "Your 2-week retro is ready" with the slot label.
 	SendRetro(context.Context, string) error
@@ -47,24 +51,28 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	if zone == nil {
 		zone = time.Local
 	}
+	claim, acquired, err := s.store.acquire(now)
+	if err != nil || !acquired {
+		state, loadErr := s.store.Load()
+		return state, false, errors.Join(err, loadErr)
+	}
 	state, err := s.store.Load()
 	if err != nil {
-		return retroScheduleState{}, false, err
+		return state, false, errors.Join(err, s.store.release(claim))
+	}
+	release := func() (retroScheduleState, bool, error) {
+		return state, false, s.store.release(claim)
 	}
 	var slot time.Time
 	if !manual {
 		if state.LastFailure != nil && !state.LastFailure.After(now) && now.Before(state.LastFailure.Add(retroScheduleRetryDelay)) {
-			return state, false, nil
+			return release()
 		}
 		var due bool
 		slot, due = retroDueSlot(state.LastSlot, now, zone)
 		if !due {
-			return state, false, nil
+			return release()
 		}
-	}
-	claim, acquired, err := s.store.acquire(now)
-	if err != nil || !acquired {
-		return state, false, err
 	}
 	var result retroScheduleResult
 	if !manual {
@@ -76,7 +84,7 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	if s.compute == nil {
 		err = errors.New("retro schedule compute is not configured")
 	} else {
-		var view board.RetroView
+		var view retroDocument
 		view, err = s.compute(ctx, now)
 		if err == nil {
 			result.View = &view
@@ -86,7 +94,9 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	fail := func(runErr error) (retroScheduleState, bool, error) {
 		failure := now.UTC()
 		state.LastSlot = lastSlot
-		state.LastFailure = &failure
+		if !manual {
+			state.LastFailure = &failure
+		}
 		result.Error = runErr.Error()
 		state.Result = &result
 		if completeErr := s.store.complete(claim, state, nil); completeErr != nil {
@@ -97,8 +107,8 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	if err != nil {
 		return fail(err)
 	}
-	state.LastFailure = nil
 	if !manual {
+		state.LastFailure = nil
 		utc := slot.UTC()
 		state.LastSlot = &utc
 	}
@@ -109,12 +119,14 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 			if s.mail == nil {
 				return errors.New("retro schedule mailbox is not configured")
 			}
+			mailCtx, cancel := context.WithTimeout(ctx, retroScheduleMailTimeout)
+			defer cancel()
 			label := retroScheduleSlotLabel(slot)
-			sent, err := s.mail.HasSlot(ctx, label)
+			sent, err := s.mail.HasSlot(mailCtx, label)
 			if err != nil || sent {
 				return err
 			}
-			return s.mail.SendRetro(ctx, label)
+			return s.mail.SendRetro(mailCtx, label)
 		}
 	}
 	if err := s.store.complete(claim, state, mail); err != nil {
@@ -159,14 +171,13 @@ func retroScheduleSlotLabel(slot time.Time) string {
 	return "retro-slot-" + slot.UTC().Format("20060102T150405Z")
 }
 
-// retroScheduleView computes the same 14-day history as amq-board retro.
-func retroScheduleView(state board.Snapshot, cfg board.FileConfig, now time.Time) (board.RetroView, error) {
+// retroScheduleView computes the same full 14-day document as amq-board retro.
+func retroScheduleView(state board.Snapshot, cfg board.FileConfig, now time.Time) (retroDocument, error) {
 	if err := board.CheckFreshnessAt(board.Snapshot{Generation: state.Generation, PublishedAt: state.PublishedAt}, cfg.Board, now, board.Freshness{}); err != nil {
-		return board.RetroView{}, err
+		return retroDocument{}, err
 	}
-	view := state.Retro(now.Add(-14*24*time.Hour), now, cfg.Board)
 	if err := state.EvidenceError(); err != nil {
-		return board.RetroView{}, err
+		return retroDocument{}, err
 	}
-	return view, nil
+	return buildRetroDocument(state, cfg, "14d", false, now)
 }

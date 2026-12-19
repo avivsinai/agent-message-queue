@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,30 @@ type retroScheduleState struct {
 	LastFailure *time.Time           `json:"last_failure,omitempty"`
 }
 
+// UnmarshalJSON keeps the scheduler's top-level shape strict while decoding
+// the nested retro document leniently for rolling upgrades.
+func (s *retroScheduleState) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Schema      string          `json:"schema"`
+		LastSlot    *time.Time      `json:"last_slot,omitempty"`
+		Result      json.RawMessage `json:"result,omitempty"`
+		LastFailure *time.Time      `json:"last_failure,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	*s = retroScheduleState{Schema: wire.Schema, LastSlot: wire.LastSlot, LastFailure: wire.LastFailure}
+	if len(wire.Result) != 0 && !bytes.Equal(bytes.TrimSpace(wire.Result), []byte("null")) {
+		s.Result = new(retroScheduleResult)
+		if err := json.Unmarshal(wire.Result, s.Result); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type retroScheduleClaim struct {
 	Schema    string    `json:"schema"`
 	Token     string    `json:"token"`
@@ -35,7 +60,8 @@ type retroScheduleClaim struct {
 }
 
 type retroScheduleStore struct {
-	dir string
+	dir           string
+	beforeAcquire func()
 }
 
 func newRetroScheduleStore(dir string) retroScheduleStore {
@@ -63,6 +89,9 @@ func (s retroScheduleStore) Load() (retroScheduleState, error) {
 }
 
 func (s retroScheduleStore) acquire(now time.Time) (retroScheduleClaim, bool, error) {
+	if s.beforeAcquire != nil {
+		s.beforeAcquire()
+	}
 	var claim retroScheduleClaim
 	acquired := false
 	err := lock.WithExclusiveFileLock(s.lockPath(), func() error {
@@ -70,7 +99,7 @@ func (s retroScheduleStore) acquire(now time.Time) (retroScheduleClaim, bool, er
 		if err != nil {
 			return err
 		}
-		if exists && now.Before(current.ClaimedAt.Add(retroScheduleClaimTTL)) {
+		if exists && !current.ClaimedAt.After(now) && now.Before(current.ClaimedAt.Add(retroScheduleClaimTTL)) {
 			return nil
 		}
 		token, err := retroScheduleToken()
@@ -85,6 +114,22 @@ func (s retroScheduleStore) acquire(now time.Time) (retroScheduleClaim, bool, er
 		return nil
 	})
 	return claim, acquired, err
+}
+
+func (s retroScheduleStore) release(claim retroScheduleClaim) error {
+	return lock.WithExclusiveFileLock(s.lockPath(), func() error {
+		current, exists, err := s.readClaim()
+		if err != nil {
+			return err
+		}
+		if !exists || current.Token != claim.Token {
+			return errors.New("retro schedule claim was taken over")
+		}
+		if err := os.Remove(s.claimPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove retro schedule claim: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s retroScheduleStore) complete(claim retroScheduleClaim, state retroScheduleState, beforeSave func() error) error {
