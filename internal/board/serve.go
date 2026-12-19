@@ -290,14 +290,8 @@ func (l *Live) teamRecordsReady() bool {
 			listedClosed[session.Session] = true
 		}
 	}
-	expected := teamRecordSessions(roster, records)
-	launched, unreadable := launchTicketSessions(baseRoot, roster)
-	for session := range launched {
-		expected[session] = true
-	}
-	for session := range unreadable {
-		expected[session] = true
-	}
+	admission := readTeamAdmission(baseRoot, roster, records)
+	expected := admission.sessions
 	for session := range expected {
 		if record, recorded := records[session]; recorded && record.closed && !listedClosed[session] {
 			delete(expected, session)
@@ -322,7 +316,7 @@ func (l *Live) teamRecordsReady() bool {
 		if session.Closed != teamSessionClosed(record, recorded, launchView) {
 			return false
 		}
-		if session.rosterOnly != (!recorded && !launched[session.Session]) || session.launchUnreadable != (unreadable[session.Session] && !recorded) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
+		if session.rosterOnly != admission.rosterOnly(session.Session, recorded) || session.launchUnreadable != (admission.launchUnreadable[session.Session] && !recorded) || session.Repo != repo || session.Created != created || session.RecordReadError != record.unreadable {
 			return false
 		}
 	}

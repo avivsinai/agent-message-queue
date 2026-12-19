@@ -90,14 +90,8 @@ func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
-	candidates := teamRecordSessions(m.Roster, records)
-	launched, launchUnreadable := launchTicketSessions(s.BaseRoot, m.Roster)
-	for session := range launched {
-		candidates[session] = true
-	}
-	for session := range launchUnreadable {
-		candidates[session] = true
-	}
+	admission := readTeamAdmission(s.BaseRoot, m.Roster, records)
+	candidates := admission.sessions
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
@@ -116,8 +110,8 @@ func (s Snapshot) fillTeam(m *Model) {
 		projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
 	}
 	// The shared projection drops unmeasured role-less seats. Recover only
-	// exact nonhuman roster seats backed by an open readable record or a
-	// session with at least one validated launch ticket.
+	// exact nonhuman roster seats backed by an open readable record, a
+	// validated launch ticket, or a live coop-exec process record.
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
 			key := usage.RosterKey{Session: agent.Session, Handle: agent.Handle}
@@ -125,7 +119,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			if recorded && (record.closed || record.unreadable) {
 				continue
 			}
-			if agent.Human || agent.Role != "" || projectedSeats[key] || (!recorded && !launched[agent.Session]) {
+			if agent.Human || agent.Role != "" || projectedSeats[key] || (!recorded && !admission.launched[agent.Session] && !admission.coopExec[agent.Session]) {
 				continue
 			}
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
@@ -202,6 +196,13 @@ func (s Snapshot) fillTeam(m *Model) {
 		launches[launch.Name] = launch
 	}
 	for _, group := range seats.Sessions {
+		for i, seat := range group.Agents {
+			key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
+			if admission.coopExec[seat.Session] && !admission.coopExecSeats[key] && seat.State == StationOff && seat.StateWhy == "no recent seat evidence" {
+				group.Agents[i].State = StationNotMeasured
+				group.Agents[i].StateWhy = "no live coop exec record"
+			}
+		}
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
 		var teamSeats []TeamSeat
@@ -232,7 +233,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			Closed: closed, rosterOnly: !hasRecord && !launched[group.Session], launchUnreadable: launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
+			Closed: closed, rosterOnly: admission.rosterOnly(group.Session, hasRecord), launchUnreadable: admission.launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote

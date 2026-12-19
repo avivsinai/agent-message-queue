@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,19 +116,78 @@ func List() ([]Entry, error) {
 		if !ok {
 			continue
 		}
-		var r Record
-		info, err := readStrict(filepath.Join(dir, "records", name.Name()), &r)
-		if err != nil || r.check() != nil || processKey(r) != key {
+		entry, ok := readEntry(dir, key)
+		if !ok {
 			continue
 		}
-		entry := Entry{Record: r, RecordedAt: info.ModTime()}
 		var cur currentRecord
-		if err := readCurrent(dir, r, &cur); err == nil {
+		if err := readCurrent(dir, entry.Record, &cur); err == nil {
 			entry.Current = cur.Process == key
 		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+// ListCurrent reads current markers first, then only the records they name.
+// Historical records are never opened. Marker precedence stays identical to
+// List when both a current and a legacy marker exist for one handle.
+func ListCurrent() ([]Entry, error) {
+	dir, err := storeDir(false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "current"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	candidates := make(map[string]bool)
+	for _, name := range names {
+		if _, ok := strings.CutSuffix(name.Name(), ".json"); !ok {
+			continue
+		}
+		var cur currentRecord
+		if _, err := readStrict(filepath.Join(dir, "current", name.Name()), &cur); err != nil || cur.Schema != schema || !validProcessKey(cur.Process) {
+			continue
+		}
+		candidates[cur.Process] = true
+	}
+	keys := make([]string, 0, len(candidates))
+	for key := range candidates {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	entries := make([]Entry, 0, len(keys))
+	for _, key := range keys {
+		entry, ok := readEntry(dir, key)
+		if !ok {
+			continue
+		}
+		var cur currentRecord
+		if err := readCurrent(dir, entry.Record, &cur); err != nil || cur.Process != key {
+			continue
+		}
+		entry.Current = true
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func readEntry(dir, key string) (Entry, bool) {
+	var r Record
+	info, err := readStrict(filepath.Join(dir, "records", key+".json"), &r)
+	if err != nil || r.check() != nil || processKey(r) != key {
+		return Entry{}, false
+	}
+	return Entry{Record: r, RecordedAt: info.ModTime()}, true
+}
+
+func validProcessKey(key string) bool {
+	raw, err := hex.DecodeString(key)
+	return err == nil && len(raw) == 16 && key == strings.ToLower(key)
 }
 
 type currentRecord struct {
