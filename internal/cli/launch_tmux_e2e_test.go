@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -142,7 +143,11 @@ exec /bin/sleep 60
 	)
 	serverRunning := false
 	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", serverRunning) })
-	firstOutput := runRealAMQ(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
+	firstOutput, firstErrOutput, firstErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
+	if firstErr != nil {
+		ticket, ticketErr := launch.LoadExecutionTicket(root, "claude")
+		t.Fatalf("fresh launch failed: %v stdout=%s stderr=%s ticket=%#v ticketErr=%v", firstErr, firstOutput, firstErrOutput, ticket, ticketErr)
+	}
 	serverRunning = true
 	var first launch.ReconcileResult
 	if err := json.Unmarshal(firstOutput, &first); err != nil || first.AggregateCode != 0 || first.Outcome != launch.OutcomeCreated {
@@ -202,6 +207,155 @@ exec /bin/sleep 60
 	logData, err := os.ReadFile(providerLog)
 	if err != nil || !strings.Contains(string(logData), "--session-id "+record.Identity.ID) || !strings.Contains(string(logData), "--resume "+record.Identity.ID) || !strings.Contains(string(logData), "--settings ") {
 		t.Fatalf("provider log = %q, err=%v", logData, err)
+	}
+}
+
+func TestTmuxRealBinaryLaunchReportsProviderExecFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and executes the real amq binary")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	testenv.LeaveCallerTmux(t)
+	repo, err := cliTestRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	amqBinary := filepath.Join(binDir, "amq")
+	buildTestAMQ(t, repo, amqBinary)
+
+	project := t.TempDir()
+	canonicalProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := filepath.Join(binDir, "claude")
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("C compiler is not installed for the deterministic exec-failure fixture")
+	}
+	providerSource := filepath.Join(binDir, "claude.c")
+	if err := os.WriteFile(providerSource, []byte(`#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static const unsigned char invalid_elf[64] = {
+  0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0
+};
+int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+    puts("1.0.0 (Claude Code)");
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], "--help") == 0) {
+    char replacement[4096];
+    int size = snprintf(replacement, sizeof(replacement), "%s.next", argv[0]);
+    if (size < 0 || (size_t)size >= sizeof(replacement)) return 2;
+    FILE *file = fopen(replacement, "wb");
+    if (file == NULL) return 3;
+    if (fwrite(invalid_elf, 1, sizeof(invalid_elf), file) != sizeof(invalid_elf)) return 4;
+    if (fclose(file) != 0 || chmod(replacement, 0700) != 0 || rename(replacement, argv[0]) != 0) return 5;
+    puts("--session-id <uuid> --resume [value]");
+    return 0;
+  }
+  return 99;
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(cc, providerSource, "-o", provider).CombinedOutput(); err != nil {
+		t.Fatalf("build provider exec-failure fixture: %v: %s", err, output)
+	}
+	// k58q: the native --help probe replaces its admitted executable with
+	// invalid ELF after the parent snapshots its identity. Final execve fails
+	// deterministically; no provider body or shell fallback can run instead.
+	testPath := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	t.Setenv("PATH", testPath)
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projectData, err := launch.MarshalProjectConfig(launch.ProjectConfig{
+		Schema: launch.ProjectConfigSchema, DefaultSession: "collab", Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
+		Agents: []launch.ProjectAgentConfig{{
+			Handle: "claude", Adapter: launch.ClaudeProvider, Command: []string{launch.ClaudeProvider}, ResumePolicy: launch.ResumeEnabled,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), projectData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseRoot := filepath.Join(project, defaultCoopRoot)
+	sessionRoot := filepath.Join(baseRoot, "collab")
+	for _, rootPath := range []string{baseRoot, sessionRoot} {
+		if err := fsq.EnsureRootDirs(rootPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rootPath, "meta", "config.json"), []byte(`{"version":1,"agents":["claude"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fsq.EnsureAgentDirs(sessionRoot, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	xdgState := t.TempDir()
+	store, err := launch.OpenTrustStore(filepath.Join(xdgState, "amq"), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPlan, err := launch.NewClaudeAdapter(launch.ClaudeProvider).PlanFresh(launch.PlanRequest{
+		Handle: "claude", Session: "collab", ProjectRoot: canonicalProject, Cwd: canonicalProject,
+		LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a1", Named: true, ResumePolicy: launch.ResumeEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
+	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}}, root)
+
+	socketDir, err := os.MkdirTemp("/tmp", "amq-tmux-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	env := append(os.Environ(),
+		"HOME="+t.TempDir(), "XDG_STATE_HOME="+xdgState, "TMUX_TMPDIR="+socketDir,
+		"PATH="+testPath, "AMQ_NO_UPDATE_CHECK=1",
+	)
+	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", false) })
+	started := time.Now()
+	stdout, stderr, launchErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
+	var result launch.ReconcileResult
+	if err := json.Unmarshal(stdout, &result); err != nil {
+		t.Fatalf("launch JSON = %s: %v (stderr %s)", stdout, err, stderr)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() == 0 ||
+		result.AggregateCode == 0 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
+		result.Agents[0].Code == 0 || (result.Agents[0].Reason != "spawn_failed" && result.Agents[0].Reason != "execution_unconfirmed") ||
+		!strings.Contains(result.Agents[0].DebugDetail, "pane") {
+		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s", stdout, launchErr, stderr)
+	}
+	if elapsed := time.Since(started); elapsed >= 5*time.Second {
+		t.Fatalf("provider exec failure reporting took %s, want under 5s", elapsed)
 	}
 }
 
