@@ -236,17 +236,6 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 	if q.Action != board.ActionTeamCreate || err != nil || q.ActionID != start.ActionID {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: "invalid browser team creation"}
 	}
-	previewedAt, err := time.Parse(time.RFC3339Nano, start.PreviewedAt)
-	if err != nil {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
-	}
-	now := env.Now()
-	if now.After(previewedAt.Add(teamNewBrowserPreviewTTL)) {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: "team creation confirmation expired; preview again"}
-	}
-	if now.Before(previewedAt.Add(-teamNewBrowserFutureSkew)) {
-		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
-	}
 	request, err := board.DecodeTeamCreatePayload(start.Request)
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
@@ -263,17 +252,27 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 		if replay, ok := teamReplay(saved, request); ok {
 			return replay
 		}
+		reason := saved.Result.Reason
+		if reason == "" {
+			reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+		}
+		result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
+		result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
+		return result
 	}
-	var created teamNewPreview
-	passkeyRequired := false
-	if found {
-		created, err = previewSavedTeamCreate(ctx, store, env, start.ActionID, request.Mission, authority.prepare())
-		passkeyRequired = created.Expected.TrustRequired
-	} else {
-		var preview teamNewBrowserPreview
-		preview, created, err = authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
-		passkeyRequired = preview.PasskeyRequired
+	previewedAt, err := time.Parse(time.RFC3339Nano, start.PreviewedAt)
+	if err != nil {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
 	}
+	now := env.Now()
+	if now.After(previewedAt.Add(teamNewBrowserPreviewTTL)) {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: "team creation confirmation expired; preview again"}
+	}
+	if now.Before(previewedAt.Add(-teamNewBrowserFutureSkew)) {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
+	}
+	preview, created, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
+	passkeyRequired := preview.PasskeyRequired
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal, LogCause: teamCreateLogCause(err, teamNewBrowserChangedRefusal)}
 	}
