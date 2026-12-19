@@ -87,7 +87,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 			path := filepath.Join(config, ".claude.json")
 			c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "claude")}
 			if tc.start == worktree {
-				// Review finding: Claude's linked-worktree key is unproven, so the launch must keep its native prompt.
+				// Claude's linked-worktree key is unproven, so the launch keeps its native prompt.
 				applyCoopExecFolderTrustForTest(t, c, tc.start, true)
 				if _, err := os.Stat(path); !os.IsNotExist(err) {
 					t.Fatalf("linked worktree wrote Claude trust: %v", err)
@@ -513,7 +513,7 @@ func TestCoopFolderTrustCodexSkipsDenialAndOldVersion(t *testing.T) {
 func TestCoopFolderTrustCodexFailureReadBack(t *testing.T) {
 	main, worktree := makeLinkedWorktree(t, "")
 	t.Run("committed write after a failure", func(t *testing.T) {
-		// Review finding: a failed wait can follow a committed native write.
+		// A failed wait can follow a committed native write.
 		codexHome := t.TempDir()
 		config := filepath.Join(codexHome, "config.toml")
 		content := "[projects.\"" + main + "\"]\ntrust_level=\"trusted\"\n"
@@ -605,7 +605,7 @@ func TestCoopFolderTrustPreservesPiDenial(t *testing.T) {
 }
 
 func TestCoopFolderTrustPiDenialAtWriteTime(t *testing.T) {
-	// Review finding: a denial can arrive after the first saved-decision read.
+	// A denial can arrive after the first saved-decision read.
 	start := filepath.Join(t.TempDir(), "repo")
 	path := filepath.Join(t.TempDir(), "trust.json")
 	before := []byte(`{"` + start + `":false}`)
@@ -623,7 +623,7 @@ func TestCoopFolderTrustPiDenialAtWriteTime(t *testing.T) {
 }
 
 func TestCoopFolderTrustPiParentDenialAtWriteTime(t *testing.T) {
-	// Review finding: a nearest ancestor denial can arrive after the first saved-decision read.
+	// A nearest ancestor denial can arrive after the first saved-decision read.
 	parent := t.TempDir()
 	start := filepath.Join(parent, "child")
 	path := filepath.Join(t.TempDir(), "trust.json")
