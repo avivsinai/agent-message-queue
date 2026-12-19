@@ -505,8 +505,12 @@ func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string,
 		beforeHermeticTmuxKillServer()
 		cmd := exec.Command("tmux", "kill-server")
 		cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+socketDir)
-		if output, err := cmd.CombinedOutput(); err != nil && !strings.HasPrefix(string(output), "no server running on ") {
-			t.Fatalf("kill hermetic tmux server: %v\n%s", err, output)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			check := exec.Command("tmux", "list-panes", "-a", "-F", "#{pane_pid}")
+			check.Env = cmd.Env
+			if checkErr := check.Run(); checkErr == nil {
+				t.Fatalf("kill hermetic tmux server: %v\n%s", err, output)
+			}
 		}
 	}
 	if err := waitForHermeticTmuxProcesses(processes, wakeProcessExitTimeout); err != nil {
