@@ -388,6 +388,10 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 // doorbell waits.
 func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 	provider := launch.ProviderForExecutable(binaryPath)
+	if provider == launch.PiProvider {
+		// Pi has no bypass flag or bypass screen; startupTrustDialog covers trust.
+		return false
+	}
 	_, bypass, err := launch.PartitionStaticProviderArgs(provider, args)
 	return err != nil || len(bypass) > 0
 }
