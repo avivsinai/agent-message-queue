@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 )
 
 func TestCoopFolderTrustExecWiring(t *testing.T) {
@@ -538,7 +540,11 @@ func TestCoopFolderTrustCodexFailureReadBack(t *testing.T) {
 	})
 	t.Run("shutdown uncertainty stops launch", func(t *testing.T) {
 		codexHome := t.TempDir()
-		shutdown := &codexFolderTrustShutdownError{err: errors.New("process group remains")}
+		shutdown := codexFolderTrustCommandError(fmt.Errorf("run: %w", command.ErrDescendantsNotKilled))
+		var classified *codexFolderTrustShutdownError
+		if !errors.As(shutdown, &classified) {
+			t.Fatalf("command sentinel was not classified as shutdown uncertainty: %v", shutdown)
+		}
 		var runErr error
 		stderr := captureWakeStderr(t, func() {
 			runErr = finishCodexFolderTrust(worktree, main, codexHome, shutdown)
@@ -613,6 +619,25 @@ func TestCoopFolderTrustPiDenialAtWriteTime(t *testing.T) {
 	data, readErr := os.ReadFile(path)
 	if readErr != nil || !bytes.Equal(data, before) {
 		t.Fatalf("Pi denial changed during write: %s, %v", data, readErr)
+	}
+}
+
+func TestCoopFolderTrustPiParentDenialAtWriteTime(t *testing.T) {
+	// Review finding: a nearest ancestor denial can arrive after the first saved-decision read.
+	parent := t.TempDir()
+	start := filepath.Join(parent, "child")
+	path := filepath.Join(t.TempDir(), "trust.json")
+	before := []byte(`{"` + parent + `":false}`)
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := writeFolderTrustJSON(path, piFolderTrustMutation(start), nil)
+	if err == nil || changed {
+		t.Fatalf("write-time Pi parent denial = changed %t, %v; want a refused write", changed, err)
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(data, before) {
+		t.Fatalf("Pi parent denial changed during write: %s, %v", data, readErr)
 	}
 }
 

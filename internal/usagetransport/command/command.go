@@ -19,6 +19,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+// ErrDescendantsNotKilled reports that a reaped child left a process group
+// the runner could not kill. Any side effect before that failure is uncertain.
+var ErrDescendantsNotKilled = errors.New("descendants not killed")
+
 const (
 	// doneGrace is how long a child may take to exit after its reply was
 	// complete and its stdin closed; then its group is killed.
@@ -82,7 +86,7 @@ func Run(parent context.Context, c edge.Command) edge.CommandReply {
 	}
 	switch {
 	case groupErr != nil:
-		reply.Failure, reply.Err = usage.FailExit, fmt.Errorf("%s: descendants not killed: %w", c.Path, groupErr)
+		reply.Failure, reply.Err = usage.FailExit, fmt.Errorf("%s: %w: %v", c.Path, ErrDescendantsNotKilled, groupErr)
 	case over:
 		reply.Failure, reply.Err = usage.FailOutputLimit, fmt.Errorf("%s: output over %d bytes", c.Path, c.MaxOut)
 	case done:

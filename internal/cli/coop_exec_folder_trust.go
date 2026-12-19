@@ -252,10 +252,7 @@ func writeCodexFolderTrust(ctx context.Context, binaryPath, codexHome, root stri
 		Done: func(out []byte) bool { done, _ := codexFolderTrustWriteReply(out); return done },
 	})
 	if reply.Failure != "" {
-		if reply.Err != nil && strings.Contains(reply.Err.Error(), "descendants not killed") {
-			return &codexFolderTrustShutdownError{err: reply.Err}
-		}
-		return fmt.Errorf("codex config/batchWrite: %v", reply.Err)
+		return codexFolderTrustCommandError(reply.Err)
 	}
 	done, err := codexFolderTrustWriteReply(reply.Stdout)
 	if err != nil {
@@ -265,6 +262,13 @@ func writeCodexFolderTrust(ctx context.Context, binaryPath, codexHome, root stri
 		return errors.New("codex config/batchWrite did not answer")
 	}
 	return nil
+}
+
+func codexFolderTrustCommandError(err error) error {
+	if errors.Is(err, command.ErrDescendantsNotKilled) {
+		return &codexFolderTrustShutdownError{err: err}
+	}
+	return fmt.Errorf("codex config/batchWrite: %v", err)
 }
 
 func codexFolderTrustWriteReply(out []byte) (bool, error) {
@@ -333,13 +337,18 @@ func applyPiFolderTrust(c *coopExecRun, wd string) {
 
 func piFolderTrustMutation(wd string) func(map[string]json.RawMessage) (bool, error) {
 	return func(state map[string]json.RawMessage) (bool, error) {
-		if raw, ok := state[wd]; ok {
-			var trusted bool
-			if err := json.Unmarshal(raw, &trusted); err != nil {
-				return false, fmt.Errorf("decode pi project %q: %w", wd, err)
-			}
+		rawState, _ := json.Marshal(state)
+		var entries map[string]*bool
+		if err := json.Unmarshal(rawState, &entries); err != nil {
+			return false, fmt.Errorf("decode pi trust store: %w", err)
+		}
+		trusted, decided, key, err := launch.PiProjectTrustEntries(wd, entries)
+		if err != nil {
+			return false, err
+		}
+		if decided {
 			if !trusted {
-				return false, fmt.Errorf("pi saved denial at %s", wd)
+				return false, fmt.Errorf("pi saved denial at %s", key)
 			}
 			return false, nil
 		}

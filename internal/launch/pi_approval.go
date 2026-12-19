@@ -205,6 +205,16 @@ func PiProjectTrust(cwd, trustPath string) (trusted, decided bool, matchedKey st
 	if entries == nil {
 		return false, false, "", errors.New("invalid trust store: expected an object")
 	}
+	return PiProjectTrustEntries(cwd, entries)
+}
+
+// PiProjectTrustEntries returns the nearest saved decision in an already
+// decoded trust store. Resolved spellings and a conflicting denial follow the
+// same rules as PiProjectTrust.
+func PiProjectTrustEntries(cwd string, entries map[string]*bool) (trusted, decided bool, matchedKey string, err error) {
+	if entries == nil {
+		return false, false, "", errors.New("invalid trust store: expected an object")
+	}
 	current, err := resolvedPath(cwd)
 	if err != nil {
 		return false, false, "", err
