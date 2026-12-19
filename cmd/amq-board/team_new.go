@@ -146,6 +146,11 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 }
 
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
+	if haveDefaults {
+		if err := teamCreateWriterRequired(board.TeamCreateRequest{Seats: defaults.Seats}); err != nil {
+			return board.TeamCreateRequest{}, err
+		}
+	}
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
@@ -230,6 +235,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
 	request board.TeamCreateRequest, repository board.TeamRepository, actionID string,
 	prepare teamNewDetailedPrepareFunc) (teamNewPreview, error) {
+	if err := teamCreateWriterRequired(request); err != nil {
+		return teamNewPreview{}, err
+	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		return teamNewPreview{}, err
 	}
@@ -311,10 +319,19 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	if len(detailed.Participants) != len(prepared.Preview.Participants) {
 		return expected, nil, errors.New("launch preview trust facts do not match the team plan")
 	}
+	allocations, err := allocateTeamCreateSeats(request)
+	if err != nil || len(allocations) != len(plan.Fleet.Agents) {
+		return expected, nil, errors.New("launch preview allocation does not match the team plan")
+	}
+	byFleet := make([]teamCreateSeatAllocation, len(allocations))
+	for _, allocation := range allocations {
+		byFleet[allocation.FleetIndex] = allocation
+	}
 	for i, participant := range prepared.Preview.Participants {
 		agent := plan.Fleet.Agents[i]
 		detail := detailed.Participants[i]
-		if participant.Handle != agent.Handle || detail.Handle != agent.Handle {
+		allocation := byFleet[i]
+		if participant.Handle != agent.Handle || detail.Handle != agent.Handle || allocation.Handle != agent.Handle {
 			return expected, nil, errors.New("launch preview participant does not match the team plan")
 		}
 		if participant.PlannedOutcome == launchapi.PrepareOutcomeUnsupported {
@@ -342,8 +359,8 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		seat := teamNewSeatPreview{Type: request.Seats[i].Type, Handle: agent.Handle, Harness: request.Seats[i].Harness,
-			Model: request.Seats[i].Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
+		seat := teamNewSeatPreview{Type: allocation.Seat.Type, Handle: agent.Handle, Harness: allocation.Seat.Harness,
+			Model: allocation.Seat.Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
 			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys, ExecutableIdentity: string(detail.Executable.Identity),
 			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer, TerminalOnlyReason: detail.TerminalOnlyReason}
 		if participant.Worktree != nil {
@@ -353,7 +370,11 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 		expected.Seats = append(expected.Seats, teamNewSeatTrust{Handle: agent.Handle, ExecutableIdentity: seat.ExecutableIdentity,
 			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer, TerminalOnlyReason: detail.TerminalOnlyReason})
 	}
-	return expected, seats, nil
+	requestSeats := make([]teamNewSeatPreview, len(seats))
+	for _, allocation := range allocations {
+		requestSeats[allocation.RequestIndex] = seats[allocation.FleetIndex]
+	}
+	return expected, requestSeats, nil
 }
 
 func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepared launchapi.PrepareResultV1, detailed launchapi.PrepareDetails) error {

@@ -208,10 +208,15 @@ func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepo
 }
 
 func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
+	allocations, err := allocateTeamCreateSeats(request)
+	if err != nil {
+		return internallaunch.ProjectConfig{}, nil, err
+	}
 	named := true
 	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: recoverExited,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: make([]internallaunch.ProjectAgentConfig, 0, len(request.Seats))}
-	for i, seat := range request.Seats {
+	for _, allocation := range allocations {
+		seat := allocation.Seat
 		catalog := repository.HarnessModels[seat.Harness]
 		if seat.Harness == repository.Harness {
 			catalog = repository.Models
@@ -223,13 +228,13 @@ func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.
 		if !configured {
 			return internallaunch.ProjectConfig{}, nil, fmt.Errorf("%s model is not configured for harness %s", seat.Type, seat.Harness)
 		}
-		handle := fmt.Sprintf("%s-%d", request.Name, i)
-		if i == 0 {
-			handle = request.Name + "-lead"
+		if seat.Type == "consultant" {
+			fleet.Consultants = append(fleet.Consultants, internallaunch.ProjectConsultantConfig{N: allocation.ConsultantN, Program: seat.Harness, Model: seat.Model})
+			continue
 		}
-		agent := internallaunch.ProjectAgentConfig{Handle: handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
-		if i > 0 {
-			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Name+"-coder-"+strconv.Itoa(i))), Base: repository.Base}
+		agent := internallaunch.ProjectAgentConfig{Handle: allocation.Handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
+		if allocation.WorktreePath != "" {
+			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: allocation.WorktreePath, Base: repository.Base}
 		}
 		fleet.Agents = append(fleet.Agents, agent)
 	}
@@ -419,6 +424,9 @@ func teamRepository(roots []board.TeamRepository, name string) (board.TeamReposi
 func teamCreateAdmissionPlan(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
 	request board.TeamCreateRequest, repository board.TeamRepository, browser bool,
 	resolve func(context.Context, board.Env, boardSelection) (board.Store, board.Env, error)) (teamCreatePlan, board.Env, error) {
+	if err := teamCreateWriterRequired(request); err != nil {
+		return teamCreatePlan{}, env, err
+	}
 	healthy := map[string]bool{}
 	for _, source := range state.Input.Results {
 		healthy[source.Name] = source.Result.Status == board.StatusOK && !source.Result.ReadFailed
@@ -613,6 +621,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		return result
 	}
 	result.Session = request.Name
+	if err := teamCreateWriterRequired(request); err != nil {
+		result.Reason = err.Error()
+		return result
+	}
 	if err := ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle); err != nil {
 		return teamOwnerProofFailure(result, "owner-proof", store.BaseRoot, err)
 	}
@@ -728,6 +740,10 @@ func teamChildEnvironment(ctx context.Context, store board.Store, env board.Env,
 
 func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if err := teamCreateWriterRequired(plan.Request); err != nil {
+		result.Reason = err.Error()
+		return result
+	}
 	if q.Item != "" || q.Option != "" {
 		switch teamStateChoicePolicy[record.State] {
 		case teamChoicesOffered:
@@ -1298,9 +1314,26 @@ func committedTeamRecord(plan teamCreatePlan) team.Record {
 	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
 		SubjectDigest: plan.SubjectDigest, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
 		Lead: team.Seat{Handle: lead.Handle, Program: lead.Command[0], Model: lead.Command[2], Worktree: root}, Coders: []team.Seat{}}
-	for _, coder := range plan.Fleet.Agents[1:] {
-		record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
-			Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+	if plan.Request.SchemaVersion != 2 {
+		for _, coder := range plan.Fleet.Agents[1:] {
+			record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
+				Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+		}
+		return record
+	}
+	allocations, err := allocateTeamCreateSeats(plan.Request)
+	if err != nil {
+		return team.Record{}
+	}
+	for _, allocation := range allocations[1:] {
+		agent := plan.Fleet.Agents[allocation.FleetIndex]
+		seat := team.Seat{Handle: agent.Handle, Program: agent.Command[0], Model: agent.Command[2], Worktree: root}
+		if allocation.Seat.Type == "consultant" {
+			seat.Role = "consultant"
+		} else {
+			seat.Worktree = filepath.Join(root, filepath.FromSlash(agent.Worktree.Path))
+		}
+		record.Coders = append(record.Coders, seat)
 	}
 	return record
 }
