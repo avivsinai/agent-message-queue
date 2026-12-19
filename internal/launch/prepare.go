@@ -810,7 +810,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		Target: state.target, ProjectIdentity: state.projectIdentity, SessionIdentity: state.sessionIdentity,
 		BaseAuthority: baseAuthorityDigest,
 		Backend:       result.Backend, Profile: result.Profile, Detection: detect, Binding: bindingObservation, Roster: result.Roster,
-		Actions: result.RequiredActions, Participants: result.Participants, Observations: result.Observations,
+		Actions: prepareSubjectActions(result.RequiredActions), Participants: result.Participants, Observations: result.Observations,
 	}
 	if subjectSchema == SubjectSchemaV2 {
 		setPrepareSubjectV2Fields(&subject, result.PlannedWrites, result.Placement, request.CallerContext)
@@ -835,6 +835,16 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		state.mailboxConfig = nil
 	}
 	return result, nil
+}
+
+// Authority is a rendering of the plan already bound by the trust digest.
+// Keep display text out of the Apply authorization subject.
+func prepareSubjectActions(actions []PrepareRequiredAction) []PrepareRequiredAction {
+	cloned := slices.Clone(actions)
+	for i := range cloned {
+		cloned[i].Authority = nil
+	}
+	return cloned
 }
 
 func setPrepareSubjectV2Fields(subject *prepareSubject, plannedWrites []PlannedWrite, placement PlacementPreview, callerContext map[string]string) {

@@ -51,6 +51,16 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	if !slices.Equal(kinds, []RequiredActionKind{ActionStaleConversation, ActionTrustConfirmation}) {
 		t.Fatalf("action kinds = %v", kinds)
 	}
+	plain, err := digestCanonical(prepareSubject{Actions: prepareSubjectActions(first.RequiredActions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	displayActions := prepareSubjectActions(first.RequiredActions)
+	displayActions[0].Authority = []string{"display-only text"}
+	redigested, err := digestCanonical(prepareSubject{Actions: displayActions})
+	if err != nil || redigested != plain {
+		t.Fatalf("authority display text changed subject digest: %q, %q, %v", redigested, plain, err)
+	}
 	for _, action := range first.RequiredActions {
 		if !validDigest(action.ActionID) {
 			t.Fatalf("action ID = %q", action.ActionID)
