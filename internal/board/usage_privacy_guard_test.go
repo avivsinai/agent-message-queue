@@ -651,6 +651,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// redacted fields back into values. A raw session ID would become a marker.
 	teamModel := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	prepareNativeTeam(t, snapshot, &teamModel)
+	teamModel.TeamPage.ExecStoreReadError = "record"
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
 	approvals := fixtureToolApprovalSet()
