@@ -8,6 +8,26 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.285.0](https://github.com/avivsinai/agent-message-queue/compare/v0.284.0...v0.285.0) (2026-12-19)
+
+
+### Features
+
+* **instruction:** backfill display aliases for existing owner records ([#2747](https://github.com/avivsinai/agent-message-queue/issues/2747)) ([a6a4e85](https://github.com/avivsinai/agent-message-queue/commit/a6a4e85e1e553de79056a81e986a9b34b4bb91e9))
+* **launch:** add opt-in Claude seat status ([04aad1f](https://github.com/avivsinai/agent-message-queue/commit/04aad1f4904cad7a67de2c8f0837ea03b9e828a5))
+* **launch:** let .amq/launch.json choose the placement target ([#2741](https://github.com/avivsinai/agent-message-queue/issues/2741)) ([ee180f8](https://github.com/avivsinai/agent-message-queue/commit/ee180f823e04c143eaea9e9a148cdf49c066cf84))
+
+
+### Bug Fixes
+
+* **coop:** reinstall co-op hooks and trust them again after this upgrade ([04aad1f](https://github.com/avivsinai/agent-message-queue/commit/04aad1f4904cad7a67de2c8f0837ea03b9e828a5))
+* **workspace:** give each diagnostic git spawn its own budget and type context kills as timeouts ([#2749](https://github.com/avivsinai/agent-message-queue/issues/2749)) ([52724b4](https://github.com/avivsinai/agent-message-queue/commit/52724b4dfee115d0428eab780d65163369b6324f))
+
+
+### Performance Improvements
+
+* **board:** splice incremental history views ([#2750](https://github.com/avivsinai/agent-message-queue/issues/2750)) ([3915323](https://github.com/avivsinai/agent-message-queue/commit/39153232da57ccd7c7b717152bfa03a35abaea23))
+
 ## [0.284.0](https://github.com/avivsinai/agent-message-queue/compare/v0.283.0...v0.284.0) (2026-12-18)
 
 
