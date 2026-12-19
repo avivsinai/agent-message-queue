@@ -434,9 +434,9 @@ terminal-channel gated permission can use `Allow once` with the passkey
 challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
 request body and selected option before `RecordBoardApproval` writes owner
 evidence. The write-token page shows the exact tool and full request text
-before the passkey prompt. Signed Allow requires complete, untruncated,
-display-safe text; otherwise Allow stays terminal-only. External approval
-keeps its signed phone retry path, and
+before the passkey prompt. Signed Allow requires complete, untruncated
+printable ASCII plus newlines; otherwise Allow stays terminal-only. External approval
+keeps its owner-key signed Buzz reply, and
 permission-learning writes keep their separate passkey digest domain. "Answer
 in terminal" writes nothing. A corrupt request, answer or resolution is
 terminal-only and does not hide other dialogs. Board models omit tool input,

@@ -384,7 +384,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	if it.dialog != nil {
 		pi.DialogKey, pi.DialogDigest = it.ID, it.dialog.Digest
-		pi.DialogTool, pi.DialogText = clean(it.dialog.ApprovalTool), clean(it.dialog.ApprovalText)
+		pi.DialogTool, pi.DialogText = it.dialog.ApprovalTool, it.dialog.ApprovalText
 		pi.DialogPermission, pi.DialogFreeText = it.dialog.Permission, it.dialog.FreeText
 	}
 	if it.Bead != "" {

@@ -22,6 +22,19 @@ const boardDialogFileMax = 256 << 10
 // DialogTerminalReason is the fixed public reason for a terminal-only card.
 const DialogTerminalReason = "answer in terminal"
 
+// signedDialogDisplayText limits signed approvals to text the owner can see exactly.
+func signedDialogDisplayText(text string) bool {
+	if text == "" {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		if text[index] != '\n' && (text[index] < 0x20 || text[index] > 0x7e) {
+			return false
+		}
+	}
+	return true
+}
+
 // DialogItem is server-only dialog evidence. It never enters a board JSON or
 // HTML model: AttachDialogs copies only the card facts and private write route.
 type DialogItem struct {
@@ -107,7 +120,7 @@ func SelectDialogApprovalReplay(m Model, requestID, toolCallID string) (InboxDia
 		selected = InboxDialog{ID: request.ID, Binding: record.dialogBinding,
 			Digest:  dialog.BoardActionDigest(dialog.RequestDigest(raw), boardBinding),
 			Options: map[string]int{}, Permission: true, ApprovalRequest: requestID, ToolCallID: toolCallID, ApprovalRoute: record.Route}
-		if request.Complete && !request.Truncated && clean(request.Tool) == request.Tool && clean(request.Text) == request.Text {
+		if request.Complete && !request.Truncated && signedDialogDisplayText(request.Tool) && signedDialogDisplayText(request.Text) {
 			selected.ApprovalTool, selected.ApprovalText = request.Tool, request.Text
 		}
 		for _, option := range request.Options {
@@ -302,7 +315,7 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: dialog.BoardActionDigest(item.Digest, item.Route), Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
 	if validGated {
 		route.ApprovalRequest, route.ToolCallID = req.ApprovalRequest, req.ToolCallID
-		if req.Complete && !req.Truncated && clean(req.Tool) == req.Tool && clean(req.Text) == req.Text {
+		if req.Complete && !req.Truncated && signedDialogDisplayText(req.Tool) && signedDialogDisplayText(req.Text) {
 			route.ApprovalTool, route.ApprovalText = req.Tool, req.Text
 		}
 		if m.ToolApprovals != nil {
@@ -333,7 +346,7 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 	} else {
 		owner.Kind, owner.Title = "permission", "Permission request"
 		owner.Summary = "Deny here or answer in the agent's terminal. Allow requires signed owner approval."
-		owner.NoAnswer = "Allow is not available on this board yet. Answer in terminal to inspect the full request."
+		owner.NoAnswer = "Allow requires the full request on this board. Answer in the terminal to inspect it."
 		for _, option := range req.Options {
 			if validGated && route.ApprovalText != "" && route.ApprovalTool != "" && !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" {
 				if route.ApprovalOption != "" {

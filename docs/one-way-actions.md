@@ -174,11 +174,11 @@ dialog, request body, selected option and tool digest. The server consumes the
 challenge after the Undo hold and records the approval through
 `RecordBoardApproval`. The write-token page shows the exact tool and full
 request text before the passkey prompt. Signed Allow requires complete,
-untruncated, display-safe text; otherwise Allow stays terminal-only. The
+untruncated printable ASCII plus newlines; otherwise Allow stays terminal-only. The
 public model still omits the request text. An unsigned Allow writes nothing.
 Dialog Deny keeps its
 two-click confirmation and uses the existing denial recorder. External
-approval keeps its existing passkey-signed phone retry. Permission-learning
+approval keeps its existing owner-key signed Buzz reply. Permission-learning
 writes keep their separate signed answer digest domain. The server derives
 the tool-call ID, verified operation digest, root and
 membership. Pending queue requests must match the published roster seat and
