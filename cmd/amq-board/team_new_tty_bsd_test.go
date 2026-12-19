@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"testing"
 	"time"
 
@@ -16,8 +17,13 @@ func TestTeamNewConfirmFlushesPendingInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer master.Close()
-	defer slave.Close()
+	for _, terminal := range []io.Closer{master, slave} {
+		t.Cleanup(func() {
+			if err := terminal.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	if _, err := master.WriteString("stale\n"); err != nil {
 		t.Fatal(err)
 	}
