@@ -20,10 +20,9 @@ func actionButtonLabel(action Action, label string) string {
 	return label
 }
 
-// pageInbox is the Inbox view: the headline sentence, the first viewLimit
-// owner items in the model's order (blocking first, then oldest), and the
-// owner's unread mail. More counts the items not shown, so the page does not
-// grow with history; --json keeps every item.
+// pageInbox is the Inbox view. The default shows the first viewLimit owner
+// items; every item stays in the document so a type filter can show all its
+// matches. More counts the rows hidden only from that default.
 type pageInbox struct {
 	Headline, More string
 	GateWarning    string
@@ -49,8 +48,10 @@ type pageInbox struct {
 	BetweenOpen    int
 	BetweenReplied int
 	BetweenUnknown int
+	BetweenClosed  int
 	OpenBetween    []InboxBetweenRow
 	RepliedBetween []InboxBetweenRow
+	ClosedBetween  []InboxBetweenRow
 	UnknownBetween []InboxBetweenRow
 	HasTeams       bool
 	HasWork        bool
@@ -71,6 +72,7 @@ type inboxTemplateItem struct {
 	pageInboxItem
 	WriteToken  string
 	AnswerLimit string
+	BeyondLimit bool
 }
 
 type pageOlderObligations struct {
@@ -315,9 +317,9 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 	}
 	p.NeedsLook = teamNeedsLookCount(m)
-	p.OpenBetween, p.RepliedBetween, p.UnknownBetween = BuildInboxBetween(m.Requests.Recent, now)
-	p.BetweenOpen, p.BetweenReplied, p.BetweenUnknown = len(p.OpenBetween), len(p.RepliedBetween), len(p.UnknownBetween)
-	for _, rows := range [][]InboxBetweenRow{p.OpenBetween, p.RepliedBetween, p.UnknownBetween} {
+	p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween = BuildInboxBetween(m.Requests.Recent, now)
+	p.BetweenOpen, p.BetweenReplied, p.BetweenClosed, p.BetweenUnknown = len(p.OpenBetween), len(p.RepliedBetween), len(p.ClosedBetween), len(p.UnknownBetween)
+	for _, rows := range [][]InboxBetweenRow{p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween} {
 		for i := range rows {
 			rows[i].ID = inboxAnchor("between/" + rows[i].ID)
 			if !p.HasTeams {
@@ -341,11 +343,10 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		if it.Blocking {
 			blocking++
 		}
-		if i < viewLimit {
-			item := newInboxTemplateItem(it, now, "", answerTextLimit())
-			p.shown[item.ID] = true
-			p.Items = append(p.Items, item)
-		}
+		item := newInboxTemplateItem(it, now, "", answerTextLimit())
+		item.BeyondLimit = i >= viewLimit
+		p.shown[item.ID] = true
+		p.Items = append(p.Items, item)
 	}
 	if n := len(inbox.Items) - len(p.Items); n > 0 {
 		p.More = omittedLine(n, "item")

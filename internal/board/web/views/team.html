@@ -46,13 +46,14 @@
       <div class="table-wrap" data-team-list-table><table class="stack agent-table"><caption class="sr-only">Every agent</caption>
         <thead><tr><th scope="col">Agent</th><th scope="col">Team</th><th scope="col">State</th><th scope="col">Doing now</th><th scope="col">Last activity</th></tr></thead>
         <tbody>{{range $.Data.ListRows}}<tr id="{{.ID}}" data-team-list-row data-team-list-groups="{{.Groups}}" data-team-org-open data-team-session="{{.Session}}" data-team-handle="{{.Handle}}"{{if .Coordinator}} data-team-org-coordinator{{end}}>
-          <th scope="row"><button type="button" class="linkish" data-team-list-open data-team-org-open data-team-session="{{.Session}}" data-team-handle="{{.Handle}}"{{if .Coordinator}} data-team-org-coordinator{{end}} aria-expanded="false">{{.Handle}}</button><span class="cell-sub">{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</span></th>
-          <td data-label="Team">{{if .Coordinator}}<span class="muted">All teams</span>{{else}}<button type="button" class="linkish" id="{{.ID}}-team" data-team-org-open data-team-org-lead data-team-session="{{.Session}}" data-team-handle="" aria-expanded="false">{{.Team}}</button>{{end}}</td>
+          <th scope="row"><button type="button" class="linkish" data-team-list-open data-team-org-open data-team-session="{{.Session}}" data-team-handle="{{.Handle}}" data-team-panel-id="{{.PanelID}}"{{if .Coordinator}} data-team-org-coordinator{{end}} aria-expanded="false">{{.Handle}}</button><span class="cell-sub">{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</span></th>
+          <td data-label="Team">{{if .Coordinator}}<span class="muted">All teams</span>{{else if .StandalonePanel}}<span>Not on a team</span>{{else}}<button type="button" class="linkish" id="{{.ID}}-team" data-team-org-open data-team-org-lead data-team-session="{{.Session}}" data-team-handle="" aria-expanded="false">{{.Team}}</button>{{end}}</td>
           <td data-label="State">{{.StateWord}}{{if .Why}}<span class="cell-sub">{{.Why}}</span>{{end}}</td>
           <td data-label="Doing now">{{.Doing}}</td>
           <td data-label="Last activity">{{if .LastAt}}<time datetime="{{.LastAt}}">{{.LastActivity}}</time>{{else}}{{.LastActivity}}{{end}}</td>
         </tr>{{end}}</tbody>
       </table></div>
+      {{range $.Data.ListRows}}{{if .StandalonePanel}}<section class="team-list-panel" id="{{.PanelID}}" data-team-list-panel hidden><h2>{{.Handle}}</h2><p>Not on a team · {{.StateWord}}{{if .Session}} · {{.Session}}{{end}}</p><dl><dt>Agent</dt><dd>{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</dd><dt>Doing now</dt><dd>{{.Doing}}</dd><dt>Last activity</dt><dd>{{.LastActivity}}</dd>{{if .Why}}<dt>State evidence</dt><dd>{{.Why}}</dd>{{end}}</dl></section>{{end}}{{end}}
     </div>
     <div class="team-org-legend" data-team-org-legend></div>
   </section>{{end}}<section class="team-detail" aria-labelledby="team-detail-title" data-team-detail hidden><div class="team-detail-bar"><h2 id="team-detail-title">Details</h2></div><div data-team-detail-body></div></section></div>

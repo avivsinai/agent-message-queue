@@ -6,6 +6,93 @@ import (
 	"time"
 )
 
+func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "base", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "base", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}}},
+		{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead", ValidHandle: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "coder", Role: "coder", ValidHandle: true}},
+		}},
+		{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "", Handle: "base-coder", Role: "coder", Model: "base-model", ValidHandle: true}}}},
+	}, Stations: []Station{
+		{Session: "base", Handle: "coordinator", State: StationQuiet},
+		{Session: "alpha", Handle: "lead", State: StationQuiet},
+		{Session: "alpha", Handle: "coder", State: StationStalled},
+		{Session: "", Handle: "base-coder", State: StationWorking},
+	}}
+	m.Asks = []Ask{{Key: "q", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "coder"}, Opened: now}}
+	m.Inbox.Items = []OwnerItem{{ID: "q", Kind: "question"}}
+	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{"q": {Key: "q", ID: "q", Session: "alpha", From: "coder", Kind: "question"}}}
+	snapshot.fillTeam(&m)
+	if m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 || m.TeamPage.Org.Teams[0].Coders[0].State != "waits" {
+		t.Fatalf("real TeamOrg waiting projection = %+v", m.TeamPage.Org)
+	}
+	rows, filters := buildTeamListRows(m, m.TeamPage.Org)
+	byHandle := map[string]TeamListRow{}
+	for _, row := range rows {
+		byHandle[row.Handle] = row
+	}
+	// Review finding: owner waits do not erase the measured stalled state.
+	if got := byHandle["coder"].Groups; got != "look you" {
+		t.Fatalf("stalled waiting coder groups = %q", got)
+	}
+	// Review finding: non-team stations appear in All and state filters with a real panel.
+	base := byHandle["base-coder"]
+	if base.Team != "Not on a team" || base.Groups != "working" || !base.StandalonePanel || base.PanelID == "" {
+		t.Fatalf("non-team List row = %+v", base)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("List rows = %d, want coordinator, lead, coder, and base seat", len(rows))
+	}
+	counts := map[string]int{}
+	for _, filter := range filters {
+		counts[filter.Kind] = filter.Count
+	}
+	if counts["all"] != 4 || counts["look"] != 1 || counts["you"] != 1 || counts["working"] != 1 {
+		t.Fatalf("List filter counts = %v", counts)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	for _, want := range []string{`data-team-panel-id="` + base.PanelID + `"`, `id="` + base.PanelID + `" data-team-list-panel`, "Not on a team"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("Teams List lacks %q", want)
+		}
+	}
+}
+
+func TestTeamListNonTeamPanelOpensAndReturns(t *testing.T) {
+	source := teamOrgJS
+	start := strings.Index(source, "  function teamPanelParts")
+	end := strings.Index(source, "  function teamPanelRouteArticle")
+	if start < 0 || end < start {
+		t.Fatal("Team panel functions are missing")
+	}
+	block := source[start:end]
+	harness := `
+const vm=require("vm");
+function classes(){return {add(){},remove(){}};}
+function node(id){return {id,hidden:false,parentElement:null,nextSibling:null,children:[],classList:classes(),setAttribute(){},getAttribute(name){return this.attrs&&this.attrs[name];},hasAttribute(name){return name==="data-team-list-panel"&&this.id==="base-panel";},insertBefore(child){child.parentElement=this;},closest(){return homeView;},contains(){return false;},querySelectorAll(){return [];}};}
+const custom=node("base-panel"), alpha=node("team/alpha"), base=node("team/base"), body=node("body"), home=node("home"), panel=node("panel"), workspace=node("workspace");
+const homeView=node("view");homeView.querySelectorAll=function(selector){return selector===".team-session"?[alpha,base]:[];};
+custom.parentElement=home;
+const card=node("card");card.attrs={"data-team-panel-id":"base-panel"};
+const view=node("teams");view.querySelector=function(selector){return {"[data-team-workspace]":workspace,"[data-team-detail]":panel,"[data-team-detail-body]":body}[selector];};view.querySelectorAll=function(){return [];};
+const context={window:{},document:{getElementById(id){return {"base-panel":custom,"team/base":base,"team/alpha":alpha}[id];}},teamPanel:{node:null,home:null,next:null,card:null,session:"",handle:"",route:"team/alpha",coordinator:false,active:false,closed:false}};
+vm.createContext(context);vm.runInContext(SOURCE,context);
+context.openTeamPanel(view,"","base-coder",card,false);
+if(custom.parentElement!==body||custom.hidden||panel.hidden)throw new Error("non-team panel did not open its server section");
+context.closeTeamPanel(view,false);
+if(custom.parentElement!==home||!custom.hidden||!panel.hidden||alpha.hidden||!base.hidden)throw new Error("non-team panel did not return and restore articles");
+`
+	runPageScript(t, harness, block)
+}
+
 func TestTeamListUsesExistingStationFactsAndServerRows(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	org := &TeamOrgPage{

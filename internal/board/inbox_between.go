@@ -29,10 +29,11 @@ type InboxBetweenRow struct {
 }
 
 // BuildInboxBetween partitions requests by exact per-recipient reply evidence.
-// Unscoped recipients and unassessed later history stay unknown. Within each
+// Closed state is independent of replies. Unscoped recipients and unassessed
+// later history stay unknown. Within each
 // partition, newest requests come first, with message keys breaking ties.
-func BuildInboxBetween(requests []Request, now time.Time) (open, replied, unknown []InboxBetweenRow) {
-	open, replied, unknown = []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}
+func BuildInboxBetween(requests []Request, now time.Time) (open, replied, closed, unknown []InboxBetweenRow) {
+	open, replied, closed, unknown = []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}
 	for _, request := range requests {
 		message := request.Message
 		if message.From == reservedHuman || len(request.Recipients) == 0 {
@@ -75,6 +76,18 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, unknow
 			row.Overdue = request.ReplyBy.Before(now)
 		}
 
+		if !request.Open {
+			row.Status = "not open"
+			switch request.ObligationState {
+			case ObligationClosed:
+				row.Status = "closed"
+			case ObligationExpired:
+				row.Status = "expired"
+			}
+			row.Overdue = false
+			closed = append(closed, row)
+			continue
+		}
 		unknownState := false
 		for _, recipient := range request.Recipients {
 			unknownState = unknownState || !recipient.Scoped
@@ -98,12 +111,12 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, unknow
 		row.Read = request.read
 		open = append(open, row)
 	}
-	for _, rows := range [][]InboxBetweenRow{open, replied, unknown} {
+	for _, rows := range [][]InboxBetweenRow{open, replied, closed, unknown} {
 		sort.SliceStable(rows, func(i, j int) bool {
 			return askNewer(Message{Created: rows[i].created, Key: rows[i].key}, Message{Created: rows[j].created, Key: rows[j].key})
 		})
 	}
-	return open, replied, unknown
+	return open, replied, closed, unknown
 }
 
 func inboxBetweenKind(kind string, ruling bool) string {

@@ -78,8 +78,19 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	}
 	m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "review", Kind: "review_request", Since: requestNow})
 	page := buildInboxHTMLPage(m, "", nil)
-	if len(page.Items) != viewLimit || page.Count != viewLimit+1 {
-		t.Fatalf("row limit = %d, Waiting = %d", len(page.Items), page.Count)
+	if len(page.Items) != viewLimit+1 || page.Count != viewLimit+1 {
+		t.Fatalf("rendered rows = %d, Waiting = %d", len(page.Items), page.Count)
+	}
+	// Review finding: a counted kind beyond the default limit appears under its filter.
+	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
+		t.Fatalf("overflow row = %+v", page.Items[viewLimit])
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `data-inbox-beyond-limit="true" hidden`) {
+		t.Fatal("overflow row is not hidden in the default document")
 	}
 	total := 0
 	for _, filter := range page.Filters {
@@ -93,6 +104,26 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if total != page.Count {
 		t.Fatalf("kind counts = %d, All = %d", total, page.Count)
 	}
+}
+
+func TestInboxFilterRevealsEveryMatchingOverflowRow(t *testing.T) {
+	block := pageScriptBlock(t, "  function applyInboxFilter", "  function syncInboxTabs")
+	harness := `
+const vm = require("vm");
+function button(kind) { return {dataset:{inboxFilter:kind},attrs:{},setAttribute(k,v){this.attrs[k]=v;}}; }
+const buttons=[button("all"),button("review")], empty={hidden:true}, more={hidden:false};
+const rows=[{dataset:{inboxKind:"question"},hidden:false},{dataset:{inboxKind:"review",inboxBeyondLimit:"true"},hidden:true}];
+const current={querySelectorAll(){return rows;}};
+const view={querySelector(selector){if(selector==="[data-inbox-current]")return current;if(selector==="[data-inbox-filter-empty]")return empty;if(selector==="[data-inbox-more]")return more;return {hidden:true};},querySelectorAll(){return buttons;}};
+const context={inboxFilter:"all"};vm.createContext(context);vm.runInContext(SOURCE,context);
+context.applyInboxFilter(view,"all");
+if(rows[0].hidden||!rows[1].hidden)throw new Error("default filter showed an overflow row");
+context.applyInboxFilter(view,"review");
+if(!rows[0].hidden||rows[1].hidden||!more.hidden||!empty.hidden)throw new Error("kind filter hid its only overflow match");
+context.applyInboxFilter(view,"all");
+if(rows[0].hidden||!rows[1].hidden||more.hidden)throw new Error("All did not restore the default limit");
+`
+	runPageScript(t, harness, block)
 }
 
 func TestInboxFiltersUseProductionItemKinds(t *testing.T) {

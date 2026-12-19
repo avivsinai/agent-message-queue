@@ -174,8 +174,9 @@
     if (teamPanel.node && teamPanel.home) {
       var next = teamPanel.next && teamPanel.next.parentElement === teamPanel.home ? teamPanel.next : null;
       moveTeamPanelNode(teamPanel.node, teamPanel.home, next);
-      if (teamPanel.node.hasAttribute("data-team-coordinator")) { teamPanel.node.hidden = true; }
-      Array.prototype.forEach.call(teamPanel.home.querySelectorAll(".team-session"), function (article) { article.hidden = article.id !== teamPanel.route; });
+      if (teamPanel.node.hasAttribute("data-team-coordinator") || teamPanel.node.hasAttribute("data-team-list-panel")) { teamPanel.node.hidden = true; }
+      var homeView = teamPanel.home.closest(".view");
+      if (homeView) { Array.prototype.forEach.call(homeView.querySelectorAll(".team-session"), function (article) { article.hidden = article.id !== teamPanel.route; }); }
     }
     teamPanel.node = null;
     teamPanel.home = null;
@@ -186,6 +187,7 @@
     var parts = teamPanelParts(view);
     if (!parts.panel || !parts.body) { return; }
     var node = coordinator ? document.getElementById("team-coordinator") : document.getElementById(teamArticleID(session));
+    if (card && card.getAttribute("data-team-panel-id")) { node = document.getElementById(card.getAttribute("data-team-panel-id")); }
     if (!node) { return; }
     if (teamPanel.node !== node) {
       restoreTeamPanelNode();

@@ -18,6 +18,8 @@ type TeamListRow struct {
 	Groups                string
 	WaitingCount          int
 	Coordinator, Lead     bool
+	PanelID               string
+	StandalonePanel       bool
 }
 
 type TeamListFilter struct {
@@ -47,6 +49,10 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 			Session: node.Session, Handle: node.Handle, Team: teamName,
 			Model: node.Model, State: node.State, StateWord: node.StateWord,
 			WaitingCount: node.WaitingCount, Coordinator: coordinator, Lead: lead,
+			PanelID: teamSessionID(node.Session),
+		}
+		if coordinator {
+			row.PanelID = "team-coordinator"
 		}
 		if row.Model == "" {
 			row.Model = "model not recorded"
@@ -66,14 +72,18 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 				row.LastAt = station.LastActivity.UTC().Format(time.RFC3339)
 			}
 		}
+		state := StationState(node.State)
+		if measured {
+			state = station.State
+		}
 		var groups []string
-		if stationNeedsLook(StationState(node.State)) {
+		if stationNeedsLook(state) {
 			groups = append(groups, "look")
 		}
 		if node.WaitingCount > 0 {
 			groups = append(groups, "you")
 		}
-		switch StationState(node.State) {
+		switch state {
 		case StationWorking:
 			groups = append(groups, "working")
 		case StationQuiet:
@@ -85,7 +95,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 	if org.Root != nil {
 		add(*org.Root, "All teams", true, false)
 	}
+	teamSessions := map[string]bool{}
 	for _, team := range org.Teams {
+		teamSessions[team.Session] = true
 		for _, node := range team.Leads {
 			add(node, team.Name, false, true)
 		}
@@ -94,6 +106,28 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 				add(node, team.Name, false, false)
 			}
 		}
+	}
+	skip := map[teamOrgSeatKey]bool{}
+	models := map[teamOrgSeatKey]string{}
+	for _, group := range m.Roster {
+		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
+			models[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat.Model
+			if seat.Human || seat.Role == "coordinator" {
+				skip[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
+			}
+		}
+	}
+	for _, station := range m.Stations {
+		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
+		if seen[key] || skip[key] || teamSessions[station.Session] {
+			continue
+		}
+		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: models[key],
+			State: string(station.State), StateWord: teamStationWord(station.State)}
+		add(node, "Not on a team", false, false)
+		row := &rows[len(rows)-1]
+		row.StandalonePanel = true
+		row.PanelID = row.ID + "-panel"
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {

@@ -586,7 +586,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	}}
 	snapshot.fillTeam(&m)
 	org := m.TeamPage.Org
-	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "inbox" {
+	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != inboxAnchor("/base#q25") {
 		t.Fatalf("root question or bounded Inbox link = %+v", org)
 	}
 	for _, team := range m.TeamPage.Sessions {

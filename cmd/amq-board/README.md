@@ -217,9 +217,9 @@ Drag pans, and arrow keys pan when the frame itself has focus. Control or
 Command with the wheel and two-touch pinch zoom. Plus and minus zoom and zero
 fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Desktop List is a flat server-rendered table of the
-coordinator and team agents, with state, current owned work, last recorded
-activity, and filters. A row opens the same original article in the side
-panel. Focus reveals an off-screen card, and page replacement restores its
+coordinator, team agents, and non-team stations, with state, current owned
+work, last recorded activity, and filters. Team rows open the original article;
+non-team rows open their own server-rendered section in the side panel. Focus reveals an off-screen card, and page replacement restores its
 frame position. Phone, print, and no-script views retain the nested list.
 The chart adds no execution controls or another data read.
 Team panel behavior, interaction, accessibility, and fallbacks follow the

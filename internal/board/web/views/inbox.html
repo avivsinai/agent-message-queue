@@ -31,7 +31,7 @@
     <div class="work-list">{{range .Owner}}{{template "inbox-item" .}}{{end}}</div>
     {{range .Agents}}<p class="request-note">{{if .Participant.Project}}{{.Participant.Project}} / {{end}}{{.Participant.Session}} / {{.Participant.Handle}}: {{.Count}} · {{if eq .State "live"}}live wake{{else if eq .State "off_or_dormant"}}off or dormant{{else}}unknown{{end}}</p>{{end}}
   </div></details>{{end}}
-  {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
+  {{if .More}}<p class="request-note" data-inbox-more>{{.More}}</p>{{end}}
   </section>
   <section data-inbox-panel="answered" id="inbox/answered">
   {{if not (or .Answered .Decided .DecidedAway .DecidedMore)}}<div class="list"><div class="empty"><h2>No answers yet.</h2><p>Answers you send from Waiting show up here.</p></div></div>{{end}}
@@ -118,6 +118,8 @@
     <div class="list">{{range .OpenBetween}}{{template "between-row" .}}{{else}}<div class="empty"><h2>Every assessed request has a reply.</h2><p>Nothing between agents is waiting.</p></div>{{end}}</div>
     <h2 class="section">Replied <span class="aside">{{.BetweenReplied}}</span></h2>
     <div class="list">{{range .RepliedBetween}}{{template "between-row" .}}{{end}}</div>
+    {{if .ClosedBetween}}<h2 class="section">Closed <span class="aside">{{.BetweenClosed}}</span></h2>
+    <div class="list">{{range .ClosedBetween}}{{template "between-row" .}}{{end}}</div>{{end}}
     {{if .UnknownBetween}}<h2 class="section">Not assessed <span class="aside">{{.BetweenUnknown}}</span></h2>
     <div class="list">{{range .UnknownBetween}}{{template "between-row" .}}{{end}}</div>{{end}}
   </section>
@@ -131,7 +133,7 @@
     <span>{{if eq .Status "replied"}}Reply observed{{else if eq .Status "reply state unknown"}}Replies not assessed{{else}}No reply yet{{end}}</span>{{if .Deadline}}<span{{if .Overdue}} class="flag-warn"{{end}}>Reply by <time datetime="{{.DeadlineAt}}">{{.Deadline}}</time> ({{.DeadlineIn}})</span>{{end}}</p>
   {{with .Read}}<div class="actions"><button type="button" class="btn ghost copy" data-command="{{.Command}}">Copy thread command{{if .ProjectHint}} ({{.ProjectHint}}){{end}}</button><details class="more"><summary>Details</summary><div class="more-body">{{template "cmd" .}}</div></details></div>{{end}}
 </article>{{end}}
-{{define "inbox-item"}}<article class="strip owner-item irow" data-inbox-kind="{{.FilterKind}}"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}}{{if .PermissionLearning}} data-permlearn="true"{{end}}{{if and $.WriteToken .Door}} data-one-way="true"{{end}}{{if .Door}} data-door="{{.Door}}"{{end}}{{if and $.WriteToken .QuestionKey}} tabindex="0"{{end}}{{if and $.WriteToken .GateKey}} data-tool-approval="{{.GateKey}}"{{end}}{{if and $.WriteToken .DialogKey}} data-dialog-item="{{.DialogKey}}" data-dialog-digest="{{.DialogDigest}}"{{if .DialogPermission}} data-dialog-permission="true"{{end}}{{end}}{{if .Audit}} data-owner-audit data-reviewed-event="{{.Audit.ReviewedEvent}}" data-audit-task="{{.Audit.Task}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+{{define "inbox-item"}}<article class="strip owner-item irow" data-inbox-kind="{{.FilterKind}}"{{if .BeyondLimit}} data-inbox-beyond-limit="true" hidden{{end}}{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}}{{if .PermissionLearning}} data-permlearn="true"{{end}}{{if and $.WriteToken .Door}} data-one-way="true"{{end}}{{if .Door}} data-door="{{.Door}}"{{end}}{{if and $.WriteToken .QuestionKey}} tabindex="0"{{end}}{{if and $.WriteToken .GateKey}} data-tool-approval="{{.GateKey}}"{{end}}{{if and $.WriteToken .DialogKey}} data-dialog-item="{{.DialogKey}}" data-dialog-digest="{{.DialogDigest}}"{{if .DialogPermission}} data-dialog-permission="true"{{end}}{{end}}{{if .Audit}} data-owner-audit data-reviewed-event="{{.Audit.ReviewedEvent}}" data-audit-task="{{.Audit.Task}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
 
     <div class="item-main">
       <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>

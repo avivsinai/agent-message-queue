@@ -159,12 +159,14 @@
     var shown = 0;
     var current = view.querySelector("[data-inbox-current]") || view;
     Array.prototype.forEach.call(current.querySelectorAll("[data-inbox-kind]"), function (row) {
-      var visible = inboxFilter === "all" || row.dataset.inboxKind === inboxFilter;
+      var visible = inboxFilter === "all" ? row.dataset.inboxBeyondLimit !== "true" : row.dataset.inboxKind === inboxFilter;
       row.hidden = !visible;
       if (visible) { shown++; }
     });
     var empty = view.querySelector("[data-inbox-filter-empty]");
     if (empty) { empty.hidden = shown !== 0; }
+    var more = view.querySelector("[data-inbox-more]");
+    if (more) { more.hidden = inboxFilter !== "all"; }
   }
   function syncInboxTabs(view) {
     if (!view || view.dataset.view !== "inbox") { return; }

@@ -15,7 +15,7 @@ func inboxBetweenRequest(id string, created time.Time) Request {
 		ID: id, Thread: "p2p/coder-1__lead", From: "coder-1", To: []string{"lead"},
 		Subject: "subject " + id, Kind: "question", Created: created.Format(time.RFC3339Nano),
 	}
-	return Request{Message: message, Summary: "short summary", Recipients: []RequestRecipient{{
+	return Request{Message: message, Open: true, Summary: "short summary", Recipients: []RequestRecipient{{
 		Handle: "lead", Session: "checkout-api", Scoped: true, LaterAssessed: true, DirectReplies: []string{},
 	}}, read: &Action{Argv: []string{"amq", "thread", "--id", id}, Command: "amq thread --id " + id}}
 }
@@ -38,8 +38,12 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	unknown.Recipients[0].Scoped = false
 	base := inboxBetweenRequest("base", inboxBetweenNow.Add(-4*time.Hour))
 	base.Message.Session = ""
+	closed := inboxBetweenRequest("closed", inboxBetweenNow.Add(-5*time.Hour))
+	closed.Open = false
+	closed.ObligationState = ObligationClosed
+	closed.ReplyBy = inboxBetweenNow.Add(-time.Hour)
 
-	gotOpen, gotReplied, gotUnknown := BuildInboxBetween([]Request{unknown, done, open, base}, inboxBetweenNow)
+	gotOpen, gotReplied, gotClosed, gotUnknown := BuildInboxBetween([]Request{unknown, done, open, base, closed}, inboxBetweenNow)
 	if !slices.Equal(inboxBetweenIDs(gotOpen), []string{"open", "base"}) || !slices.Equal(inboxBetweenIDs(gotReplied), []string{"done"}) || !slices.Equal(inboxBetweenIDs(gotUnknown), []string{"unknown"}) {
 		t.Fatalf("partitions = %v, %v, %v", inboxBetweenIDs(gotOpen), inboxBetweenIDs(gotReplied), inboxBetweenIDs(gotUnknown))
 	}
@@ -52,6 +56,10 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	}
 	if gotReplied[0].Kind != "Review" || gotReplied[0].Status != "replied" || gotReplied[0].Read != nil {
 		t.Fatalf("replied row = %+v", gotReplied[0])
+	}
+	// Review finding: a closed request without a direct reply is not open or overdue.
+	if len(gotClosed) != 1 || gotClosed[0].Status != "closed" || gotClosed[0].Overdue || gotClosed[0].Read != nil {
+		t.Fatalf("closed row = %+v", gotClosed)
 	}
 	if gotUnknown[0].Kind != "To-do" || gotUnknown[0].Status != "reply state unknown" || gotUnknown[0].Read != nil {
 		t.Fatalf("unknown row = %+v", gotUnknown[0])
@@ -70,7 +78,7 @@ func TestBuildInboxBetweenDeadlineAndAge(t *testing.T) {
 	done := inboxBetweenRequest("done", inboxBetweenNow.Add(-5*time.Hour))
 	done.ReplyBy = inboxBetweenNow.Add(-time.Hour)
 	done.Recipients[0].DirectReplies = []string{"answer"}
-	open, replied, _ := BuildInboxBetween([]Request{overdue, later, none, done}, inboxBetweenNow)
+	open, replied, _, _ := BuildInboxBetween([]Request{overdue, later, none, done}, inboxBetweenNow)
 
 	row := open[0]
 	if row.Age != "2 h ago" || row.AgeAt != "2026-12-19T10:00:00Z" || row.DeadlineAt != "2026-12-19T11:00:00Z" || row.DeadlineIn != "overdue 1 h" || !row.Overdue {
@@ -93,17 +101,17 @@ func TestBuildInboxBetweenDeadlineAndAge(t *testing.T) {
 func TestBuildInboxBetweenMultipleRecipients(t *testing.T) {
 	request := inboxBetweenRequest("multi", inboxBetweenNow)
 	request.Recipients = append(request.Recipients, RequestRecipient{Handle: "reviewer", Session: "checkout-api", Scoped: true, LaterAssessed: true, DirectReplies: []string{"review"}})
-	open, _, _ := BuildInboxBetween([]Request{request}, inboxBetweenNow)
+	open, _, _, _ := BuildInboxBetween([]Request{request}, inboxBetweenNow)
 	if len(open) != 1 || open[0].To != "lead, reviewer" {
 		t.Fatalf("partial reply = %+v", open)
 	}
 	request.Recipients[0].DirectReplies = []string{"answer"}
-	_, replied, _ := BuildInboxBetween([]Request{request}, inboxBetweenNow)
+	_, replied, _, _ := BuildInboxBetween([]Request{request}, inboxBetweenNow)
 	if len(replied) != 1 {
 		t.Fatalf("all recipients replied = %+v", replied)
 	}
 	request.Recipients[1].Scoped = false
-	_, _, unknown := BuildInboxBetween([]Request{request}, inboxBetweenNow)
+	_, _, _, unknown := BuildInboxBetween([]Request{request}, inboxBetweenNow)
 	if len(unknown) != 1 {
 		t.Fatalf("unassessed recipient = %+v", unknown)
 	}
@@ -114,7 +122,7 @@ func TestBuildInboxBetweenScopedWithoutLaterAssessmentIsOpen(t *testing.T) {
 	request := inboxBetweenRequest("no-thread", inboxBetweenNow)
 	request.Message.Thread = ""
 	request.Recipients[0].LaterAssessed = false
-	open, _, unknown := BuildInboxBetween([]Request{request}, inboxBetweenNow)
+	open, _, _, unknown := BuildInboxBetween([]Request{request}, inboxBetweenNow)
 	if !slices.Equal(inboxBetweenIDs(open), []string{"no-thread"}) || len(unknown) != 0 {
 		t.Fatalf("scoped request without later assessment = %v, unknown %v", open, unknown)
 	}
@@ -128,7 +136,7 @@ func TestBuildInboxBetweenSkipsOwnerRows(t *testing.T) {
 	ownerToAgent.Message.From = reservedHuman
 	agentToOwner := inboxBetweenRequest("agent-owner", inboxBetweenNow)
 	agentToOwner.Recipients[0].Handle = reservedHuman
-	open, replied, unknown := BuildInboxBetween([]Request{ownerToOwner, ownerToAgent, agentToOwner}, inboxBetweenNow)
+	open, replied, _, unknown := BuildInboxBetween([]Request{ownerToOwner, ownerToAgent, agentToOwner}, inboxBetweenNow)
 	if len(open)+len(replied)+len(unknown) != 0 {
 		t.Fatalf("owner rows appeared = %v, %v, %v", open, replied, unknown)
 	}
@@ -138,14 +146,14 @@ func TestBuildInboxBetweenSortsNewestThenKey(t *testing.T) {
 	old := inboxBetweenRequest("old", inboxBetweenNow.Add(-time.Hour))
 	tieB := inboxBetweenRequest("b", inboxBetweenNow)
 	tieA := inboxBetweenRequest("a", inboxBetweenNow)
-	open, _, _ := BuildInboxBetween([]Request{old, tieB, tieA}, inboxBetweenNow)
+	open, _, _, _ := BuildInboxBetween([]Request{old, tieB, tieA}, inboxBetweenNow)
 	if !slices.Equal(inboxBetweenIDs(open), []string{"a", "b", "old"}) {
 		t.Fatalf("sort = %v", inboxBetweenIDs(open))
 	}
 }
 
 func TestBuildInboxBetweenEmpty(t *testing.T) {
-	open, replied, unknown := BuildInboxBetween(nil, inboxBetweenNow)
+	open, replied, _, unknown := BuildInboxBetween(nil, inboxBetweenNow)
 	if open == nil || replied == nil || unknown == nil || len(open)+len(replied)+len(unknown) != 0 {
 		t.Fatalf("empty = %#v, %#v, %#v", open, replied, unknown)
 	}
