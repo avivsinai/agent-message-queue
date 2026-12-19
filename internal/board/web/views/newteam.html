@@ -15,7 +15,7 @@
       {{else}}<p class="newteam-none">No coders: the team lead works alone.</p>{{end}}</div>
       <button type="button" class="newteam-add{{if ge (len (index .Repositories 0).DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len (index .Repositories 0).DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
     </fieldset>
-    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-start>Start team</button><button type="button" class="newteam-cancel" data-view-href="#view-home" data-view-link="home">Cancel</button></div>
+    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-start>Start team</button><button type="button" class="newteam-cancel" data-view-href="#inbox" data-view-link="inbox">Cancel</button></div>
       <section class="newteam-decisions" aria-labelledby="newteam-decisions-title" hidden>
         <h2 id="newteam-decisions-title">A launch decision is required</h2>
         <p>Review the prepared launch decision. The team settings are fixed. Choose one of the offered decisions.</p>

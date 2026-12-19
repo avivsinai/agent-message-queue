@@ -516,7 +516,7 @@ const bareRootHelp = `<!doctype html>
 // exception; every board-data route lives under the token:
 // /<token>/ (the page), /<token>/model.json (the last built model, the same
 // JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
-// /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
+// /<token>/review?event=<id> (the
 // retained source of a current owner-audit question), and POST /<token>/actions. A
 // path without the exact token is 404. A Host other than host or the same-port
 // localhost/127.0.0.1 alias is refused against DNS rebinding. An authenticated
@@ -619,11 +619,6 @@ func (l *Live) Handler(token, host string) http.Handler {
 			_, _ = w.Write(data)
 		case "review":
 			l.writeOwnerAuditReview(w, r)
-		case "refresh":
-			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-			h.Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusAccepted)
-			_ = json.NewEncoder(w).Encode(map[string]string{"refresh": l.Request()})
 		default:
 			http.NotFound(w, r)
 		}

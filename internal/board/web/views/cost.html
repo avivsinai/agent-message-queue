@@ -53,7 +53,7 @@
   </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>{{end}}
   {{if .Kinds}}{{template "cost-turns" .}}{{if not .ProjectSource}}{{template "cost-limits" .}}{{end}}{{end}}
   {{else if .WindowNotice}}
-  {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads.{{if $.HasView "sources"}} <a href="#view-sources">Sources</a> says what this snapshot read.{{end}}</p></div></div>{{end}}
+  {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads.{{if $.HasView "health"}} <a href="#health" data-view-link="health">Health</a> says what this snapshot read.{{end}}</p></div></div>{{end}}
   <section id="usage-models" aria-labelledby="usage-models-heading">
     {{$page := .Outcomes}}
     <h2 id="usage-models-heading">Models</h2>

@@ -759,7 +759,7 @@
     }
     var cancel = page.querySelector(".newteam-cancel");
     if (cancel) {
-      var destination = document.getElementById("view-home") ? "home" : "inbox";
+      var destination = "inbox";
       cancel.dataset.viewHref = "#view-" + destination; cancel.dataset.viewLink = destination;
     }
     var saved = readStore(), selected = saved.working;
@@ -1179,11 +1179,8 @@
               return;
             }
             report((payload.action === "resume.session" ? "Resume" : "Close") + " confirmed by AMQ. Updating the board…", false);
-            try {
-              var refreshed = await fetch("refresh", {cache: "no-store"});
-              if (refreshed.ok) { window.location.reload(); return; }
-            } catch (_) { /* the confirmed state will arrive at the next publication */ }
-            report("AMQ confirmed the action. Click Refresh to read the new state.", false);
+            await check(false);
+            report("AMQ confirmed the action. Try again if the new state is not shown.", false);
             return;
           }
           if (reply && reply.indeterminate) {

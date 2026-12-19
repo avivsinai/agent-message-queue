@@ -19,7 +19,7 @@
       <li><strong>Ready</strong>: assigned and not started, and nothing blocks it.</li>
       <li><strong>Backlog</strong>: everything else that is current: open with no assignee, paused, or admitted by you.</li>
     </ol>
-    <p>A task and pull request share a card when the tracker links the PR or the PR carries a matching Bead trailer. A plain mention leaves the cards separate. Needs you is a flag, not a stage: it says who acts next. {{if $.HasView "history"}}Older finished work is in <a href="#view-history">History</a>.{{end}}</p>
+    <p>A task and pull request share a card when the tracker links the PR or the PR carries a matching Bead trailer. A plain mention leaves the cards separate. Needs you is a flag, not a stage: it says who acts next. Older finished work is in <a href="#work-done">Done</a>.</p>
   </div></details>
   <label class="search search-inline"><span>Search Flow</span><input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label>
   </div>
@@ -27,7 +27,7 @@
     <section class="stage stage-{{.ID}}{{if eq .Count 0}} is-empty{{end}}" aria-labelledby="stage-{{.ID}}">
       <h2 class="stage-head" id="stage-{{.ID}}"><span class="stage-mark" aria-hidden="true"></span><span class="stage-word">{{.Title}}</span> <span class="stage-count">{{.Count}}</span></h2>
       {{if .Cards}}<ul class="stage-cards">{{range .Cards}}{{template "card" (stripArgs "flow" .)}}{{end}}</ul>{{else}}<p class="stage-empty">{{.Empty}}</p>{{end}}
-      {{if and .More ($.HasView "history")}}<a class="stage-more" href="#view-history">{{.More}}</a>{{end}}
+      {{if .More}}<a class="stage-more" href="#work-done">{{.More}}</a>{{end}}
     </section>{{end}}
   </div>
   {{template "dispatch-work" (dispatchWorkArgs "work" .Dispatch $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
