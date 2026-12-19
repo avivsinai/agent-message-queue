@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func issueTeamCreateSignoff(t *testing.T, fixture *signoffFixture, wire signoffW
 
 func TestSignoffTeamCreateBindsCredentialActionConfirmationAndNonce(t *testing.T) {
 	fixture := newSignoffFixture(t)
-	actionID := "A-12345678-0123456789ab"
+	actionID := fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1)
 	confirmation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	wire := teamCreateSignoffWire(t, actionID, fixture.now.Format(time.RFC3339Nano), confirmation)
 	digest := TeamCreateSignoffDigest(fixture.key.CredentialID, actionID, confirmation)
@@ -85,7 +86,7 @@ func TestSignoffTeamCreateBindsCredentialActionConfirmationAndNonce(t *testing.T
 
 func TestSignoffTeamCreateChallengeExpiresBeforeAssertion(t *testing.T) {
 	fixture := newSignoffFixture(t)
-	actionID := "A-12345678-0123456789ab"
+	actionID := fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1)
 	confirmation := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	wire := teamCreateSignoffWire(t, actionID, fixture.now.Format(time.RFC3339Nano), confirmation)
 	digest := TeamCreateSignoffDigest(fixture.key.CredentialID, actionID, confirmation)
@@ -104,14 +105,14 @@ func TestSignoffTeamCreateChallengeExpiresBeforeAssertion(t *testing.T) {
 
 func TestSignoffDecodeRefusesCrossDomainFields(t *testing.T) {
 	fixture := newSignoffFixture(t)
-	team := teamCreateSignoffWire(t, "A-12345678-0123456789ab", fixture.now.Format(time.RFC3339Nano), "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+	team := teamCreateSignoffWire(t, fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1), fixture.now.Format(time.RFC3339Nano), "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
 	for _, test := range []struct {
 		name string
 		wire signoffWire
 	}{
-		{name: "answer action id", wire: signoffWire{Action: "answer", Item: "item", Option: "go", ActionID: "A-12345678-0123456789ab"}},
+		{name: "answer action id", wire: signoffWire{Action: "answer", Item: "item", Option: "go", ActionID: "A-1"}},
 		{name: "answer payload", wire: signoffWire{Action: "answer", Item: "item", Option: "go", Payload: `{}`}},
-		{name: "dialog action id", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, ActionID: "A-12345678-0123456789ab"}},
+		{name: "dialog action id", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, ActionID: "A-1"}},
 		{name: "dialog payload", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, Payload: `{}`}},
 		{name: "team expect", wire: func() signoffWire {
 			wire := team
@@ -130,7 +131,7 @@ func TestSignoffDecodeRefusesCrossDomainFields(t *testing.T) {
 
 func TestSignoffTeamCreateChangedConfirmationConsumesChallenge(t *testing.T) {
 	fixture := newSignoffFixture(t)
-	actionID := "A-12345678-0123456789ab"
+	actionID := fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1)
 	confirmation := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	wire := teamCreateSignoffWire(t, actionID, fixture.now.Format(time.RFC3339Nano), confirmation)
 	digest := TeamCreateSignoffDigest(fixture.key.CredentialID, actionID, confirmation)

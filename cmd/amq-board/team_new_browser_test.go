@@ -478,7 +478,11 @@ func TestTeamNewBrowserInvalidAssertionsRefuseBeforeReserve(t *testing.T) {
 			return query
 		}},
 		{name: "other action", proof: func(query board.AnswerRequest, preview teamNewBrowserPreview, credential string) board.AnswerRequest {
-			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, "A-12345678-0123456789ab", preview.ConfirmationDigest), credential)
+			otherActionID := preview.ActionID[:len(preview.ActionID)-1] + "0"
+			if otherActionID == preview.ActionID {
+				otherActionID = preview.ActionID[:len(preview.ActionID)-1] + "1"
+			}
+			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, otherActionID, preview.ConfirmationDigest), credential)
 			return query
 		}},
 		{name: "expired", proof: func(query board.AnswerRequest, preview teamNewBrowserPreview, credential string) board.AnswerRequest {
