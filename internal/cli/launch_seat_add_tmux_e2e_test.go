@@ -4,7 +4,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,7 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
-	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
@@ -245,76 +243,4 @@ exec /bin/sleep 60
 			}
 		})
 	}
-	testSeatAddRealTmuxJournalRetry(t, amqBinary, project, sessionRoot, xdgState, env, root, providerLog, socketDir)
-}
-
-func testSeatAddRealTmuxJournalRetry(t *testing.T, amqBinary, project, sessionRoot, xdgState string, env []string, root *fsq.DeliveryRoot, providerLog, socketDir string) {
-	t.Helper()
-	args := []string{"launch", "seat", "add", "--session", "collab", "--handle", "crashworker", "--adapter", "claude"}
-	trustSeatAddDryRun(t, amqBinary, project, sessionRoot, xdgState, env, args...)
-	t.Chdir(project)
-	for _, entry := range env {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			t.Setenv(key, value)
-		}
-	}
-	for _, key := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession, envGlobalRoot, envMe} {
-		previous, present := os.LookupEnv(key)
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if present {
-				_ = os.Setenv(key, previous)
-			}
-		})
-	}
-	previousBackends, previousAdapters := launchBackends, launchAdapters
-	previousPath, previousTerminal := launchAMQPath, launchIsTerminal
-	previousHostIdentity := launchHostIdentity
-	t.Cleanup(func() {
-		launchBackends, launchAdapters = previousBackends, previousAdapters
-		launchAMQPath, launchIsTerminal = previousPath, previousTerminal
-		launchHostIdentity = previousHostIdentity
-		seatAddReconcileCrashHook = nil
-	})
-	launchBackends = func() map[string]launch.Backend {
-		return map[string]launch.Backend{launch.LauncherTMux: launch.NewTmuxBackend("tmux")}
-	}
-	launchAdapters = defaultLaunchAdapters
-	launchAMQPath = func() string { return amqBinary }
-	launchIsTerminal = func() bool { return false }
-	launchHostIdentity = launch.RequestHostIdentity
-	seatAddReconcileCrashHook = func(stage string) error {
-		if stage == "journal_written" {
-			return errors.New("injected crash after journal write")
-		}
-		return nil
-	}
-	options := launchSeatAddOptions{session: "collab", handle: "crashworker", adapter: "claude", json: true}
-	first, firstErr := executeLaunchSeatAdd(options)
-	if firstErr == nil || !first.DeclarationWritten || first.RetryCommand == "" {
-		t.Fatalf("journal crash result = %+v, error=%v", first, firstErr)
-	}
-	journal, err := launch.LoadJournal(root)
-	if err != nil {
-		t.Fatalf("join journal missing after crash: %v", err)
-	}
-	seatAddReconcileCrashHook = nil
-	second, secondErr := executeLaunchSeatAdd(options)
-	if secondErr != nil || second.ExitCode != 0 || second.DeclarationWritten || second.Reason == "launch_lease_unavailable" {
-		host, _ := launchHostname()
-		t.Fatalf("journal retry result = %+v, error=%v, journal host=%q request host=%q", second, secondErr, journal.HostIdentity, launchHostIdentity(host))
-	}
-	if _, err := launch.LoadJournal(root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("join journal remains after recovery: %v", err)
-	}
-	registration := roster.ClassifyAt(roster.For(sessionRoot, filepath.Dir(sessionRoot)), sessionRoot, "crashworker")
-	if registration.Status != roster.Declared {
-		t.Fatalf("crashworker registration = %+v", registration)
-	}
-	waitForProviderLog(t, providerLog, socketDir, "crashworker ")
-	waitForHermeticWakeLock(t, socketDir, sessionRoot, "crashworker")
-	waitForSeatAddHookEvidence(t, sessionRoot, "crashworker", providerLog)
 }

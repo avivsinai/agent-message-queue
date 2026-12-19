@@ -199,43 +199,6 @@ func ensureAMQHomeFor(dir string) error {
 	return err
 }
 
-// Load returns the active session record without selecting a digest. Legacy
-// project trust remains separate until an ordinary trust decision migrates it.
-func (store *TrustStore) Load() (TrustRecord, bool, error) {
-	if store == nil {
-		return TrustRecord{}, false, fmt.Errorf("missing trust store")
-	}
-	record, err := store.readRecord(store.dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return TrustRecord{}, false, nil
-	}
-	if err != nil {
-		return TrustRecord{}, false, err
-	}
-	return record, true, nil
-}
-
-// Clear removes the active session record and leaves any legacy project record
-// untouched. It is used to roll back a trust decision whose write was refused.
-func (store *TrustStore) Clear() error {
-	if store == nil {
-		return fmt.Errorf("missing trust store")
-	}
-	identity, err := fsq.SnapshotDeliveryRoot(store.dir)
-	if err != nil {
-		return err
-	}
-	root, err := fsq.OpenDeliveryRoot(store.dir, identity)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Remove("trust.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // LoadForDigest returns no record when the plan changed. Malformed, unreadable,
 // cross-project, or overly permissive state is an error and must fail closed.
 func (store *TrustStore) LoadForDigest(digest string) (TrustRecord, bool, error) {

@@ -5,13 +5,19 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -30,27 +36,6 @@ func (r *seatAddPromptReader) Read(p []byte) (int, error) {
 		r.mutate()
 	}
 	return copy(p, "y\n"), nil
-}
-
-func seatAddCurrentTrust(t *testing.T, project string) (launch.TrustRecord, *launch.TrustStore) {
-	t.Helper()
-	stateDir, err := launchStateDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := launch.OpenSessionTrustStore(stateDir, project, "", filepath.Join(project, defaultCoopRoot, "collab"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(store.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record launch.TrustRecord
-	if err := json.Unmarshal(data, &record); err != nil || record.SemanticDigest == "" {
-		t.Fatalf("original trust = %s, decode=%v", data, err)
-	}
-	return record, store
 }
 
 func writeSeatAddReviewerRole(t *testing.T, project string) {
@@ -620,11 +605,10 @@ func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
 
 // Admission refuses apply without writing; dry-run remains a read-only preview.
 func TestLaunchSeatAddAdmissionRefusalPrecedesWrite(t *testing.T) {
-	project, declaration := prepareSeatAddCLI(t)
-	originalTrust, trustStore := seatAddCurrentTrust(t, project)
+	_, declaration := prepareSeatAddCLI(t)
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{} }
 	dryResult, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", dry: true})
-	if err != nil || dryResult.ExitCode != 0 || dryResult.DeclarationWritten {
+	if err != nil || dryResult.DeclarationDigest == "" || dryResult.DeclarationWritten {
 		t.Fatalf("dry-run result = %+v, error=%v", dryResult, err)
 	}
 	launchIsTerminal = func() bool { return true }
@@ -641,15 +625,11 @@ func TestLaunchSeatAddAdmissionRefusalPrecedesWrite(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("declaration changed: %s, %v", after, err)
 	}
-	if _, trusted, trustErr := trustStore.LoadForDigest(originalTrust.SemanticDigest); trustErr != nil || !trusted {
-		t.Fatalf("original declaration trust = %v, %v", trusted, trustErr)
-	}
 }
 
 // A join refusal after the ordinary trust decision must not write the declaration.
 func TestLaunchSeatAddJoinRefusalDoesNotWriteDeclaration(t *testing.T) {
-	project, declaration := prepareSeatAddCLI(t)
-	originalTrust, trustStore := seatAddCurrentTrust(t, project)
+	_, declaration := prepareSeatAddCLI(t)
 	launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend).inspect = launch.InspectUnknown
 	before, err := os.ReadFile(declaration)
 	if err != nil {
@@ -665,8 +645,223 @@ func TestLaunchSeatAddJoinRefusalDoesNotWriteDeclaration(t *testing.T) {
 	if err != nil || result.ExitCode != ExitActionRequired || result.Reason == "" || result.Reason == "untrusted_config_digest" || result.DeclarationWritten || promptReads != 1 || readErr != nil || string(after) != string(before) {
 		t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, err, promptReads)
 	}
-	if _, trusted, trustErr := trustStore.LoadForDigest(originalTrust.SemanticDigest); trustErr != nil || !trusted {
-		t.Fatalf("original declaration trust = %v, %v", trusted, trustErr)
+}
+
+// Setup sessions without a session config previously failed after writing the declaration.
+func TestLaunchSeatAddUsesBaseRosterWithoutSessionConfig(t *testing.T) {
+	project, _ := prepareSeatAddCLI(t)
+	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := os.WriteFile(filepath.Join(project, defaultCoopRoot, "meta", "config.json"), []byte(`{"version":1,"agents":["claude"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(sessionRoot, "meta", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.ExitCode != 0 || !result.DeclarationWritten {
+		t.Fatalf("add without session config = %+v, error=%v", result, err)
+	}
+	cfg, err := config.LoadConfig(filepath.Join(project, defaultCoopRoot, "meta", "config.json"))
+	if err != nil || !slices.Contains(cfg.Agents, "worker") {
+		t.Fatalf("base roster = %+v, error=%v", cfg, err)
+	}
+	if _, err := os.Stat(filepath.Join(sessionRoot, "meta", "config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("add created a session config: %v", err)
+	}
+}
+
+// A trust prompt previously held the session lease and blocked close and seat operations.
+func TestLaunchSeatAddTrustPromptDoesNotHoldLease(t *testing.T) {
+	project, _ := prepareSeatAddCLI(t)
+	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"), identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	prompt := &seatAddPromptReader{}
+	var promptErr error
+	prompt.mutate = func() {
+		lease, acquireErr := launch.AcquireLease(root, "11111111-1111-4111-8111-111111111111")
+		if acquireErr != nil {
+			promptErr = acquireErr
+			return
+		}
+		promptErr = lease.Release()
+	}
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(prompt) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.ExitCode != 0 || promptErr != nil {
+		t.Fatalf("prompt lease result = %+v, error=%v, prompt lease=%v", result, err, promptErr)
+	}
+}
+
+// A completed add reused the old generation, so a stale --if-generation token still passed.
+func TestLaunchSeatAddAdvancesGeneration(t *testing.T) {
+	project, _ := prepareSeatAddCLI(t)
+	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"), identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	before, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Revision = "33333333-3333-4333-8333-333333333333"
+	lease, err := launch.AcquireLease(root, before.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteBinding(root, lease, before); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	first, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || first.ExitCode != 0 {
+		t.Fatalf("first add = %+v, error=%v", first, err)
+	}
+	after, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.EffectiveGeneration() == before.EffectiveGeneration() {
+		t.Fatalf("generation stayed %q", after.EffectiveGeneration())
+	}
+	stale, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "other", adapter: "claude", generation: before.EffectiveGeneration()})
+	if err != nil || stale.Reason != "generation_mismatch" || stale.DeclarationWritten {
+		t.Fatalf("stale generation add = %+v, error=%v", stale, err)
+	}
+}
+
+// A retry minted a new nonce instead of reusing the journal one, blocking recovery of the open journal.
+func TestLaunchSeatAddRetryReusesJournalNonce(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	original, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := launch.AppendProjectAgentDeclaration(original, "claude", json.RawMessage(`{"adapter":"claude","command":["claude"],"handle":"worker","resume_policy":"resume"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setupWriteAtomicIfChanged(project, setupConfigPath, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := launch.ParseProjectConfig(declaration, updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	request, err := sessionLaunchRequest(project, "collab", root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalNonce := "22222222-2222-4222-8222-222222222222"
+	if binding.EffectiveGeneration() == journalNonce {
+		t.Fatal("test nonce must differ from the binding")
+	}
+	lease, err := launch.AcquireLease(root, journalNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Revision = binding.LaunchNonce
+	binding.LaunchNonce = journalNonce
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	request.DryRun = true
+	request.HeldLease = lease
+	preview, err := launch.Reconcile(request)
+	if err != nil || preview.Plan == nil {
+		t.Fatalf("journal plan = %+v, error=%v", preview, err)
+	}
+	planDigest, err := preview.Plan.SemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := launch.LoadConversation(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := slices.Clone(preview.Agents)
+	for i := range agents {
+		agents[i].Code = 0
+		agents[i].Reason = ""
+	}
+	journal, err := launch.NewLaunchJournal(request, launch.LauncherTMux, backend.Detect(), *preview.Plan, planDigest, journalNonce, agents, []launch.ConversationRecord{conversation, {Version: launch.ConversationVersion, Handle: "worker", State: launch.CapturePending, LaunchNonce: journalNonce}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectSum := sha256.Sum256([]byte(canonicalProject))
+	sessionSum := sha256.Sum256([]byte("collab"))
+	sessionName := fmt.Sprintf("amq-%s-%s-%s-%s", filepath.Base(canonicalProject), hex.EncodeToString(projectSum[:5]), "collab", hex.EncodeToString(sessionSum[:4]))
+	joinBinding := binding
+	joinBinding.Resources.Resources = append([]launch.ResourceIdentity{
+		{OpaqueID: "tmux:v1:session:$1:" + sessionName},
+		{OpaqueID: "tmux:v1:epoch:1234"},
+		{OpaqueID: "tmux:v1:start:1000"},
+	}, joinBinding.Resources.Resources...)
+	if err := launch.WriteBinding(root, lease, joinBinding); err != nil {
+		t.Fatal(err)
+	}
+	journal.JoinBinding = &joinBinding
+	journal.JoinKept = []string{"claude"}
+	if err := launch.WriteJournal(root, lease, journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	backend.afterCreate = func(create launch.CreateRequest) {
+		if !create.JoinRetry || len(create.Plan.Agents) == 0 || create.Plan.Agents[0].LaunchNonce != journalNonce {
+			t.Errorf("join retry = %v, plan=%+v", create.JoinRetry, create.Plan.Agents)
+		}
+	}
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || result.ExitCode != 0 || result.Outcome == string(launch.OutcomeNoAction) {
+		t.Fatalf("journal retry = %+v, error=%v", result, err)
+	}
+	if _, err := launch.LoadJournal(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("journal remains after retry: %v", err)
+	}
+	registered, err := config.LoadConfig(filepath.Join(sessionRoot, "meta", "config.json"))
+	if err != nil || !slices.Contains(registered.Agents, "worker") {
+		t.Fatalf("session roster = %+v, error=%v", registered, err)
 	}
 }
 
@@ -719,7 +914,7 @@ func TestLaunchSeatAddLeaseAndWriteRaceChecks(t *testing.T) {
 		written             bool
 		hook                func(*testing.T, *fsq.DeliveryRoot, string, *launch.Lease)
 	}{
-		{name: "generation under lease", reason: "generation_mismatch", point: "after_lease", hook: func(t *testing.T, root *fsq.DeliveryRoot, _ string, lease *launch.Lease) {
+		{name: "generation under lease", reason: "generation_mismatch", point: "after_admission", hook: func(t *testing.T, root *fsq.DeliveryRoot, _ string, lease *launch.Lease) {
 			binding, err := launch.LoadBinding(root)
 			if err != nil {
 				t.Fatal(err)

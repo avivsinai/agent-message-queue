@@ -310,46 +310,17 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		}
 	}
 
-	nonce := binding.EffectiveGeneration()
-	journal, journalErr := launch.LoadJournal(pinned)
-	hasJournal := journalErr == nil
-	if errors.Is(journalErr, os.ErrNotExist) {
-		journalErr = nil
-	} else if journalErr == nil {
-		nonce = journal.LaunchNonce
-	}
-	if journalErr != nil {
-		return result, journalErr
-	}
-	lease, err := launch.AcquireLease(pinned, nonce)
-	if err != nil {
-		return result, err
-	}
-	defer func() { _ = lease.Release() }()
-	seatAddCrashPoint("after_lease", pinned, lease)
-	var originalTrust launch.TrustRecord
-	originalTrustPresent := false
-	if request.TrustStore != nil {
-		originalTrust, originalTrustPresent, err = request.TrustStore.Load()
-		if err != nil {
-			return result, err
-		}
-	}
-
 	request.DryRun = false
-	request.HeldLease = lease
 	request.CrashHook = seatAddReconcileCrashHook
-	request.AfterAdmission = func() error {
+	request.AfterAdmission = func(lease *launch.Lease) error {
 		seatAddCrashPoint("after_admission", pinned, lease)
-		if !hasJournal {
-			latestBinding, err := launch.LoadBinding(pinned)
-			if err != nil {
-				return err
-			}
-			result.Generation = latestBinding.EffectiveGeneration()
-			if latestBinding.LaunchNonce == "" || latestBinding.EffectiveGeneration() != binding.EffectiveGeneration() {
-				return errSeatAddGenerationMismatch
-			}
+		latestBinding, err := launch.LoadBinding(pinned)
+		if err != nil {
+			return err
+		}
+		result.Generation = latestBinding.EffectiveGeneration()
+		if latestBinding.LaunchNonce == "" || latestBinding.EffectiveGeneration() != binding.EffectiveGeneration() {
+			return errSeatAddGenerationMismatch
 		}
 		seatAddCrashPoint("before_declaration_write", pinned, lease)
 		latest, err := os.ReadFile(declarationPath)
@@ -381,23 +352,18 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		}
 		request.Config = reloaded
 		result.RetryCommand = seatAddRetryCommand(options)
-		_, err = config.AddAgents(pinned.Base(), []string{options.handle}, func(root *fsq.DeliveryRoot, _ func(string) bool) error {
-			return fsq.EnsureAgentDirs(root.Base(), options.handle)
+		rosterRoot := pinned.Base()
+		if _, statErr := pinned.Stat("meta/config.json"); errors.Is(statErr, os.ErrNotExist) {
+			rosterRoot = filepath.Dir(rosterRoot)
+		} else if statErr != nil {
+			return statErr
+		}
+		_, err = config.AddAgents(rosterRoot, []string{options.handle}, func(_ *fsq.DeliveryRoot, _ func(string) bool) error {
+			return fsq.EnsureAgentDirs(pinned.Base(), options.handle)
 		})
 		return err
 	}
 	launched, err := launch.Reconcile(request)
-	if !result.DeclarationWritten && request.TrustStore != nil {
-		var restoreErr error
-		if originalTrustPresent {
-			restoreErr = request.TrustStore.Replace(originalTrust)
-		} else {
-			restoreErr = request.TrustStore.Clear()
-		}
-		if restoreErr != nil {
-			return result, fmt.Errorf("restore launch trust after unwritten seat add: %w", restoreErr)
-		}
-	}
 	if errors.Is(err, errSeatAddDeclarationChanged) {
 		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
 		return result, nil

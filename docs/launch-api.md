@@ -1163,10 +1163,11 @@ declaration requires the same terminal trust prompt as `amq launch`. Seat add
 needs a person to approve the changed declaration; scripted adds use the
 launch API `trust_exact_subject` decision. Non-interactive or JSON application
 of an untrusted digest refuses before writing and names that API. Dry-run
-never changes trust; for a new seat it can return `untrusted_config_digest`
-before join admission. Application revalidates admission before writing. An
-already trusted digest can be applied with `--json`. Trust is scoped to the project and session, so copying the edited
-declaration to another project does not copy approval.
+never changes trust; a new seat's untrusted digest prevents join-admission
+preview. Application revalidates admission before writing. An already
+trusted digest can be applied with `--json`. Trust is scoped to the project
+and session, so copying the edited declaration to another project does not
+copy approval.
 
 The command uses the ordinary launch trust decision and holds the session
 launch lease across its original-bytes compare, atomic declaration write,
