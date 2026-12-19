@@ -903,7 +903,7 @@ Older releases refuse that seat (code 6) and can start the other seats.
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
-Codex and Pi retain their read-only startup checks and evidence-bounded doorbell hold. Guarded and native Claude keep their existing Startup behavior and trust-record release.
+Codex and Pi retain their read-only startup checks and evidence-bounded doorbell hold. Guarded Claude keeps its existing Startup behavior and trust-record release. Native Claude keeps its existing `SessionStart` and prompt-hook release; a trust record does not release it.
 
 ## Managed startup hold
 
@@ -915,7 +915,8 @@ trust. Cursor retains its existing hold when its dialog hook is installed.
 
 | Provider | Automatic Startup release |
 | --- | --- |
-| Guarded or native Claude | Existing trust-record, `SessionStart`, or prompt-hook release, unchanged |
+| Guarded Claude | Existing trust-record, `SessionStart`, or prompt-hook release, unchanged |
+| Native Claude | Existing launch-local `SessionStart` or prompt-hook release; a trust record does not release it |
 | Fresh Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
 | Managed Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
 | Cursor | The installed session-start or prompt hook, as before |

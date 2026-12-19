@@ -997,12 +997,16 @@ func codexStartupHoldHint(root, handle string) (opsHint, bool) {
 // codexStartupHookRelease says how the Codex dialog hook releases a
 // Startup hold. coop exec writes the marker only while that hook is
 // installed and trusted.
-const codexStartupHookRelease = "the launch-owned rollout releases it at session_meta or a later root turn"
+const codexStartupHookRelease = "the Codex dialog hook releases it at the first prompt typed in that Codex session"
+const codexStartupRolloutRelease = "the launch-owned rollout releases it at session_meta or a later root turn"
 
 // codexStartupHoldRelease says why a Codex Startup marker holds the
 // doorbell, what releases it, and the remedy.
 func codexStartupHoldRelease(marker wakeDialogMarker) string {
 	hook := codexStartupHookRelease
+	if marker.RolloutEvidence {
+		hook = codexStartupRolloutRelease
+	}
 	switch {
 	case marker.Kind == wakeStartupKindResumeDir:
 		return "Codex resumes the thread in its own directory or may ask which directory to use (tui.resume_cwd is session or cannot be read), where a trust, hook review or directory screen can show; " + hook
