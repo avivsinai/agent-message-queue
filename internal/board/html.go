@@ -23,8 +23,6 @@ var (
 	viewTemplates embed.FS
 	//go:embed web/page.css
 	basePageCSS string
-	//go:embed web/coders.css
-	codersCSS string
 	//go:embed web/page.js
 	basePageJS string
 	//go:embed web/signoff.js
@@ -32,7 +30,7 @@ var (
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS + "\n" + inboxCSS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + inboxCSS
 	pageJS  = signoffJS + "\n" + basePageJS + "\n" + teamJS + "\n" + teamOrgJS + "\n" + inboxJS
 )
 
@@ -161,7 +159,6 @@ type pageData struct {
 	DefaultView              string
 	BrandView                string
 	Navigation               string
-	Appearance               string
 	PageSet                  bool
 	NewTeamHook, TeamsHook   bool
 	PrimaryNav, SecondaryNav []viewLink
@@ -484,7 +481,6 @@ func buildPage(m Model, regenerate string) pageData {
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
 		Dir:             project,
-		Appearance:      m.Config.Appearance,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.

@@ -41,6 +41,7 @@ type pageFlow struct {
 	Legend   string
 	Coverage pageGaps
 	Stages   []pageStage
+	Dispatch projectDispatchPage
 	// Attention is the one line that says what waits on the owner and
 	// links to the Inbox; it replaces the Needs you tiles and the unread
 	// gates.
@@ -77,7 +78,7 @@ var stageEmpty = map[Stage]string{
 // buildFlowPage renders Flow: one column per stage, with one attention line
 // that links to the Inbox, where what waits on the owner lives.
 func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
-	f := pageFlow{Legend: flowLegend}
+	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m)}
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		st := pageStage{ID: string(v.ID), Title: v.Title, Count: len(v.CardIDs) + v.Omitted, Empty: stageEmpty[v.ID]}
@@ -468,6 +469,7 @@ func costViewPage(p *pageData, m Model) any {
 	}
 	usage, notice := costViewUsage(m.Usage, window)
 	cost := buildCostPage(usage, m.GeneratedAt)
+	cost.Outcomes = modelsViewPage(m)
 	if window != "" && usage != nil {
 		cost.Quotas = quotaItems(usage.Accounts, m.GeneratedAt)
 	}

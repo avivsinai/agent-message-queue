@@ -1,14 +1,13 @@
-<section class="view view-projects" id="view-{{.ID}}" data-view="{{.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} aria-labelledby="heading-{{.ID}}">
-  {{$page := .Data}}
+{{define "work-projects"}}<section class="work-projects" id="work-projects" aria-labelledby="heading-projects">
+  {{$page := .Data.Dispatch}}
   {{$set := $page.Set}}
   <header class="view-heading">
-    <h1 id="heading-{{.ID}}">{{.Title}}</h1>
+    <h2 id="heading-projects">Projects</h2>
     <p class="subline">Projects are the work, repos are the code, areas join them. Each piece is usually one PR.</p>
   </header>
-  {{template "dispatch-work" (dispatchWorkArgs .ID $page $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
   {{if or (eq $set.State "refused") (eq $set.State "unavailable")}}
   <p class="read-error" data-state="{{$set.State}}">{{projectSetWhy $set}}</p>
-  <p class="piece-note">See <a data-view-link="sources" href="#view-sources">Sources</a> for board readiness.</p>
+  <p class="piece-note">See <a data-view-link="health" href="#health">Health</a> for board readiness.</p>
   {{else if eq $set.State "empty"}}
     {{if not (or $page.Ready $page.InProgress)}}
   <p class="empty" data-availability="not_recorded">No projects are configured.</p>
@@ -26,7 +25,7 @@
     {{range $project := $set.Projects}}
     <section class="projects-card" data-project-id="{{.Key}}" aria-labelledby="project-{{.Key}}-title"{{if .ErrorCode}} data-error-code="{{.ErrorCode}}"{{end}}>
       <div class="projects-head">
-        <h2 id="project-{{.Key}}-title">{{projectTitle .ProjectRecord}}</h2>
+        <h3 id="project-{{.Key}}-title">{{projectTitle .ProjectRecord}}</h3>
         <span class="projects-summary">{{if .ErrorCode}}Unavailable{{else}}{{projectPieceSummary .ProjectRecord}}{{end}}</span>
       </div>
       {{with .Lead}}<p class="projects-line">Lead lane: {{.}}</p>{{end}}
@@ -95,4 +94,4 @@
   <p class="piece-note" data-availability="unavailable">Teams outside every project area: unknown while a project cannot be read.</p>
   {{end}}{{end}}
   {{end}}
-</section>
+</section>{{end}}

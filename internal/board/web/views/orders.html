@@ -1,9 +1,50 @@
-<section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
-  <div class="view-heading"><h1 id="heading-{{.ID}}">{{.Title}}</h1></div>
-  {{if .WriteToken}}<form data-add-order hidden><label>New standing order<textarea name="text" rows="3" required></textarea></label> <label>Audience<select name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label>Role or session name<input name="audience_name" autocomplete="off"></label> <button type="submit">Add order</button><p role="status"></p></form>{{end}}
-  <div class="work-list">{{range .Data}}
+<section class="view" id="view-{{.Route}}" data-view="{{.Route}}" aria-labelledby="heading-{{.Route}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
+  <div class="view-heading"><div><h1 id="heading-{{.Route}}">{{.Title}}</h1><p class="view-description">Standing rules apply all the time. One-time instructions are tracked until they are done.</p></div></div>
+  <h2>Standing rules</h2>
+  {{if .WriteToken}}<form data-add-order hidden><label>New standing rule<textarea name="text" rows="3" required></textarea></label> <label>Audience<select name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label>Role or session name<input name="audience_name" autocomplete="off"></label> <button type="submit">Add rule</button><p role="status"></p></form>{{end}}
+  <div class="work-list">{{range .Data.Orders}}
     <article class="strip"><div class="item-main"><p class="order-body">{{.Body}}</p><p class="item-meta">{{.Audience}} · {{.Sender}} · <time datetime="{{.Created}}">{{.Created}}</time></p>
-    {{if $.WriteToken}}<form data-change-order="{{.Key}}" hidden><label>Replacement order<textarea name="text" rows="3" required>{{.Body}}</textarea></label> <button type="submit">Change order</button><p role="status"></p></form>
-    <form data-withdraw-order="{{.Key}}" hidden><button type="submit">Withdraw order</button><p role="status"></p></form>{{end}}</div></article>
-  {{else}}<div class="empty"><h2>No active standing orders.</h2></div>{{end}}</div>
+    {{if $.WriteToken}}<form data-change-order="{{.Key}}" hidden><label>Replacement rule<textarea name="text" rows="3" required>{{.Body}}</textarea></label> <button type="submit">Change rule</button><p role="status"></p></form>
+    <form data-withdraw-order="{{.Key}}" hidden><button type="submit">Remove rule</button><p role="status"></p></form>{{end}}</div></article>
+  {{else}}<div class="empty"><h2>No active standing rules.</h2></div>{{end}}</div>
+
+  <section data-owner-instructions aria-labelledby="rules-instructions-heading">
+    <h2 id="rules-instructions-heading">One-time instructions</h2>
+    {{with .Data.Instructions}}
+    <p class="item-meta">{{.UnrecordedText}}</p>
+    {{if .HistoryUnread}}<p class="item-meta">Deviation history not read: it is too large to read.</p>{{end}}
+    {{if .Truncated}}<p class="item-meta">Earlier deviation history truncated: {{.Truncated}} omitted.</p>{{end}}
+    {{if not .Read}}<div class="empty"><h2>Owner instructions not read.</h2><p>The rest of the board is still available.</p></div>{{else}}
+    <div class="work-list">{{range .Rows}}
+      <article class="strip" id="instruction-{{.ID}}"><div class="item-main">
+        <div class="owner-head"><h3 class="title">{{.Title}}</h3>{{if .Overdue}}<span class="flag flag-you">Overdue</span>{{end}}</div>
+        <p class="item-meta">{{.Type}} · {{.State}}{{if .Assignee}} · {{.Assignee}}{{end}}{{if .Imported}} · Imported evidence: {{.Imported.Source}}{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></p>
+        {{if .SourceSeat}}<p class="item-meta">Typed in: {{.SourceSeat}}</p>{{end}}
+        {{if .PromotedBy}}<p class="item-meta">Promoted by: {{.PromotedBy}}</p>{{end}}
+        {{if .Clock}}<p class="item-meta">{{.Clock}}</p>{{end}}
+        {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
+        {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
+        {{if .Reason}}<p class="item-meta">Resolution reason: {{.Reason}}</p>{{end}}
+        {{if .AcceptedID}}<p class="item-meta">Deviation accepted: {{.AcceptedID}}</p>{{end}}
+        {{if .CanAccept}}<form data-dispatch-form="instruction.accept" data-item="{{.ID}}" data-expect="{{.CurrentID}}">
+          {{if $.WriteToken}}<button type="submit">Accept this deviation</button>{{end}}
+          <button type="button" class="copy" data-command="{{.AcceptCopy}}">Copy accept command</button>
+          <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+        </form>{{end}}
+        {{range .PromiseRows}}<div class="item-meta">
+          <p>{{if .Overdue}}PROMISE OVERDUE{{else}}Promise{{end}} #{{.Number}} · due {{.Due}} · {{.State}}: {{.Text}}</p>
+          {{if .Trigger}}<p>Trigger: {{.Trigger}}</p>{{end}}
+          {{range .History}}<p>Re-dated from {{.PreviousDue}} at {{.RedatedAt}}: {{.Reason}}{{if .EscalationID}} · escalation {{.EscalationID}}{{end}}</p>{{end}}
+          {{if .ClosedAt}}<p>Closed {{.ClosedAt}}{{if .CloseReason}}: {{.CloseReason}}{{end}}</p>{{end}}
+        </div>{{end}}
+        {{if and $.WriteToken .CanAct}}<div class="owner-actions">
+          <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+          <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>
+          {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="copy">Copy thread command</button></div></form>{{end}}
+        </div>{{end}}
+      </div></article>
+    {{else}}<div class="empty"><h2>No open or deviated promoted owner instructions.</h2></div>{{end}}</div>
+    {{end}}
+    {{end}}
+  </section>
 </section>

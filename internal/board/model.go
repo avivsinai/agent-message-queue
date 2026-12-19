@@ -48,9 +48,7 @@ type Config struct {
 	// LandingView is the initial HTML view. Empty selects the first primary view.
 	LandingView string
 	// DisplayTitle changes only the visible page name, not project identity.
-	DisplayTitle string `json:"-"`
-	// Appearance is light, dark, or system. Empty selects system.
-	Appearance   string            `json:"-"`
+	DisplayTitle string            `json:"-"`
 	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string

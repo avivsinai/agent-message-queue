@@ -248,6 +248,7 @@ type statusMissingFact struct{ Code, Detail string }
 
 type statusPage struct {
 	Unavailable    string
+	Health         string
 	Age            string
 	Board          statusSource
 	Wake           statusSource
@@ -258,6 +259,7 @@ type statusPage struct {
 	NeedsEmpty     string
 	MoreNeeds      int
 	Problems       []pageProblem
+	More           []pageProblem
 	Empty          string
 	Teams          []statusTeam
 	Turns          []statusTurn
@@ -283,7 +285,11 @@ func statusAbsentTool(src SourceView) bool {
 
 func statusViewPage(page *pageData, m Model) any {
 	v := statusForModel(m)
-	p := statusPage{Unavailable: v.Unavailable, Problems: []pageProblem{}, Turns: statusTurnRows(m.Usage, m.GeneratedAt)}
+	health := ""
+	if page != nil {
+		health = page.Health
+	}
+	p := statusPage{Unavailable: v.Unavailable, Health: health, Problems: []pageProblem{}, Turns: statusTurnRows(m.Usage, m.GeneratedAt)}
 	for _, code := range v.Missing {
 		p.Missing = append(p.Missing, statusMissingFact{Code: code, Detail: statusMissingDetail(code)})
 	}
@@ -299,7 +305,12 @@ func statusViewPage(page *pageData, m Model) any {
 		p.Empty = "No check rule fired for this publication."
 	}
 	for _, problem := range v.Problems {
-		p.Problems = append(p.Problems, buildFloorProblem(m, problem, m.GeneratedAt))
+		row := buildFloorProblem(m, problem, m.GeneratedAt)
+		if len(p.Problems) < 5 {
+			p.Problems = append(p.Problems, row)
+		} else {
+			p.More = append(p.More, row)
+		}
 	}
 	problemCount, problemNote := statusProblemSummary(v)
 	teamsWorking, teamsNote := "-", "measurement incomplete"

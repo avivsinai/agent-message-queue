@@ -79,7 +79,6 @@ type rawConfig struct {
 	LandingView *string   `json:"landing_view"`
 	NavLayout   *string   `json:"nav_layout"`
 	Title       *string   `json:"title"`
-	Appearance  *string   `json:"appearance"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -229,14 +228,6 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.Board.DisplayTitle = title
 		}
 	}
-	if raw.Appearance != nil {
-		switch *raw.Appearance {
-		case "light", "dark", "system":
-			cfg.Board.Appearance = *raw.Appearance
-		default:
-			warn("%s: key %q: %q is not \"light\", \"dark\", or \"system\"; this key ignored", path, "appearance", *raw.Appearance)
-		}
-	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
@@ -353,9 +344,6 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
 		warn("%s: title may be set only in the user file; ignored", path)
-	}
-	if raw.Appearance != nil {
-		warn("%s: appearance may be set only in the user file; ignored", path)
 	}
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)

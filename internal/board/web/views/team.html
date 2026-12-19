@@ -1,9 +1,10 @@
 {{with .Data}}
-<section class="view view-team" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}"{{if .RecordReadError}} data-team-record-error{{end}}>
-  <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.ID}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
+<section class="view view-team" id="view-{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if .RecordReadError}} data-team-record-error{{end}}>
+  <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.Route}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
     {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
   </div></div></div>
-  {{if .Sessions}}<nav class="team-index" aria-label="Teams"><ul>{{range .Sessions}}<li><a href="#{{.ID}}" data-view-link="team">{{.Name}}</a>{{if .Closed}}<span class="team-index-state">Closed</span>{{end}}</li>{{end}}</ul></nav>{{end}}
+  {{if .Sessions}}<nav class="team-index" aria-label="Teams"><ul>{{range .Sessions}}<li><a href="#{{.ID}}" data-view-link="teams">{{.Name}}</a>{{if .Closed}}<span class="team-index-state">Closed</span>{{end}}</li>{{end}}</ul></nav>{{end}}
+  {{if .ModelRequestReadError}}<p class="read-error">Model requests not read.</p>{{end}}
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}No teams are available.{{end}}</p>
   <div class="team-org-workspace" data-team-workspace>{{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>
@@ -118,6 +119,16 @@
     </div>
   </article>
   {{end}}
+  {{if .OwnerSeats}}<section class="team-other-seats" aria-labelledby="team-other-seats-heading"><h2 id="team-other-seats-heading">Not on a team</h2>
+    {{range .OwnerSeats}}<article class="team-other-seat"><h3>{{.Handle}}</h3><p>{{.Word}}{{if .Why}} · {{.Why}}{{end}}</p>
+      {{with .InspectAction}}{{template "cmd" .}}{{end}}{{with .Action}}{{template "cmd" .}}{{end}}
+      {{if and $.WriteToken .OwnerSend}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.OwnerSendSession}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
+        <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
+        <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
+        <button type="submit">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+      </form></details>{{end}}
+    </article>{{end}}
+  </section>{{end}}
 </section>
 {{end}}
 
