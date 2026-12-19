@@ -1,5 +1,5 @@
 {{$section := .}}{{with .Data}}
-<section class="view view-flow" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
+<section class="view view-flow" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}}>
   <div class="view-heading"><div><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
     <p class="flow-counts">{{$hasWork := false}}{{range .Stages}}{{if .Count}}{{$hasWork = true}}<span>{{.Count}} <span class="stage-name">{{.Title}}</span></span> {{end}}{{end}}{{if not $hasWork}}<span>No work recorded.</span>{{end}}</p>
   </div></div>
