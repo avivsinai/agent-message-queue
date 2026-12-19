@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
@@ -181,6 +182,7 @@ func isolateHome(cleanup *testMainCleanup) string {
 	}
 	testRealHome = realHome
 	homeParent := injectorFixtureHomeParent(realHome, cliTestPackageDir)
+	removeStaleIsolatedHomes(homeParent)
 	fakeHome, err := os.MkdirTemp(homeParent, ".amq-cli-test-home-")
 	if err != nil {
 		cleanup.fatalf("create isolated test home: %v", err)
@@ -294,5 +296,28 @@ func setTestEnv(cleanup *testMainCleanup, values map[string]string) {
 		if err := os.Setenv(key, value); err != nil {
 			cleanup.fatalf("set %s for tests: %v", key, err)
 		}
+	}
+}
+
+// removeStaleIsolatedHomes deletes sibling isolated homes that a killed or
+// timed-out package run left behind: cleanup only runs when the test binary
+// exits normally. Only the exact .amq-cli-test-home- prefix in the same parent
+// is removed, symlinks are never followed, and one unreadable entry never
+// fails the run.
+func removeStaleIsolatedHomes(homeParent string) {
+	entries, err := os.ReadDir(homeParent)
+	if err != nil {
+		return
+	}
+	stale := time.Now().Add(-24 * time.Hour)
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".amq-cli-test-home-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(stale) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(homeParent, entry.Name()))
 	}
 }

@@ -64,7 +64,7 @@ func dispatchPiAlias(root *fsq.DeliveryRoot, lease *Lease, t ExecutionTicket) (E
 			return t, err
 		}
 	}
-	return CompareAndSwapExecutionTicket(root, lease, t.Handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged")
+	return acknowledgeProviderExec(root, lease, t.Handle)
 }
 
 const PiConfirmationWindow = 30 * time.Second

@@ -47,6 +47,8 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq team new](#amq-team-new)
+- [amq team defaults](#amq-team-defaults)
 - [amq team declare](#amq-team-declare)
 - [amq team list](#amq-team-list)
 - [amq team close](#amq-team-close)
@@ -55,6 +57,7 @@ options not repeated here.
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
 - [amq instruction start-numbering](#amq-instruction-start-numbering)
+- [amq instruction backfill](#amq-instruction-backfill)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
@@ -322,10 +325,12 @@ $ amq team --help
 amq team - Record existing and managed teams
 
 Subcommands:
-  declare  Declare an existing fleet's seats and models
-  list     List valid and skipped team records
-  close    Close a declared team record without touching agents
-  open     Open a declared team record without touching agents
+  new       Preview and create a team with per-seat harnesses
+  defaults  Save or reset owner team defaults
+  declare   Declare an existing fleet's seats and models
+  list      List valid and skipped team records
+  close     Close a declared team record without touching agents
+  open      Open a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -498,6 +503,7 @@ Subcommands:
   show             Show one immutable owner record and its lifecycle as JSON
   configure        Configure capture on an exact owner terminal
   start-numbering  Start display aliases on an empty base root
+  backfill         Number existing native owner records on a base root
   answer           Verify an original owner answer delivered to this seat
   promote          Classify captured owner evidence and record its assignee
   resolve          Record an assignee or owner done/deviated/withdrawn resolution
@@ -1594,6 +1600,36 @@ Subcommands:
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
 
+## amq team new
+
+```text
+$ amq team new --help
+Usage:
+  amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
+               [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER]
+               [--name NAME] [--mission TEXT] [--dry-run|--plan]
+  amq team new --yes --trust sha256:TRUST_TOKEN [options]
+  amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
+
+Preview a schema-2 team from a configured Git worktree, then press Enter once
+to create it. --dry-run and --plan stop after the preview and write nothing.
+--yes requires the exact preview Trust token, covering the plan and trust
+facts. --mission - requires --yes --trust.
+Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+Resume fills the default mission; a custom mission must be given again.
+```
+
+## amq team defaults
+
+```text
+$ amq team defaults --help
+Usage:
+  amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER
+  amq team defaults --reset
+
+Save or remove owner defaults in ~/.amq/team-defaults.json.
+```
+
 ## amq team declare
 
 ```text
@@ -1828,6 +1864,33 @@ Start OR and S numbering on an empty base root. Existing owner records require i
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION source pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction backfill
+
+```text
+$ amq instruction backfill --help
+Usage:
+  amq instruction backfill (--dry-run | --confirm <plan-sha256>) --me user --json [options]
+
+Number existing native owner records on the base root.
+Existing and imported aliases never change. Missing native aliases append in creation-time and canonical-ID order.
+After confirmation, new native records number normally and start-numbering is a no-op.
+Changing history is retried outside the alias lock and then refused; run backfill --dry-run again after a refusal.
+
+Options:
+  -confirm string
+        SHA-256 of the exact dry-run plan
+  -dry-run
+        Preview stable aliases without writing
   -json
         Emit JSON output
   -me string
