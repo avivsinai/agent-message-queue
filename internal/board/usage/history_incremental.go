@@ -28,9 +28,6 @@ type historyRetainedFile struct {
 	// digest covers the sorted row hashes, so a rewritten or removed row is
 	// detected even when it keeps its line number.
 	digest [32]byte
-	// hashes are the record's sorted unique row hashes: the exact holder set
-	// a later pass needs to prove that a repeated new row is fully selected.
-	hashes []uint64
 }
 
 // historyRetained is the compact state of the last verified merge. It never
@@ -101,9 +98,7 @@ func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) histor
 		facts.maxLine = max(facts.maxLine, row.Line)
 	}
 	facts.rows = len(unique)
-	slices.Sort(hashes)
 	facts.digest = historyHashDigest(hashes)
-	facts.hashes = hashes
 	return facts
 }
 
@@ -191,7 +186,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 	// Facts are computed while each changed record is loaded and the record
 	// itself is dropped: the merge re-loads every selected record one at a
 	// time, so holding decoded records here would keep the whole changed set
-	// resident (bead 2677: 104-108 MiB live on one store).
+	// resident.
 	factsByPath := make(map[string]historyRetainedFile, len(changed))
 	preparedNewHashes := make(map[string][]uint64, len(changed))
 	selectPath := func(path string) {
@@ -201,11 +196,11 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 		}
 	}
 	// pendingRepeats holds genuinely new rows that repeat a row hash seen
-	// since the last full merge without a confirmed duplicate link. The
-	// exact retained hashes decide after the closure grows: the merge is
-	// safe only when every record holding such a hash is selected, because
-	// rows repeated across selected records are deduplicated by the merge,
-	// while an unselected holder would double-count the row.
+	// since the last full merge without a confirmed duplicate link. Because
+	// state.dupHashes holds every hash present in two or more retained
+	// records, any such hash has at most one retained holder. Finding that
+	// holder among the pre-existing rows of selected proves no unselected
+	// record holds it, without retaining per-row hashes between passes.
 	pendingRepeats := map[uint64]struct{}{}
 	for path := range changed {
 		record, found, err := m.store.LoadRecord(path)
@@ -231,9 +226,9 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 				kept = append(kept, row.Hash)
 				continue
 			}
-			// A new row may repeat a known hash only when every record
-			// holding that hash is selected; the closure below proves it
-			// from the exact retained hashes.
+			// A new row may repeat a known hash only when its prior holder is
+			// selected; the closure check below proves it against the retained
+			// rows of selected records.
 			if _, linked := state.dupHashes[row.Hash]; !linked && state.seen.has(row.Hash) {
 				pendingRepeats[row.Hash] = struct{}{}
 			}
@@ -267,20 +262,40 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			}
 		}
 	}
-	for hash := range pendingRepeats {
-		held := false
-		for path, facts := range state.files {
-			if _, ok := slices.BinarySearch(facts.hashes, hash); !ok {
+	if len(pendingRepeats) > 0 {
+		for path := range selected {
+			old, existed := state.files[path]
+			if !existed {
 				continue
 			}
-			held = true
-			if _, ok := selected[path]; !ok {
+			record, found, err := m.store.LoadRecord(path)
+			if err != nil {
+				return false, err
+			}
+			if !found {
 				return false, nil
 			}
+			_, isChanged := changed[path]
+			retained := make([]uint64, 0, len(record.Rows))
+			for _, row := range record.Rows {
+				if isChanged && row.Line > old.maxLine {
+					continue
+				}
+				retained = append(retained, row.Hash)
+			}
+			if historyHashDigest(retained) != old.digest {
+				return false, nil
+			}
+			for _, hash := range retained {
+				delete(pendingRepeats, hash)
+			}
+			if len(pendingRepeats) == 0 {
+				break
+			}
 		}
-		// A Bloom hit with no retained holder means the hash came from a
-		// row that left the retained set; only a full merge can resolve it.
-		if !held {
+		// Any remaining repeat either belongs to an unselected record or is a
+		// Bloom false positive; only a full merge can resolve it.
+		if len(pendingRepeats) > 0 {
 			return false, nil
 		}
 	}
