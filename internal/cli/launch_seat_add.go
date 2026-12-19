@@ -83,7 +83,7 @@ func runLaunchSeatAdd(args []string) error {
 		return finish(UsageError("use exactly one of --adapter or --role"))
 	}
 	if flagWasVisited(fs, "model") && (options.model == "" || strings.TrimSpace(options.model) != options.model) {
-		return finish(ActionRequiredError("--model requires one non-empty value without surrounding whitespace"))
+		return finish(UsageError("--model requires one non-empty value without surrounding whitespace"))
 	}
 	if options.role != "" && options.model != "" {
 		return finish(UsageError("--model requires --adapter; role models belong in the role file"))
@@ -327,6 +327,14 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	}
 	defer func() { _ = lease.Release() }()
 	seatAddCrashPoint("after_lease", pinned, lease)
+	var originalTrust launch.TrustRecord
+	originalTrustPresent := false
+	if request.TrustStore != nil {
+		originalTrust, originalTrustPresent, err = request.TrustStore.Load()
+		if err != nil {
+			return result, err
+		}
+	}
 
 	request.DryRun = false
 	request.HeldLease = lease
@@ -379,6 +387,17 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return err
 	}
 	launched, err := launch.Reconcile(request)
+	if !result.DeclarationWritten && request.TrustStore != nil {
+		var restoreErr error
+		if originalTrustPresent {
+			restoreErr = request.TrustStore.Replace(originalTrust)
+		} else {
+			restoreErr = request.TrustStore.Clear()
+		}
+		if restoreErr != nil {
+			return result, fmt.Errorf("restore launch trust after unwritten seat add: %w", restoreErr)
+		}
+	}
 	if errors.Is(err, errSeatAddDeclarationChanged) {
 		result.refuse(ExitActionRequired, "declaration_changed", "re-read .amq/launch.json and preview the add again")
 		return result, nil

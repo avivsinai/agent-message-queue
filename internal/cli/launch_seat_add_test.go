@@ -32,6 +32,27 @@ func (r *seatAddPromptReader) Read(p []byte) (int, error) {
 	return copy(p, "y\n"), nil
 }
 
+func seatAddCurrentTrust(t *testing.T, project string) (launch.TrustRecord, *launch.TrustStore) {
+	t.Helper()
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := launch.OpenSessionTrustStore(stateDir, project, "", filepath.Join(project, defaultCoopRoot, "collab"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record launch.TrustRecord
+	if err := json.Unmarshal(data, &record); err != nil || record.SemanticDigest == "" {
+		t.Fatalf("original trust = %s, decode=%v", data, err)
+	}
+	return record, store
+}
+
 func writeSeatAddReviewerRole(t *testing.T, project string) {
 	t.Helper()
 	dir := filepath.Join(project, ".amq", "roles")
@@ -489,7 +510,7 @@ func TestLaunchSeatAddRejectsInvalidSessionAndEmptyModel(t *testing.T) {
 		args         []string
 	}{
 		{name: "session", reason: "invalid_invocation", code: ExitUsage, args: []string{"seat", "add", "--session", "../x", "--handle", "worker", "--adapter", "claude", "--dry-run", "--json"}},
-		{name: "empty model", reason: "action_required", code: ExitActionRequired, args: []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--model=", "--dry-run", "--json"}},
+		{name: "empty model", reason: "invalid_invocation", code: ExitUsage, args: []string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude", "--model=", "--dry-run", "--json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _ = prepareSeatAddCLI(t)
@@ -599,7 +620,8 @@ func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
 
 // Admission refuses apply without writing; dry-run remains a read-only preview.
 func TestLaunchSeatAddAdmissionRefusalPrecedesWrite(t *testing.T) {
-	_, declaration := prepareSeatAddCLI(t)
+	project, declaration := prepareSeatAddCLI(t)
+	originalTrust, trustStore := seatAddCurrentTrust(t, project)
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{} }
 	dryResult, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", dry: true})
 	if err != nil || dryResult.ExitCode != 0 || dryResult.DeclarationWritten {
@@ -619,11 +641,15 @@ func TestLaunchSeatAddAdmissionRefusalPrecedesWrite(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("declaration changed: %s, %v", after, err)
 	}
+	if _, trusted, trustErr := trustStore.LoadForDigest(originalTrust.SemanticDigest); trustErr != nil || !trusted {
+		t.Fatalf("original declaration trust = %v, %v", trusted, trustErr)
+	}
 }
 
 // A join refusal after the ordinary trust decision must not write the declaration.
 func TestLaunchSeatAddJoinRefusalDoesNotWriteDeclaration(t *testing.T) {
-	_, declaration := prepareSeatAddCLI(t)
+	project, declaration := prepareSeatAddCLI(t)
+	originalTrust, trustStore := seatAddCurrentTrust(t, project)
 	launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend).inspect = launch.InspectUnknown
 	before, err := os.ReadFile(declaration)
 	if err != nil {
@@ -638,6 +664,9 @@ func TestLaunchSeatAddJoinRefusalDoesNotWriteDeclaration(t *testing.T) {
 	after, readErr := os.ReadFile(declaration)
 	if err != nil || result.ExitCode != ExitActionRequired || result.Reason == "" || result.Reason == "untrusted_config_digest" || result.DeclarationWritten || promptReads != 1 || readErr != nil || string(after) != string(before) {
 		t.Fatalf("result = %+v, error=%v, prompt reads=%d", result, err, promptReads)
+	}
+	if _, trusted, trustErr := trustStore.LoadForDigest(originalTrust.SemanticDigest); trustErr != nil || !trusted {
+		t.Fatalf("original declaration trust = %v, %v", trusted, trustErr)
 	}
 }
 

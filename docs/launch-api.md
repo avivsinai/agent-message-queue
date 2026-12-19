@@ -1163,9 +1163,9 @@ declaration requires the same terminal trust prompt as `amq launch`. Seat add
 needs a person to approve the changed declaration; scripted adds use the
 launch API `trust_exact_subject` decision. Non-interactive or JSON application
 of an untrusted digest refuses before writing and names that API. Dry-run
-reports join refusals without changing trust. Application revalidates
-admission before writing. An already trusted digest can be applied with
-`--json`. Trust is scoped to the project and session, so copying the edited
+never changes trust; for a new seat it can return `untrusted_config_digest`
+before join admission. Application revalidates admission before writing. An
+already trusted digest can be applied with `--json`. Trust is scoped to the project and session, so copying the edited
 declaration to another project does not copy approval.
 
 The command uses the ordinary launch trust decision and holds the session
@@ -1183,7 +1183,9 @@ An exact add of an already declared and launched seat is an idempotent
 the join fails after the declaration write, the result and text say the file
 was written, request a git commit for it, and print the exact retry command.
 Retrying that command does not duplicate the entry or roll back launch
-evidence needed by the shared recovery journal.
+evidence needed by the shared recovery journal. If a crash leaves the seat
+declared but not registered, the printed seat-add retry is the remedy: it
+registers the roster entry and resumes the join.
 
 The JSON result uses `amq/launch-seat/v1` with `operation: add` and these
 fields: `session`, `generation`, `handle`, `backend`, `outcome`, `reason`, `remedy`,
