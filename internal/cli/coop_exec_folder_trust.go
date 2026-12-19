@@ -214,14 +214,14 @@ func writeCodexFolderTrust(ctx context.Context, binaryPath, codexHome, root stri
 		Done: func(out []byte) bool { done, _ := codexFolderTrustWriteReply(out); return done },
 	})
 	if reply.Failure != "" {
-		return fmt.Errorf("Codex config/batchWrite: %v", reply.Err)
+		return fmt.Errorf("codex config/batchWrite: %v", reply.Err)
 	}
 	done, err := codexFolderTrustWriteReply(reply.Stdout)
 	if err != nil {
 		return err
 	}
 	if !done {
-		return errors.New("Codex config/batchWrite did not answer")
+		return errors.New("codex config/batchWrite did not answer")
 	}
 	return nil
 }
@@ -238,11 +238,11 @@ func codexFolderTrustWriteReply(out []byte) (bool, error) {
 		switch *reply.ID {
 		case 1:
 			if reply.Error != nil {
-				return true, fmt.Errorf("Codex app-server initialize: %s", reply.Error)
+				return true, fmt.Errorf("codex app-server initialize: %s", reply.Error)
 			}
 		case 2:
 			if reply.Error != nil {
-				return true, fmt.Errorf("Codex config/batchWrite: %s", reply.Error)
+				return true, fmt.Errorf("codex config/batchWrite: %s", reply.Error)
 			}
 			return true, nil
 		}
