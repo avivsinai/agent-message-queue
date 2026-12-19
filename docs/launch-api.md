@@ -917,6 +917,7 @@ trust. Cursor retains its existing hold when its dialog hook is installed.
 | --- | --- |
 | Guarded Claude | Existing trust-record, `SessionStart`, or prompt-hook release, unchanged |
 | Native Claude | Existing launch-local `SessionStart` or prompt-hook release; a trust record does not release it |
+| Guarded Codex | Existing dialog-hook release at the first prompt typed, unchanged |
 | Fresh Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
 | Managed Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
 | Cursor | The installed session-start or prompt hook, as before |
