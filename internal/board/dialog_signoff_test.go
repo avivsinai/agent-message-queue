@@ -160,7 +160,7 @@ func TestDialogSignoffBindsAssertionToNonce(t *testing.T) {
 }
 
 func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
-	for _, change := range []string{"request", "route", "expired", "cancelled", "non-once"} {
+	for _, change := range []string{"tool", "request", "route", "expired", "cancelled", "non-once"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDialogSignoffFixture(t)
 			if change == "non-once" {
@@ -177,6 +177,8 @@ func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
 				t.Fatalf("verify HTTP %d: %s", response.Code, response.Body.String())
 			}
 			switch change {
+			case "tool":
+				f.toolDigest = strings.Repeat("b", 64)
 			case "request":
 				f.current.ApprovalRequest = "g-33333333333333333333333333333333"
 			case "route":
