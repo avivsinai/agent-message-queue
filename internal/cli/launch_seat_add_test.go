@@ -612,9 +612,8 @@ func TestLaunchSeatAddApprovePiFlagIsRejected(t *testing.T) {
 	}
 }
 
-// Review finding: a symlinked declaration must fail before trust and writes.
-// Review finding: role, path, case, and alias Pi seats must follow ordinary launch trust behavior.
-func TestLaunchSeatAddPiFormsMatchPlainLaunch(t *testing.T) {
+// Review finding: role, path, case, and alias Pi seats must not hit a seat-add-only refusal.
+func TestLaunchSeatAddPiFormsAreNotRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, adapter, role string
 	}{
@@ -651,25 +650,14 @@ func TestLaunchSeatAddPiFormsMatchPlainLaunch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			agentDir := t.TempDir()
-			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 			options := launchSeatAddOptions{session: "collab", handle: "worker", adapter: tc.adapter, role: tc.role, dry: true}
-			for _, savedApproval := range []bool{false, true} {
-				trust, err := json.Marshal(map[string]bool{project: savedApproval})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), trust, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				result, err := executeLaunchSeatAdd(options)
-				if err != nil || result.ExitCode != 0 || result.Reason == "pi_approval_required" {
-					t.Fatalf("dry-run with saved approval %t = %+v, error=%v", savedApproval, result, err)
-				}
+			result, err := executeLaunchSeatAdd(options)
+			if err != nil || result.ExitCode != 0 {
+				t.Fatalf("dry-run result = %+v, error=%v", result, err)
 			}
 			launchIsTerminal = func() bool { return false }
 			options.dry = false
-			result, err := executeLaunchSeatAdd(options)
+			result, err = executeLaunchSeatAdd(options)
 			if err != nil || result.Reason != "untrusted_config_digest" || result.DeclarationWritten {
 				t.Fatalf("untrusted result = %+v, error=%v", result, err)
 			}
@@ -680,6 +668,7 @@ func TestLaunchSeatAddPiFormsMatchPlainLaunch(t *testing.T) {
 	}
 }
 
+// Review finding: a symlinked declaration must fail before trust and writes.
 func TestLaunchSeatAddSymlinkRefusedBeforeTrustPrompt(t *testing.T) {
 	_, declaration := prepareSeatAddCLI(t)
 	target := declaration + ".target"

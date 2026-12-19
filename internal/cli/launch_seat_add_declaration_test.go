@@ -133,7 +133,8 @@ func TestSeatAddMinimumReader(t *testing.T) {
 		{options: launchSeatAddOptions{adapter: "agent"}, want: "v0.66.0"},
 		{options: launchSeatAddOptions{adapter: "/usr/local/bin/cursor-agent"}, want: "v0.66.0"},
 		{options: launchSeatAddOptions{adapter: "/usr/local/bin/claude"}, want: "v0.66.0"},
-		{options: launchSeatAddOptions{adapter: "PI"}, want: "v0.66.0"},
+		{options: launchSeatAddOptions{adapter: "PI"}, want: "v0.108.0"},
+		{options: launchSeatAddOptions{adapter: "/usr/local/bin/pi"}, want: "v0.108.0"},
 		{options: launchSeatAddOptions{adapter: "mypi"}, want: "v0.175.0"},
 		{options: launchSeatAddOptions{adapter: "claude"}},
 	} {

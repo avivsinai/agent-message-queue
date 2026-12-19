@@ -1134,8 +1134,8 @@ models. ACP declarations do not accept `--model`. Role entries reject
 `--model`. A direct `--fresh` entry persists `resume_policy: fresh`. Role entries
 cannot carry that key under the released role grammar, so role `--fresh`
 applies to that invocation instead. ACP entries default to fresh. Seat add has
-no provider-specific approval flag: Pi seats follow the same saved trust and
-denial behavior as an ordinary `amq launch`. Approval and provider bypass
+no provider-specific approval flag: Pi seats follow ordinary `amq launch`
+without `--approve-pi`. Approval and provider bypass
 arguments are never written into the declaration.
 
 Dry-run prints the new session declaration digest and writes no declaration,
