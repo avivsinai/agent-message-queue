@@ -172,9 +172,10 @@ A terminal-channel permission dialog can instead offer `Allow once` through
 the board passkey flow. Its verified proof binds the exact request, tool call,
 dialog, request body, selected option and tool digest. The server consumes the
 challenge after the Undo hold and records the approval through
-`RecordBoardApproval`. The write-token page shows the exact tool and full
-request text before the passkey prompt. Signed Allow requires complete,
-untruncated printable ASCII plus newlines; otherwise Allow stays terminal-only. The
+`RecordBoardApproval`. The write-token page shows the tool name and full
+unredacted request text before the passkey prompt. Signed Allow requires
+complete, untruncated printable ASCII plus newlines. Redacted or otherwise
+ineligible text keeps Allow terminal-only. The
 public model still omits the request text. An unsigned Allow writes nothing.
 Dialog Deny keeps its
 two-click confirmation and uses the existing denial recorder. External
@@ -196,7 +197,9 @@ original tool binding before recording `ByBoard` evidence. Replaying the same
 receipt and intent is idempotent. A different receipt cannot replace the first
 decision. A spent approval cannot be reopened; an expired one grants no new
 execution. The board never executes
-the tool call.
+the tool call. If answer publication fails after state recording, the state
+rolls back but any written dialog answer files remain; only the terminal can
+answer that dialog.
 
 Board approvals store `owner_proof_by=board`. Older releases reject that
 value and fail closed on the action-gate state. Restore this or a newer

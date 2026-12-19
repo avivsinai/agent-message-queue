@@ -70,7 +70,7 @@ func boardToolDigest(t *testing.T, store *Store, id string, at time.Time) string
 }
 
 func TestBoardDenialSameCommandRetry(t *testing.T) {
-	// Review finding: a same-command retry must keep the original denial evidence.
+	// A same-command retry keeps the original denial evidence.
 	store, call, id, _ := pendingBoardRequest(t, false)
 	first, err := store.View(id, testTime)
 	if err != nil {

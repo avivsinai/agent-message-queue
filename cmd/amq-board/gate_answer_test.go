@@ -109,7 +109,7 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 	requestText, complete := dialog.BashPermissionText(facts.Cwd, facts.ToolInput)
 	request := dialog.Request{ID: dialog.NewID(), Harness: facts.Harness, Session: facts.Session, Tool: facts.ToolName, Text: requestText, Kind: dialog.HistoryKindPermission, OpenedAt: now.Add(-20 * time.Minute), Complete: complete,
 		ApprovalRequest: auth.RequestID, ToolCallID: call.ToolCallID,
-		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 3, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Value: "hold", Label: "Ask later", Scope: dialog.ScopeOnce}, {N: 3, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if external {
 		request.ExpiresAt = auth.ExpiresAt
 		request.Text = dialog.ExternalCommandText(request, "$ gh pr merge 42")

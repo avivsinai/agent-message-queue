@@ -126,6 +126,10 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			result.MarkForbidden()
 			return refuse("passkey verification expired; answer again")
 		}
+		if err := q.CheckSignoffDeadline(now); err != nil {
+			result.MarkForbidden()
+			return refuse(err.Error())
+		}
 		_, _, _, credential, _ := proof.Values()
 		fresh, err := bindDialogSignoff(model, q, credential, open)
 		if err != nil {
@@ -159,6 +163,10 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 		return refuse("this answer requires signed owner approval; answer in terminal")
 	}
 	if selected.ApprovalRequest != "" {
+		if selected.DenialOption == "" || q.Option != selected.DenialOption {
+			result.MarkForbidden()
+			return refuse("this dialog option is not Deny; answer in terminal")
+		}
 		handle, err := openDialogApproval(selected, open)
 		if err != nil {
 			return refuse(err.Error())

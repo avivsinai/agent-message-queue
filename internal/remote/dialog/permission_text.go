@@ -25,11 +25,12 @@ func BashPermissionText(cwd string, input json.RawMessage) (text string, complet
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&bash) == nil && strictBashKeys(input) && strings.TrimSpace(bash.Command) != "" {
-		b.WriteString("$ " + gate.Redact(bash.Command))
+		command, description := gate.Redact(bash.Command), gate.Redact(bash.Description)
+		b.WriteString("$ " + command)
 		if bash.Description != "" {
-			b.WriteString("\n(" + gate.Redact(bash.Description) + ")")
+			b.WriteString("\n(" + description + ")")
 		}
-		complete = true
+		complete = command == bash.Command && description == bash.Description
 	} else {
 		b.WriteString("$ " + gate.Redact(in.Command))
 		if in.Description != "" {

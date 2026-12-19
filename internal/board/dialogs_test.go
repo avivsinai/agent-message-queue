@@ -147,7 +147,7 @@ func TestAttachDialogsPermissionShowsDenyWithoutToolInput(t *testing.T) {
 }
 
 func TestAttachDialogsGatedPermissionShowsSignedAllow(t *testing.T) {
-	// Review finding: the signed card must show all real multiline hook text without clipping.
+	// The signed card shows all real multiline hook text without clipping.
 	now := time.Now().UTC()
 	requestID := "g-0123456789abcdef0123456789abcdef"
 	requestText, complete := dialog.BashPermissionText("/repo", json.RawMessage(`{"command":"printf `+strings.Repeat("x", 300)+`","description":"run checks"}`))
@@ -220,7 +220,7 @@ func TestAttachDialogsIncompleteGatedPermissionKeepsAllowInTerminal(t *testing.T
 }
 
 func TestAttachDialogsInvisibleGatedTextKeepsAllowInTerminal(t *testing.T) {
-	// Review finding: invisible bytes must not be eligible for signed approval.
+	// Invisible bytes are not eligible for signed approval.
 	for _, invisible := range []string{"\u200d", "\u00ad"} {
 		t.Run(fmt.Sprintf("U+%04X", []rune(invisible)[0]), func(t *testing.T) {
 			now := time.Now().UTC()

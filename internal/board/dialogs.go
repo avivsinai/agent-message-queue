@@ -62,6 +62,7 @@ type InboxDialog struct {
 	ApprovalRequest string
 	ToolCallID      string
 	ApprovalOption  string
+	DenialOption    string
 	ApprovalLabel   string
 	ApprovalTool    string
 	ApprovalText    string
@@ -125,6 +126,9 @@ func SelectDialogApprovalReplay(m Model, requestID, toolCallID string) (InboxDia
 		}
 		for _, option := range request.Options {
 			number := strconv.Itoa(option.N)
+			if option.Deny {
+				selected.DenialOption = number
+			}
 			selected.Options[number] = option.N
 			selected.OptionNumbers = append(selected.OptionNumbers, option.N)
 			if !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" && selected.ApprovalText != "" && selected.ApprovalTool != "" {
@@ -357,6 +361,7 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 				route.OptionNumbers = append(route.OptionNumbers, option.N)
 			}
 			if option.Deny {
+				route.DenialOption = strconv.Itoa(option.N)
 				owner.Options = append(owner.Options, OwnerOption{Label: "Deny"})
 				route.OptionNumbers = append(route.OptionNumbers, option.N)
 			}

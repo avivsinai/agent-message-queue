@@ -77,7 +77,7 @@ vm.createContext(context);
 	}
 }
 
-// Review finding: the signed dialog control must use passkey flow without an ordinary hold.
+// The signed dialog control uses the passkey flow without an ordinary client hold.
 func TestDialogSignedAllowUsesSignoffWithoutClientHold(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

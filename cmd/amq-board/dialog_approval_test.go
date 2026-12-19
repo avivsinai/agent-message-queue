@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +17,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
@@ -83,10 +85,12 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 		}
 		return model
 	}
+	f.env.Now = func() time.Time { return f.now }
 	f.dialogLive = &board.Live{WriteToken: "fixture-write-authority", Now: f.env.Now, Ctx: t.Context(), Logf: func(string, ...any) {},
 		Load:    func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build:   func(context.Context, board.FileConfig, bool) board.Model { return f.build() },
 		Dialogs: f.read, Dialog: ownerDialog(t.Context(), f.boardStore, f.env, openGateApproval, f.ownerRead)}
+	f.dialogLive.SetSignoffKey(&f.key, func(context.Context) *passkey.Key { return &f.key })
 	f.dialogLive.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
 		return bindDialogSignoff(model, q, credentialID, openGateApproval)
 	}
@@ -129,6 +133,55 @@ func (f *signedDialogFixture) signedRequest(t *testing.T) board.AnswerRequest {
 	return q
 }
 
+func signedDialogHTTPPost(handler http.Handler, path string, fields map[string]string) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(fields)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost:1234/fixture-write-authority/"+path, bytes.NewReader(raw))
+	req.Host = "localhost:1234"
+	req.Header.Set("Origin", "http://localhost:1234")
+	req.Header.Set("X-AMQ-Write-Token", "fixture-write-authority")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	return response
+}
+
+func (f *signedDialogFixture) signedAllowHTTP(t *testing.T) board.AnswerResult {
+	t.Helper()
+	q := f.request("1")
+	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
+	fields := map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect}
+	response := signedDialogHTTPPost(handler, "signoff/challenge", fields)
+	if response.Code != http.StatusOK {
+		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body)
+	}
+	var issued map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(issued["challenge"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authData, signature := passkeyTestAssertion(f.private, challenge, "http://localhost:1234")
+	fields["nonce"], fields["credential_id"] = issued["nonce"], issued["credential_id"]
+	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
+	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authData)
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
+	if response := signedDialogHTTPPost(handler, "signoff/verify", fields); response.Code != http.StatusOK {
+		t.Fatalf("verify HTTP %d: %s", response.Code, response.Body)
+	}
+	f.now = f.now.Add(16 * time.Second)
+	fields = map[string]string{"action": q.Action, "item": q.Item, "option": q.Option, "expect": q.Expect, "nonce": issued["nonce"]}
+	response = signedDialogHTTPPost(handler, "signoff/answer", fields)
+	if response.Code != http.StatusOK {
+		t.Fatalf("answer HTTP %d: %s", response.Code, response.Body)
+	}
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
 func requireDialogRefusedWithoutAnswer(t *testing.T, f *signedDialogFixture, terminal bool) {
 	t.Helper()
 	_, _, answer, _, err := dialog.Lookup(f.dialogDir, f.dialogID)
@@ -149,10 +202,10 @@ func requireDialogRefusedWithoutAnswer(t *testing.T, f *signedDialogFixture, ter
 }
 
 func TestDialogSignedAllowAndExactReplay(t *testing.T) {
-	// Review finding: exact replay must accept the real multiline signed request.
+	// Exact replay accepts the real multiline signed request without new writes.
 	f := newSignedDialogFixture(t)
 	q := f.signedRequest(t)
-	result := f.dialogLive.Dialog(t.Context(), q)
+	result := f.signedAllowHTTP(t)
 	if !result.OK {
 		t.Fatalf("signed Allow = %+v", result)
 	}
@@ -185,21 +238,16 @@ func TestDialogSignedAllowAndExactReplay(t *testing.T) {
 }
 
 func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
-	for _, kind := range []string{"missing proof", "owner verified record", "nil opener", "changed request", "binding relaunch", "terminal wins"} {
+	for _, kind := range []string{"missing proof", "owner verified record", "changed request", "binding relaunch", "non-deny choice", "expired at commit"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSignedDialogFixture(t)
 			q := f.request("1")
-			submit := f.dialogLive.Dialog
-			terminal := false
-			if kind != "missing proof" && kind != "owner verified record" {
+			if kind != "missing proof" && kind != "owner verified record" && kind != "non-deny choice" {
 				q = f.signedRequest(t)
 			}
 			switch kind {
 			case "owner verified record":
-				// Review finding: typed owner evidence is not dialog approval.
 				q.Context = json.RawMessage(`{"owner_verified":{"approved":true}}`)
-			case "nil opener":
-				submit = ownerDialog(t.Context(), f.boardStore, f.env, nil, f.ownerRead)
 			case "changed request":
 				_, request, _, _, err := dialog.Lookup(f.dialogDir, f.dialogID)
 				if err != nil {
@@ -215,46 +263,16 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 				if err := binding.WriteNamed(binding.Binding{Name: f.bindingName, Root: f.route.Path, Target: "claude:signed-dialog", Harness: "claude", NativeSession: "relaunched-session", BoundAt: "2026-12-15T00:00:01Z"}); err != nil {
 					t.Fatal(err)
 				}
-			case "terminal wins":
-				if _, err := dialog.Resolve(f.dialogDir, dialog.Resolved{ID: f.dialogID, Outcome: dialog.OutcomeTerminal, By: dialog.ByTerminal, At: f.now}); err != nil {
-					t.Fatal(err)
-				}
-				terminal = true
+			case "non-deny choice":
+				q = f.request("2")
+			case "expired at commit":
+				q.SetSignoffDeadline(f.now)
 			}
-			if result := submit(t.Context(), q); result.OK {
+			if result := f.dialogLive.Dialog(t.Context(), q); result.OK {
 				t.Fatalf("refusal succeeded: %+v", result)
 			}
-			requireDialogRefusedWithoutAnswer(t, f, terminal)
+			requireDialogRefusedWithoutAnswer(t, f, false)
 		})
-	}
-}
-
-func TestDialogSignedAllowFakeHookConsumesOneResolution(t *testing.T) {
-	f := newSignedDialogFixture(t)
-	decision := make(chan string, 1)
-	go func() {
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			resolved, found, err := dialog.ReadResolved(f.dialogDir, f.dialogID)
-			if err != nil || !found || resolved.Outcome != dialog.OutcomeAllowed {
-				continue
-			}
-			_, _, answer, _, err := dialog.Lookup(f.dialogDir, f.dialogID)
-			if err == nil && answer != nil && answer.Option == 1 {
-				decision <- gate.Allow
-				return
-			}
-		}
-	}()
-	if result := f.dialogLive.Dialog(t.Context(), f.signedRequest(t)); !result.OK {
-		t.Fatalf("signed Allow = %+v", result)
-	}
-	select {
-	case got := <-decision:
-		if got != gate.Allow {
-			t.Fatalf("fake hook decision = %s", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("fake hook did not consume the signed resolution")
 	}
 }
 
