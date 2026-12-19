@@ -704,7 +704,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 					result.Outcome = launchapi.PrepareOutcomeActionRequired
 					result.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
 						ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject},
-						Authority: []string{"alpha-team-lead: --dangerously-skip-permissions grants Claude Code permission-prompt bypass"}}}
+						Authority: []string{"alpha-team-lead: disables Claude Code permission prompts (--dangerously-skip-permissions)"}}}
 					return result, err
 				}
 				result = submitTeamCreate(ctx, f.store, f.env, state, q, operations, versionMatches)
@@ -758,7 +758,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 			t.Fatalf("Start attempt %d: status=%d, decode=%v, body=%s", attempt+1, response.Code, err, response.Body.String())
 		}
 		if attempt == 0 && (len(result.Choices) != 1 || result.Choices[0].Kind != string(launchapi.RequiredActionTrustConfirmation) ||
-			!slices.Equal(result.Choices[0].Authority, []string{"alpha-team-lead: --dangerously-skip-permissions grants Claude Code permission-prompt bypass"}) || f.applyCall != 0) {
+			!slices.Equal(result.Choices[0].Authority, []string{"alpha-team-lead: disables Claude Code permission prompts (--dangerously-skip-permissions)"}) || f.applyCall != 0) {
 			t.Fatalf("Start attempt 1 omitted the trust authority or applied without consent: %+v, applies=%d", result, f.applyCall)
 		}
 		if attempt > 0 && (result.ID != "message-one" || result.Reason != "" || result.Indeterminate) {

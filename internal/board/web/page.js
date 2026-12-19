@@ -612,9 +612,14 @@
           var item = document.createElement("li");
           item.textContent = kind(choice) + ": " + reason(choice);
           notes.appendChild(item);
+          if ((choice.authority || []).length) {
+            var header = document.createElement("li");
+            header.textContent = "Authority:";
+            notes.appendChild(header);
+          }
           (choice.authority || []).forEach(function (line) {
             var authority = document.createElement("li");
-            authority.textContent = "Authority: " + line;
+            authority.textContent = "  " + line;
             notes.appendChild(authority);
           });
         });

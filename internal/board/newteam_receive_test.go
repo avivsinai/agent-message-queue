@@ -83,8 +83,8 @@ var document={createElement:function(){return {dataset:{}};}};
 ` + newTeamJSFunction(t, pageJS, "renderChoices", "    function presentChoices") + `
 renderChoices();
 var text=note.children.map(function(node){return node.textContent;}).join(" ")+" "+list.children.map(function(node){return node.textContent;}).join(" ");
-if (note.children.length !== pendingChoice.choices.length+3) throw new Error("launch reasons, authority or hidden-choice notice are not one per line");
-for (const expected of ["  builder: disables Codex approval prompts and sandbox enforcement (--yolo)", "  builder: runs through wrapper env with args ["MODE=team"]"]) {
+if (note.children.length !== pendingChoice.choices.length+4) throw new Error("launch reasons, authority or hidden-choice notice are not one per line");
+for (const expected of ["Authority:", "  builder: disables Codex approval prompts and sandbox enforcement (--yolo)", '  builder: runs through wrapper env with args [\"MODE=team\"]']) {
   if (!text.includes(expected)) throw new Error("missing granted authority: "+expected);
 }
 ` + strings.Join(func() []string {
