@@ -99,9 +99,10 @@ type wakeDialogMarker struct {
 
 // wakeDialogSourceInDir is the running wake of harnessName's dialog source.
 // It reads only through the canonical agent directory. A Startup marker
-// holds until launch-specific provider evidence, exact provider exit, the
-// bounded live-provider fallback, or a later clear launch closes it. A shared
-// trust record and marker age alone prove nothing. For other Claude Code markers, a result for
+// holds until launch-specific provider evidence, exact provider exit, or a
+// later clear launch closes it. Unguarded managed Codex and Pi markers also
+// have a bounded evidence fallback; guarded markers never release by age.
+// For other Claude Code markers, a result for
 // the tool call or a new assistant message of its own chain can prove the
 // dialog gone; a missing or unreadable transcript, busy lock, or changed
 // marker keeps the hold until the next recheck.
@@ -182,13 +183,19 @@ func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, re
 			if codexEmbeddedStartupReady(marker) && e.retireStartup(marker, retire, "") {
 				return wakeDialogClosed, nil
 			}
-			if startupFallbackDue(marker, info, now) &&
-				e.retireStartup(marker, retire, "Startup provider evidence missing for 120s; releasing the hold and removing its signal files") {
-				return wakeDialogClosed, nil
+			if startupEvidenceFallbackEligible(marker) {
+				if startupFallbackDue(marker, info, now) &&
+					e.retireStartup(marker, retire, "Startup provider evidence missing for 120s; releasing the hold and removing its signal files") {
+					return wakeDialogClosed, nil
+				}
+				return wakeDialogOpen, nil
 			}
-			// Exact provider evidence, provider exit, the bounded fallback, or a
-			// later launch closes Startup. Claude also keeps its trust-record release.
-			return wakeDialogOpen, nil
+			// Guarded Startup markers keep their existing age classification.
+			if info != nil {
+				if state, _ := classifyWakeDialogMarker(info.ModTime(), true, nil, now); state == wakeDialogOpen {
+					return wakeDialogOpen, nil
+				}
+			}
 		}
 	}
 	proof := e.proofs[entry.name]
@@ -211,7 +218,21 @@ func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, re
 	return state, stateErr
 }
 
+func startupEvidenceFallbackEligible(marker wakeDialogMarker) bool {
+	switch marker.Harness {
+	case launch.CodexProvider:
+		return marker.RolloutEvidence
+	case launch.PiProvider:
+		return marker.SignalNonce != ""
+	default:
+		return false
+	}
+}
+
 func startupFallbackDue(marker wakeDialogMarker, info os.FileInfo, now time.Time) bool {
+	if !startupEvidenceFallbackEligible(marker) {
+		return false
+	}
 	since := time.Time{}
 	if info != nil {
 		since = info.ModTime()

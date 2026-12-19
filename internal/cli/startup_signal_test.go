@@ -617,8 +617,6 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	}
 }
 
-// Review finding: codexEmbeddedRollout must refuse another holder, not only
-// report that holder from the path-scoped helper.
 func TestCodexEmbeddedRolloutRefusesAnotherHolder(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the other-holder check uses lsof on macOS")

@@ -89,10 +89,10 @@ func TestCodexTrustDialogHoldsTheDoorbellUntilTrustIsRecorded(t *testing.T) {
 	}
 	rang := len(h.injected)
 	h.send("b", format.PriorityUrgent)
-	h.advance(wakeDialogRecheck)
+	h.advance(wakeDialogQuietHold)
 	h.scan(h.cfg)
-	if len(h.injected) != rang || h.cfg.dialogHold != wakeDialogOpen {
-		t.Fatalf("aged untrusted hold: injected %q, dialog state %v; want an open Startup hold", h.injected[rang:], h.cfg.dialogHold)
+	if len(h.injected) != rang || h.cfg.dialogHold != wakeDialogUnknown {
+		t.Fatalf("aged untrusted hold: injected %q, dialog state %v; want held with attention", h.injected[rang:], h.cfg.dialogHold)
 	}
 }
 
@@ -561,7 +561,6 @@ func TestCoopWakeTypesNothingBeforeTheStartupHoldIsReleased(t *testing.T) {
 	}
 }
 
-// Review finding: Startup release advice must match the evidence available to the Codex launch.
 func TestCodexStartupHoldReleaseMatchesEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -622,7 +621,7 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	}
 	hold := result.StartupHold
 	if hold == nil || hold.Harness != "codex" || hold.Dir != "/work" || hold.AgeSeconds < 600 ||
-		!strings.Contains(hold.Release, "Codex dialog hook") || !strings.Contains(hold.Remedy, "120 seconds") {
+		!strings.Contains(hold.Release, "the Codex dialog hook releases it at the first prompt") {
 		t.Fatalf("startup hold = %#v", hold)
 	}
 
@@ -1009,7 +1008,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 	}
 	now := time.Now()
 	start := now.Add(-12 * time.Minute).UTC().Truncate(time.Second)
-	wantWarning := "bob has not reported that it started (12 min); startup evidence is missing; its owner wake should have released it after 120 seconds. Its owner can see how to recover it: amq wake check --me bob"
+	wantWarning := "bob has not reported that it started (12 min); no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me bob"
 	path := filepath.Join(fsq.AgentBase(root, "bob"), wakeDialogFileName)
 	if err := os.WriteFile(path, []byte(`{"schema":1,"event":"Startup","harness":"cursor","cwd":"/work","opened_at":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -1030,8 +1029,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		}
 		hold := result.StartupHold
 		if hold == nil || hold.OpenedAt != start.Format(time.RFC3339) ||
-			!strings.Contains(hold.Remedy, "close-startup") || !strings.Contains(hold.Remedy, "2020-01-01T00:00:00Z") || !strings.Contains(hold.Remedy, "--kind=") ||
-			strings.Contains(hold.Remedy, "install-dialog-hook") ||
+			!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness cursor") ||
 			!strings.Contains(hold.Remedy, "amq drain --me bob --for-turn") {
 			t.Fatalf("owner startup diagnostic = %+v", hold)
 		}

@@ -321,13 +321,14 @@ aged marker at the next recheck. A hook installed after launch holds at
 once, because it writes the markers; startup protection waits for the next
 launch.
 
-`Startup` is the exception: marker age alone does not release it. Exact
-provider evidence, provider exit, the 120-second evidence fallback, or
-the exact operator close removes it. New wake lock generations advertise
-this behavior as `startup_hold_capability: marker-v1`. A capable reused wake
-reads the marker normally. An older or unknown capability gets no new hold;
-`coop exec` never requests a restart for Startup and never infers capability
-from a version.
+`Startup` is the exception: marker age alone does not release a guarded
+hold. Exact provider evidence, provider exit, or the exact operator close
+removes it. An unguarded managed Codex or Pi hold also has a 120-second
+evidence fallback. New wake lock generations advertise this behavior as
+`startup_hold_capability: marker-v1`. A capable reused wake reads the marker
+normally. An older or unknown capability gets no new unguarded managed hold,
+while guarded markers keep their existing behavior. `coop exec` never
+requests a restart for Startup and never infers capability from a version.
 
 For a live typed doorbell, `amq wake check --me SEAT` names the oldest
 delivery hold (a `.wake.dialog` marker or an uncertain pi bridge with waiting
@@ -341,9 +342,10 @@ while the hook channel remains enabled. Startup also retains its `startup_hold` 
 launch pipe synchronizes one launch until it publishes its decision or
 exits and is outside the dialog inspection.
 
-Local send and reply report missing Startup evidence at 120 seconds, and
-follow-up and news notices include the cause observed for a recipient in
-the same queue.
+Local send and reply report missing unguarded managed Startup evidence at
+120 seconds. Guarded holds retain their existing 10-minute attention
+reporting. Follow-up and news notices include the cause observed for a
+recipient in the same queue.
 The owner Inbox prompt's read action adds `--locate-seat` to the wake check
 for that AMQ session and handle. Running it reads the managed Rex inventory
 and reports the Rex session, window and terminal block for that seat. An
@@ -806,7 +808,8 @@ event as missing only when that release supports it.
   update prompt or, on a release that reviews hooks, the hook review is not
   ruled out (see below). Otherwise it removes a
   `Startup` marker an earlier launch left. Guarded and native Claude keep
-  their existing Startup markers and trust-record release. New unguarded
+  their existing Startup markers. Guarded Claude keeps its trust-record
+  release; native Claude does not release on a trust record. New unguarded
   managed Claude launches use plain delivery. Until coop exec has done this, its wake
   types nothing: coop exec passes the wake a startup-hold pipe and closes it
   only after the marker is durable and any launch-local signal file is
@@ -814,7 +817,8 @@ event as missing only when that release supports it.
   and prints the error before exec. The managed wrapper then execs the provider
   in the same process.
   Claude Code native wake and Codex naming retain the provider PID; there
-  is no Startup provider relay.
+  is no Startup provider relay. Exec keeps the launcher and provider in one
+  process, so no launcher can exit while its child still shows the prompt.
 
   Guarded Claude also releases on its trust record or `SessionStart` hook,
   as before. Managed Pi 1.8.0 and newer releases on `session_start` with reason
@@ -826,10 +830,13 @@ event as missing only when that release supports it.
 
   Provider-exit cleanup takes precedence. The owner wake matches the
   provider PID and process-start identity and removes the exact marker and
-  signal files. Without exact evidence, including for a legacy marker without
-  verifiable launch identity, the wake releases after 120 seconds, logs a
-  warning, and performs the same cleanup. If a startup screen is still open
-  then, the next doorbell can reach it as it can for an unheld launch. Doctor and sender views report stored hold state without
+  signal files. An enabled guard never releases a hold because of its age,
+  since Enter on a trust screen can accept trust for the user. For an
+  unguarded managed Codex hold with rollout evidence or a managed Pi hold
+  with a launch signal, missing exact evidence releases the hold after 120
+  seconds, logs a warning, and performs the same cleanup. If a startup
+  screen is still open then, the next doorbell can reach it as it can for an
+  unheld launch. Doctor and sender views report stored hold state without
   process or descriptor scans.
   `amq wake check` reports the hold as `startup_hold`, and `amq doctor
   --ops` reports Codex as `codex_trust_hold`. `amq launch close` cleans

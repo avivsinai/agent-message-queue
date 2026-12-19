@@ -36,6 +36,33 @@ func TestReusedWakeWithoutMarkerCapabilityDoesNotRestart(t *testing.T) {
 	}
 }
 
+// A reused wake with legacy Startup semantics still handles guarded markers.
+func TestGuardedStartupWithOldReusedWakeKeepsMarker(t *testing.T) {
+	h, config, real, markerPath := newCodexProperModeHarness(t)
+	writeCodexConfigForTest(t, config, "[projects.\""+real+"\"]\ntrust_level = \"untrusted\"\n")
+	fake := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return nil }
+	t.Cleanup(func() { coopExecProcess = oldExec })
+	session, root := "", h.root
+	c := &coopExecRun{
+		managedLaunchNonce: "72727272-7272-4272-8272-727272727272",
+		rootFlag:           &root, sessionFlag: &session,
+		root: h.root, agentHandle: "codex", binaryPath: fake, cmdName: fake,
+		agentArgs: []string{"-c", "check_for_update_on_startup=false"},
+		baseEnv:   os.Environ(), wakeOwned: true, wakeReused: true,
+		cleanupWakeHelper: func(bool) error { return nil },
+	}
+	_, _, err := captureEnvOutput(t, c.execAgent)
+	if err == nil {
+		t.Fatal("fake exec boundary returned success")
+	}
+	held := readStartupMarkerForTest(t, markerPath)
+	if held.Harness != "codex" || held.RolloutEvidence {
+		t.Fatalf("guarded Startup marker = %#v", held)
+	}
+}
+
 func TestManagedStartupWithOldReusedWakeUsesPlainDelivery(t *testing.T) {
 	h, _, _, markerPath := newCodexTrustDialogHarness(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())

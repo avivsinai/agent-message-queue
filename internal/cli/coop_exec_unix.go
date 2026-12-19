@@ -1102,8 +1102,12 @@ func (c *coopExecRun) execAgent() error {
 			return publishStartupDialogMarker(c.root, c.agentHandle, marker, hold, guard)
 		}
 		publish := func() error {
-			if c.wakeReused && !wakeHasStartupMarkerSemantics(inspectWakeLock(c.root, c.agentHandle).Lock) {
-				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
+			// An old reused wake still handles guarded markers. Only the new
+			// unguarded Codex and Pi evidence markers need marker-v1 semantics.
+			provider := launch.ProviderForExecutable(c.binaryPath)
+			if c.wakeReused && !wakeHasStartupMarkerSemantics(inspectWakeLock(c.root, c.agentHandle).Lock) &&
+				launchDialogGuard(c.binaryPath) == "" && (provider == launch.CodexProvider || provider == launch.PiProvider) {
+				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, "")
 			}
 			switch {
 			case c.nativeLaunch != nil:

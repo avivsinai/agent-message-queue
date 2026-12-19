@@ -924,7 +924,8 @@ trust. Cursor retains its existing hold when its dialog hook is installed.
 
 New unguarded managed Claude launches, daemon Codex, agy, print and other
 non-interactive launches, disabled hooks or extensions, missing provider
-identity, and reused wakes without Startup semantics do not get a new hold.
+identity, and reused wakes without Startup semantics do not get a new
+unguarded managed hold; guarded markers keep their existing behavior.
 Unguarded Codex resume, fork, and ephemeral launches also get no hold because
 resume appends no new `session_meta` and ephemeral has no rollout; guarded
 Codex keeps its existing prompt-hook evidence. Pi `reload` and `fork` events
@@ -950,9 +951,10 @@ the Startup marker, and drops the optional provider arguments.
 Provider-exit cleanup takes precedence over other evidence. The owner wake
 matches the provider PID and process-start identity, removes the exact
 marker and signal files, and cannot confuse PID reuse with the original
-provider. If exact evidence does not arrive, including for a legacy marker
-without verifiable launch identity, the wake releases after 120 seconds, logs
-a warning, and performs the same cleanup. If a startup screen is still open
+provider. Guarded holds never release by age. If exact evidence does not
+arrive for an unguarded managed Codex hold with rollout evidence or a managed
+Pi hold with a launch signal, the wake releases after 120 seconds, logs a
+warning, and performs the same cleanup. If a startup screen is still open
 then, the next doorbell can reach that screen as it can for an unheld launch. Doctor and sender views report stored hold state without process,
 descriptor, or descendant scans. `amq launch close` performs equivalent
 cleanup after proving the seats vacant. `amq cleanup --launch-execution`

@@ -102,11 +102,11 @@ func TestStartupEvidenceFallbackReleasesLiveProvider(t *testing.T) {
 	}
 }
 
-func TestStartupFallbackReleasesMarkerWithoutLaunchIdentity(t *testing.T) {
+func TestStartupFallbackReleasesRolloutMarkerWithoutLaunchIdentity(t *testing.T) {
 	h, _, real, markerPath := newCodexTrustDialogHarness(t)
 	opened := h.now.Add(-startupEvidenceFallback - time.Second)
-	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "cursor", Cwd: real,
-		OpenedAt: opened.Format(time.RFC3339Nano)}
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CodexProvider, Cwd: real,
+		OpenedAt: opened.Format(time.RFC3339Nano), RolloutEvidence: true}
 	raw, _ := json.Marshal(held)
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
@@ -120,10 +120,10 @@ func TestStartupFallbackReleasesMarkerWithoutLaunchIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stderr, "120s") {
-		t.Fatalf("legacy-marker fallback wake log = %q", stderr)
+		t.Fatalf("rollout-marker fallback wake log = %q", stderr)
 	}
 	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
-		t.Fatalf("marker without launch identity remains after fallback: %v", err)
+		t.Fatalf("rollout marker without launch identity remains after fallback: %v", err)
 	}
 }
 
