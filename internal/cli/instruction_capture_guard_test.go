@@ -33,6 +33,9 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "instruction start-numbering", name: "instruction start-numbering", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"start-numbering", "--root", root, "--me", "user", "--json"})
 		}},
+		{path: "instruction backfill", name: "instruction backfill", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runInstruction([]string{"backfill", "--root", root, "--me", "user", "--dry-run", "--json"})
+		}},
 		{path: "instruction import", name: "owner-history import as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"import", "--root", root, "--me", "user", "--from", "missing.json", "--expect-sha256", strings.Repeat("0", 64), "--dry-run", "--json"})
 		}},
@@ -65,6 +68,12 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		}},
 		{path: "team declare", name: "team declare as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runTeamDeclare([]string{"--root", root, "--me", "user", "--lead", "lead=opus", "collab"})
+		}},
+		{path: "team new", name: "team new as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runTeam([]string{"new", "--dry-run"})
+		}},
+		{path: "team defaults", name: "team defaults as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runTeam([]string{"defaults", "--reset"})
 		}},
 		{path: "team close", name: "team close as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runTeamClose([]string{"--root", root, "--me", "user", "collab"})

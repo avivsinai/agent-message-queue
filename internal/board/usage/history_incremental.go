@@ -50,7 +50,6 @@ type historyIncrementalResult struct {
 	revision      uint64
 	priceHash     string
 	selectedFiles map[string]edge.HistoryFile
-	previous      HistoryMerge
 	sessions      map[SessionRef]struct{}
 	retained      *historyRetained
 	selectedState map[string]historyRetainedFile
@@ -103,40 +102,46 @@ func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) histor
 	return facts
 }
 
+func compareHistoryBuckets(a, b HistoryBucket) int {
+	if order := a.Time.Compare(b.Time); order != 0 {
+		return order
+	}
+	for _, pair := range [][2]string{{a.Model, b.Model}, {a.Cwd, b.Cwd}, {a.Session, b.Session}, {a.Harness, b.Harness}, {a.CostKind, b.CostKind}} {
+		if order := cmp.Compare(pair[0], pair[1]); order != 0 {
+			return order
+		}
+	}
+	if a.Subagent != b.Subagent {
+		if !a.Subagent {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 func sortHistoryBuckets(buckets []HistoryBucket) {
 	sort.Slice(buckets, func(i, j int) bool {
-		a, b := buckets[i], buckets[j]
-		if order := a.Time.Compare(b.Time); order != 0 {
-			return order < 0
-		}
-		for _, pair := range [][2]string{{a.Model, b.Model}, {a.Cwd, b.Cwd}, {a.Session, b.Session}, {a.Harness, b.Harness}, {a.CostKind, b.CostKind}} {
-			if order := cmp.Compare(pair[0], pair[1]); order != 0 {
-				return order < 0
-			}
-		}
-		if a.Subagent != b.Subagent {
-			return !a.Subagent
-		}
-		return false
+		return compareHistoryBuckets(buckets[i], buckets[j]) < 0
 	})
 }
 
 // PrepareIncrementalListPrices arms the next list-price merge to reread only
 // the changed records, every other record of their sessions, and every record
-// that shares a repeated row with them. previous must be the hash-verified view
-// of the last Commit. It arms only when the selection provably yields the same
-// view as a full merge: no row of the selection is in a record left out, and
-// no row left the store. It reports whether it armed.
+// that shares a repeated row with them. previousRevision is the verified view
+// revision of the last Commit. It arms only when the selection provably yields
+// the same view as a full merge: no row of the selection is in a record left
+// out, and no row left the store. It reports whether it armed.
 //
 // A declined preparation hands the index it read to the next merge, which
 // reuses it while the revision is unchanged. ReleaseBuckets drops it.
-func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous HistoryMerge) (armed bool, err error) {
+func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevision uint64) (armed bool, err error) {
 	if m == nil {
 		return false, nil
 	}
 	m.pendingIncremental, m.preparedIndex = nil, nil
 	state := m.incremental
-	if !m.committed || state == nil || m.responseFilterHash != "" || previous.Stats.Pending || previous.Stats.Revision != state.revision {
+	if !m.committed || state == nil || m.responseFilterHash != "" || previousRevision != state.revision {
 		return false, nil
 	}
 	index, err := m.store.LoadIndex()
@@ -229,7 +234,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 			}
 		}
 	}
-	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, previous: previous, sessions: sessions,
+	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, sessions: sessions,
 		retained: state, selectedFiles: make(map[string]edge.HistoryFile, len(selected)),
 		selectedState: make(map[string]historyRetainedFile, len(selected))}
 	for path := range selected {
@@ -269,9 +274,10 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 	return true, nil
 }
 
-// finishIncremental folds a merged selection into the previous view and the
-// retained state. It fails only before it changes anything.
-func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult, buckets []HistoryBucket, uniqueRows int, confirmed map[uint64][]string) ([]HistoryBucket, error) {
+// finishIncremental returns the changed sessions and updates the retained
+// state. It fails only before it changes anything; the verified view supplies
+// the unchanged buckets to the publisher's splice.
+func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult, buckets []HistoryBucket, uniqueRows int, confirmed map[uint64][]string) (*HistoryMergeDelta, error) {
 	for _, bucket := range buckets {
 		if _, ok := incremental.sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
 			return nil, errHistoryIncrementalLimit
@@ -287,14 +293,7 @@ func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult,
 	if len(state.dupHashes)+added > historyMaxDupCandidates {
 		return nil, errHistoryIncrementalLimit
 	}
-	out := make([]HistoryBucket, 0, len(incremental.previous.Buckets)+len(buckets))
-	for _, bucket := range incremental.previous.Buckets {
-		if _, ok := incremental.sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
-			out = append(out, bucket)
-		}
-	}
-	out = append(out, buckets...)
-	sortHistoryBuckets(out)
+	sortHistoryBuckets(buckets)
 	for path, facts := range incremental.selectedState {
 		state.files[path] = facts
 	}
@@ -308,5 +307,5 @@ func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult,
 	}
 	state.rows += uniqueRows - incremental.oldRows
 	state.revision = incremental.revision
-	return out, nil
+	return &HistoryMergeDelta{Replaced: incremental.sessions, Buckets: buckets}, nil
 }
