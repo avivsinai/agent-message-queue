@@ -102,6 +102,32 @@ func TestSignoffTeamCreateChallengeExpiresBeforeAssertion(t *testing.T) {
 	}
 }
 
+func TestSignoffDecodeRefusesCrossDomainFields(t *testing.T) {
+	fixture := newSignoffFixture(t)
+	team := teamCreateSignoffWire(t, "A-12345678-0123456789ab", fixture.now.Format(time.RFC3339Nano), "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+	for _, test := range []struct {
+		name string
+		wire signoffWire
+	}{
+		{name: "answer action id", wire: signoffWire{Action: "answer", Item: "item", Option: "go", ActionID: "A-12345678-0123456789ab"}},
+		{name: "answer payload", wire: signoffWire{Action: "answer", Item: "item", Option: "go", Payload: `{}`}},
+		{name: "dialog action id", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, ActionID: "A-12345678-0123456789ab"}},
+		{name: "dialog payload", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, Payload: `{}`}},
+		{name: "team expect", wire: func() signoffWire {
+			wire := team
+			wire.Expect = dialogSignoffDigest
+			return wire
+		}()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := signoffPOST(fixture.live, "signoff/challenge", test.wire, "localhost:1234", "http://localhost:1234", "write-token")
+			if response.Code != http.StatusBadRequest || len(fixture.live.signoff.entries) != 0 {
+				t.Fatalf("cross-field signoff HTTP %d: %s; entries = %d", response.Code, response.Body.String(), len(fixture.live.signoff.entries))
+			}
+		})
+	}
+}
+
 func TestSignoffTeamCreateChangedConfirmationConsumesChallenge(t *testing.T) {
 	fixture := newSignoffFixture(t)
 	actionID := "A-12345678-0123456789ab"
