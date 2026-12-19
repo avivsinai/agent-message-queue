@@ -180,6 +180,15 @@ Operator bypass input also accepts the exact two-argument Claude form
 accepts at most one `--permission-mode` flag so provider values cannot be
 reordered.
 
+`amq launch` trust prompts, text dry-runs, and setup previews print an `Authority:`
+block before their existing plan or agent details. It names each seat's
+permission bypasses, automatic approval reviewers, sandbox and tool grants,
+wrappers, and committed initial or resume instructions in plain words. Input
+text stays hidden; its digest is shown instead. Only granted authority appears;
+restrictive modes print nothing. A plan agent missing from the launch
+declaration refuses with action required instead of hiding that seat. JSON
+output, setup preview digests, plan digests, and trust digests do not change.
+
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
