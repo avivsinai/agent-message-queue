@@ -210,6 +210,13 @@ func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 	content := "Not recorded. Answer in the terminal."
 	if record.LearningApplyFailed {
 		content = "Choice remembered. Auto-mode rule was not verified."
+		if root, err := openLearningRoot(record.Root); err == nil {
+			application, readErr := permlearn.AutoAllowForQuestion(root, id)
+			_ = root.Close()
+			if readErr == nil && application.Forgotten {
+				content = permlearn.AutoAllowForgottenMessage
+			}
+		}
 	}
 	if record.LearningConflict {
 		content = "Not recorded: already decided elsewhere."

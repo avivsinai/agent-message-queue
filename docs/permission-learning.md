@@ -33,14 +33,27 @@ rule publishes four record-only answers: `Allow (remember only)`,
 `Keep blocked`. Hard and unknown classes publish no question. A soft class
 with an exact rule uses the three-answer shape below.
 
-The board offers only `Keep blocked` for a record-only question. Two clicks on
-the same live card record board proof and close the question through the
-ordinary settled-through marker. If close fails, retrying the same choice only
-retries the close; it does not record another decision. An ordinary board reply remains refused
-because it would suppress the phone question without recording a choice.
-Board write controls stay closed until the separate passkey writer ships.
-The terminal never writes an allow rule. Remember-only choices stay on the
-phone or in the terminal question flow.
+The board offers `Keep blocked` for a record-only question. Two clicks on the
+same live card record board proof and close the question through the ordinary
+settled-through marker. If close fails, retrying the same choice only retries
+the close; it does not record another decision. A question with an exact rule
+also offers `Remember and write user rule`. Its passkey challenge binds the
+question, exact rule, settings path, link route, and file identity. The fixed
+15-second server Undo hold starts after passkey verification. The board then
+re-checks the delivered bytes and settings identity, records board proof,
+applies the exact rule, and closes the question. An apply failure logs the
+question, leaves it open, and shows a retry reason. Fix settings and confirm
+again with the board passkey to finish the recorded write. If an editor-style
+replace changes the settings identity and blocks that retry, `Keep blocked`
+replaces the unapplied write and closes the question. An applied write cannot
+be replaced. If write intent exists or the rule may already be present, Block
+refuses and asks for passkey retry. Board passkey retry completes the same
+question and rule from any device, including a phone-recorded pending write.
+A mid-apply crash followed by an editor-style replace still needs a manual
+settings fix. Retry finishes only apply and close. An ordinary board reply
+remains refused because it would suppress the phone question without recording
+a choice. The terminal never writes an allow rule. Remember-only choices stay
+on the phone or in the terminal question flow.
 
 The three-answer shape adds `Remember and write user rule` with the exact
 rule and final settings path in its signed option text. Phone publication and
@@ -114,9 +127,10 @@ is stored. Any compound, directory-changing command or option, repository
 location override, or unknown analysis clears that boolean. Plain `git fetch`
 can offer a rule; `cd ../other && git fetch` cannot. Argument-bearing commands
 such as `kill 1234` and `go test ./...` also produce no exact-action rule.
-Display text is still cleared before storage. Controls and
+Display text is still cleared before storage. Record-display controls and
 newlines become spaces, backticks are escaped, wildcards and shapes over 200
-bytes are refused. Empty, wildcard, masked, unbounded, partial, or oversized
+bytes are refused. A tab, newline, or other control or format character in the
+original action makes it write-ineligible. Empty, wildcard, masked, unbounded, partial, or oversized
 shapes produce no write option but still allow a record-only question. Tool
 names must match
 `^[A-Za-z0-9_-]{1,64}$`; the project path must be clean and absolute. Unsafe
