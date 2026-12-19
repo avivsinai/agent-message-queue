@@ -109,19 +109,19 @@ type Snapshot struct {
 	Schema            string                       `json:"schema"`
 	BaseRoot          string                       `json:"base_root"`
 	BaseRootID        string                       `json:"base_root_id"`
-	baseRootInput     string
-	ProjectID         string       `json:"project_id"`
-	HostID            string       `json:"host_id"`
-	Generation        uint64       `json:"generation"`
-	PublishedAt       time.Time    `json:"published_at"`
-	AwayPeriods       []AwayPeriod `json:"away_periods,omitempty"`
-	Input             Input        `json:"input"`
-	Usage             *UsageView   `json:"usage,omitempty"`
+	ProjectID         string                       `json:"project_id"`
+	HostID            string                       `json:"host_id"`
+	Generation        uint64                       `json:"generation"`
+	PublishedAt       time.Time                    `json:"published_at"`
+	AwayPeriods       []AwayPeriod                 `json:"away_periods,omitempty"`
+	Input             Input                        `json:"input"`
+	Usage             *UsageView                   `json:"usage,omitempty"`
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
 	// modelCostHistory is private exact-row evidence supplied by the local
 	// history reader. Native IDs must never cross a publication or face seam.
+	baseRootInput           string
 	modelCostHistory        map[usage.SessionRef][]edge.HistoryLine
 	modelCostHistoryPartial bool
 	// UsageState is "off" when the board configuration turns the usage

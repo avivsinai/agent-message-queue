@@ -117,8 +117,10 @@ type Input struct {
 type Model struct {
 	// BaseRoot identifies the authenticated queue. Public copy commands resolve
 	// it from the owner's project folder instead of exposing its absolute path.
-	BaseRoot      string `json:"-"`
+	BaseRoot string `json:"-"`
+
 	baseRootInput string
+
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
 	Known      map[string]string    `json:"-"`
