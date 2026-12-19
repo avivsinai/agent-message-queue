@@ -393,7 +393,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	}
 	if t.Handle != handle || t.Backend != LauncherGhostty || t.Profile != base.Profile ||
 		t.ProjectIdentity != projectID || t.SessionIdentity != sessionID ||
-		t.GhosttySeat.Layout != base.LaunchNonce || t.GhosttySeat.Terminal == "" && t.LaunchNonce != base.LaunchNonce || t.GhosttySeat.Terminal != "" && t.GhosttySeat.Terminal != old ||
+		t.GhosttySeat.Layout != base.LaunchNonce || t.GhosttySeat.Terminal != "" && t.GhosttySeat.Terminal != old ||
 		target.record.Identity.Provider != t.Provider {
 		return fmt.Errorf("seat %s lacks a matching Ghostty execution ticket", handle)
 	}
@@ -728,10 +728,11 @@ func (b *GhosttyBackend) proveReplacement(ctx context.Context, r ReconcileReques
 	if t.PiAlias() != "" {
 		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
 	}
-	if !reflect.DeepEqual(sent, t) {
+	holder := *t.GhosttySeat.Holder
+	sent, sameHolder := acceptExecAcknowledgement(sent, t, holder)
+	if !sameHolder || !reflect.DeepEqual(sent, t) {
 		return "", errors.New("replacement execution ticket changed")
 	}
-	holder := *t.GhosttySeat.Holder
 	// The split shell and its provider child share the terminal device even
 	// when the shell is the process Ghostty identifies for the terminal.
 	if state, detail := InspectHolder(holder); state != LeaseValid {

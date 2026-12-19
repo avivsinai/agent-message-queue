@@ -269,8 +269,8 @@ func (s *SeatOpIntent) validateRemove(j LaunchJournal) error {
 	return nil
 }
 
-// JoinDelta is the durable proof for one window added to an existing managed
-// tmux session. Its session identity is checked before the next mutation.
+// JoinDelta is the durable proof for one terminal added to an existing managed
+// layout. Its layout identity is checked before the next mutation.
 type JoinDelta struct {
 	Handle       string `json:"handle"`
 	SessionID    string `json:"session_id"`
@@ -366,6 +366,16 @@ func (record LaunchJournal) Validate() error {
 			}
 			for _, delta := range record.JoinDeltas {
 				if delta != rexJoinDelta(delta.Handle, nonce, windowID, delta.PaneID) || !validUUID(delta.PaneID) {
+					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
+				}
+			}
+		case LauncherGhostty:
+			windowID, nonce, err := parseGhosttyWindowResource(*record.JoinBinding)
+			if err != nil || nonce != record.JoinBinding.LaunchNonce {
+				return fmt.Errorf("launch journal join binding window does not match")
+			}
+			for _, delta := range record.JoinDeltas {
+				if delta != ghosttyJoinDelta(delta.Handle, nonce, windowID, delta.PaneID) || !validUUID(delta.PaneID) {
 					return fmt.Errorf("launch journal join delta %q identity does not match its binding", delta.Handle)
 				}
 			}
@@ -492,6 +502,12 @@ func (record LaunchJournal) Validate() error {
 }
 
 func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectResult, plan Plan, planDigest, nonce string, agents []AgentReconcileResult, conversations []ConversationRecord, now time.Time) (LaunchJournal, error) {
+	// Runtime diagnostics are excluded from JSON and must not affect the
+	// in-memory journal comparison either.
+	plan.Agents = slices.Clone(plan.Agents)
+	for i := range plan.Agents {
+		plan.Agents[i].SeatStatusWarning = ""
+	}
 	projectIdentity, err := canonicalIdentity(request.ProjectRoot)
 	if err != nil {
 		return LaunchJournal{}, fmt.Errorf("resolve project identity: %w", err)
@@ -519,6 +535,9 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 		ConsultantHighWater: request.consultantHighWater,
 		CallerContext:       cloneCallerContext(request.CallerContext),
 		ApprovePi:           request.ApprovePi,
+	}
+	for i := range record.Agents {
+		record.Agents[i].Warning = ""
 	}
 	record.ProjectPhysical, err = stableTreeIdentity(projectIdentity)
 	if err != nil {

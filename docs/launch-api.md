@@ -36,7 +36,7 @@ implementation that the build can call:
 
 | Build platform | Advertised launch features |
 | --- | --- |
-| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, and `agy_adapter_v1`. |
+| macOS, Linux (including WSL) | The full set: `launch_intent_v1`, `prepare_apply_v1`, `managed_tmux_v1`, `plan_only_commands_v1`, `initial_input`, `placement`, `base_root`, `on_live`, `caller_context`, `executable_identity`, `wrapper`, `amq_executable`, `agy_adapter_v1`, and `seat_status_warning_v1`. |
 | Native Windows | `launch_intent_v1` and `plan_only_commands_v1` only. Negotiation rejects `prepare_apply_v1` and `managed_tmux_v1`. |
 
 WSL uses the Linux binary and gets the Linux row. Negotiation fails closed for
@@ -175,9 +175,39 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Google CLI (`agy`) | `--model` | safe value |
 | Google CLI (`agy`) | `--dangerously-skip-permissions` | none; this exact owner-trusted flag precedes the AMQ-owned conversation argument |
 
+Operator bypass input also accepts the exact two-argument Claude form
+`--permission-mode bypassPermissions`. It is not one argv token, and a seat
+accepts at most one `--permission-mode` flag so provider values cannot be
+reordered.
+
+`amq launch` trust prompts, text dry-runs, and setup previews print an `Authority:`
+block before their existing plan or agent details. It names each seat's
+permission bypasses, automatic approval reviewers, sandbox and tool grants,
+wrappers, and committed initial or resume instructions in plain words. Input
+text stays hidden; its digest is shown instead. Only granted authority appears;
+restrictive modes print nothing. A plan agent missing from the launch
+declaration refuses with action required instead of hiding that seat. JSON
+output, setup preview digests, plan digests, and trust digests do not change.
+
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
+- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every provider
+  without a turn-status reporter — Codex, agy, Grok, Cursor and ACP — refuses
+  either value with `seat_status_unsupported`. Claude managed launches
+  add inline `--settings` hooks only when it is `1`. A missing key keeps the
+  released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
+  `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
+  edit Claude's settings files, permissions, model, or permission mode.
+  Prepare and Apply use the compiler's admitted provider release without
+  executing the provider; Apply's normal capability probe runs only after
+  its containment and identity checks. Apply warns when the live Claude is
+  too old for the optional events in the authorized plan. Direct Reconcile
+  adds optional events when the admitted Claude version supports them.
+- `features` may request `seat_status_warning_v1`. With that feature,
+  `observations[].warning` reports a turn-status activation failure. Without
+  it, the field is absent so released strict readers keep the same result
+  shape.
 
 ### Provider identity
 
@@ -251,6 +281,10 @@ AMQ executes this argv, without a shell:
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
+A wrapper must `exec` the provider when seat status is enabled. Hook ownership
+is bound to the process AMQ executes; a provider forked into a different PID
+cannot write hook activity.
+
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final
 inner-provider argument. A wrapper can select a non-secret host-owned
@@ -294,9 +328,10 @@ A fresh seat that cannot report its conversation within 15 seconds refuses with
 `Google CLI did not report its conversation within 15s`. On failed acquisition
 only, its terminal separately shows `Google CLI said: <first diagnostic line>`;
 provider output never enters the returned error, ticket evidence or stored logs.
-Declared conversation, resume/continue, print, input/output-format and
-permission-protocol flags are refused; allowed `--model`, `--mode`, and
-`--effort` remain passthrough declarations. A version older than 1.5.20 or
+Declared conversation, resume/continue, print, input/output-format and other
+permission-protocol flags are refused. The exact
+`--dangerously-skip-permissions` bypass flag and allowed `--model`, `--mode`,
+and `--effort` remain passthrough declarations. A version older than 1.5.20 or
 one that cannot fulfill the observed identity protocol is refused at Prepare.
 A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
@@ -824,11 +859,57 @@ and `rex`.
   the same two confirmation routes. An unreadable trust store instead keeps
   `trust_state_unreadable`; it never falls through to the confirmation prompt.
 
-In the project declaration (`.amq/launch.json`), the optional top-level boolean
-`recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
+In the project declaration (`.amq/launch.json`), the optional `layout.target`
+is a placement target: `current_window`, `new_window`, or `session`. A plain
+`amq launch` reads it. `--plan` does not read the declaration: its placement
+is the `--placement` it is given, or the backend's default. Without the field,
+each backend keeps its default target. `amq setup` keeps the field, from a
+fleet file or from the declaration it rewrites.
+
+```json
+{"layout": {"type": "columns", "target": "current_window"}}
+```
+
+- With `current_window`, tmux and Rex open the seats beside the pane that runs
+  `amq launch`: tmux reads `TMUX_PANE`, and Rex reads the pane of `REX_BLOCK`.
+  Outside a tmux pane the launch refuses with `placement_unsupported` and
+  names the missing value. Rex is not an available launcher outside a Rex
+  pane.
+- A backend that cannot place the target refuses with `placement_unsupported`
+  and exit `6` before it writes a journal or a ticket, opens a terminal, or
+  closes a running layout for `--rebind`. A trust confirmation is recorded
+  first. The backend does not use another target in its place. With
+  `layout.type` `main`, only cmux places `current_window`, in its ordinary
+  columns layout.
+- `--dry-run` reports the same refusal, except over a running layout that
+  another launcher or profile opened: a preview does not carry out a rebind,
+  so with or without `--rebind` it refuses `present_binding_incompatible`.
+- The `commands` launcher with consultants ignores the target, as it ignores
+  the layout.
+- A retry after an interrupted launch stays in the recorded window whichever
+  pane runs it. A journal that moved from another host names no pane of this
+  host, so that launch finds its own pane.
+- A Rex join with `--on-live keep` stays in the bound tab. A tmux or Ghostty
+  join refuses any declared target with `placement_unsupported`, and the
+  remedy names the field. It refuses a team with consultants the same way,
+  and that remedy is to close the layout and launch again.
+- `amq launch resume` does not choose a pane. For a `current_window` team on
+  tmux or Rex it refuses with `placement_unsupported`; run `amq launch` in
+  the pane to open the team beside.
+
+In the project declaration (`.amq/launch.json`), new setup declarations and
+board-created teams write the optional top-level boolean `recover_exited_seats`
+as true. An existing declaration without the key keeps recovery off; add the
+key to opt in and confirm the changed trust subject once per session. The
+setting retains new tmux panes after exit. Set it to false for the old close-on-exit behavior. An explicit launch checks retained seats
 in declaration order and focuses the layout as usual when all seats are live
-and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+and no recovery is pending. Closing a pane does not retire its seat; remove
+the seat declaration and use `amq launch seat remove`, or opt out of recovery.
+Only Pi and Claude Code seats recover in place;
+other exited adapters refuse recovery with exit `6`. Existing layouts still
+need execution evidence: the new default cannot backfill a never-replaced
+seat. Codex resume proof and agy adoption proof are follow-up work; those
+providers refuse before respawn until then. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with a single-seat `amq launch seat replace` command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
@@ -842,21 +923,33 @@ seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
 caller input only; committed `.amq/launch.json` and role arguments cannot set
 it.
 
-The resulting argv is part of the trusted plan digest. Prepare and Apply must
-use the same opt-in, so the person or program approving the plan sees the
-change. A nearest saved Pi trust entry of `false` wins: AMQ omits `--approve`
-and logs the skip with the checked file and matching key. An unreadable or
-invalid trust store fails closed. AMQ only reads this state and never creates
-or changes `trust.json`.
+Pi provider arguments may carry only `--no-approve`/`-na`. An `--approve` or
+`-a` argument refuses and names `--approve-pi`, whether it comes from committed
+`.amq/launch.json`, role arguments, or API participant arguments. Project
+approval is operator input only through `--approve-pi`/`approve_pi`.
+
+An explicit denial passes as written, with the same exact-subject trust
+confirmation as other bypass flags. `--approve-pi` then adds nothing and logs
+that decision. AMQ does not read Pi `trust.json` for that seat on start or
+replay. Without a denial flag, the resulting argv is part of the trusted plan
+digest, Prepare and Apply must use the same opt-in, and a nearest saved `false`
+wins: AMQ omits its automatic `--approve` and logs the checked file and
+matching key. An unreadable or invalid trust store fails closed. AMQ only
+reads this state and never creates or changes `trust.json`.
 
 AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
 way as Pi. A relative result is refused because AMQ and the seat can have
 different working directories. AMQ pins the absolute directory in the seat
 environment, so Pi reads the same `trust.json` that AMQ checked. Launch
-journals record the opt-in. A replay refuses a changed opt-in and checks the
-saved denial again before starting the seat. Decision logs name the file and
-matching entry only when argv is built for an actual start, not for Prepare or
-dry-run.
+journals record the opt-in. A replay refuses a changed opt-in and, without a
+denial flag, checks the saved denial again before starting the seat. Decision
+logs name the file and matching entry only when argv is built for an actual
+start, not for Prepare or dry-run.
+
+Pi `--no-approve`/`-na`, Codex `--yolo`, or Claude
+`--permission-mode bypassPermissions` needs this AMQ release or later on every
+machine that launches the project.
+Older releases refuse that seat (code 6) and can start the other seats.
 
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
@@ -865,7 +958,7 @@ Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
 ## Claude launch plan trust and preview placeholder
 
-When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
+When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Adding `AMQ_SEAT_STATUS=1` and its inline `--settings` document is such a template change; an existing declaration without the key keeps its released digest. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
 ## Pi launch plan trust and preview placeholder
 
@@ -887,6 +980,14 @@ by `AcquireLease` keeps `session_declared` and the same fixed FailureDetail;
 other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
 `unsupported` with reason `session_declared` for the same reservation, with or
 without the child, before provider execution or filesystem mutation.
+
+`launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
+facts derived from the same internal result. The board's owner terminal compares
+executable, wrapper, adapter-reported bypass-argument, approvals-reviewer, and
+terminal-only facts before trust and Apply. Bypass arguments or an approvals
+reviewer select trust-question version 2, which changes the CLI trust token for
+those seats. These detailed fields are excluded from subject JSON and do not
+change the launchapi contract or its version.
 
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes
@@ -973,6 +1074,21 @@ program that embeds `launchapi` sets it, because its own binary is not `amq`.
 compatibility with launch API v1 and has no effect; the orchestrator adapter
 it was wired to is gone.
 
+`PrepareRequestV1.RecoverExitedSeats` carries the recovery choice through
+Prepare and Apply. It is optional and false when omitted, so an old request
+keeps its previous subject digest. Setting it true uses the existing recovery
+field in the prepared plan and execution evidence. Apply re-prepares the
+embedded request and refuses a changed value as `subject_changed`; it does not
+read the current project file as a second source of truth. The intent-only CLI
+`--plan` path does not read the declaration's recovery value; a caller sets the
+field explicitly in a `--request` document.
+
+Released `amq` binaries up to v0.280.0 refuse the new request field as unknown.
+Upgrade the `amq` that reads the request, or leave the field out (false) during
+a mixed-version rollout. Released plan and journal readers already
+accept the plan's recovery field, and explicit `recover_exited_seats` values in
+`.amq/launch.json` remain readable by those releases.
+
 ### Go example
 
 ```go
@@ -984,7 +1100,8 @@ request := launchapi.PrepareRequestV1{
 		SessionRoot: "/workspace/project/.agent-mail/profile-a/collab",
 		Session:     "collab",
 	},
-	Launcher: "tmux",
+	Launcher:           "tmux",
+	RecoverExitedSeats: true,
 	Placement: &launchapi.PlacementV1{
 		Target: launchapi.PlacementCurrentWindow, Layout: launchapi.PlacementColumns, LauncherPane: "%17",
 	},

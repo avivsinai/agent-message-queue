@@ -27,7 +27,14 @@ func linkCurrentProcessImage(t *testing.T, path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if err := os.Link(current, path); err != nil {
+	// A hard link gives the test binary's vnode a second name, and macOS's
+	// per-vnode name cache can then report either name to proc_pidpath or a
+	// mapped-region scan; the two path-keyed corroboration scans in
+	// InspectDarwinMappedImage can disagree while the vnode never changes and
+	// the probe fails with "running binary unknown" (full-package run of
+	// TestBoardServiceStatus, 2026-12-18). Production installs put a symlink
+	// on PATH, so mirror that instead: one real file, one name.
+	if err := os.Symlink(current, path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(filepath.Dir(path), "tmp"), 0o700); err != nil {

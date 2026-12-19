@@ -318,6 +318,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		return r
 	}
 	r.TrustDigest = freshDigest
+	r.Warning = plannedTarget.plan.SeatStatusWarning
 	r.Target.ConversationDisposition = "fresh"
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -86,6 +87,9 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 	if err != nil || view == nil || !view.SourceTime.Equal(previous.SourceTime) {
 		t.Fatalf("failed write superseded last good data: %+v, %v", view, err)
 	}
+	if publisher.merger != nil {
+		t.Fatal("failed write retained an unverified merge")
+	}
 	store.fail = false
 	at = at.Add(time.Minute)
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
@@ -97,12 +101,69 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 	}
 }
 
+type historySpliceCountStore struct {
+	*usagecache.HistoryStore
+	spliceWrites int
+	opened       int
+	recordLoads  int
+	// alternateSource exposes different verified bytes through OpenHistoryView,
+	// as an external replacement between hashing and opening could.
+	alternateSource *usagecache.HistoryStore
+}
+
+func (s *historySpliceCountStore) SetAlternateSource(other *usagecache.HistoryStore) {
+	s.alternateSource = other
+	s.spliceWrites, s.opened = 0, 0
+}
+
+func (s *historySpliceCountStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.recordLoads++
+	return s.HistoryStore.LoadRecord(path)
+}
+
+func (s *historySpliceCountStore) OpenHistoryView() (io.ReadCloser, error) {
+	s.opened++
+	if s.alternateSource != nil {
+		return s.alternateSource.OpenHistoryView()
+	}
+	return s.HistoryStore.OpenHistoryView()
+}
+
+func (s *historySpliceCountStore) HashHistoryView() ([32]byte, bool, error) {
+	return s.HistoryStore.HashHistoryView()
+}
+
+func (s *historySpliceCountStore) LoadIndexMeta() (edge.HistoryIndex, error) {
+	return s.HistoryStore.LoadIndexMeta()
+}
+
+func (s *historySpliceCountStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
+	before := s.opened
+	hash, err := s.HistoryStore.SaveHistoryViewStream(write)
+	if err == nil && s.opened > before {
+		s.spliceWrites++
+	}
+	return hash, err
+}
+
 type countingHistoryStore struct {
 	edge.HistoryViewPersistence
 	recordLoads  int
 	viewSaves    int
 	journalSaves int
 	failSave     bool
+}
+
+// historyByteStore deliberately exposes only HistoryViewPersistence. The real
+// store beneath it still supports streaming; the publisher must not assume it.
+type historyByteStore struct {
+	edge.HistoryViewPersistence
+	viewSaves int
+}
+
+func (s *historyByteStore) SaveHistoryView(data []byte) error {
+	s.viewSaves++
+	return s.HistoryViewPersistence.SaveHistoryView(data)
 }
 
 func (s *countingHistoryStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
@@ -281,6 +342,238 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	repaired, err = loadHistoryView(base)
 	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
 		t.Fatalf("missing view was not rebuilt accurately: %+v, %v", repaired, err)
+	}
+}
+
+// TestHistoryPublicationReleasesMergerBuckets protects the bound on a kept
+// merger: after any pass the published view holds the merged buckets, and the
+// merger does not. Rows come from the round-2 review of the incremental merge.
+func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	record := func(path, session string, hashes int) usagecache.HistoryRecord {
+		rec := usagecache.HistoryRecord{Path: path, Fingerprint: "fp1",
+			File: usagecache.HistoryFile{Harness: "claude", Session: session, Cwd: "/work/demo", Fingerprint: "fp1", Missing: true,
+				Cursor: usagecache.HistoryCursor{Size: 1, Offset: 1}},
+			Strings: []string{session, "/work/demo", "claude-opus-4-5"}}
+		for i := 1; i <= hashes; i++ {
+			rec.Rows = append(rec.Rows, usagecache.HistoryRow{Hash: uint64(i), At: at.UnixNano() + int64(i), Line: int64(i),
+				Refs: [3]uint32{0, 1, 2}, Prompt: 10, Counts: [5]int64{10, 1, 0, 0, 0}})
+		}
+		return rec
+	}
+	cases := []struct {
+		name    string
+		records []usagecache.HistoryRecord
+		// restart publishes once with another publisher, so the measured
+		// publisher starts with an up-to-date view it did not write.
+		restart bool
+		// idle separates the warm and changed publishes. Decoded metadata must
+		// retain enough state for the following incremental splice.
+		idle        bool
+		changed     bool
+		staleDigest bool
+	}{
+		// Finding 2: a restarted publisher whose merge equals the view on disk
+		// must still treat that view as verified and release the merger.
+		{name: "restart with an up-to-date view", restart: true,
+			records: []usagecache.HistoryRecord{record("/work/s1.jsonl", "s1", 3)}},
+		// Finding 3: a merge with more repeated rows than the retained limit
+		// keeps no retained state; its buckets must still be released.
+		{name: "duplicate overflow store", records: []usagecache.HistoryRecord{
+			record("/work/a.jsonl", "a", 32769), record("/work/b.jsonl", "b", 32769)}},
+		// PR #2750 review: a decoded idle view has no serialized bucket count,
+		// but the next changed pass must still splice instead of recovering.
+		{name: "idle pass before incremental splice", idle: true, changed: true,
+			records: []usagecache.HistoryRecord{record("/work/a.jsonl", "a", 3), record("/work/b.jsonl", "b", 3)}},
+		// PR #2750 review: preparing a delta for a store without streaming/open
+		// capabilities must still publish a complete view through SaveHistoryView.
+		{name: "byte-only store after incremental preparation", changed: true,
+			records: []usagecache.HistoryRecord{record("/work/a.jsonl", "a", 3), record("/work/b.jsonl", "b", 3)}},
+		// PR #2750 review: a source different from the verified digest must be
+		// refused, then recovered through a byte-equivalent full publication.
+		{name: "digest mismatch falls back to full write", idle: true, changed: true, staleDigest: true,
+			records: []usagecache.HistoryRecord{record("/work/a.jsonl", "a", 3), record("/work/b.jsonl", "b", 3)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			at := at
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := usagecache.New(filepath.Join(home, "usage"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := root.History()
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := history.(edge.HistoryViewPersistence)
+			files := map[string]usagecache.HistoryFile{}
+			for _, rec := range tc.records {
+				if err := base.SaveRecord(rec); err != nil {
+					t.Fatal(err)
+				}
+				files[rec.Path] = rec.File
+			}
+			if err := base.SaveIndex(usagecache.HistoryIndex{Revision: 7, Files: files}); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(home, "transcripts")
+			if err := os.MkdirAll(source, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var store *countingHistoryStore
+			var streamStore *historySpliceCountStore
+			var byteStore *historyByteStore
+			var publishStore edge.HistoryViewPersistence
+			if tc.idle {
+				streamStore = &historySpliceCountStore{HistoryStore: base.(*usagecache.HistoryStore)}
+				publishStore = streamStore
+			} else if tc.changed {
+				byteStore = &historyByteStore{HistoryViewPersistence: base}
+				publishStore = byteStore
+			} else {
+				store = &countingHistoryStore{HistoryViewPersistence: base}
+				publishStore = store
+			}
+			fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder(),
+				Command: func(context.Context, edge.Command) edge.CommandReply {
+					t.Fatal("history publication started a provider command")
+					return edge.CommandReply{}
+				}}
+			cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+			if tc.restart {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+					t.Fatal(err)
+				}
+				store.viewSaves = 0
+			}
+			publisher := &historyPublisher{}
+			if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+				t.Fatal(err)
+			}
+			if tc.idle {
+				at = at.Add(time.Minute)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.changed {
+				rec := tc.records[0]
+				rec.Rows = append(rec.Rows, usagecache.HistoryRow{Hash: 900, At: at.UnixNano() + 900, Line: 900,
+					Refs: [3]uint32{0, 1, 2}, Prompt: 10, Counts: [5]int64{10, 1, 0, 0, 0}})
+				if err := publishStore.SaveRecord(rec); err != nil {
+					t.Fatal(err)
+				}
+				index, err := publishStore.LoadIndex()
+				if err != nil {
+					t.Fatal(err)
+				}
+				index.Files[rec.Path] = rec.File
+				index.Revision++
+				if err := publishStore.SaveIndex(index); err != nil {
+					t.Fatal(err)
+				}
+				if tc.staleDigest {
+					otherRoot, err := usagecache.New(filepath.Join(home, "other-usage"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					otherHistory, err := otherRoot.History()
+					if err != nil {
+						t.Fatal(err)
+					}
+					other := otherHistory.(*usagecache.HistoryStore)
+					raw, found, err := base.LoadHistoryView()
+					if err != nil || !found {
+						t.Fatalf("previous view for digest mismatch: found=%v %v", found, err)
+					}
+					previous, err := boardusage.DecodeHistoryView(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					previous.SourceTime = previous.SourceTime.Add(time.Second)
+					alternate, err := boardusage.EncodeHistoryView(previous)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := other.SaveHistoryView(alternate); err != nil {
+						t.Fatal(err)
+					}
+					streamStore.SetAlternateSource(other)
+				}
+				at = at.Add(time.Minute)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+					t.Fatal(err)
+				}
+				view, err := loadHistoryView(publishStore)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !tc.staleDigest && len(view.ErrorCodes) != 0 {
+					t.Fatalf("changed publish after idle returned recovery codes %v", view.ErrorCodes)
+				}
+				// A splice-capable changed pass must reuse the verified previous view
+				// rather than decoding it or falling back to a full write.
+				if tc.idle && streamStore.spliceWrites != 1 && !tc.staleDigest {
+					t.Fatalf("changed publish after idle: splice writes=%d; want 1", streamStore.spliceWrites)
+				}
+				if byteStore != nil && byteStore.viewSaves != 2 {
+					t.Fatalf("byte-only store writes=%d; want full initial and changed writes", byteStore.viewSaves)
+				}
+				if tc.staleDigest {
+					if streamStore.spliceWrites != 0 {
+						t.Fatalf("digest-mismatched splice committed %d writes", streamStore.spliceWrites)
+					}
+					if !slices.Contains(view.ErrorCodes, "history_recovered") {
+						t.Fatalf("full fallback recovery codes = %v", view.ErrorCodes)
+					}
+					full, err := boardusage.NewHistoryMerger(base).MergeListPrices(cfg.Prices)
+					if err != nil {
+						t.Fatal(err)
+					}
+					view.Merge.Stats.Elapsed, full.Stats.Elapsed = 0, 0
+					gotJSON, err := boardusage.EncodeHistoryView(*view)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fullJSON, err := boardusage.EncodeHistoryView(boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, SourceTime: view.SourceTime, Merge: full, Pass: view.Pass, ErrorCodes: view.ErrorCodes})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(gotJSON) != string(fullJSON) {
+						t.Fatalf("fallback is not a full encode\n got=%.400s\nfull=%.400s", gotJSON, fullJSON)
+					}
+				}
+			}
+			if tc.restart {
+				if store.viewSaves != 0 {
+					t.Fatalf("restart rewrote an up-to-date view %d times", store.viewSaves)
+				}
+				store.recordLoads = 0
+				at = at.Add(time.Minute)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+					t.Fatal(err)
+				}
+				if store.recordLoads != 0 {
+					t.Fatalf("pass after restart read %d history records; want 0", store.recordLoads)
+				}
+			}
+			// A merger that still holds its buckets answers from its cache.
+			if publisher.merger != nil {
+				merge, err := publisher.merger.MergeListPrices(cfg.Prices)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if merge.Stats.CacheHit {
+					t.Fatal("publisher's merger kept the merged buckets after the pass")
+				}
+			}
+		})
 	}
 }
 

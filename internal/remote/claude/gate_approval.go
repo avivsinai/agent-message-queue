@@ -130,8 +130,8 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
 	// Released gate readers recompute this request's digest with their own
-	// struct. Gated dialogs stay terminal-only, so board-only metadata must
-	// not enter the stored request bytes.
+	// struct. Board signatures use those same bytes, so board-only metadata
+	// must not enter the stored request. The board requires Complete before Allow.
 	req.QuestionCount, req.Truncated = 0, false
 	req.Text = withGateDetail(req.Text, match.Detail)
 	req.Text = pullRequestApprovalText(req.Text, request)

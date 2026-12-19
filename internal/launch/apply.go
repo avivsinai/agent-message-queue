@@ -397,6 +397,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
 		}
 	}
+	defer func() { releaseApplyLeaseAndReport(ctx, lease, root, &reconciled, &result, &returnErr) }()
 	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
 	result.Disposition, result.BindingGeneration = classified.Disposition, classified.BindingGeneration
@@ -665,7 +666,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		approved := *snapshot.AMQExecutable
 		authorizedAMQ, amqPath = &approved, approved.Path
 	}
-	config := ProjectConfig{Schema: ProjectConfigSchema, DefaultSession: prepared.Target.Session, Layout: LayoutIntent{Type: LayoutColumns}}
+	config := ProjectConfig{Schema: ProjectConfigSchema, DefaultSession: prepared.Target.Session, RecoverExitedSeats: prepared.RecoverExitedSeats, Layout: LayoutIntent{Type: LayoutColumns}}
 	adapters := make(map[string]HarnessAdapter, len(runnable))
 	executionOptions := make(map[string]PrepareExecutionOptions, len(runnable))
 	authorizedIdentities := make(map[string]AuthorizedParticipantIdentity, len(snapshot.Participants))
@@ -684,10 +685,19 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			authorizedIdentities[participant.Handle] = identity
 		}
 	}
+	var seatStatusVersions map[string]string
 	for _, participant := range runnable {
 		adapter := dependencies.AdapterFor(participant.Provider, participant.Executable)
 		if adapter == nil {
 			return ReconcileRequest{}, fmt.Errorf("provider %q has no adapter", participant.Provider)
+		}
+		if participant.Provider == ClaudeProvider && participant.Execution.InjectorMode != "claude-native" {
+			if seatStatusVersions == nil {
+				seatStatusVersions = map[string]string{}
+			}
+			// Pin the public compiler's admitted release. Reconcile must not
+			// replace the authorized hook document with a live probe result.
+			seatStatusVersions[participant.Handle] = ProviderStaticInputCapabilities(participant.Provider).VerifiedProviderVersion
 		}
 		key := participant.Executable
 		command := append([]string{participant.Executable}, participant.Args...)
@@ -718,13 +728,14 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		GateWarningOutput:    dependencies.GateWarningOutput,
 		TrustAuthorityDigest: snapshot.BaseAuthorityDigest,
 		HostIdentity:         dependencies.HostIdentity, AllowExternalCwd: true,
-		ExecutionOptions:     executionOptions,
-		AuthorizedIdentities: authorizedIdentities,
-		AuthorizedAMQ:        authorizedAMQ,
-		AllowFreshFallback:   decisions[ActionStaleConversation] == "fresh_once",
-		Placement:            prepared.Placement,
-		OnLive:               onLivePolicies(runnable),
-		CallerContext:        cloneCallerContext(prepared.CallerContext),
+		ExecutionOptions:           executionOptions,
+		seatStatusProviderVersions: seatStatusVersions,
+		AuthorizedIdentities:       authorizedIdentities,
+		AuthorizedAMQ:              authorizedAMQ,
+		AllowFreshFallback:         decisions[ActionStaleConversation] == "fresh_once",
+		Placement:                  prepared.Placement,
+		OnLive:                     onLivePolicies(runnable),
+		CallerContext:              cloneCallerContext(prepared.CallerContext),
 	}
 	request.ValidatePlan = func(plan Plan) error {
 		digest, err := plan.SemanticDigest()
@@ -932,7 +943,23 @@ func applyCreationLockPath(session string) string {
 // it becomes an action-required result that keeps the disposition and
 // binding generation. When nothing was mutated, the failure is a plain error.
 func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
+	releaseApplyLeaseAndReport(context.Background(), lease, nil, nil, result, returnErr)
+}
+
+// releaseApplyLeaseAndReport releases the parent's lease before waiting for
+// child tickets. A release failure keeps its existing higher-precedence
+// result; reporting never masks an uncertain lease release.
+func releaseApplyLeaseAndReport(ctx context.Context, lease *Lease, root *fsq.DeliveryRoot, reconciled *ReconcileResult, result *ApplyResult, returnErr *error) {
 	releaseErr := lease.Release()
+	if releaseErr == nil && reconciled != nil && root != nil {
+		ReportExecutionOutcomes(ctx, root, reconciled, ExecutionOutcomeDeadline)
+		stampExecutionOutcomeObservations(result.Observations, *reconciled)
+		if reconciled.AggregateCode != 0 && result.ReasonCode != "post_commit_evidence_failed" {
+			result.Outcome = ApplyOutcomeActionRequired
+			result.ReasonCode = applyReconcileReasonCode(*reconciled)
+			result.FailureDetail = reconciled.Reason
+		}
+	}
 	if releaseErr == nil {
 		return
 	}
@@ -1035,6 +1062,17 @@ func applyReconciledResult(authorized, observed PrepareResult, request ApplyRequ
 	}
 	result.Roster = observed.Roster
 	result.Observations = slices.Clone(observed.Observations)
+	if request.Prepare.SeatStatusWarning {
+		warnings := make(map[string]string, len(reconciled.Agents))
+		for _, agent := range reconciled.Agents {
+			warnings[agent.Handle] = agent.Warning
+		}
+		for i := range result.Observations {
+			if warning := warnings[result.Observations[i].Handle]; warning != "" {
+				result.Observations[i].Warning = warning
+			}
+		}
+	}
 	result.Profile = observed.Profile
 	return result
 }

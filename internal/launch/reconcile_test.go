@@ -272,6 +272,7 @@ type reconcileBackend struct {
 	planHandles               []string
 	persistCandidate          bool
 	createCheck               func(CreateRequest) error
+	afterCreate               func(CreateRequest)
 }
 
 func (b *reconcileBackend) Detect() DetectResult {
@@ -342,6 +343,9 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := req.PersistCandidate(result.Binding); err != nil {
 			return CreateResult{}, err
 		}
+	}
+	if b.afterCreate != nil {
+		b.afterCreate(req)
 	}
 	return result, nil
 }
@@ -1200,7 +1204,7 @@ func twoClaudeSeats(t *testing.T) ReconcileRequest {
 	req.Adapters = map[string]HarnessAdapter{exe: adapter}
 	req.Config.Agents = nil
 	for _, handle := range []string{"lead", "ops"} {
-		req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: handle, Adapter: exe, Command: []string{exe}, ResumePolicy: ResumeEnabled})
+		req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: handle, Adapter: exe, Command: []string{exe}, Env: map[string]string{"AMQ_SEAT_STATUS": "1"}, ResumePolicy: ResumeEnabled})
 	}
 	return req
 }
@@ -1208,6 +1212,7 @@ func twoClaudeSeats(t *testing.T) ReconcileRequest {
 // Two Claude seats used the shared launch nonce as their session ID (agent-message-queue-3x9b).
 func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
 	req := twoClaudeSeats(t)
+	req.AMQPath = fakeHomebrewAMQ(t)
 	result, err := Reconcile(req)
 	if err != nil || result.Plan == nil || len(result.Plan.Agents) != 2 {
 		t.Fatalf("fresh plan: %+v, %v", result, err)
@@ -1225,13 +1230,17 @@ func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
 		if !validUUID(id) || retry[i].plan.ConversationID != id || !slices.Equal(seat.Argv[len(seat.Argv)-2:], []string{"--session-id", id}) {
 			t.Fatalf("seat %s: argv=%q id=%q retry=%q", seat.Handle, seat.Argv, id, retry[i].plan.ConversationID)
 		}
+		settings := claudePlanSettings(t, seat)
+		if !strings.Contains(settings, `"Notification"`) || claudePlanSettings(t, retry[i].plan) != settings {
+			t.Fatalf("seat %s lost the admitted-version settings on retry", seat.Handle)
+		}
 		ticket, err := LoadExecutionTicket(req.Root, seat.Handle)
 		if err != nil || ticket.ConversationID != id || !ticket.IsFreshClaudeLaunch() {
 			t.Fatalf("ticket for %s: %+v, %v", seat.Handle, ticket, err)
 		}
 		_, err = PrepareExecution(req.Root, seat.Handle, ticket.LaunchNonce, ExecutionEnvelope{
 			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-			ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+			ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: []string{"AMQ_SEAT_STATUS=1"}, Execution: ticket.Execution,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -18,18 +18,61 @@ import (
 // Prepare validates and compiles caller intent, then inspects the exact target
 // without creating or changing filesystem, trust, lease, or backend state.
 func Prepare(ctx context.Context, request PrepareRequestV1) (PrepareResultV1, error) {
+	result, _, err := PrepareDetailed(ctx, request)
+	return result, err
+}
+
+type PrepareExecutableIdentity struct {
+	Requested string
+	Consulted string
+	Identity  json.RawMessage
+}
+
+type PrepareParticipantDetails struct {
+	Handle             string
+	Executable         *PrepareExecutableIdentity
+	Wrapper            *PrepareExecutableIdentity
+	ApprovalReviewer   string
+	TerminalOnlyReason string
+	BypassArgs         []string
+}
+
+type PrepareDetails struct {
+	Participants []PrepareParticipantDetails
+}
+
+func fromInternalPrepareDetails(result internallaunch.PrepareResult) PrepareDetails {
+	cloneExecutable := func(value *internallaunch.ConsultedExecutable) *PrepareExecutableIdentity {
+		if value == nil {
+			return nil
+		}
+		return &PrepareExecutableIdentity{Requested: value.Requested, Consulted: value.Consulted, Identity: append(json.RawMessage(nil), value.Identity...)}
+	}
+	details := PrepareDetails{Participants: make([]PrepareParticipantDetails, 0, len(result.Participants))}
+	for _, participant := range result.Participants {
+		details.Participants = append(details.Participants, PrepareParticipantDetails{Handle: participant.Handle,
+			Executable: cloneExecutable(participant.Executable), Wrapper: cloneExecutable(participant.Wrapper),
+			ApprovalReviewer: participant.ApprovalReviewer, TerminalOnlyReason: participant.TerminalOnlyReason,
+			BypassArgs: slices.Clone(participant.BypassArgs)})
+	}
+	return details
+}
+
+// PrepareDetailed returns the V1 result and launchapi-owned trust facts from
+// the same internal result. This does not add fields to the V1 wire contract.
+func PrepareDetailed(ctx context.Context, request PrepareRequestV1) (PrepareResultV1, PrepareDetails, error) {
 	if err := request.Validate(); err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, PrepareDetails{}, err
 	}
 	internalRequest, dependencies, err := prepareInputs(request)
 	if err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, PrepareDetails{}, err
 	}
 	internalResult, err := internallaunch.Prepare(ctx, internalRequest, dependencies)
 	if err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, PrepareDetails{}, err
 	}
-	return fromInternalPrepareResult(internalResult), nil
+	return fromInternalPrepareResult(internalResult), fromInternalPrepareDetails(internalResult), nil
 }
 
 func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, internallaunch.PrepareDependencies, error) {
@@ -68,10 +111,11 @@ func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, int
 			SessionRoot: request.Target.SessionRoot,
 			Session:     request.Target.Session,
 		},
-		Launcher: request.Launcher, ApprovePi: request.ApprovePi, IntentDigest: intentDigest, SubjectSchema: internallaunch.SubjectSchemaV2,
+		Launcher: request.Launcher, RecoverExitedSeats: request.RecoverExitedSeats, ApprovePi: request.ApprovePi, IntentDigest: intentDigest, SubjectSchema: internallaunch.SubjectSchemaV2,
 		Placement: toInternalPlacement(request.Placement), CallerContext: callerContext,
-		AMQExecutable: request.AMQExecutable,
-		Participants:  make([]internallaunch.PrepareParticipant, 0, len(request.Intent.Participants)),
+		AMQExecutable:     request.AMQExecutable,
+		SeatStatusWarning: slices.Contains(request.Features, FeatureSeatStatusWarning),
+		Participants:      make([]internallaunch.PrepareParticipant, 0, len(request.Intent.Participants)),
 	}
 	for _, participant := range request.Intent.Participants {
 		provider := ""
@@ -241,7 +285,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			Handle: observation.Handle, Mailbox: observation.Mailbox, Runnable: observation.Runnable,
 			Conversation: observation.Conversation, Execution: observation.Execution,
 			Resource: observation.Resource, ReasonCode: observation.ReasonCode,
-			Disposition: observation.Disposition, StartMode: observation.StartMode,
+			Disposition: observation.Disposition, StartMode: observation.StartMode, Warning: observation.Warning,
 		})
 	}
 	seenProviders := make(map[string]struct{})

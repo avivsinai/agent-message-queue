@@ -71,11 +71,12 @@ func promotedFixture(t *testing.T, actor, assignee string) (*fsq.DeliveryRoot, l
 	action := newTestAction(ActionPromote, actor, input.EventID)
 	action.Kind = TypeInstruction
 	action.Assignee = assignee
-	_, lifecycle, err := Apply(root, action)
+	_, lifecycle, committed, err := Apply(root, action)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lifecycle.State != StateOpen || lifecycle.CurrentID != action.MessageID || lifecycle.PromotedBy != actor {
+	action.MessageID = committed
+	if lifecycle.State != StateOpen || lifecycle.CurrentID != committed || lifecycle.PromotedBy != actor {
 		t.Fatalf("promotion = %#v", lifecycle)
 	}
 	wantAssignee := assignee
@@ -106,13 +107,20 @@ func newTestAction(operation, actor, instructionID string) Action {
 	case ActionSupersede:
 		created = created.Add(2 * time.Minute)
 	}
+	// Apply derives an agent action's ID; only an owner action names its own.
+	messageID := ""
+	if actor == thread.HumanHandle {
+		messageID = operation + "-" + instructionID
+	}
 	return Action{Schema: LifecycleSchema, Operation: operation, Actor: actor, Channel: channel,
-		InstructionID: instructionID, MessageID: operation + "-" + instructionID,
-		Created: created}
+		InstructionID: instructionID, MessageID: messageID, Created: created}
 }
 
 func writeActionHistory(t *testing.T, root *fsq.DeliveryRoot, action Action) {
 	t.Helper()
+	if action.MessageID == "" {
+		action.MessageID = derivedID(t, action)
+	}
 	message, err := actionMessage(action)
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +486,7 @@ func TestLifecycleWithdrawnResolutionWrites(t *testing.T) {
 		action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
 		action.State = StateWithdrawn
 		action.ExpectedID = promoted.CurrentID
-		if _, _, err := Apply(root, action); err != nil {
+		if _, _, _, err := Apply(root, action); err != nil {
 			t.Fatalf("withdrawn apply error = %v", err)
 		}
 		_, withdrawn, err := Project(root, "", input.EventID)
@@ -492,7 +500,7 @@ func TestLifecycleWithdrawnResolutionWrites(t *testing.T) {
 		action.State = StateWithdrawn
 		action.ExpectedID = promoted.CurrentID
 		action.Created = promotion.Created.Add(-time.Second)
-		if _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
+		if _, _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
 			t.Fatalf("back-dated withdrawn apply error = %v", err)
 		}
 		if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
@@ -522,10 +530,11 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 		root, input, _, current := promotedFixture(t, "lead", "coder")
 		action := newTestAction(ActionResolve, "coder", input.EventID)
 		action.ExpectedID, action.State = current.CurrentID, StateDone
-		_, got, err := Apply(root, action)
-		if err != nil || got.State != StateDone || got.ResolutionID != action.MessageID {
+		_, got, committed, err := Apply(root, action)
+		if err != nil || got.State != StateDone || got.ResolutionID != committed {
 			t.Fatalf("done = %#v, %v", got, err)
 		}
+		action.MessageID = committed
 		stored, err := format.ReadMessageFileRoot(root, filepath.Join("agents", "coder", "outbox", "sent", action.MessageID+".md"))
 		if err != nil || stored.Header.From != "coder" {
 			t.Fatalf("agent action sender = %q, %v", stored.Header.From, err)
@@ -539,7 +548,7 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 		root, input, _, current := promotedFixture(t, "lead", "")
 		action := newTestAction(ActionResolve, "lead", input.EventID)
 		action.ExpectedID, action.State = current.CurrentID, StateDone
-		if _, got, err := Apply(root, action); err != nil || got.State != StateDone {
+		if _, got, _, err := Apply(root, action); err != nil || got.State != StateDone {
 			t.Fatalf("promoter resolution = %#v, %v", got, err)
 		}
 	})
@@ -547,7 +556,7 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 		root, input, _, current := promotedFixture(t, "lead", "coder")
 		action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
 		action.ExpectedID, action.State = current.CurrentID, StateDone
-		if _, got, err := Apply(root, action); err != nil || got.State != StateDone {
+		if _, got, _, err := Apply(root, action); err != nil || got.State != StateDone {
 			t.Fatalf("owner resolution = %#v, %v", got, err)
 		}
 	})
@@ -555,7 +564,7 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 		root, input, _, current := promotedFixture(t, "lead", "coder")
 		action := newTestAction(ActionResolve, "other", input.EventID)
 		action.ExpectedID, action.State = current.CurrentID, StateDone
-		if _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
+		if _, _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("other agent error = %v", err)
 		}
 		_, got, err := Project(root, "", input.EventID)
@@ -570,7 +579,7 @@ func TestPromotionRequiresEvidenceAndCapturedLead(t *testing.T) {
 	root := fixture.root
 	action := newTestAction(ActionPromote, "other", input.EventID)
 	action.Kind = TypeInstruction
-	if _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
+	if _, _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("foreign lead promotion error = %v", err)
 	}
 	if _, err := root.Stat(filepath.Join("agents", "other", "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
@@ -602,7 +611,7 @@ func TestPromotionRequiresEvidenceAndCapturedLead(t *testing.T) {
 	}
 	unverifiedPromotion := newTestAction(ActionPromote, "lead", tamperedInput.EventID)
 	unverifiedPromotion.Kind = TypeInstruction
-	if _, _, err := Apply(tampered.root, unverifiedPromotion); !errors.Is(err, ErrConflict) {
+	if _, _, _, err := Apply(tampered.root, unverifiedPromotion); !errors.Is(err, ErrConflict) {
 		t.Fatalf("unverified promotion error = %v", err)
 	}
 	storedUnverified := unverifiedPromotion
@@ -619,7 +628,7 @@ func TestPromotionRequiresEvidenceAndCapturedLead(t *testing.T) {
 	legacy := newOwnerFixture(t, format.KindTodo, "existing instruction\n")
 	action = newTestAction(ActionPromote, thread.HumanHandle, testMessageID)
 	action.Kind = TypeInstruction
-	if _, _, err := Apply(legacy.root, action); !errors.Is(err, ErrConflict) {
+	if _, _, _, err := Apply(legacy.root, action); !errors.Is(err, ErrConflict) {
 		t.Fatalf("typed record promotion error = %v", err)
 	}
 }
@@ -628,7 +637,7 @@ func TestLegacyInstructionOwnerResolution(t *testing.T) {
 	fixture := newOwnerFixture(t, format.KindTodo, "existing instruction\n")
 	action := newTestAction(ActionResolve, thread.HumanHandle, testMessageID)
 	action.ExpectedID, action.State = testMessageID, StateDone
-	_, got, err := Apply(fixture.root, action)
+	_, got, _, err := Apply(fixture.root, action)
 	if err != nil || got.State != StateDone || got.CurrentID != action.MessageID {
 		t.Fatalf("legacy resolution = %#v, %v", got, err)
 	}
@@ -646,7 +655,7 @@ func TestStandingOrderWithdrawalRemainsTerminal(t *testing.T) {
 	root := fixture.root
 	promotion := newTestAction(ActionPromote, "lead", input.EventID)
 	promotion.Kind = TypeStandingOrder
-	if _, _, err := Apply(root, promotion); err != nil {
+	if _, _, _, err := Apply(root, promotion); err != nil {
 		t.Fatal(err)
 	}
 	withdrawal := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "standing-withdrawal",
@@ -664,14 +673,14 @@ func TestCRLFEvidencePromotesAndDeviationReasonStaysExact(t *testing.T) {
 	fixture, input := newLifecycleRecord(t, "first line\r\nsecond line\r\n")
 	promotion := newTestAction(ActionPromote, "lead", input.EventID)
 	promotion.Kind = TypeInstruction
-	_, current, err := Apply(fixture.root, promotion)
+	_, current, _, err := Apply(fixture.root, promotion)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resolution := newTestAction(ActionResolve, "lead", input.EventID)
 	resolution.ExpectedID, resolution.State = current.CurrentID, StateDeviated
 	resolution.Reason = "first reason\r\nsecond reason"
-	_, got, err := Apply(fixture.root, resolution)
+	_, got, _, err := Apply(fixture.root, resolution)
 	if err != nil || got.Reason != resolution.Reason {
 		t.Fatalf("CRLF resolution = %#v, %v", got, err)
 	}
@@ -681,11 +690,11 @@ func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	action := newTestAction(ActionResolve, "coder", input.EventID)
 	action.ExpectedID, action.State = current.CurrentID, StateDeviated
-	if _, _, err := Apply(root, action); !errors.Is(err, ErrInvalidAction) {
+	if _, _, _, err := Apply(root, action); !errors.Is(err, ErrInvalidAction) {
 		t.Fatalf("missing reason error = %v", err)
 	}
 	action.Reason = "implemented a narrower verified path\n"
-	_, got, err := Apply(root, action)
+	_, got, _, err := Apply(root, action)
 	if err != nil || got.State != StateDeviated || got.Reason != action.Reason {
 		t.Fatalf("deviation = %#v, %v", got, err)
 	}
@@ -732,10 +741,11 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 		resolution := newTestAction(ActionResolve, "coder", input.EventID)
 		resolution.ExpectedID, resolution.State = current.CurrentID, StateDeviated
 		resolution.Reason = "implemented the verified subset\n"
-		_, deviated, err := Apply(root, resolution)
+		_, deviated, committed, err := Apply(root, resolution)
 		if err != nil {
 			t.Fatal(err)
 		}
+		resolution.MessageID = committed
 		return root, input, resolution, deviated
 	}
 	t.Run("agent channel", func(t *testing.T) {
@@ -762,7 +772,7 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 		accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
 		accept.ExpectedID = deviated.CurrentID
 		accept.Created = resolution.Created.Add(-time.Second)
-		if _, _, err := Apply(root, accept); !errors.Is(err, ErrConflict) {
+		if _, _, _, err := Apply(root, accept); !errors.Is(err, ErrConflict) {
 			t.Fatalf("back-dated acceptance error = %v", err)
 		}
 		if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", accept.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
@@ -777,7 +787,7 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 		root, input, resolution, deviated := deviatedFixture(t)
 		accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
 		accept.ExpectedID = deviated.CurrentID
-		_, accepted, err := Apply(root, accept)
+		_, accepted, _, err := Apply(root, accept)
 		if err != nil || accepted.State != StateDeviated || accepted.AcceptedID != accept.MessageID ||
 			accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason || accepted.Actor != "coder" {
 			t.Fatalf("accepted deviation = %#v, %v", accepted, err)
@@ -810,11 +820,12 @@ func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	action := newTestAction(ActionResolve, "coder", input.EventID)
 	action.ExpectedID, action.State = current.CurrentID, StateDone
-	_, first, err := Apply(root, action)
+	_, first, committed, err := Apply(root, action)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, replay, err := Apply(root, action)
+	action.MessageID = committed
+	_, replay, _, err := Apply(root, action)
 	if err != nil || !reflect.DeepEqual(replay, first) {
 		t.Fatalf("replay = %#v, %v", replay, err)
 	}
@@ -832,12 +843,12 @@ func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 		t.Fatalf("replay wrote %d actions", count)
 	}
 	conflict := newTestAction(ActionResolve, "coder", input.EventID)
-	conflict.MessageID = "divergent-" + action.MessageID
 	conflict.ExpectedID, conflict.State = current.CurrentID, StateDeviated
 	conflict.Reason = "another outcome\n"
-	if _, _, err := Apply(root, conflict); !errors.Is(err, ErrConflict) {
+	if _, _, _, err := Apply(root, conflict); !errors.Is(err, ErrConflict) {
 		t.Fatalf("divergent writer error = %v", err)
 	}
+	conflict.MessageID = "divergent-" + action.MessageID
 	message, err := actionMessage(conflict)
 	if err != nil {
 		t.Fatal(err)
@@ -848,24 +859,11 @@ func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
 	}
 }
 
-func TestLifecycleActionIDCannotChangeContent(t *testing.T) {
-	root, input, _, current := promotedFixture(t, "lead", "coder")
-	action := newTestAction(ActionResolve, "coder", input.EventID)
-	action.ExpectedID, action.State = current.CurrentID, StateDone
-	if _, _, err := Apply(root, action); err != nil {
-		t.Fatal(err)
-	}
-	action.State, action.Reason = StateDeviated, "changed outcome\n"
-	if _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
-		t.Fatalf("changed action error = %v", err)
-	}
-}
-
 func TestLifecycleConcurrentResolutionsHaveOneWinner(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	actions := []Action{newTestAction(ActionResolve, "coder", input.EventID), newTestAction(ActionResolve, "coder", input.EventID)}
-	actions[0].MessageID, actions[0].State, actions[0].ExpectedID = "done-concurrent", StateDone, current.CurrentID
-	actions[1].MessageID, actions[1].State, actions[1].ExpectedID = "deviated-concurrent", StateDeviated, current.CurrentID
+	actions[0].State, actions[0].ExpectedID = StateDone, current.CurrentID
+	actions[1].State, actions[1].ExpectedID = StateDeviated, current.CurrentID
 	actions[1].Reason = "race outcome\n"
 	start := make(chan struct{})
 	errs := make([]error, len(actions))
@@ -875,7 +873,7 @@ func TestLifecycleConcurrentResolutionsHaveOneWinner(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _, errs[i] = Apply(root, actions[i])
+			_, _, _, errs[i] = Apply(root, actions[i])
 		}()
 	}
 	close(start)
@@ -894,27 +892,27 @@ func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
 	root := fixture.root
 	promote := newTestAction(ActionPromote, "lead", input.EventID)
 	promote.Kind = TypeInstruction
-	_, current, err := Apply(root, promote)
+	_, current, _, err := Apply(root, promote)
 	if err != nil {
 		t.Fatal(err)
 	}
 	successorInput := addLifecycleRecord(t, fixture, "successor-capture", "replacement owner words\n", input.ObservedAt.Add(time.Second))
 	successorPromote := newTestAction(ActionPromote, "lead", successorInput.EventID)
 	successorPromote.Kind = TypeInstruction
-	if _, _, err := Apply(root, successorPromote); err != nil {
+	if _, _, _, err := Apply(root, successorPromote); err != nil {
 		t.Fatal(err)
 	}
 	supersede := newTestAction(ActionSupersede, thread.HumanHandle, input.EventID)
 	supersede.ExpectedID, supersede.SuccessorID = current.CurrentID, successorInput.EventID
 	supersede.InstructionSHA256 = Digest("different words\n")
-	if _, _, err := Apply(root, supersede); !errors.Is(err, ErrConflict) {
+	if _, _, _, err := Apply(root, supersede); !errors.Is(err, ErrConflict) {
 		t.Fatalf("wrong digest error = %v", err)
 	}
 	supersede.InstructionSHA256 = Digest(input.Words)
 	stale := supersede
 	stale.MessageID = "stale-supersession"
 	stale.ExpectedID = "stale-current"
-	if _, _, err := Apply(root, stale); !errors.Is(err, ErrConflict) {
+	if _, _, _, err := Apply(root, stale); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale expected ID error = %v", err)
 	}
 	if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", stale.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
@@ -934,16 +932,16 @@ func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
 	missingSuccessor := supersede
 	missingSuccessor.MessageID = "missing-successor"
 	missingSuccessor.SuccessorID = "not-an-existing-record"
-	if _, _, err := Apply(root, missingSuccessor); !errors.Is(err, ErrConflict) {
+	if _, _, _, err := Apply(root, missingSuccessor); !errors.Is(err, ErrConflict) {
 		t.Fatalf("missing successor error = %v", err)
 	}
 	agentAttempt := supersede
-	agentAttempt.MessageID = "agent-supersede"
+	agentAttempt.MessageID = ""
 	agentAttempt.Actor, agentAttempt.Channel = "lead", ChannelAgentSession
-	if _, _, err := Apply(root, agentAttempt); !errors.Is(err, ErrUnauthorized) {
+	if _, _, _, err := Apply(root, agentAttempt); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("agent supersession error = %v", err)
 	}
-	_, got, err := Apply(root, supersede)
+	_, got, _, err := Apply(root, supersede)
 	if err != nil || got.State != StateSuperseded || got.SuccessorID != successorInput.EventID {
 		t.Fatalf("supersession = %#v, %v", got, err)
 	}
@@ -977,7 +975,7 @@ func TestSupersessionRejectsCyclesAndSupersededSuccessorsBeforeWriting(t *testin
 	for _, input := range []lifecycleInput{first, second, third} {
 		promotion := newTestAction(ActionPromote, "lead", input.EventID)
 		promotion.Kind = TypeInstruction
-		_, lifecycle, err := Apply(fixture.root, promotion)
+		_, lifecycle, _, err := Apply(fixture.root, promotion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -986,18 +984,30 @@ func TestSupersessionRejectsCyclesAndSupersededSuccessorsBeforeWriting(t *testin
 	link := newTestAction(ActionSupersede, thread.HumanHandle, first.EventID)
 	link.ExpectedID, link.SuccessorID = current[first.EventID].CurrentID, second.EventID
 	link.InstructionSHA256 = Digest(first.Words)
-	if _, _, err := Apply(fixture.root, link); err != nil {
+	if _, _, _, err := Apply(fixture.root, link); err != nil {
 		t.Fatal(err)
 	}
+	bundle := testImportBundle(t)
+	imported, err := newImportMessage(bundle.Source, bundle.Records[0], time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeImportTestMessage(t, importFixture{root: fixture.root}, imported)
 	for _, attempt := range []struct {
 		name, from, successor string
-	}{{"cycle", second.EventID, first.EventID}, {"already superseded successor", third.EventID, first.EventID}} {
+		want                  error
+	}{
+		{name: "cycle", from: second.EventID, successor: first.EventID, want: ErrConflict},
+		{name: "already superseded successor", from: third.EventID, successor: first.EventID, want: ErrConflict},
+		// Observed on main after #2703: a supersede linked native history to an imported record.
+		{name: "imported successor", from: third.EventID, successor: imported.Header.ID, want: ErrUnsupportedProof},
+	} {
 		t.Run(attempt.name, func(t *testing.T) {
 			action := newTestAction(ActionSupersede, thread.HumanHandle, attempt.from)
 			action.MessageID += "-rejected"
 			action.ExpectedID, action.SuccessorID = current[attempt.from].CurrentID, attempt.successor
 			action.InstructionSHA256 = Digest(map[string]string{second.EventID: second.Words, third.EventID: third.Words}[attempt.from])
-			if _, _, err := Apply(fixture.root, action); !errors.Is(err, ErrConflict) {
+			if _, _, _, err := Apply(fixture.root, action); !errors.Is(err, attempt.want) {
 				t.Fatalf("%s error = %v", attempt.name, err)
 			}
 			if _, err := fixture.root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
@@ -1028,12 +1038,13 @@ func TestLifecycleRejectsActorAndEnvelopeMismatch(t *testing.T) {
 	owner := newTestAction(ActionResolve, "coder", input.EventID)
 	owner.Channel = ChannelOwnerTerminal
 	owner.ExpectedID, owner.State = current.CurrentID, StateDone
-	if _, _, err := Apply(root, owner); !errors.Is(err, ErrUnauthorized) {
+	if _, _, _, err := Apply(root, owner); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("non-owner owner-channel error = %v", err)
 	}
 
 	storedAction := newTestAction(ActionResolve, "coder", input.EventID)
 	storedAction.ExpectedID, storedAction.State = current.CurrentID, StateDone
+	storedAction.MessageID = derivedID(t, storedAction)
 	stored, err := actionMessage(storedAction)
 	if err != nil {
 		t.Fatal(err)
@@ -1077,6 +1088,7 @@ func TestProjectAllKeepsConflictsOnTheirOwnRecord(t *testing.T) {
 	second := addLifecycleRecord(t, fixture, "good-record", "good record\n", first.ObservedAt.Add(time.Second))
 	bad := newTestAction(ActionResolve, "lead", first.EventID)
 	bad.ExpectedID, bad.State = "stale-current", StateDone
+	bad.MessageID = derivedID(t, bad)
 	message, err := actionMessage(bad)
 	if err != nil {
 		t.Fatal(err)
@@ -1109,6 +1121,7 @@ func TestProjectAllLookupConflictKeepsOriginalID(t *testing.T) {
 	fixture, input := newLifecycleRecord(t, "known record\n")
 	missing := newTestAction(ActionResolve, "lead", "missing-original")
 	missing.ExpectedID, missing.State = "missing-current", StateDone
+	missing.MessageID = derivedID(t, missing)
 	message, err := actionMessage(missing)
 	if err != nil {
 		t.Fatal(err)
@@ -1135,13 +1148,13 @@ func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 	fixture, first := newLifecycleRecord(t, "resolved instruction\n")
 	promotion := newTestAction(ActionPromote, "lead", first.EventID)
 	promotion.Kind, promotion.Assignee = TypeDecision, "coder"
-	_, current, err := Apply(fixture.root, promotion)
+	_, current, _, err := Apply(fixture.root, promotion)
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := newTestAction(ActionResolve, "coder", first.EventID)
 	done.ExpectedID, done.State = current.CurrentID, StateDone
-	if _, _, err := Apply(fixture.root, done); err != nil {
+	if _, _, _, err := Apply(fixture.root, done); err != nil {
 		t.Fatal(err)
 	}
 	second := addLifecycleRecord(t, fixture, "unpromoted-capture", "unpromoted words\n", first.ObservedAt.Add(time.Second))
@@ -1169,6 +1182,7 @@ func TestLifecycleCopyOnlyInOwnerInboxIsIgnored(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	done := newTestAction(ActionResolve, "coder", input.EventID)
 	done.ExpectedID, done.State = current.CurrentID, StateDone
+	done.MessageID = derivedID(t, done)
 	message, err := actionMessage(done)
 	if err != nil {
 		t.Fatal(err)
@@ -1218,6 +1232,7 @@ func TestLifecycleSenderPathFailuresStayScopedToOneRecord(t *testing.T) {
 			second := addLifecycleRecord(t, fixture, "second-record", "second record\n", first.ObservedAt.Add(time.Second))
 			promotion := newTestAction(ActionPromote, "lead", first.EventID)
 			promotion.Kind = TypeInstruction
+			promotion.MessageID = derivedID(t, promotion)
 			message, err := actionMessage(promotion)
 			if err != nil {
 				t.Fatal(err)
@@ -1295,6 +1310,7 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	done := newTestAction(ActionResolve, "coder", input.EventID)
 	done.ExpectedID, done.State = current.CurrentID, StateDone
+	done.MessageID = derivedID(t, done)
 	message, err := actionMessage(done)
 	if err != nil {
 		t.Fatal(err)
@@ -1358,7 +1374,7 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 	t.Cleanup(func() { lifecycleSenderOutboxReader = originalReader })
 	ownerResult := make(chan error, 1)
 	go func() {
-		_, _, err := Apply(root, owner)
+		_, _, _, err := Apply(root, owner)
 		ownerResult <- err
 	}()
 	select {
@@ -1399,6 +1415,7 @@ func TestOutboxOnlyActionCountsOnceAfterIdenticalReplay(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	done := newTestAction(ActionResolve, "coder", input.EventID)
 	done.ExpectedID, done.State = current.CurrentID, StateDone
+	done.MessageID = derivedID(t, done)
 	message, err := actionMessage(done)
 	if err != nil {
 		t.Fatal(err)
@@ -1417,7 +1434,7 @@ func TestOutboxOnlyActionCountsOnceAfterIdenticalReplay(t *testing.T) {
 	if err != nil || before.State != StateOpen {
 		t.Fatalf("outbox-only action changed state = %#v, %v", before, err)
 	}
-	_, after, err := Apply(root, done)
+	_, after, _, err := Apply(root, done)
 	if err != nil || after.State != StateDone || after.ResolutionID != done.MessageID {
 		t.Fatalf("replay = %#v, %v", after, err)
 	}
@@ -1490,6 +1507,7 @@ func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 func TestUnknownLifecycleActionFailsClosed(t *testing.T) {
 	root, input, _, _ := promotedFixture(t, "lead", "coder")
 	unknown := newTestAction("future-action", "coder", input.EventID)
+	unknown.MessageID = "future-action-" + input.EventID
 	message, err := actionMessage(unknown)
 	if err != nil {
 		t.Fatal(err)

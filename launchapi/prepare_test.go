@@ -122,6 +122,74 @@ func TestPrepareRefusesDeclaredReservationWithoutChildRecord(t *testing.T) {
 	}
 }
 
+func TestSeatStatusWarningRequiresNegotiatedFeature(t *testing.T) {
+	if !slices.Contains(Compatibility().Features, FeatureSeatStatusWarning) {
+		t.Skip("seat status warnings are unavailable on this platform")
+	}
+	fixture := newPublicPrepareFixture(t, true)
+	current, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	developmentDir := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	rel, err := filepath.Rel(os.TempDir(), developmentDir)
+	if err != nil || rel == "." || !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Fatalf("development image %q is inside TMPDIR %q", developmentDir, os.TempDir())
+	}
+	t.Setenv("PATH", t.TempDir())
+	fixture.request.AMQExecutable = filepath.Join(developmentDir, "amq")
+	if err := os.WriteFile(fixture.request.AMQExecutable, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture.request.Intent.Participants[0].EnvOverlay["AMQ_SEAT_STATUS"] = "1"
+	plain, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Observations) != 1 || plain.Observations[0].Warning != "" {
+		t.Fatalf("unnegotiated observations = %#v", plain.Observations)
+	}
+	encoded, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(`"warning"`)) {
+		t.Fatalf("unnegotiated result contains warning: %s", encoded)
+	}
+	validateLaunchAPISchema(t, "PrepareResultV1", plain)
+
+	fixture.request.Features = []string{FeatureSeatStatusWarning}
+	negotiated, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(negotiated.Observations) != 1 || !strings.Contains(negotiated.Observations[0].Warning, "no amq is on PATH") {
+		t.Fatalf("negotiated observations = %#v", negotiated.Observations)
+	}
+	argv := negotiated.Preview.Participants[0].Command.Argv
+	if slices.Contains(argv, "--settings") || slices.Contains(argv, fixture.request.AMQExecutable) {
+		t.Fatalf("Prepare retained development hooks: %q", argv)
+	}
+	validateLaunchAPISchema(t, "PrepareResultV1", negotiated)
+	applied, err := Apply(context.Background(), ApplyRequestV1{
+		RequestVersion: RequestVersionV1, Prepare: fixture.request,
+		SubjectSchema: negotiated.SubjectSchema, SubjectDigest: negotiated.SubjectDigest,
+		Decisions: decisionsForPreparedActions(negotiated),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied.Observations) != 1 || !strings.Contains(applied.Observations[0].Warning, "no amq is on PATH") {
+		t.Fatalf("applied observations = %#v", applied.Observations)
+	}
+	validateApplyResultSchema(t, applied)
+}
+
 func TestPrepareWrapperComposesVerbatimArgvAndChangesAllDigests(t *testing.T) {
 	fixture := newPublicPrepareFixture(t, true)
 	baseline, err := Prepare(context.Background(), fixture.request)
@@ -288,13 +356,16 @@ func TestPrepareCompilesAdapterBypassArguments(t *testing.T) {
 	fixture := newPublicPrepareFixture(t, true)
 	fixture.request.Intent.Participants[0].Args = []string{"--model", "test-model", "--dangerously-skip-permissions"}
 
-	result, err := Prepare(context.Background(), fixture.request)
+	result, details, err := PrepareDetailed(context.Background(), fixture.request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	command := result.Preview.Participants[0].Command
 	if command == nil || !slices.Contains(command.Argv, "--dangerously-skip-permissions") {
 		t.Fatalf("compiled bypass command = %#v", command)
+	}
+	if len(details.Participants) != 1 || !slices.Equal(details.Participants[0].BypassArgs, []string{"--dangerously-skip-permissions"}) {
+		t.Fatalf("Prepare bypass details = %#v", details.Participants)
 	}
 }
 

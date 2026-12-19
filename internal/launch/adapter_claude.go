@@ -3,25 +3,28 @@ package launch
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 type ClaudeAdapter struct {
 	executable string
 	probe      commandProbe
+	logf       func(string, ...any)
 }
 
 func NewClaudeAdapter(executable string) *ClaudeAdapter {
-	return &ClaudeAdapter{executable: executable, probe: systemCommandProbe{}}
+	return &ClaudeAdapter{executable: executable, probe: systemCommandProbe{}, logf: log.Printf}
 }
 
 func (adapter *ClaudeAdapter) Name() string      { return ClaudeProvider }
 func (adapter *ClaudeAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *ClaudeAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, claudeEnvRules(), claudeArgRules())
+	return validateCommittedConfig(request, claudeEnvRules(), claudeArgRules(), claudeBypassArgs())
 }
 
 func (adapter *ClaudeAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
@@ -61,6 +64,8 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
+	var statusWarning string
+	argv, statusWarning = adapter.appendClaudeSeatStatus(request, argv)
 	if request.Named && !ArgsHaveNameFlag(request.CommittedArgs) {
 		name := request.Handle
 		if request.Session != "" {
@@ -77,7 +82,7 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
 		return AgentPlan{}, err
@@ -104,6 +109,8 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
+	var statusWarning string
+	argv, statusWarning = adapter.appendClaudeSeatStatus(request.PlanRequest, argv)
 	selector := "--resume"
 	if !adapter.claudeSaved(request.Conversation.ID) {
 		// --resume rejects an ID with no first-turn transcript. Start
@@ -115,7 +122,7 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	input := request.ResumeInput
 	if selector == "--session-id" {
@@ -142,7 +149,55 @@ func (adapter *ClaudeAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
 }
 
-func claudeEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func (adapter *ClaudeAdapter) appendClaudeSeatStatus(request PlanRequest, argv []string) ([]string, string) {
+	if request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" {
+		return argv, ""
+	}
+	warn := func(warning string) ([]string, string) {
+		if request.logDecisions && adapter.logf != nil {
+			adapter.logf("%s (seat %q)", warning, request.Handle)
+		}
+		return argv, warning
+	}
+	hookBinary, warning, err := HookAMQExecutable(request.AMQExecutable, request.ProjectRoot)
+	if err != nil {
+		return warn(fmt.Sprintf("seat status disabled: %v", err))
+	}
+	if warning != "" {
+		return warn("seat status disabled: " + warning)
+	}
+	settings, err := seatstatus.ClaudeSettingsJSONForRelease(hookBinary, request.ProviderVersion)
+	if err != nil {
+		return warn(fmt.Sprintf("seat status disabled: %v", err))
+	}
+	return append(argv, "--settings", settings), ""
+}
+
+func (adapter *ClaudeAdapter) warnLiveSeatStatusVersion(request PlanRequest, currentWarning, liveVersion string) string {
+	if currentWarning != "" || request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" || seatstatus.ClaudeOptionalEventsSupported(liveVersion) {
+		return currentWarning
+	}
+	floor := seatstatus.ClaudeOptionalEventFloor
+	// The admitted template already carries the optional events. Before
+	// 2.1.101 an unknown hook event made Claude ignore the whole settings
+	// file, so an older live release reports no status at all — not merely a
+	// missing idle signal (docs/remote-compat.md, Claude Code changelog).
+	warning := fmt.Sprintf("seat status disabled: Claude %s predates %d.%d.%d and can ignore the whole settings file on the template's Notification and StopFailure events, so the seat reports no status", liveVersion, floor[0], floor[1], floor[2])
+	if request.logDecisions && adapter.logf != nil {
+		adapter.logf("%s (seat %q)", warning, request.Handle)
+	}
+	return warning
+}
+
+func validateClaudeSettingsArg(raw string) error {
+	return seatstatus.ValidateClaudeSettingsJSON(raw)
+}
+
+func claudeEnvRules() map[string]valueRule {
+	return committedProviderGrammars[ClaudeProvider].envRules()
+}
+
+var claudePermissionModeValues = []string{"acceptEdits", "auto", "manual", "dontAsk", "plan"}
 
 func claudeArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
@@ -152,7 +207,7 @@ func claudeArgRules() map[string]argumentRule {
 		"-n":                {value: true, validate: validSessionLabel},
 		"--name":            {value: true, validate: validSessionLabel},
 		"--no-chrome":       {},
-		"--permission-mode": {value: true, validate: oneOf("acceptEdits", "auto", "manual", "dontAsk", "plan")},
+		"--permission-mode": {value: true, validate: oneOf(claudePermissionModeValues...)},
 		"--safe-mode":       {},
 		"--verbose":         {},
 	}
@@ -288,7 +343,10 @@ func containsControlByte(s string) bool {
 }
 
 func claudeBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--dangerously-skip-permissions": {}}
+	return map[string]struct{}{
+		"--dangerously-skip-permissions":      {},
+		"--permission-mode bypassPermissions": {},
+	}
 }
 
 func claudeVersion(output string) string {

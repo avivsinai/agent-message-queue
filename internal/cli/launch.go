@@ -242,11 +242,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			return ok, err
 		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
-			data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
-			if err != nil {
-				return false, err
-			}
-			if err := writeStdout("Launch plan (%s):\n%s\n", digest, data); err != nil {
+			if err := printLaunchPlan(plan, cfg, digest, false); err != nil {
 				return false, err
 			}
 			admission.Release()
@@ -271,16 +267,17 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if err != nil {
 		return launchCLIError(err)
 	}
+	if admission != nil {
+		admission.Release()
+		admission = nil
+	}
+	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
 	}
 	if *dryRunFlag && !common.JSON && result.Plan != nil {
-		data, err := json.MarshalIndent(trustPlanWithRoles(*result.Plan, cfg), "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := writeStdout("Launch plan (dry-run, %s):\n%s\n", result.SemanticDigest, data); err != nil {
+		if err := printLaunchPlan(*result.Plan, cfg, result.SemanticDigest, true); err != nil {
 			return err
 		}
 	}
@@ -339,16 +336,80 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 	return view
 }
 
-func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
-	if cfg.HasConsultants() {
-		return &launch.Placement{Layout: launch.PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
+func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, dryRun bool) error {
+	data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
+	if err != nil {
+		return err
 	}
-	if cfg.Layout.Type != launch.LayoutMain {
+	lines, err := planAuthorityLines(plan, cfg)
+	if err != nil {
+		return err
+	}
+	if err := printAuthorityBlock(lines); err != nil {
+		return err
+	}
+	label := fmt.Sprintf("Launch plan (%s):", digest)
+	if dryRun {
+		label = fmt.Sprintf("Launch plan (dry-run, %s):", digest)
+	}
+	return writeStdout("%s\n%s\n", label, data)
+}
+
+func planAuthorityLines(plan launch.Plan, cfg launch.ProjectConfig) ([]string, error) {
+	declared := make(map[string]launch.ProjectAgentConfig, len(cfg.Agents))
+	for _, seat := range cfg.Agents {
+		declared[seat.Handle] = seat
+	}
+	var lines []string
+	for _, agent := range plan.Agents {
+		seat, ok := declared[agent.Handle]
+		if !ok {
+			return nil, ActionRequiredError("authority preview: plan agent %q is not in the launch declaration", agent.Handle)
+		}
+		lines = append(lines, launch.AuthorityLines(seat, &agent)...)
+	}
+	return lines, nil
+}
+
+func projectAuthorityLines(cfg launch.ProjectConfig) []string {
+	var lines []string
+	for _, agent := range cfg.Agents {
+		lines = append(lines, launch.AuthorityLines(agent, nil)...)
+	}
+	return lines
+}
+
+func printAuthorityBlock(lines []string) error {
+	if len(lines) == 0 {
 		return nil
 	}
-	// Leave the target empty so ResolvePlacement fills the backend's legacy
-	// default per backend (Ghostty new_window, tmux session, cmux current).
-	return &launch.Placement{Layout: launch.PlacementLayoutMain}
+	if err := writeStdout("Authority:\n"); err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if err := writeStdout("  %s\n", line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
+	// An empty target lets ResolvePlacement fill the backend's legacy default
+	// (Ghostty new_window, tmux session, cmux current). A declared
+	// current_window names no pane: the backend names the one that runs the
+	// launch.
+	target := cfg.Layout.Target
+	if cfg.HasConsultants() {
+		return &launch.Placement{Target: target, Layout: launch.PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
+	}
+	if cfg.Layout.Type == launch.LayoutMain {
+		return &launch.Placement{Target: target, Layout: launch.PlacementLayoutMain}
+	}
+	if target == "" {
+		return nil
+	}
+	return &launch.Placement{Target: target, Layout: launch.PlacementLayoutColumns}
 }
 
 func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
@@ -435,6 +496,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 		}
 		if agent.PiBridgeNotice != "" && agent.PiBridgeNotice != agent.Reason {
 			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
+				return err
+			}
+		}
+		if agent.Warning != "" {
+			if err := writeStdout("  %s: %s\n", agent.Handle, sanitizeForTTY(agent.Warning)); err != nil {
 				return err
 			}
 		}

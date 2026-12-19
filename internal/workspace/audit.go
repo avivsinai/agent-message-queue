@@ -245,7 +245,7 @@ func runBoundedAudit(total, maxWorkers int, fn func(int)) {
 func auditWorktreeDirtyWithOverrides(ctx context.Context, path string, overrides []string) (bool, error) {
 	status, err := runWorktreeGitWithOverrides(ctx, path, gitWorkspaceConfig, false, overrides, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=none", "--porcelain", "--untracked-files=all")
 	if err != nil {
-		return false, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
+		return false, gitStateError("worktree_identity_unreadable", err, "cannot observe worktree status: %v")
 	}
 	return len(bytes.TrimSpace(status)) != 0, nil
 }
@@ -277,7 +277,7 @@ func originDefaultBranch(ctx context.Context, repoRoot string, overrides []strin
 		if gitExitOne(err) {
 			return "", "", nil
 		}
-		return "", "", worktreeError("worktree_base_unresolved", "cannot resolve local origin/HEAD: %v", err)
+		return "", "", gitStateError("worktree_base_unresolved", err, "cannot resolve local origin/HEAD: %v")
 	}
 	ref := strings.TrimSpace(string(raw))
 	if ref == "" || !utf8.ValidString(ref) || !strings.HasPrefix(ref, "refs/remotes/origin/") {
@@ -296,7 +296,7 @@ func resolveLocalCommit(ctx context.Context, repoRoot, ref string, overrides []s
 		if gitExitOne(err) {
 			return "", false, nil
 		}
-		return "", false, worktreeError("worktree_base_unresolved", "cannot resolve %s: %v", ref, err)
+		return "", false, gitStateError("worktree_base_unresolved", err, "cannot resolve %s: %v", ref)
 	}
 	commit := strings.TrimSpace(string(raw))
 	if !validWorktreeCommit(commit) {
@@ -313,5 +313,5 @@ func commitReachableFromWithOverrides(ctx context.Context, repoRoot, commit, bas
 	if gitExitOne(err) {
 		return false, nil
 	}
-	return false, worktreeError("worktree_identity_unreadable", "cannot check reachability of %s from %s: %v", commit, baseCommit, err)
+	return false, gitStateError("worktree_identity_unreadable", err, "cannot check reachability of %s from %s: %v", commit, baseCommit)
 }

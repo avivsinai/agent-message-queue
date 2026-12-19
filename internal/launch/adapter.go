@@ -198,7 +198,11 @@ type PlanRequest struct {
 	ProjectRoot   string
 	SessionRoot   string
 	AMQExecutable string
-	Cwd           string
+	// ProviderVersion is the admitted provider release for a new plan, or
+	// the journal release during replay. Adapters render version-gated args
+	// from this value, never from a call-order-dependent probe cache.
+	ProviderVersion string
+	Cwd             string
 	// AllowExternalCwd is reserved for the public intent compiler. Public
 	// intents can name an absolute sibling worktree after that path is
 	// canonicalized and physically identified. Committed project config keeps
@@ -333,6 +337,22 @@ func ValidateCommittedConfig(adapter HarnessAdapter, request CommittedConfigRequ
 	return validator.ValidateCommittedConfig(request)
 }
 
+type committedProviderGrammar struct {
+	envRules   func() map[string]valueRule
+	argRules   func() map[string]argumentRule
+	bypassArgs func() map[string]struct{}
+}
+
+var committedProviderGrammars = map[string]committedProviderGrammar{
+	ClaudeProvider: {envRules: seatStatusEnvRules, argRules: claudeArgRules, bypassArgs: claudeBypassArgs},
+	CodexProvider:  {envRules: commonCommittedEnvRules, argRules: codexArgRules, bypassArgs: codexBypassArgs},
+	CursorProvider: {envRules: commonCommittedEnvRules, argRules: cursorArgRules, bypassArgs: cursorBypassArgs},
+	GrokProvider:   {envRules: commonCommittedEnvRules, argRules: grokArgRules, bypassArgs: grokBypassArgs},
+	PiProvider:     {envRules: seatStatusEnvRules, argRules: piArgRules, bypassArgs: piBypassArgs},
+	AgyProvider:    {envRules: commonCommittedEnvRules, argRules: agyArgRules, bypassArgs: agyBypassArgs},
+	ACPProvider:    {envRules: commonCommittedEnvRules},
+}
+
 // ValidateStaticProviderInput validates caller-owned provider argv and
 // environment without resolving runtime identity or generating a plan. The
 // executable selects one built-in adapter by basename. Operator bypass flags
@@ -346,24 +366,13 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	if err != nil {
 		return "", err
 	}
-	var envRules map[string]valueRule
-	var argRules map[string]argumentRule
-	var bypassAllowed map[string]struct{}
-	switch provider {
-	case ClaudeProvider:
-		envRules, argRules, bypassAllowed = claudeEnvRules(), claudeArgRules(), claudeBypassArgs()
-	case CodexProvider:
-		envRules, argRules, bypassAllowed = codexEnvRules(), codexArgRules(), codexBypassArgs()
-	case CursorProvider:
-		envRules, argRules, bypassAllowed = cursorEnvRules(), cursorArgRules(), cursorBypassArgs()
-	case GrokProvider:
-		envRules, argRules, bypassAllowed = grokEnvRules(), grokArgRules(), grokBypassArgs()
-	case PiProvider:
-		envRules, argRules, bypassAllowed = piEnvRules(), piArgRules(), piBypassArgs()
-	case AgyProvider:
-		envRules, argRules, bypassAllowed = agyEnvRules(), agyArgRules(), agyBypassArgs()
-	default:
+	grammar, ok := committedProviderGrammars[provider]
+	if !ok || grammar.argRules == nil {
 		return "", fmt.Errorf("executable %q does not select an adapter-known provider", executable)
+	}
+	envRules, argRules, bypassAllowed := grammar.envRules(), grammar.argRules(), grammar.bypassArgs()
+	if err := validateSeatStatusProvider(env, provider); err != nil {
+		return "", err
 	}
 	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
 		return "", err
@@ -412,31 +421,23 @@ func validateSingleStaticArgument(args []string, name string) error {
 // adapter's explicit operator-bypass arguments. Callers must first validate the
 // complete input with ValidateStaticProviderInput.
 func PartitionStaticProviderArgs(provider string, args []string) (committed, bypass []string, err error) {
-	var argRules map[string]argumentRule
-	var bypassAllowed map[string]struct{}
-	switch provider {
-	case ACPProvider:
+	if provider == ACPProvider {
 		// The agent argv has no AMQ grammar; the trust digest binds it.
 		return append([]string(nil), args...), nil, nil
-	case ClaudeProvider:
-		argRules, bypassAllowed = claudeArgRules(), claudeBypassArgs()
-	case CodexProvider:
-		argRules, bypassAllowed = codexArgRules(), codexBypassArgs()
-	case CursorProvider:
-		argRules, bypassAllowed = cursorArgRules(), cursorBypassArgs()
-	case GrokProvider:
-		argRules, bypassAllowed = grokArgRules(), grokBypassArgs()
-	case PiProvider:
-		argRules, bypassAllowed = piArgRules(), piBypassArgs()
-	case AgyProvider:
-		argRules, bypassAllowed = agyArgRules(), agyBypassArgs()
-	default:
+	}
+	grammar, ok := committedProviderGrammars[provider]
+	if !ok || grammar.argRules == nil {
 		return nil, nil, fmt.Errorf("unknown provider %q", provider)
+	}
+	argRules, bypassAllowed := grammar.argRules(), grammar.bypassArgs()
+	if err := validateStaticProviderArgs(args, argRules, bypassAllowed); err != nil {
+		return nil, nil, err
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if _, ok := bypassAllowed[arg]; ok {
-			bypass = append(bypass, arg)
+		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
+			bypass = append(bypass, args[i:i+count]...)
+			i += count - 1
 			continue
 		}
 		rule, _, inline, ok := argumentRuleFor(arg, argRules)
@@ -455,10 +456,35 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 	return committed, bypass, nil
 }
 
+// staticBypassArgCount recognizes one exact token or an allow-listed
+// two-token form such as "--permission-mode bypassPermissions".
+func staticBypassArgCount(args []string, index int, allowed map[string]struct{}) int {
+	if _, ok := allowed[args[index]]; ok && !strings.Contains(args[index], " ") {
+		return 1
+	}
+	if index+1 < len(args) {
+		if _, ok := allowed[args[index]+" "+args[index+1]]; ok {
+			return 2
+		}
+	}
+	return 0
+}
+
 func validateStaticProviderArgs(args []string, rules map[string]argumentRule, bypassAllowed map[string]struct{}) error {
+	if _, pi := bypassAllowed["--no-approve"]; pi {
+		if err := validatePiStaticApprovalArgs(args); err != nil {
+			return err
+		}
+	}
+	if _, ok := rules["--permission-mode"]; ok {
+		if err := validateSingleStaticArgument(args, "--permission-mode"); err != nil {
+			return err
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if _, ok := bypassAllowed[arg]; ok {
+		if count := staticBypassArgCount(args, i, bypassAllowed); count > 0 {
+			i += count - 1
 			continue
 		}
 		rule, inlineValue, inline, ok := argumentRuleFor(arg, rules)
@@ -562,6 +588,9 @@ func ValidateAdapterCapabilities(adapter HarnessAdapter, capabilities AdapterCap
 }
 
 func validatePlanRequest(request PlanRequest, executable, provider string, envRules map[string]valueRule, argRules map[string]argumentRule, bypassAllowed map[string]struct{}) (string, error) {
+	if err := validateSeatStatusProvider(request.EnvOverlay, provider); err != nil {
+		return "", err
+	}
 	if err := validateResumeInput(request, provider); err != nil {
 		return "", err
 	}
@@ -589,10 +618,12 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 	if err := validateCommittedArgs(request.CommittedArgs, argRules); err != nil {
 		return "", err
 	}
-	for _, arg := range request.BypassArgs {
-		if _, ok := bypassAllowed[arg]; !ok {
-			return "", fmt.Errorf("unrecognized operator bypass argument %q", arg)
+	for i := 0; i < len(request.BypassArgs); {
+		count := staticBypassArgCount(request.BypassArgs, i, bypassAllowed)
+		if count == 0 {
+			return "", fmt.Errorf("unrecognized operator bypass argument %q", request.BypassArgs[i])
 		}
+		i += count
 	}
 	if err := validateCommittedEnv(request.EnvOverlay, envRules); err != nil {
 		return "", err
@@ -641,8 +672,8 @@ func validatePlanWorkingDirectory(request PlanRequest) error {
 	return nil
 }
 
-func validateCommittedConfig(request CommittedConfigRequest, envRules map[string]valueRule, argRules map[string]argumentRule) error {
-	if err := validateCommittedArgs(request.Args, argRules); err != nil {
+func validateCommittedConfig(request CommittedConfigRequest, envRules map[string]valueRule, argRules map[string]argumentRule, operatorArgs map[string]struct{}) error {
+	if err := validateStaticProviderArgs(request.Args, argRules, operatorArgs); err != nil {
 		return err
 	}
 	if err := validateCommittedEnv(request.EnvOverlay, envRules); err != nil {

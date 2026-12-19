@@ -23,10 +23,13 @@ func (adapter *CursorAdapter) Name() string      { return CursorProvider }
 func (adapter *CursorAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *CursorAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
+	if err := validateSeatStatusProvider(request.EnvOverlay, CursorProvider); err != nil {
+		return err
+	}
 	if err := validateCursorBypassArgs(request.Args, true); err != nil {
 		return err
 	}
-	return validateCommittedConfig(request, cursorEnvRules(), cursorArgRules())
+	return validateCommittedConfig(request, cursorEnvRules(), cursorArgRules(), cursorBypassArgs())
 }
 
 func (adapter *CursorAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
@@ -121,7 +124,9 @@ func (adapter *CursorAdapter) CaptureIdentity(request CaptureRequest) CaptureRes
 	return captureCursorIdentity(request)
 }
 
-func cursorEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func cursorEnvRules() map[string]valueRule {
+	return committedProviderGrammars[CursorProvider].envRules()
+}
 
 func cursorArgRules() map[string]argumentRule {
 	return map[string]argumentRule{"--model": {value: true, validate: safeArgumentValue}}

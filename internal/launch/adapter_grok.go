@@ -24,7 +24,10 @@ func (adapter *GrokAdapter) Name() string      { return GrokProvider }
 func (adapter *GrokAdapter) Mode() AdapterMode { return AdapterModeMint }
 
 func (adapter *GrokAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	if err := validateCommittedConfig(request, grokEnvRules(), grokArgRules()); err != nil {
+	if err := validateSeatStatusProvider(request.EnvOverlay, GrokProvider); err != nil {
+		return err
+	}
+	if err := validateCommittedConfig(request, grokEnvRules(), grokArgRules(), grokBypassArgs()); err != nil {
 		return err
 	}
 	for _, name := range []string{"--tools", "--disallowed-tools"} {
@@ -121,7 +124,9 @@ func (adapter *GrokAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
 }
 
-func grokEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func grokEnvRules() map[string]valueRule {
+	return committedProviderGrammars[GrokProvider].envRules()
+}
 
 func grokArgRules() map[string]argumentRule {
 	return map[string]argumentRule{

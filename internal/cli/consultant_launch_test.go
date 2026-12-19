@@ -20,3 +20,16 @@ func TestProjectPlacementConsultantSelectsLeadRowLayout(t *testing.T) {
 		t.Fatalf("consultant placement = %#v", got)
 	}
 }
+
+func TestProjectPlacementReadsTheDeclaredTarget(t *testing.T) {
+	cfg, err := launch.ParseProjectConfig("launch.json", []byte(`{"schema":1,"default_session":"collab",
+		"layout":{"type":"columns","target":"current_window"},
+		"agents":[{"handle":"claude","adapter":"claude","command":["claude"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := projectPlacement(cfg)
+	if got == nil || got.Target != launch.PlacementTargetCurrentWindow || got.Layout != launch.PlacementLayoutColumns || got.LauncherPane != "" {
+		t.Fatalf("placement = %#v", got)
+	}
+}

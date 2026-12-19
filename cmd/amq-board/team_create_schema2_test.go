@@ -17,6 +17,21 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
+func TestTeamFleetSchema2EnablesRecovery(t *testing.T) {
+	repository := board.TeamRepository{ProjectRoot: t.TempDir(), Harness: "claude", Models: map[string]string{"standard": "model-coder"},
+		HarnessModels: map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}}}
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "mixed", Seats: []board.TeamCreateSeat{
+		{Type: "lead", Harness: "codex", Model: "gpt-5.5"}, {Type: "coder", Harness: "claude", Model: "model-coder"},
+	}}
+	fleet, encoded, err := teamFleet(request, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fleet.RecoverExitedSeats || !bytes.Contains(encoded, []byte(`"recover_exited_seats": true`)) {
+		t.Fatalf("schema-2 team declaration recovery = %t, %s", fleet.RecoverExitedSeats, encoded)
+	}
+}
+
 func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	raw, err := os.ReadFile(filepath.Join("testdata", "team_create_schema2_launch_prepared.json"))
@@ -59,7 +74,7 @@ func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	query.Item, query.Option = plan.Choices[0].ActionID, string(launchapi.DecisionAcceptDegraded)
-	operations := newTeamTestOperations(t, fixture.base, true, &fixture.applyCall)
+	operations := newTeamTestOperationsForRecovery(t, fixture.base, true, &fixture.applyCall, false)
 	result = submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, operations, func(context.Context) bool { return true })
 	saved, found, err := fixture.store.LookupOwnerAction(query)
 	if err != nil || !found || saved.State != teamComplete || result.ID != "message-one" {
@@ -152,7 +167,8 @@ func TestTeamCreateSchemaOneRefusesAgyRootBeforeReserve(t *testing.T) {
 	}
 }
 
-func TestTeamCreateSchemaTwoWriterGateRefusesBeforeReserve(t *testing.T) {
+// Review finding: browser schema-2 creation bypassed terminal trust confirmation.
+func TestTeamCreateSchemaTwoBoardRefusesBeforeReserve(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
 		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "model-coder"}}}
@@ -165,15 +181,15 @@ func TestTeamCreateSchemaTwoWriterGateRefusesBeforeReserve(t *testing.T) {
 	applyCalls := 0
 	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
 	result := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, operations, nil)
-	if result.Reason != "schema-2 team creation is not enabled in this release" {
-		t.Fatalf("writer-gate result = %+v", result)
+	if !strings.Contains(result.Reason, "run amq team new") || applyCalls != 0 {
+		t.Fatalf("schema-2 board result = %+v, apply calls = %d", result, applyCalls)
 	}
 	if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
-		t.Fatalf("schema-2 action reserved while gated: found=%t err=%v", found, err)
+		t.Fatalf("schema-2 board action reserved: found=%t err=%v", found, err)
 	}
 }
 
-func TestTeamCreateSchemaOnePlanMatchesReleasedGolden(t *testing.T) {
+func TestTeamCreateSchemaOnePlanMatchesReleasedGoldenExceptRecovery(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	raw, err := os.ReadFile(filepath.Join("testdata", "team_create_schema1_plan_v279.json"))
 	if err != nil {
@@ -193,6 +209,13 @@ func TestTeamCreateSchemaOnePlanMatchesReleasedGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan.Launcher = "tmux"
+	if !plan.Fleet.RecoverExitedSeats || !bytes.Contains(plan.FleetData, []byte(`"recover_exited_seats": true`)) {
+		t.Fatalf("new schema-1 plan did not enable recovery: %+v", plan.Fleet)
+	}
+	_, plan.FleetData, err = legacyTeamFleet(fixture.request, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
 	actual, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +225,7 @@ func TestTeamCreateSchemaOnePlanMatchesReleasedGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(actual, compact.Bytes()) {
-		t.Fatalf("schema-1 plan differs from v0.279.0\nactual: %s\nwant: %s", actual, compact.Bytes())
+		t.Fatalf("schema-1 plan differs beyond recovery encoding\nactual: %s\nwant: %s", actual, compact.Bytes())
 	}
 }
 

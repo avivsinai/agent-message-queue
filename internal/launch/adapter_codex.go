@@ -85,7 +85,10 @@ func (adapter *CodexAdapter) Name() string      { return CodexProvider }
 func (adapter *CodexAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *CodexAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, codexEnvRules(), codexArgRules())
+	if err := validateSeatStatusProvider(request.EnvOverlay, CodexProvider); err != nil {
+		return err
+	}
+	return validateCommittedConfig(request, codexEnvRules(), codexArgRules(), codexBypassArgs())
 }
 
 // probe returns the Codex CLI's standard capability report, plus the
@@ -249,18 +252,24 @@ func (adapter *CodexAdapter) CaptureIdentity(request CaptureRequest) CaptureResu
 	return captureCodexIdentity(request)
 }
 
-func codexEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func codexEnvRules() map[string]valueRule {
+	return committedProviderGrammars[CodexProvider].envRules()
+}
 
 func codexArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
 		"-c":                 {value: true, validate: validCodexConfigOverride},
-		"--ask-for-approval": {value: true, validate: oneOf("on-request")},
+		"--ask-for-approval": {value: true, validate: oneOf(codexAskForApprovalValues...)},
 		"--model":            {value: true, validate: safeArgumentValue},
 		"--no-alt-screen":    {},
-		"--sandbox":          {value: true, validate: oneOf("read-only", "workspace-write")},
+		"--sandbox":          {value: true, validate: oneOf(codexSandboxValues...)},
 		"--search":           {},
 	}
 }
+
+var codexAskForApprovalValues = []string{"on-request"}
+
+var codexSandboxValues = []string{"read-only", "workspace-write"}
 
 var codexReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh"}
 
@@ -377,7 +386,10 @@ func validateCodexConfigOverrides(args []string) error {
 }
 
 func codexBypassArgs() map[string]struct{} {
-	return map[string]struct{}{"--dangerously-bypass-approvals-and-sandbox": {}}
+	return map[string]struct{}{
+		"--dangerously-bypass-approvals-and-sandbox": {},
+		"--yolo": {},
+	}
 }
 
 func codexVersion(output string) string {

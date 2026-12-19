@@ -25,7 +25,10 @@ func (adapter *AgyAdapter) Name() string      { return harness.Agy }
 func (adapter *AgyAdapter) Mode() AdapterMode { return AdapterModeCapture }
 
 func (adapter *AgyAdapter) ValidateCommittedConfig(request CommittedConfigRequest) error {
-	return validateCommittedConfig(request, agyEnvRules(), agyArgRules())
+	if err := validateSeatStatusProvider(request.EnvOverlay, AgyProvider); err != nil {
+		return err
+	}
+	return validateCommittedConfig(request, agyEnvRules(), agyArgRules(), agyBypassArgs())
 }
 
 func (adapter *AgyAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
@@ -113,15 +116,19 @@ func (adapter *AgyAdapter) CaptureIdentity(request CaptureRequest) CaptureResult
 
 func isStrictRelease(version string) bool { _, ok := parseReleaseVersion(version); return ok }
 
+var agyModeValues = []string{"accept-edits", "auto", "plan"}
+
 func agyArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
 		"--model":  {value: true, validate: safeArgumentValue},
-		"--mode":   {value: true, validate: oneOf("accept-edits", "auto", "plan")},
+		"--mode":   {value: true, validate: oneOf(agyModeValues...)},
 		"--effort": {value: true, validate: oneOf("low", "medium", "high", "xhigh", "max")},
 	}
 }
 
-func agyEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
+func agyEnvRules() map[string]valueRule {
+	return committedProviderGrammars[AgyProvider].envRules()
+}
 
 // Bypass flags are explicit owner-trusted input. Adapter grammar owns protocol.
 func agyBypassArgs() map[string]struct{} {

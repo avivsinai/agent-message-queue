@@ -35,7 +35,7 @@ const (
 
 var (
 	ErrImportConflict   = errors.New("owner history import conflict")
-	ErrImportRoot       = errors.New("owner history import root is not ready")
+	errImportRoot       = errors.New("owner history import root is not ready")
 	ErrUnsupportedProof = errors.New("unsupported owner proof")
 	importSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
@@ -131,6 +131,9 @@ type ImportPlanRecord struct {
 	State       string `json:"state"`
 	Words       string `json:"words,omitempty"`
 	Write       bool   `json:"write"`
+
+	message format.Message
+	data    []byte
 }
 
 // ReadImportDigest authenticates the exact bundle selected by the owner
@@ -240,8 +243,12 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 		} else {
 			plan.Skipped++
 		}
+		data, err := message.MarshalPreserveBody()
+		if err != nil {
+			return ImportPlan{}, err
+		}
 		planRecord := ImportPlanRecord{LegacyID: record.LegacyID, CanonicalID: message.Header.ID,
-			RecordKind: record.RecordKind, State: record.State, Write: write}
+			RecordKind: record.RecordKind, State: record.State, Write: write, message: message, data: data}
 		if record.State == StateOpen {
 			planRecord.Words = record.Words
 		}
@@ -443,7 +450,7 @@ func readImportIndex(root *fsq.DeliveryRoot, wanted map[string]struct{}) (map[st
 	entries, err := root.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %s is missing", ErrImportRoot, dir)
+			return nil, fmt.Errorf("%w: %s is missing", errImportRoot, dir)
 		}
 		return nil, fmt.Errorf("read owner outbox %s: %w", dir, err)
 	}

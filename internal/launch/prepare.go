@@ -295,8 +295,9 @@ type PrepareInitialInput struct {
 }
 
 type PrepareRequest struct {
-	Target   PrepareTarget
-	Launcher string
+	Target             PrepareTarget
+	Launcher           string
+	RecoverExitedSeats bool
 	// ApprovePi is an operator-only request for pi's per-process --approve flag.
 	ApprovePi     bool
 	IntentDigest  string
@@ -308,6 +309,9 @@ type PrepareRequest struct {
 	// uses PrepareDependencies.AMQPath. When set, its resolved path and
 	// identity enter the subject digest.
 	AMQExecutable string
+	// SeatStatusWarning includes activation failures in observations only
+	// when the caller negotiated that result field.
+	SeatStatusWarning bool
 }
 
 type AdapterFactory func(provider, executable string) HarnessAdapter
@@ -351,6 +355,10 @@ type PreparedParticipant struct {
 	OnLive          string                  `json:"on_live,omitempty"`
 	Executable      *ConsultedExecutable    `json:"executable_identity,omitempty"`
 	Wrapper         *ConsultedExecutable    `json:"wrapper_executable_identity,omitempty"`
+
+	ApprovalReviewer   string   `json:"-"`
+	TerminalOnlyReason string   `json:"-"`
+	BypassArgs         []string `json:"-"`
 }
 
 type PrepareRoster struct {
@@ -372,6 +380,7 @@ type PrepareObservation struct {
 	ReasonCode                 string `json:"reason_code,omitempty"`
 	Disposition                string `json:"disposition,omitempty"`
 	StartMode                  string `json:"start_mode,omitempty"`
+	Warning                    string `json:"warning,omitempty"`
 }
 
 type PrepareResult struct {
@@ -697,7 +706,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 	result.Placement = placement
 	placementUnsupported := request.Placement != nil && !placement.Supported
 
-	plan := Plan{Version: PlanVersion, Agents: []AgentPlan{}}
+	plan := Plan{Version: PlanVersion, RecoverExitedSeats: request.RecoverExitedSeats, Agents: []AgentPlan{}}
 	for _, participant := range request.Participants {
 		prepared, observation, agentPlan, actions, participantErr := prepareOneParticipant(ctx, participant, state, dependencies, mailboxStates[participant.Handle], subjectSchema, request.ApprovePi)
 		if participantErr != nil {
@@ -707,6 +716,9 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			prepared.PlannedOutcome = "unsupported"
 		}
 		result.Participants = append(result.Participants, prepared)
+		if !request.SeatStatusWarning {
+			observation.Warning = ""
+		}
 		result.Observations = append(result.Observations, observation)
 		if !placementUnsupported {
 			result.RequiredActions = append(result.RequiredActions, actions...)
@@ -1257,6 +1269,11 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		CommittedArgs: slices.Clone(participant.Args), BypassArgs: slices.Clone(participant.BypassArgs), EnvOverlay: cloneEnv(participant.EnvOverlay),
 		Wrapper: cloneWrapper(participant.Wrapper),
 	}
+	if participant.Provider == ClaudeProvider {
+		// The public compiler's admitted release renders the same optional
+		// hooks through Prepare and Apply without executing the provider.
+		base.ProviderVersion = ProviderStaticInputCapabilities(participant.Provider).VerifiedProviderVersion
+	}
 	if participant.InitialInput != nil {
 		digest := initialInputDigest(participant.InitialInput.Text)
 		base.InitialInput = &InitialInputRequest{Kind: participant.InitialInput.Kind, Value: participant.InitialInput.Text, SHA256: digest}
@@ -1277,6 +1294,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		if !capabilities.Available || !capabilities.Fresh || !ClaudeNativeVersionSupported(capabilities.ProviderVersion) {
 			return prepared, observation, nil, nil, fmt.Errorf("claude-native requires Claude Code %s or later; this is %s", ClaudeNativeMinimumVersion, capabilities.ProviderVersion)
 		}
+		base.ProviderVersion = capabilities.ProviderVersion
 	}
 	if useResume {
 		if err := checkLegacyClaudeConversation(state.sessionRoot, conversation); err != nil {
@@ -1329,8 +1347,14 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	}
 	plan.Execution = clonePrepareExecutionOptions(&execution)
 	plan.Worktree = cloneWorktreePlan(worktree)
+	observation.Warning = plan.SeatStatusWarning
 	prepared.Command = previewStaticCommand(plan)
 	prepared.preSpawnAcquire = plan.PreSpawnAcquire
+	prepared.ApprovalReviewer = plan.ApprovalReviewer
+	prepared.TerminalOnlyReason = plan.TerminalOnlyReason
+	// Adapters validate and append this partitioned argv themselves. Keep the
+	// exact bypass facts outside the V1 wire result for owner trust display.
+	prepared.BypassArgs = slices.Clone(base.BypassArgs)
 	return prepared, observation, &plan, actions, nil
 }
 

@@ -1270,5 +1270,38 @@
     "Choices": false,
     "Mission": false
   },
+  "team_defaults": {
+    "Seats": false,
+    "Launcher": false
+  },
+  "team_new_cli": {
+    "ActionID": false,
+    "Request": false,
+    "ProjectRoot": false,
+    "Launcher": false,
+    "PlanDigest": false,
+    "TrustToken": false,
+    "Outcome": false,
+    "Reason": false,
+    "Seats": false,
+    "Plan": false,
+    "Prepared": false,
+    "Expected": false,
+    "Seat.Type": false,
+    "Seat.Handle": false,
+    "Seat.Harness": false,
+    "Seat.Model": false,
+    "Seat.Executable": false,
+    "Seat.Argv": false,
+    "Seat.Cwd": false,
+    "Seat.Worktree": false,
+    "Seat.EnvOverlayKeys": false,
+    "Seat.ExecutableIdentity": false,
+    "Seat.Wrapper": false,
+    "Seat.WrapperIdentity": false,
+    "Seat.ApprovalReviewer": false,
+    "Seat.TerminalOnlyReason": false,
+    "Seat.BypassArgs": false
+  },
   "version": 1
 }

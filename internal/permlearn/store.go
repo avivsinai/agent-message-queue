@@ -163,6 +163,7 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 	if !ok {
 		return false, fs.ErrNotExist
 	}
+	replaceUnappliedWrite := false
 	if record.Decision != nil {
 		existing := *record.Decision
 		existing.At = existing.At.UTC().Round(0)
@@ -170,16 +171,21 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 			reflect.DeepEqual(existing.Proof, decision.Proof) {
 			return false, nil
 		}
-		return false, ErrDecisionExists
+		// Board Block is the only replacement: it retires an unapplied write
+		// whose settings identity may no longer allow a consented retry.
+		replaceUnappliedWrite = existing.Kind == KindWrite && !existing.Applied &&
+			!existing.RuleWritePending && !existing.RuleAddIntent && !existing.RuleAdded && decision.Kind == KindBlock && decision.Proof.Channel == "board"
+		if !replaceUnappliedWrite {
+			return false, ErrDecisionExists
+		}
 	}
 	if !kindOffered(record.Event, decision.Kind) {
 		return false, ErrInvalidDecision
 	}
 	copy := decision
-	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board" ||
-		decision.Proof.Channel == "terminal" && decision.Proof.QuestionID != ""
+	questionProof := decision.Proof.Channel == "buzz" || decision.Proof.Channel == "board"
 	if questionProof {
-		if record.Status != Pending || record.Question == nil || !record.Published ||
+		if (record.Status != Pending && !replaceUnappliedWrite) || record.Question == nil || !record.Published ||
 			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
 			return false, ErrInvalidDecision
 		}
@@ -213,16 +219,8 @@ func validateDecision(decision Decision) error {
 	}
 	switch decision.Proof.Channel {
 	case "terminal":
-		if decision.Kind == KindBlock {
-			if decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
-				decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
-				return ErrInvalidDecision
-			}
-			break
-		}
-		if decision.Kind != KindWrite || decision.AutoAllowRule == "" || decision.Proof.OptionLabel != WriteDecisionLabel() ||
-			!validMessageID(decision.Proof.QuestionID) || !validDigest(decision.Proof.QuestionDigest) ||
-			decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+		if decision.Kind != KindBlock || decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
+			decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
 			return ErrInvalidDecision
 		}
 	case "board":

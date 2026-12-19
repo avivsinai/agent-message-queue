@@ -59,6 +59,10 @@ func runInstruction(args []string) error {
 		return runInstructionList(args[1:])
 	case "configure":
 		return runInstructionConfigure(args[1:])
+	case "start-numbering":
+		return runInstructionStartNumbering(args[1:])
+	case "backfill":
+		return runInstructionBackfill(args[1:])
 	case "answer":
 		return runInstructionAnswer(args[1:])
 	case "show":

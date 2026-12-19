@@ -85,11 +85,7 @@ started with `--baseline-existing` never rings for that cohort. Every message
 counts when a live wake has no `baseline_at` yet (its baseline is not done) or
 when the lock changes while the hook reads it. A live wake that is demoted
 or parked signals through its own pane attention and `doctor --ops`
-(`doorbell_parked`); the Stop hook does not duplicate that. A parked seat with
-a live, verified Pi bridge is offered the doorbell again when the parked
-15-minute recheck cadence is due; each successful publication writes `amq wake:
-reminders for this unread mail stopped; offered the doorbell to the Pi bridge
-again` to `.wake.log`. Retries of a busy offer use their shorter retry timing.
+(`doorbell_parked`); the Stop hook does not duplicate that.
 
 At startup, a wake prepares a missing mailbox, resumes interrupted preparation,
 and publishes its complete inbox last unless a sender creates the inbox first.
@@ -129,6 +125,22 @@ marks it urgent (`Urgent mail from`, `N urgent messages`, or `N messages, K
 urgent` when only some are urgent), whether or not the harness is
 interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
 only the harness input, not the person's notice.
+
+## Doorbell retry after parking
+
+Fifteen minutes after a cohort parks, its first parked offer becomes one full
+built-in, non-Pi raw/paste reminder through every ordinary delivery gate,
+including `input_stale_for`. The promotion counts inside the eight-attempt
+lifetime cap. An unchanged cohort gets this promotion only once; later offers
+stay non-stacking until new mail or a drain forms a new cohort. A gate that
+holds the promoted attempt does not spend it. Deferred and attention outcomes
+leave the promotion unspent and retime the parked offer instead of making it
+immediately due. Attended, external-injector, Claude-native, and Pi delivery
+keep their existing behavior. A parked seat with a live, verified Pi bridge
+is offered the doorbell again when the same recheck cadence is due, without
+stacking reminders; each successful publication writes `amq wake: reminders
+for this unread mail stopped; offered the doorbell to the Pi bridge again` to
+`.wake.log`. Retries of a busy offer use their shorter retry timing.
 
 ## Passive mail
 
@@ -486,9 +498,11 @@ An Enter with no text is sent only when nothing was read since the wake's
 own write, and it always follows the wake's own text in the same delivery:
 the wake sends one Enter after the doorbell text, no second one, and no bare
 Enter as a reminder. For mail that stays unread after its doorbell, the wake
-rings one more time with the full doorbell after the stale interval, and then
-waits for new mail; an agent in a long turn takes that second line as one
-more message. If input is read before that Enter, the wake drops the key; the
+rings one more time with the full doorbell after the stale interval. A later
+parked cohort may receive one final full reminder at its first 15-minute
+bound, also after the stale interval and inside the lifetime cap, before it
+waits for new mail. An agent in a long turn takes each line as one more
+message. If input is read before that Enter, the wake drops the key; the
 stale interval never releases it. An unread cohort retries with the full
 doorbell once input is stale. After later input, the wake types nothing, emits its usual
 out-of-band notice and retries on the existing schedule. When input remains
@@ -1048,7 +1062,8 @@ and gets the plain doorbell.
 ## pi bridge doorbell
 
 A seat with a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
-revision 9) is never typed into, whatever `--harness` the wake runs with. The
+revision 9) is never typed into, whatever `--harness` the wake runs with,
+except for the one doorbell_turns_failed operator signal below. The
 bridge is its doorbell. The [pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule)
 owns the process-liveness predicate, owner proof, generation-bound claim,
 one-queued-doorbell limit, `followUp` delivery, and terminal-path bypass rules.
@@ -1060,8 +1075,17 @@ through `amq wake check`, sender hold reports, and held-doorbell notices. The
 cause is `the pi bridge does not answer; mail waits until its turn ends or the
 seat restarts`. Read mail with `amq drain --me <seat> --for-turn` in that
 seat. A busy hold shows there too. The wake retries the bridge until pi
-finishes its turn. The terminal path records `bridge_unloaded`, `no_bridge`,
-or `pi_exited` as its bypass branch.
+finishes its turn.
+
+A doorbell turn that starts and then dies without draining the mail counts
+as one failure for its unread cohort: an accepted:false drop after a claim,
+or an ended turn attestation while the cohort stays unread. After three
+consecutive failures the wake publishes no new bridge ask for that cohort
+and types the full fixed doorbell line once (`doorbell_turns_failed`) as the
+operator signal, then holds quietly until a drain empties the cohort and
+resets the count. The terminal path records `bridge_unloaded`, `no_bridge`,
+`pi_exited`, or `doorbell_turns_failed` as its bypass branch. This
+failure-budget hold is wake memory; `amq wake check` does not show it.
 For a live wake whose bridge is unloaded for new mail,
 `amq doctor --ops --json` reports `pi_bridge: "unloaded"` and the
 `pi_bridge_unloaded` warning, and the Floor wake line shows
@@ -1135,7 +1159,10 @@ process; AMQ then selects the mapped executable by the recorded device and
 inode, and treats a process that does not map exactly that file as unproven.
 The wake's identity (lock, generation, process start, and owner) is proven
 separately and does not depend on its image path. On Homebrew or Scoop installs,
-`amq upgrade` delegates to the package manager.
+`amq upgrade` delegates to the package manager. A managed seat running a release
+that pinned its resolved Homebrew image needs one restart into a release with
+stable-locator recovery. Later `brew` upgrades follow the stable path without
+another restart.
 
 - **Candidates.** The wake reads the candidate's version from the recorded
   `-X main.version` linker assignment and never runs the candidate to discover

@@ -18,6 +18,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -27,6 +29,9 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		t.Skip("builds and executes the real amq binary")
 	}
 	binDir := t.TempDir()
+	// The real binary stands in for an installed image. Keep it outside the
+	// temp-build root used for the rest of the test so inline hooks activate.
+	t.Setenv("TMPDIR", t.TempDir())
 	amqBinary := resolveRealAMQBinary(t)
 	if filepath.Dir(amqBinary) != binDir {
 		if err := os.Symlink(amqBinary, filepath.Join(binDir, "amq")); err != nil {
@@ -518,12 +523,38 @@ func testSiblingWorktreeExactRoot(t *testing.T, amqBinary, binDir string) {
 	codexProvider := filepath.Join(providerDir, "codex")
 	wrapperPath := filepath.Join(providerDir, "seat-wrapper")
 	wrapperRecord := filepath.Join(providerDir, "wrapper-argv")
+	hookHelper := filepath.Join(providerDir, "hook-command")
+	hookHelperSource := filepath.Join(providerDir, "hook_command.go")
+	if err := os.WriteFile(hookHelperSource, []byte(`package main
+import ("encoding/json"; "fmt"; "os")
+func main() {
+	if len(os.Args) != 2 { os.Exit(64) }
+	var doc struct { Hooks map[string][]struct { Hooks []struct { Command string } } }
+	if json.Unmarshal([]byte(os.Args[1]), &doc) != nil { os.Exit(64) }
+	groups := doc.Hooks["UserPromptSubmit"]
+	if len(groups) != 1 || len(groups[0].Hooks) != 1 { os.Exit(64) }
+	fmt.Print(groups[0].Hooks[0].Command)
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("go", "build", "-o", hookHelper, hookHelperSource).CombinedOutput(); err != nil {
+		t.Fatalf("build inline-hook helper: %v\n%s", err, output)
+	}
 	proofScript := func(capabilities string) string {
 		return `#!/bin/sh
 set -eu
 if [ -n "${AM_ME:-}" ]; then
   case "$AM_ME" in
-    claude) exec amq --no-update-check send --root "$AM_ROOT" --me claude --to codex --body "exact-root-message" ;;
+    claude)
+      settings=
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = "--settings" ]; then settings=$2; shift 2; else shift; fi
+      done
+      [ -n "$settings" ]
+      hook=$(` + shellQuoteArg(hookHelper) + ` "$settings")
+      printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"inline-managed-proof"}' | /bin/sh -c "$hook"
+      exec amq --no-update-check send --root "$AM_ROOT" --me claude --to codex --body "exact-root-message" ;;
     codex) exec amq --no-update-check drain --root "$AM_ROOT" --me codex --include-body ;;
     *) exit 64 ;;
   esac
@@ -569,6 +600,7 @@ exec "$@"
 		{
 			Handle: "claude", Runnable: true, Executable: claudeProvider,
 			Args:         []string{"--allowedTools", "Read"},
+			EnvOverlay:   map[string]string{"AMQ_SEAT_STATUS": "1"},
 			Wrapper:      &launchapi.WrapperV1{Executable: wrapperPath, Args: []string{"--profile", "lead"}},
 			Cwd:          &launchapi.WorkingDirectoryV1{Kind: launchapi.WorkingDirectoryAbsolute, Path: canonicalRepo},
 			ResumePolicy: launchapi.ResumePolicyFresh, Execution: disabledWake(),
@@ -650,13 +682,23 @@ exec "$@"
 	if sessionID == "" || sessionID == claudeNonce {
 		t.Fatalf("emitted Claude session ID %q, launch nonce %q", sessionID, claudeNonce)
 	}
-	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--session-id", sessionID}
 	gotWrapperArgv := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
+	settings := commandArgValue(gotWrapperArgv, "--settings")
+	if err := seatstatus.ValidateClaudeSettingsJSON(settings); err != nil {
+		t.Fatalf("real wrapper settings are not AMQ hooks: %v", err)
+	}
+	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--settings", settings, "--session-id", sessionID}
 	if !slices.Equal(gotWrapperArgv, wantWrapperArgv) {
 		t.Fatalf("real wrapper argv = %#v, want %#v", gotWrapperArgv, wantWrapperArgv)
 	}
 	if _, err := os.Stat(filepath.Join(canonicalSibling, defaultCoopRoot)); !os.IsNotExist(err) {
 		t.Fatalf("sibling-local queue exists under %s: %v", canonicalSibling, err)
+	}
+	// A managed no-wake seat's exact inline hook must have enough process
+	// authority to write running activity.
+	record, err := presence.Read(sessionRoot, "claude")
+	if err != nil || record.HookActivity == nil || record.HookActivity.State != "running" {
+		t.Fatalf("managed no-wake inline hook activity = %+v, err=%v", record.HookActivity, err)
 	}
 }
 

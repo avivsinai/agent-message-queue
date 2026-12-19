@@ -115,6 +115,11 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 }
 
 func resolveBoardSelectionGuarded(ctx context.Context, env board.Env, selectRoute boardSelection, ownerWrite bool) (board.Store, board.Env, error) {
+	return resolveBoardSelectionGuardedWithHost(ctx, env, selectRoute, ownerWrite, boardHostID)
+}
+
+func resolveBoardSelectionGuardedWithHost(ctx context.Context, env board.Env, selectRoute boardSelection, ownerWrite bool,
+	hostIdentity func(context.Context) (string, error)) (board.Store, board.Env, error) {
 	initial, err := selectRoute.read(ctx, env)
 	if err != nil {
 		return board.Store{}, env, err
@@ -124,7 +129,7 @@ func resolveBoardSelectionGuarded(ctx context.Context, env board.Env, selectRout
 			return board.Store{}, env, err
 		}
 	}
-	host, err := boardHostID(ctx)
+	host, err := hostIdentity(ctx)
 	if err != nil {
 		return board.Store{}, env, err
 	}
@@ -186,6 +191,38 @@ func resolveBoardSelectionGuarded(ctx context.Context, env board.Env, selectRout
 	return store, pinned, err
 }
 
+func parseBoardHostID(raw []byte) (string, error) {
+	identity := strings.TrimSpace(string(raw))
+	decoded, err := hex.DecodeString(identity)
+	if len(identity) != 32 || err != nil || len(decoded) != 16 {
+		return "", errors.New("board host identity corrupt; recovery required")
+	}
+	return identity, nil
+}
+
+func boardHostIDReadOnly(_ context.Context) (string, error) {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(home, "board-host-id")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", exitcode.ActionRequiredError("board host identity is unavailable; run amq-board sync --init")
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("unsafe board host identity")
+	}
+	raw, err := fsq.ReadRegularNoFollowBounded(path, 128)
+	if err != nil {
+		return "", err
+	}
+	return parseBoardHostID(raw)
+}
+
 // boardHostID belongs to the AMQ home, independent of any project store.
 func boardHostID(ctx context.Context) (string, error) {
 	home, err := amqhome.EnsureDir()
@@ -204,12 +241,8 @@ func boardHostID(ctx context.Context) (string, error) {
 			if err != nil {
 				return err
 			}
-			identity = strings.TrimSpace(string(raw))
-			decoded, decodeErr := hex.DecodeString(identity)
-			if len(identity) != 32 || decodeErr != nil || len(decoded) != 16 {
-				return errors.New("board host identity corrupt; recovery required")
-			}
-			return nil
+			identity, err = parseBoardHostID(raw)
+			return err
 		}
 		if !os.IsNotExist(err) {
 			return err

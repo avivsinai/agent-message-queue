@@ -203,6 +203,8 @@ fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Focus reveals an off-screen card, and page replacement
 restores its frame position. Phone, print, and no-script views retain the list.
 The chart adds no execution controls or another data read.
+Team panel behavior, interaction, accessibility, and fallbacks follow the
+[board product contract](../../internal/board/web/PRODUCT.md).
 
 ## New team
 
@@ -219,6 +221,31 @@ that New team uses. It preserves existing values and other roots, refuses
 invalid JSON and duplicate names or roots, and atomically updates only the
 user file. With no roots, New team prints this command form.
 
+`amq team new` and `amq team defaults` are not supported on Windows because
+native Windows terminal supervision is not a contract; see
+[#891](https://github.com/avivsinai/agent-message-queue/issues/891).
+
+`amq team defaults` saves owner-only lead, coder, and launcher defaults in
+`~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
+worktree, prints one schema-2 launch preview, and asks for Enter once before
+creation. `--dry-run` stops without writes and `--plan` prints the preview as
+JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`. The token
+covers the versioned trust question, plan, executable, wrapper, reviewer, and
+terminal-only trust facts. The question binds the session, project, and
+required-action choices, not the internal subject digest whose session identity
+exists only after session create. `--mission -` requires that form because interactive confirmation owns
+stdin. After confirmation, Ctrl-C and SIGHUP stay active until launch commit. After commit,
+they are ignored until the stated deadline while Mission delivery finishes.
+`--action-id` resumes a saved action and `--choice ITEM=OPTION` answers a launch
+choice. Resume fills the default mission; a custom mission must be given again
+with `--mission` before any write. Both commands use the matching `amq-board`
+sibling and owner proof.
+
+A schema-2 `consultant` row is reserved for the consultant writer. The shared
+create-request decoder refuses it with `consultant seats in a new team need
+the writer, which ships separately`. Team-record and board readers preserve
+launched consultant seats. A consultant is never treated as a coder.
+
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
 Each root entry has `name`, absolute `project_root`, optional `base`,
@@ -226,9 +253,9 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `default_coders`, optional `harness_models`, and `launcher_preference`.
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
-dropping the root. Agy roots are available only to schema-2 planning, whose
-writer is gated off this release; the legacy roots helper and schema-1 browser
-creation refuse agy, and schema-1 New team views omit those roots. Saved-action
+dropping the root. Agy roots are available to schema-2 planning and creation.
+The legacy roots helper and schema-1 browser creation refuse agy, and schema-1
+New team views omit those roots. Saved-action
 recovery reads its own plan, not the current
 roots. A schema-2 launcher choice must already be in the root's
 `launcher_preference`; the choice moves first and the remaining configured
@@ -249,14 +276,22 @@ Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
 session root before any lookup, reservation, or write. A marked agent session
 or conflicting root pin gets HTTP 403 before mutation.
 
-One Start confirms setup and the exact initial launch trust subject. Before
+One Start confirms setup and the exact initial launch trust subject. The
+browser creates only schema-1 teams. A schema-2 action without the CLI's exact
+preview trust refuses before reservation. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
 applies its own fleet through
-`amq setup`, then uses the typed launch Prepare/Apply API. An existing
-declaration for another team is preserved and refused. A different prepared
+`amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
+prepared request both enable `recover_exited_seats`, so new board seats record
+holder and conversation evidence for later in-place recovery on tmux, Ghostty
+and Rex. Cmux seats use `amq launch seat replace`. A saved team
+action keeps its original recovery choice when it resumes. An existing
+declaration without the key keeps recovery off; adding the key opts in with one
+trust confirmation per session. An existing declaration for another team is
+preserved and refused. A different prepared
 subject also stops the existing choice before Apply. Only a real stale,
 rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
@@ -399,11 +434,22 @@ write-token, Host and Origin checks, then revalidates the open phase, exact
 action digest, which covers the request and binding, and exact option number
 before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
-are refused without a file until signed owner approval is available. "Answer
-in terminal" writes nothing. A corrupt request, answer or resolution is
-terminal-only and does not hide other dialogs. Board models omit tool input,
-private roots and raw request digests; permission cards show only fixed text and
-Deny. Mirrored posts show a fixed Board outcome without answer text.
+are refused without a file until signed owner approval is available. A
+terminal-channel gated permission can use `Allow once` with the passkey
+challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+request body and selected option before `RecordBoardApproval` writes owner
+evidence. The write-token page shows the tool name and full unredacted
+request text before the passkey prompt. Signed Allow requires complete,
+untruncated printable ASCII plus newlines. Redacted or otherwise ineligible
+text keeps Allow terminal-only. External approval
+keeps its owner-key signed Buzz reply, and
+permission-learning writes keep their separate passkey digest domain. "Answer
+in terminal" writes nothing. If answer publication fails after state
+recording, the state rolls back but any written dialog answer files remain;
+only the terminal can answer that dialog. A corrupt request, answer or
+resolution is terminal-only and does not hide other dialogs. Board models omit tool input,
+private roots and raw request digests. Mirrored posts show a fixed Board
+outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
 unreadable dialog directory adds an incomplete-reading notice instead of
@@ -504,11 +550,18 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
-closes the question. Board and terminal write proof has a released reader,
-but the local writer gate keeps Remember-and-write controls hidden and
-refused. When that gate opens, board write uses passkey signoff with a
-separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery.
+closes the question. `Remember and write user rule` uses passkey signoff with
+a separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+question, exact rule, settings path, link route, and file identity. An apply
+failure leaves the question open; fix settings and confirm again to retry.
+If a settings replacement blocks that retry, `Keep blocked` replaces the
+unapplied write and closes the question. An applied write cannot be replaced.
+If write intent exists or the rule may already be present, Block refuses and
+asks for passkey retry. Board passkey retry completes the same question and
+rule from any device, including a phone-recorded pending write. A mid-apply
+crash followed by an editor-style replace still needs a manual settings fix.
+Retry finishes only apply and close. The terminal keeps Block only.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence

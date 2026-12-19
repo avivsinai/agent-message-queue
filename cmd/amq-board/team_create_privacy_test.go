@@ -67,6 +67,44 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 	}
 }
 
+func TestTeamNewCLIFieldsClassified(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed struct {
+		Defaults map[string]bool `json:"team_defaults"`
+		CLI      map[string]bool `json:"team_new_cli"`
+	}
+	if err := json.Unmarshal(data, &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"Seats", "Launcher"} {
+		if public, classified := reviewed.Defaults[field]; !classified || public {
+			t.Errorf("team defaults field %s: classified=%t public=%t", field, classified, public)
+		}
+	}
+	for _, test := range []struct {
+		typeOf reflect.Type
+		prefix string
+	}{
+		{typeOf: reflect.TypeOf(teamNewPreview{})},
+		{typeOf: reflect.TypeOf(teamNewSeatPreview{}), prefix: "Seat."},
+	} {
+		for i := 0; i < test.typeOf.NumField(); i++ {
+			field := test.typeOf.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
+			name := test.prefix + field.Name
+			public, classified := reviewed.CLI[name]
+			if !classified || public {
+				t.Errorf("team new CLI field %s: classified=%t public=%t", name, classified, public)
+			}
+		}
+	}
+}
+
 func teamPrivateValuePresent(data []byte, value string) bool {
 	if value == "" {
 		return false
@@ -78,6 +116,23 @@ func teamPrivateValuePresent(data []byte, value string) bool {
 		}
 	}
 	return false
+}
+
+type teamPreflightErrorRunner struct{ execRunner }
+
+func (teamPreflightErrorRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+	return nil, fmt.Errorf("preflight failed at %s", teamTestFlag(argv, "--fleet"))
+}
+
+// #2699 preview-path nit (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
+// the temporary preflight fleet path never reaches the board log.
+func TestTeamSetupPreflightScrubsTemporaryFleetPath(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	f.env.Run = teamPreflightErrorRunner{}
+	_, err := teamSetupPreflight(t.Context(), f.env, f.plan)
+	if err == nil || strings.Contains(err.Error(), "amq-team-preflight-") || strings.Contains(err.Error(), "/fleet.json") {
+		t.Fatalf("temporary fleet path reached preview error: %v", err)
+	}
 }
 
 func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[string][]byte) {

@@ -2,6 +2,8 @@ package instruction
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,6 +104,7 @@ type Projection struct {
 	Lifecycle Lifecycle `json:"lifecycle"`
 	Err       error     `json:"-"`
 	ErrorCode string    `json:"error_code,omitempty"`
+	recordErr error
 }
 
 type ownerMessage struct {
@@ -178,9 +181,14 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(history.recordIDs))
+	ids := make([]string, 0, len(history.recordIDs)+len(history.importIDs))
 	for id := range history.recordIDs {
 		ids = append(ids, id)
+	}
+	for id := range history.importIDs {
+		if !history.recordIDs[id] {
+			ids = append(ids, id)
+		}
 	}
 	slices.Sort(ids)
 	return projectHistoryRecords(root, history, ids, false, false)
@@ -193,6 +201,9 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		if errors.Is(err, ErrNotRecord) && !history.requiredIDs[id] {
 			continue
 		}
+		if errors.Is(err, ErrUnsupportedProof) && history.importIDs[id] {
+			continue
+		}
 		projection := Projection{Record: Record{MessageID: id, Namespace: root.Base(), ID: QualifiedID(root.Base(), id)}}
 		projection.ErrorCode = projectionErrorCode(err)
 		if err != nil {
@@ -202,7 +213,6 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 				}
 				if (errors.Is(err, ErrInvalidProof) || errors.Is(err, ErrNotOwner)) && history.importIDs[id] {
 					projection.Err = fmt.Errorf("lookup %s: %w", id, err)
-					projection.ErrorCode = "invalid_proof"
 					projection.Record.Kind = format.KindStatus
 					projection.Record.Type = "owner_import"
 					projection.Lifecycle.Type = "owner_import"
@@ -212,6 +222,7 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 				return nil, fmt.Errorf("lookup %s: %w", id, err)
 			}
 			projection.Err = fmt.Errorf("lookup %s: %w", id, err)
+			projection.recordErr = projection.Err
 			out = append(out, projection)
 			continue
 		}
@@ -276,6 +287,8 @@ func projectionErrorCode(err error) string {
 		return "invalid_action"
 	case errors.Is(err, ErrNotRecord):
 		return "not_record"
+	case errors.Is(err, ErrNotOwner):
+		return "not_owner"
 	case errors.Is(err, ErrInvalidProof):
 		return "invalid_proof"
 	case errors.Is(err, ErrUnsupportedProof):
@@ -287,29 +300,46 @@ func projectionErrorCode(err error) string {
 
 // Apply scans before taking the evidence lock. Under the lock it processes
 // only new filenames, validates the new message, and commits its references.
-// Replaying identical bytes is a no-op; reusing an ID for another action fails.
-func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
+// Replaying the same normalized action under its ID is a no-op; reusing an ID
+// for another action fails. An agent action's ID is the stamp of its first
+// attempt plus a suffix derived from its content (see lifecycleSuffix), so a
+// retry finds its sender copy whose owner delivery failed by name, from one
+// listing of the sender folder that opens no other file. The returned ID
+// names the committed action.
+func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, string, error) {
+	callerID, suffix := action.MessageID, ""
+	if action.Actor != thread.HumanHandle {
+		var err error
+		if suffix, err = lifecycleSuffix(action); err != nil {
+			return Record{}, Lifecycle{}, "", err
+		}
+		if callerID != "" && !strings.HasSuffix(callerID, suffix) {
+			return Record{}, Lifecycle{}, "", fmt.Errorf("%w: an agent action ID must be empty or derived from the action", ErrInvalidAction)
+		}
+		action.MessageID = action.Created.UTC().Format(fsq.IDStampLayout) + suffix
+	}
 	if err := validateActionIdentity(action); err != nil {
-		return Record{}, Lifecycle{}, err
+		return Record{}, Lifecycle{}, "", err
 	}
 	newMessage, err := actionMessage(action)
 	if err != nil {
-		return Record{}, Lifecycle{}, err
+		return Record{}, Lifecycle{}, "", err
 	}
 	data, err := newMessage.MarshalPreserveBody()
 	if err != nil {
-		return Record{}, Lifecycle{}, err
+		return Record{}, Lifecycle{}, "", err
 	}
 	roundTrip, err := format.ParseMessage(data)
 	if err != nil || !reflect.DeepEqual(roundTrip, newMessage) {
-		return Record{}, Lifecycle{}, fmt.Errorf("%w: action does not round-trip exactly", ErrInvalidAction)
+		return Record{}, Lifecycle{}, "", fmt.Errorf("%w: action does not round-trip exactly", ErrInvalidAction)
 	}
 	history, err := scanInstructionHistory(root)
 	if err != nil {
-		return Record{}, Lifecycle{}, err
+		return Record{}, Lifecycle{}, "", err
 	}
 	var record Record
 	var lifecycle Lifecycle
+	var committedID string
 	err = WithOwnerEvidenceLock(root, func() error {
 		if err := refreshInstructionHistory(root, &history); err != nil {
 			return err
@@ -318,12 +348,35 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err := history.recordErrors[action.InstructionID]; err != nil {
 			return err
 		}
+		waiting := false
+		if action.Actor != thread.HumanHandle {
+			existing, err := agentActionName(root, action.Actor, suffix)
+			if err != nil {
+				return err
+			}
+			if existing != "" && existing != action.MessageID {
+				action.MessageID = existing
+				if newMessage, err = actionMessage(action); err != nil {
+					return err
+				}
+				if data, err = newMessage.MarshalPreserveBody(); err != nil {
+					return err
+				}
+			}
+			if callerID != "" && callerID != action.MessageID {
+				return fmt.Errorf("%w: an agent action ID must be empty or derived from the action", ErrInvalidAction)
+			}
+			waiting = existing != ""
+		}
 		for _, stored := range history.messages {
 			if stored.message.Header.ID != action.MessageID {
 				continue
 			}
 			if !reflect.DeepEqual(stored.message, newMessage) {
-				return fmt.Errorf("%w: action ID %s has different content", ErrConflict, action.MessageID)
+				normalized, err := normalizeAction(action)
+				if err != nil || !sameStoredLifecycle(stored.message, normalized) {
+					return fmt.Errorf("%w: action ID %s has different content", ErrConflict, action.MessageID)
+				}
 			}
 			if !stored.senderOutbox {
 				return fmt.Errorf("%w: action %s has no committed sender outbox copy", ErrConflict, action.MessageID)
@@ -337,48 +390,199 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 				return ErrUnsupportedProof
 			}
 			lifecycle, lookupErr = projectMessages(root, record, history.messages)
+			committedID = action.MessageID
 			return lookupErr
 		}
-		record, err = Lookup(root, root.Base(), action.InstructionID)
-		if err != nil {
-			return err
-		}
-		if record.Import != nil {
-			return ErrUnsupportedProof
-		}
-		candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: newMessage, senderOutbox: true})
-		slices.SortFunc(candidateMessages, compareOwnerMessages)
-		lifecycle, err = projectMessages(root, record, candidateMessages)
-		if err != nil {
-			return err
-		}
-		if action.Operation == ActionPromiseRedate {
-			if err := validatePromiseEscalation(root, action, lifecycle); err != nil {
+		commit, commitAction, pending := newMessage, action, false
+		if waiting {
+			message, stored, err := waitingLifecycleCopy(root, action)
+			if err != nil {
 				return err
 			}
-			// Write-only bound: the candidate lifecycle holds the new entry, so
-			// a stored history past the limit refuses here, not in any reader.
-			if err := checkPromiseHistoryBound(lifecycle, action.Promise); err != nil {
+			commit, commitAction, pending = message, stored, true
+			if data, err = message.MarshalPreserveBody(); err != nil {
 				return err
 			}
 		}
+		var err error
+		record, lifecycle, err = validateLifecycleCandidate(root, history, commit, commitAction)
+		if err != nil {
+			return err
+		}
+		id := commit.Header.ID
 		outbox := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
-		if action.Actor != thread.HumanHandle {
+		if action.Actor == thread.HumanHandle {
+			if _, err := root.WriteFileAtomic(outbox, id+".md", data, 0o600); err != nil {
+				return err
+			}
+			committedID = id
+			return nil
+		}
+		if !pending {
 			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
 				return err
 			}
-			// The sender copy is the committed action. Deliver only after it exists,
-			// so a reader can never cache delivery with no sender proof.
-			if _, err := root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600); err != nil {
+			// Owner-inbox delivery is the commit point. The sender copy must exist
+			// first so a reader never caches delivery with no sender proof.
+			if _, err := root.WriteFileAtomic(outbox, id+".md", data, 0o600); err != nil {
 				return err
 			}
-			_, err = fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data)
-			return err
 		}
-		_, err = root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600)
-		return err
+		if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, id+".md", data); err != nil {
+			return fmt.Errorf("lifecycle action %s was not delivered to the owner inbox; retry the same action to deliver it: %w", id, err)
+		}
+		committedID = id
+		return nil
 	})
-	return record, lifecycle, err
+	if err != nil {
+		return record, Lifecycle{}, "", err
+	}
+	return record, lifecycle, committedID, nil
+}
+
+// validateLifecycleCandidate projects history plus one candidate action and
+// runs every write-time check. A new action and a waiting sender copy both
+// pass here immediately before owner delivery.
+func validateLifecycleCandidate(root *fsq.DeliveryRoot, history instructionHistory, message format.Message, action Action) (Record, Lifecycle, error) {
+	record, err := Lookup(root, root.Base(), action.InstructionID)
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	if record.Import != nil {
+		return Record{}, Lifecycle{}, ErrUnsupportedProof
+	}
+	if action.Operation == ActionSupersede {
+		// The successor must be native evidence for this write as well.
+		if successor, lookupErr := Lookup(root, root.Base(), action.SuccessorID); lookupErr == nil && successor.Import != nil {
+			return Record{}, Lifecycle{}, ErrUnsupportedProof
+		}
+	}
+	candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: message, senderOutbox: true})
+	slices.SortFunc(candidateMessages, compareOwnerMessages)
+	lifecycle, err := projectMessages(root, record, candidateMessages)
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	if action.Operation == ActionPromiseRedate {
+		if err := validatePromiseEscalation(root, action, lifecycle); err != nil {
+			return Record{}, Lifecycle{}, err
+		}
+		// Write-only bound: the candidate lifecycle holds the new entry, so
+		// a stored history past the limit refuses here, not in any reader.
+		if err := checkPromiseHistoryBound(lifecycle, action.Promise); err != nil {
+			return Record{}, Lifecycle{}, err
+		}
+	}
+	return record, lifecycle, nil
+}
+
+// lifecycleSuffix names an agent lifecycle action by its actor, instruction,
+// expected ID, operation and normalized content, without its ID or creation
+// time. The hash input is a JSON array of strings, so field boundaries are
+// unambiguous.
+func lifecycleSuffix(action Action) (string, error) {
+	// The ID and creation time are not part of the identity; placeholders
+	// let the shared envelope validation run before the ID exists.
+	action.MessageID = "derive"
+	if action.Created.IsZero() {
+		action.Created = time.Unix(0, 0)
+	}
+	normalized, err := normalizeAction(action)
+	if err != nil {
+		return "", err
+	}
+	fields, err := json.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	identity, err := json.Marshal([]string{"amq-instruction-lifecycle-v1", string(fields), normalized.Reason})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(identity)
+	return "_lifecycle_" + hex.EncodeToString(digest[:16]), nil
+}
+
+// agentActionName lists the actor's sender folder once, by name only, for
+// the one copy of the action with this suffix. It opens no file. Two
+// matching names are a conflict; neither is chosen.
+func agentActionName(root *fsq.DeliveryRoot, actor, suffix string) (string, error) {
+	found := ""
+	err := root.ScanDirNames(fsq.MailboxRootRelativePath(actor, fsq.MailboxOutboxSent), func(name string) error {
+		stamp, ok := strings.CutSuffix(name, suffix+".md")
+		if !ok || len(stamp) != len(fsq.IDStampLayout) {
+			return nil
+		}
+		if _, ok := fsq.IDTime(stamp + suffix); !ok {
+			return nil
+		}
+		if found != "" {
+			return fmt.Errorf("%w: sender copies %s and %s name one lifecycle action", ErrConflict, found, stamp+suffix)
+		}
+		found = stamp + suffix
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return found, err
+}
+
+// normalizeAction returns the action as a reader decodes it from its message.
+func normalizeAction(action Action) (Action, error) {
+	message, err := actionMessage(action)
+	if err != nil {
+		return Action{}, err
+	}
+	return decodeAction(message, message.Header.Context[LifecycleContext])
+}
+
+// waitingLifecycleCopy reads the actor's sender copy under the action's ID,
+// which Apply calls only when the listing found that name and the owner
+// history lacks it: a copy whose owner delivery failed. A file there that
+// holds another action is a conflict.
+func waitingLifecycleCopy(root *fsq.DeliveryRoot, action Action) (format.Message, Action, error) {
+	normalized, err := normalizeAction(action)
+	if err != nil {
+		return format.Message{}, Action{}, err
+	}
+	id := action.MessageID
+	message, err := format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent), id+".md"))
+	if err != nil {
+		return format.Message{}, Action{}, fmt.Errorf("read undelivered lifecycle action %s: %w", id, err)
+	}
+	if message.Header.ID != id {
+		return format.Message{}, Action{}, fmt.Errorf("%w: filename and message ID differ for %s.md", ErrConflict, id)
+	}
+	raw, present := message.Header.Context[LifecycleContext]
+	if !present {
+		return format.Message{}, Action{}, fmt.Errorf("%w: action ID %s already names another sender message", ErrConflict, id)
+	}
+	stored, err := decodeAction(message, raw)
+	if err != nil {
+		return format.Message{}, Action{}, fmt.Errorf("%w: action ID %s already names another sender message: %v", ErrConflict, id, err)
+	}
+	if !sameLifecycleContent(stored, normalized) {
+		return format.Message{}, Action{}, fmt.Errorf("%w: undelivered action %s has different content", ErrConflict, id)
+	}
+	return message, stored, nil
+}
+
+// sameStoredLifecycle reports whether a stored lifecycle message holds the
+// normalized action want, apart from its ID and creation time.
+func sameStoredLifecycle(message format.Message, want Action) bool {
+	raw, present := message.Header.Context[LifecycleContext]
+	if !present {
+		return false
+	}
+	stored, err := decodeAction(message, raw)
+	return err == nil && sameLifecycleContent(stored, want)
+}
+
+func sameLifecycleContent(a, b Action) bool {
+	a.MessageID, b.MessageID = "", ""
+	a.Created, b.Created = time.Time{}, time.Time{}
+	return reflect.DeepEqual(a, b)
 }
 
 // validatePromiseEscalation checks the third and later re-date against the
@@ -760,10 +964,10 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 		history.headers[path] = header
 	}
 	_, lifecycle := header.Context[LifecycleContext]
-	_, capture := header.Context[CaptureContext]
 	_, imported := header.Context[ImportContext]
-	if leaf == fsq.MailboxOutboxSent && header.From == thread.HumanHandle && header.FromProject == "" &&
-		(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent || imported && header.Kind == format.KindStatus) {
+	_, nativeRecord := DisplayKind(thread.EntryFromHeader(header))
+	importedOwnerStatus := header.From == thread.HumanHandle && header.FromProject == "" && imported && header.Kind == format.KindStatus
+	if leaf == fsq.MailboxOutboxSent && (nativeRecord || importedOwnerStatus) {
 		history.recordIDs[header.ID] = true
 	}
 	if leaf == fsq.MailboxOutboxSent && imported && header.Kind == format.KindStatus {

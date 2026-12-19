@@ -5,7 +5,7 @@
   </div></div></div>
   {{if .Sessions}}<nav class="team-index" aria-label="Teams"><ul>{{range .Sessions}}<li><a href="#{{.ID}}" data-view-link="team">{{.Name}}</a>{{if .Closed}}<span class="team-index-state">Closed</span>{{end}}</li>{{end}}</ul></nav>{{end}}
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}No teams are available.{{end}}</p>
-  {{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
+  <div class="team-org-workspace" data-team-workspace>{{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>
     <p class="team-org-summary" data-team-org-summary></p>
     <div class="team-org-controls" role="group" aria-label="Team chart controls">
@@ -21,7 +21,7 @@
       <div class="team-org-stage" data-team-org-stage>
         <div class="team-org-edges" aria-hidden="true" data-team-org-edges></div>
     <ul class="team-org-tree" aria-label="Team chart" data-team-org-tree>
-      {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator · Head of the org</span>{{template "team-org-node" .}}</li>{{end}}
+      {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator · Head of the fleet</span>{{template "team-org-node" .}}</li>{{end}}
       {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
       {{range .Teams}}<li class="team-org-team" data-team-org-session="{{.Session}}">
         {{if or (ne (len .Leads) 1) .LeadNote}}<span class="team-org-name">{{.Name}}</span>{{end}}
@@ -40,7 +40,8 @@
       </div>
     </div>
     <div class="team-org-legend" data-team-org-legend></div>
-  </section>{{end}}
+  </section>{{end}}<section class="team-detail" aria-labelledby="team-detail-title" data-team-detail hidden><div class="team-detail-bar"><h2 id="team-detail-title">Details</h2></div><div data-team-detail-body></div></section></div>
+  {{with .Org}}{{with .Root}}<section class="team-coordinator-detail" id="team-coordinator" data-team-coordinator><h2>Coordinator</h2><p>Head of the fleet · {{.Handle}} · {{if .Model}}{{.Model}}{{else}}model not recorded{{end}} · {{.Session}} · {{.StateWord}}</p><p>{{if $.Data.Org.QuestionNote}}at least {{end}}{{.WaitingCount}} waiting question{{if ne .WaitingCount 1}}s{{end}} · {{.PromptNote}}</p>{{if .Questions}}<ol>{{range .Questions}}<li>{{.ID}} — {{.Title}}</li>{{end}}</ol>{{end}}{{if .Target}}<a href="#{{.Target}}">{{if .WaitingCount}}Open Inbox{{else}}Open Floor{{end}}</a>{{end}}</section>{{end}}{{end}}
   {{range $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}">
     <h2 class="team-session-heading">{{$team.Name}} {{with teamState $team}}<span class="station-word station-{{.State}}"><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}</h2>
@@ -70,7 +71,7 @@
         </section>
         <section class="team-section"><h2>Agents</h2>
           {{if $.Data.ModelRequestReadError}}<p class="team-error">Model requests could not be read. New changes are unavailable.</p>{{end}}
-          {{range $team.Agents}}<div class="team-agent"><div class="team-agent-line">
+          {{range $team.Agents}}<div class="team-agent" data-team-agent="{{.Handle}}"><div class="team-agent-line">
             <div class="team-agent-who"><span class="team-agent-name">{{.Handle}}</span><span class="team-model">{{teamRole .}}</span>
               {{if eq .RoleLabel "Coder"}}{{with .ModelIDs}}<span class="team-model">{{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}</span>{{end}}{{with .ObservedModel}}<span class="team-observed">{{observedModelText .}}</span>{{end}}{{end}}
               {{if teamAskLine .Waiting}}<span class="team-ask-line">{{teamAskLine .Waiting}}</span>{{end}}
