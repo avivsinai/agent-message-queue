@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -216,8 +217,12 @@ type coopExecProcess struct {
 
 func startCoopExecProcess(t *testing.T) *coopExecProcess {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", "read || true")
+	cmd := exec.Command("sh", "-c", "printf 'ready\\n'; read || true")
 	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +230,13 @@ func startCoopExecProcess(t *testing.T) *coopExecProcess {
 		t.Fatal(err)
 	}
 	process := &coopExecProcess{cmd: cmd, stdin: stdin}
+	ready, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || ready != "ready\n" {
+		_ = process.cmd.Process.Kill()
+		_ = process.cmd.Wait()
+		process.done = true
+		t.Fatalf("child exec readiness = %q: %v", ready, err)
+	}
 	t.Cleanup(func() {
 		_ = process.stdin.Close()
 		if !process.done {
