@@ -302,8 +302,23 @@ func TestTeamNewBrowserRefusesParticipantHandleDrift(t *testing.T) {
 	}
 }
 
+func TestTeamNewBrowserMultilineMissionPreviewsAndStarts(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	request.Mission = "Read the plan.\nThen report the result."
+	applyCalls := 0
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.Reason != "" {
+		t.Fatalf("multiline Mission preview = %+v", result)
+	}
+	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+	if started := startTeamNewBrowser(t, authority, fixture, preview); started.Reason != "" || started.ID == "" || applyCalls != 1 {
+		t.Fatalf("multiline Mission Start = %+v, Apply calls = %d", started, applyCalls)
+	}
+}
+
 func TestTeamNewBrowserRefusesUnsafeDisplayText(t *testing.T) {
-	for _, value := range []string{"line\nbreak", "bidi\u202eoverride", "zero\u200bwidth"} {
+	for _, value := range []string{"line\rbreak", "tab\tbreak", "bidi\u202eoverride", "zero\u200bwidth"} {
 		fixture, _, request := newTeamNewBrowserFixture(t)
 		request.Mission = value
 		authority := &teamNewBrowserAuthority{}
@@ -312,6 +327,27 @@ func TestTeamNewBrowserRefusesUnsafeDisplayText(t *testing.T) {
 			t.Fatalf("unsafe display value %q accepted", value)
 		}
 	}
+	t.Run("name newline", func(t *testing.T) {
+		fixture, _, request := newTeamNewBrowserFixture(t)
+		request.Name = "alpha\nother"
+		authority := &teamNewBrowserAuthority{}
+		_, result := previewTeamNewBrowser(t, authority, fixture, request)
+		if result.Reason == "" {
+			t.Fatal("name newline accepted")
+		}
+	})
+	t.Run("argv newline", func(t *testing.T) {
+		fixture, _, request := newTeamNewBrowserFixture(t)
+		authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+			prepared, details, err := launchapi.PrepareDetailed(ctx, input)
+			prepared.Preview.Participants[0].Command.Argv[1] = "bad\nargument"
+			return prepared, details, err
+		}}
+		_, result := previewTeamNewBrowser(t, authority, fixture, request)
+		if result.Reason == "" {
+			t.Fatal("argv newline accepted")
+		}
+	})
 }
 
 func TestTeamNewBrowserOwnerAnswerDispatchesPreviewAndStart(t *testing.T) {

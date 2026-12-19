@@ -109,9 +109,9 @@ func (authority *teamNewBrowserAuthority) confirmationDigest(confirmation teamNe
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-func teamNewBrowserDisplaySafe(value string) bool {
+func teamNewBrowserDisplaySafe(value string, allowNewline bool) bool {
 	for _, r := range value {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !(allowNewline && r == '\n') {
 			return false
 		}
 	}
@@ -119,7 +119,10 @@ func teamNewBrowserDisplaySafe(value string) bool {
 }
 
 func teamNewBrowserPreviewDisplaySafe(preview teamNewPreview) bool {
-	values := []string{preview.Request.Name, preview.Request.Repository, preview.Request.Mission, preview.Request.Launcher,
+	if !teamNewBrowserDisplaySafe(preview.Request.Mission, true) {
+		return false
+	}
+	values := []string{preview.Request.Name, preview.Request.Repository, preview.Request.Launcher,
 		preview.ProjectRoot, preview.Launcher, preview.Outcome, preview.Reason}
 	for _, seat := range preview.Seats {
 		values = append(values, seat.Type, seat.Handle, seat.Harness, seat.Model, seat.Executable, seat.Cwd, seat.Worktree,
@@ -129,7 +132,7 @@ func teamNewBrowserPreviewDisplaySafe(preview teamNewPreview) bool {
 		values = append(values, seat.BypassArgs...)
 	}
 	for _, value := range values {
-		if !teamNewBrowserDisplaySafe(value) {
+		if !teamNewBrowserDisplaySafe(value, false) {
 			return false
 		}
 	}
