@@ -111,7 +111,7 @@ func (authority *teamNewBrowserAuthority) confirmationDigest(confirmation teamNe
 
 func teamNewBrowserDisplaySafe(value string, allowNewline bool) bool {
 	for _, r := range value {
-		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !(allowNewline && r == '\n') {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && (!allowNewline || r != '\n') {
 			return false
 		}
 	}
