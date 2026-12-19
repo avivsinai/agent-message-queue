@@ -188,7 +188,9 @@ seat projection. A coop-exec session is admitted by an exact live current
 process record; all roster seats stay visible. A seat with no live record
 and no other seat evidence is `Not measured`; presence and hook activity
 still show as on other teams, but never admit a session. A Pi-only coop
-session has no admitting record. One recorded coordinator sits above every open team.
+session has no admitting record. An unreadable exec store or an unverified
+holder keeps a coop-only session hidden; this is not a stopped-seat claim.
+One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below in one
 column. A single lead card contains its team name. Every card reports confirmed,
 unconfirmed, or unreported permission-marker evidence; missing evidence says

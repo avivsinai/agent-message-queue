@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -87,10 +88,14 @@ func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessio
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
+	s.fillTeamWithAdmissionSources(m, execidentity.ListCurrentFor, launch.InspectHolder)
+}
+
+func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, inspect execHolderInspector) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
-	admission := readTeamAdmission(s.BaseRoot, s.baseRootInput, m.Roster, records)
+	admission := readTeamAdmissionWithSources(s.BaseRoot, s.baseRootInput, m.Roster, records, read, inspect)
 	candidates := admission.sessions
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {

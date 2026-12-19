@@ -250,13 +250,13 @@ func currentKey(r Record) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// readCurrent reads the current-process record of r's handle, or the one an
-// earlier AMQ named by the raw root token while no record has the new name.
 func legacyCurrentKey(r Record) string {
 	sum := sha256.Sum256([]byte(r.RootID + "\x00" + r.Me))
 	return hex.EncodeToString(sum[:16])
 }
 
+// readCurrent reads the current-process record of r's handle, or the one an
+// earlier AMQ named by the raw root token while no record has the new name.
 func readCurrent(dir string, r Record, cur *currentRecord) error {
 	_, err := readStrict(filepath.Join(dir, "current", currentKey(r)+".json"), cur)
 	if !errors.Is(err, os.ErrNotExist) {

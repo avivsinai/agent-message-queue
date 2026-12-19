@@ -9,10 +9,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-var (
-	listCurrentExecRecords = execidentity.ListCurrentFor
-	inspectTeamExecHolder  = launch.InspectHolder
-)
+type execRecordReader func([]execidentity.CurrentRoot) ([]execidentity.Entry, error)
+type execHolderInspector func(launch.HolderIdentity) (launch.LeaseState, string)
 
 type teamAdmission struct {
 	sessions         map[string]bool
@@ -25,8 +23,12 @@ type teamAdmission struct {
 // readTeamAdmission is the single admission decision used by publication and
 // live-cache validation. Coop process liveness is deliberately re-read.
 func readTeamAdmission(baseRoot, baseRootInput string, roster []RosterSession, records map[string]teamRecordFacts) teamAdmission {
+	return readTeamAdmissionWithSources(baseRoot, baseRootInput, roster, records, execidentity.ListCurrentFor, launch.InspectHolder)
+}
+
+func readTeamAdmissionWithSources(baseRoot, baseRootInput string, roster []RosterSession, records map[string]teamRecordFacts, read execRecordReader, inspect execHolderInspector) teamAdmission {
 	launched, unreadable := launchTicketSessions(baseRoot, roster)
-	coopExec, coopExecSeats := coopExecAdmission(baseRoot, baseRootInput, roster)
+	coopExec, coopExecSeats := coopExecAdmission(baseRoot, baseRootInput, roster, read, inspect)
 	admission := teamAdmission{
 		sessions: teamRecordSessions(roster, records), launched: launched,
 		launchUnreadable: unreadable, coopExec: coopExec, coopExecSeats: coopExecSeats,
@@ -54,7 +56,7 @@ func (a teamAdmission) coopOnly(session string, recorded bool) bool {
 // coopExecAdmission requires one exact current live process for a session.
 // Once admitted, fillTeam retains every roster seat; seats without their own
 // live record are marked not measured rather than dropped.
-func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession) (map[string]bool, map[usagefacts.RosterKey]bool) {
+func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, read execRecordReader, inspect execHolderInspector) (map[string]bool, map[usagefacts.RosterKey]bool) {
 	sessions := make(map[string]bool)
 	seats := make(map[usagefacts.RosterKey]bool)
 	if baseRoot == "" {
@@ -113,7 +115,7 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession) (
 			selectors = append(selectors, execidentity.CurrentRoot{Root: filepath.Join(spelling, group.Session), RootID: rootID, Handles: names})
 		}
 	}
-	entries, err := listCurrentExecRecords(selectors)
+	entries, err := read(selectors)
 	if err != nil {
 		return sessions, seats
 	}
@@ -125,7 +127,7 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession) (
 				!sameTeamRoot(record.Root, group.path) || !fsq.SamePersistedTreeIdentity(record.RootID, group.id) {
 				continue
 			}
-			state, _ := inspectTeamExecHolder(record.Holder)
+			state, _ := inspect(record.Holder)
 			if state != launch.LeaseValid {
 				continue
 			}
