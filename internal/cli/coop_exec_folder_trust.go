@@ -32,7 +32,7 @@ func applyCoopExecFolderTrust(c *coopExecRun, wd string, interactive bool) {
 	provider := launch.ProviderForExecutable(c.binaryPath)
 	switch provider {
 	case launch.ClaudeProvider:
-		if printMode(c.agentArgs) {
+		if !claudeInteractiveSession(c.agentArgs) {
 			return
 		}
 	case launch.PiProvider:
@@ -297,11 +297,25 @@ func applyPiFolderTrust(c *coopExecRun, wd string) {
 	}
 }
 
+func claudeInteractiveSession(args []string) bool {
+	if printMode(args) {
+		return false
+	}
+	for _, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		switch name {
+		case "--help", "-h", "--version", "-v", "help", "doctor", "config", "auth", "mcp", "plugin", "update":
+			return false
+		}
+	}
+	return true
+}
+
 func agyInteractiveSession(args []string) bool {
 	for _, arg := range args {
 		name, _, _ := strings.Cut(arg, "=")
 		switch name {
-		case "-p", "--print", "--prompt", "--help", "-h", "--version", "-v", "mcp", "plugin":
+		case "-p", "--print", "--prompt", "--help", "-h", "--version", "-v", "help", "mcp", "plugin":
 			return false
 		}
 	}
@@ -329,7 +343,7 @@ func piInteractiveSession(args []string) bool {
 		arg := args[i]
 		switch arg {
 		case "-p", "--print", "--export", "--list-models", "--help", "-h", "--version", "-v",
-			"install", "remove", "uninstall", "update", "list", "config", "auth", "mcp":
+			"help", "install", "remove", "uninstall", "update", "list", "config", "auth", "mcp":
 			return false
 		case "--mode":
 			if i+1 < len(args) {
