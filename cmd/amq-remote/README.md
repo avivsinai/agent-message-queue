@@ -1358,6 +1358,35 @@ owner's opt-in for that settings file; no other hook's opt-in installs it.
 and never after `uninstall-prompt-hook`; the machine agent posts about it
 only for such a file.
 
+### agy owner-input plugin
+
+```text
+amq-remote agy install-prompt-hook     # installs ~/.gemini/config/plugins/amq-owner
+amq-remote agy uninstall-prompt-hook   # removes only that AMQ plugin
+amq-remote agy prompt-hook             # the receiver the plugin runs
+```
+
+Capture supports macOS only; installation refuses other platforms. The
+explicit command writes the Agent Plugins 1.1.0 manifest and `hooks.json`
+under `~/.gemini/config/plugins/amq-owner` in agy's configuration folder.
+The portable `UserPromptSubmit` handler runs `./amq-owner-hook` from the
+plugin root. The wrapper requires POSIX `/bin/sh` and executes the stable
+installed `amq-remote` by absolute path. Before that `exec`, the wrapper
+probes the command with empty stdin and exits 0 if it is unsupported, so an
+older binary cannot return exit 2 to agy. A missing stable binary also exits 0
+with no output. Empty stdout is no opinion; `{}` is not a valid no-op response.
+The receiver has a four-second budget for the whole local capture attempt.
+It records owner evidence only when the direct parent is the seat's live wake
+owner and the payload's conversation is that seat's current, certain agy
+binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is refused with a reason; use a
+direct launch without that setting. Capture remains subject to the explicit
+`amq instruction configure` consent and exact binding described in
+`docs/owner-instructions.md`. Installation never changes repository plugins,
+launch declarations, or setup digests. Doctor probes an installed receiver;
+a missing-plugin note appears only when an enabled agy capture binding opts
+in. Before downgrading to an `amq-remote` without the `agy` subcommand, run
+the uninstall command while the newer binary is still installed.
+
 ### Approvals from the Buzz channel
 
 Every dialog a connected session raises in its terminal also shows in the

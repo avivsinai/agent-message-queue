@@ -100,6 +100,9 @@ Commands:
                            root) at login: launchd on macOS, systemd on Linux
 ` + linkUsage + `  pi bridge-path           Write this version's pi extension to
                            ~/.amq/pi/amq-bridge.ts and print its path
+  agy install-prompt-hook  Install the user-level agy owner-input plugin
+  agy uninstall-prompt-hook
+                           Remove only that plugin
   doctor [--fix]           Check every link to the owner; --fix repairs hooks
                            and the login service
   version                  Print the version
@@ -341,6 +344,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return statusline(rest, stdin, stdout)
 	case "pi":
 		return piSubcommand(rest, stdin, stdout, stderr)
+	case "agy":
+		return agySubcommand(rest, stdin, stdout)
 	case "claude":
 		// Stop-hook bridge: the receiver subcommand is FAIL-OPEN by
 		// contract — exit 0 on ANY error, any parse failure, any panic —

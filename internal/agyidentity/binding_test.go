@@ -63,6 +63,16 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	if err := PublishBinding(rec2); err != nil {
 		t.Fatalf("PublishBinding(rec2): %v", err)
 	}
+	current, ok, err := CurrentBinding(root, rec2.RootID, rec2.Me, conv2)
+	if err != nil || !ok || current.ConversationID != conv2 {
+		t.Fatalf("direct current binding = %+v, current = %v, %v", current, ok, err)
+	}
+	if _, ok, err := CurrentBinding(root, rec1.RootID, rec1.Me, conv1); err != nil || ok {
+		t.Fatalf("superseded conversation is current = %v, %v", ok, err)
+	}
+	if _, ok, err := CurrentBinding(root, "v1:test:2:1", rec2.Me, conv2); err != nil || !ok {
+		t.Fatalf("device change hid the current binding = %v, %v", ok, err)
+	}
 
 	// An ordinary command in the older superseded conversation must not reclaim current.
 	if err := PublishBinding(rec1); err != nil {

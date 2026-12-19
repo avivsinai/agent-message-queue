@@ -35,4 +35,8 @@ func TestListReadsCurrentMarkerUnderLegacyKey(t *testing.T) {
 	if len(entries) != 1 || !entries[0].Current {
 		t.Fatalf("entries = %+v, want one current entry", entries)
 	}
+	entry, isCurrent, err := LookupProcess(r.Holder)
+	if err != nil || !isCurrent || entry.Record.Me != r.Me {
+		t.Fatalf("direct process lookup = %+v, current = %v, %v", entry, isCurrent, err)
+	}
 }

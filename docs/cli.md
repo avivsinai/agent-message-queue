@@ -1823,7 +1823,7 @@ Options:
   -enable
         Enable capture on this exact terminal binding
   -harness string
-        Native harness: claude, pi
+        Native harness: claude, pi, agy
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -instance string
