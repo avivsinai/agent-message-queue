@@ -505,6 +505,7 @@ func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string,
 		beforeHermeticTmuxKillServer()
 		cmd := exec.Command("tmux", "kill-server")
 		cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+socketDir)
+		// The last pane can exit and stop tmux before kill-server, so a missing server on recheck is expected.
 		if output, err := cmd.CombinedOutput(); err != nil {
 			check := exec.Command("tmux", "list-panes", "-a", "-F", "#{pane_pid}")
 			check.Env = cmd.Env
