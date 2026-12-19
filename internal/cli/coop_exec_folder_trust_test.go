@@ -21,6 +21,11 @@ import (
 
 func TestCoopFolderTrustExecWiring(t *testing.T) {
 	main, _ := makeLinkedWorktree(t, "")
+	resolvedMain, err := filepath.EvalSymlinks(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main = resolvedMain
 	config := t.TempDir()
 	provider := filepath.Join(t.TempDir(), "claude")
 	if err := os.WriteFile(provider, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
@@ -81,7 +86,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 			c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "claude")}
 			if tc.start == worktree {
 				// Review finding: Claude's linked-worktree key is unproven, so the launch must keep its native prompt.
-				applyCoopExecFolderTrust(c, tc.start, true)
+				applyCoopExecFolderTrustForTest(t, c, tc.start, true)
 				if _, err := os.Stat(path); !os.IsNotExist(err) {
 					t.Fatalf("linked worktree wrote Claude trust: %v", err)
 				}
@@ -91,7 +96,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 			if err := os.WriteFile(path, before, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			applyCoopExecFolderTrust(c, tc.start, true)
+			applyCoopExecFolderTrustForTest(t, c, tc.start, true)
 			var state struct {
 				NumStartups int `json:"numStartups"`
 				Projects    map[string]struct {
@@ -115,7 +120,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 				t.Fatalf("Claude startup trust = %v; want the saved main-checkout key accepted", got)
 			}
 			first := data
-			applyCoopExecFolderTrust(c, tc.start, true)
+			applyCoopExecFolderTrustForTest(t, c, tc.start, true)
 			data, err = os.ReadFile(path)
 			if err != nil || string(data) != string(first) {
 				t.Fatalf("repeated Claude trust changed the file: %v", err)
@@ -125,7 +130,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 			agentDir := t.TempDir()
 			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 			c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "pi")}
-			applyCoopExecFolderTrust(c, tc.start, true)
+			applyCoopExecFolderTrustForTest(t, c, tc.start, true)
 			data, err := os.ReadFile(filepath.Join(agentDir, "trust.json"))
 			if err != nil {
 				t.Fatal(err)
@@ -137,7 +142,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 			if len(entries) != 1 || !entries[tc.start] {
 				t.Fatalf("Pi trust = %s; want only start folder %q", data, tc.start)
 			}
-			applyCoopExecFolderTrust(c, tc.start, true)
+			applyCoopExecFolderTrustForTest(t, c, tc.start, true)
 			repeated, err := os.ReadFile(filepath.Join(agentDir, "trust.json"))
 			if err != nil || !bytes.Equal(repeated, data) {
 				t.Fatalf("repeated Pi trust changed the file: %v", err)
@@ -148,7 +153,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 		config := t.TempDir()
 		t.Setenv("CLAUDE_CONFIG_DIR", config)
 		c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "claude")}
-		applyCoopExecFolderTrust(c, main, true)
+		applyCoopExecFolderTrustForTest(t, c, main, true)
 		if _, err := os.Stat(filepath.Join(config, ".claude.json")); !os.IsNotExist(err) {
 			t.Fatalf("missing Claude config was created: %v", err)
 		}
@@ -162,7 +167,7 @@ func TestCoopFolderTrustClaudeAndPi(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "claude")}
-		applyCoopExecFolderTrust(c, worktree, true)
+		applyCoopExecFolderTrustForTest(t, c, worktree, true)
 		data, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(data, before) {
 			t.Fatalf("null Claude projects changed: %s, %v", data, err)
@@ -209,7 +214,7 @@ func TestCoopFolderTrustSkipsWithoutGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := &coopExecRun{binaryPath: binary, managedLaunchNonce: map[bool]string{true: "managed"}[tc.managed], agentArgs: tc.args}
-			applyCoopExecFolderTrust(c, main, tc.interactive)
+			applyCoopExecFolderTrustForTest(t, c, main, tc.interactive)
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Fatalf("provider ran without a grant: %v", err)
 			}
@@ -234,7 +239,7 @@ func TestCoopFolderTrustSkipsHomeAndNonGit(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", config)
 			t.Setenv("PI_CODING_AGENT_DIR", config)
 			c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), provider)}
-			applyCoopExecFolderTrust(c, home, true)
+			applyCoopExecFolderTrustForTest(t, c, home, true)
 			if entries, _ := os.ReadDir(config); len(entries) != 0 {
 				t.Fatalf("HOME start wrote trust: %v", entries)
 			}
@@ -249,7 +254,7 @@ func TestCoopFolderTrustSkipsHomeAndNonGit(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(outside) })
-			applyCoopExecFolderTrust(c, outside, true)
+			applyCoopExecFolderTrustForTest(t, c, outside, true)
 			if entries, _ := os.ReadDir(config); len(entries) != 0 {
 				t.Fatalf("non-Git start wrote trust: %v", entries)
 			}
@@ -260,14 +265,7 @@ func TestCoopFolderTrustSkipsHomeAndNonGit(t *testing.T) {
 func TestCoopFolderTrustHomeGitRoot(t *testing.T) {
 	for _, provider := range []string{"claude", "codex"} {
 		t.Run(provider+" skips a repository that contains HOME", func(t *testing.T) {
-			home := t.TempDir()
-			if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			start := filepath.Join(home, "sub")
-			if err := os.Mkdir(start, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			home, start := makeHomeGitStart(t)
 			t.Setenv("HOME", home)
 			config := t.TempDir()
 			t.Setenv("CLAUDE_CONFIG_DIR", config)
@@ -280,7 +278,7 @@ func TestCoopFolderTrustHomeGitRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := &coopExecRun{binaryPath: binary}
-			applyCoopExecFolderTrust(c, start, true)
+			applyCoopExecFolderTrustForTest(t, c, start, true)
 			if provider == "claude" {
 				data, err := os.ReadFile(filepath.Join(config, ".claude.json"))
 				if err != nil || string(data) != `{"projects":{}}` {
@@ -295,19 +293,12 @@ func TestCoopFolderTrustHomeGitRoot(t *testing.T) {
 		})
 	}
 	t.Run("pi trusts only the exact subfolder", func(t *testing.T) {
-		home := t.TempDir()
-		if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		start := filepath.Join(home, "sub")
-		if err := os.Mkdir(start, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		home, start := makeHomeGitStart(t)
 		t.Setenv("HOME", home)
 		agentDir := t.TempDir()
 		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 		c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "pi")}
-		applyCoopExecFolderTrust(c, start, true)
+		applyCoopExecFolderTrustForTest(t, c, start, true)
 		data, err := os.ReadFile(filepath.Join(agentDir, "trust.json"))
 		if err != nil {
 			t.Fatal(err)
@@ -398,7 +389,7 @@ func assertCodexFolderTrustNativeWrite(t *testing.T, start, main string) {
 	requests := filepath.Join(codexHome, "requests.ndjson")
 	bin := fakeCodexFolderTrustBinary(t, "0.175.0", main, requests)
 	c := &coopExecRun{binaryPath: bin}
-	applyCoopExecFolderTrust(c, start, true)
+	applyCoopExecFolderTrustForTest(t, c, start, true)
 	data, err := os.ReadFile(config)
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +426,7 @@ func assertCodexFolderTrustNativeWrite(t *testing.T, start, main string) {
 	if edit.KeyPath != `projects."`+main+`".trust_level` || edit.Value != "trusted" || edit.MergeStrategy != "replace" {
 		t.Fatalf("Codex batch edit = %+v; want native trust for %q", edit, main)
 	}
-	applyCoopExecFolderTrust(c, start, true)
+	applyCoopExecFolderTrustForTest(t, c, start, true)
 	repeatedConfig, configErr := os.ReadFile(config)
 	repeatedWire, wireErr := os.ReadFile(requests)
 	if configErr != nil || wireErr != nil || !bytes.Equal(repeatedConfig, data) || !bytes.Equal(repeatedWire, wire) {
@@ -455,7 +446,7 @@ func TestCoopFolderTrustCodexSkipsDenialAndOldVersion(t *testing.T) {
 		}
 		requests := filepath.Join(codexHome, "requests.ndjson")
 		c := &coopExecRun{binaryPath: fakeCodexFolderTrustBinary(t, "0.175.0", main, requests)}
-		applyCoopExecFolderTrust(c, worktree, true)
+		applyCoopExecFolderTrustForTest(t, c, worktree, true)
 		data, err := os.ReadFile(config)
 		if err != nil || string(data) != before {
 			t.Fatalf("Codex denial changed: %s, %v", data, err)
@@ -475,7 +466,7 @@ func TestCoopFolderTrustCodexSkipsDenialAndOldVersion(t *testing.T) {
 		requests := filepath.Join(codexHome, "requests.ndjson")
 		c := &coopExecRun{binaryPath: fakeCodexFolderTrustBinary(t, "0.175.0", main, requests)}
 		t.Setenv("AMQ_TEST_CODEX_DENIAL_ON_VERSION", "1")
-		applyCoopExecFolderTrust(c, worktree, true)
+		applyCoopExecFolderTrustForTest(t, c, worktree, true)
 		data, err := os.ReadFile(config)
 		if err != nil || !strings.Contains(string(data), `trust_level="untrusted"`) || strings.Contains(string(data), `trust_level="trusted"`) {
 			t.Fatalf("Codex overwrote a denial that arrived during version check: %s, %v", data, err)
@@ -495,7 +486,7 @@ func TestCoopFolderTrustCodexSkipsDenialAndOldVersion(t *testing.T) {
 		}
 		requests := filepath.Join(codexHome, "requests.ndjson")
 		c := &coopExecRun{binaryPath: fakeCodexFolderTrustBinary(t, "0.175.0", "", requests)}
-		applyCoopExecFolderTrust(c, worktree, true)
+		applyCoopExecFolderTrustForTest(t, c, worktree, true)
 		data, err := os.ReadFile(config)
 		if err != nil || !bytes.Equal(data, before) {
 			t.Fatalf("Codex config changed without a retained decision: %s, %v", data, err)
@@ -510,7 +501,7 @@ func TestCoopFolderTrustCodexSkipsDenialAndOldVersion(t *testing.T) {
 		t.Setenv("CODEX_HOME", codexHome)
 		requests := filepath.Join(codexHome, "requests.ndjson")
 		c := &coopExecRun{binaryPath: fakeCodexFolderTrustBinary(t, "0.134.0", main, requests)}
-		applyCoopExecFolderTrust(c, worktree, true)
+		applyCoopExecFolderTrustForTest(t, c, worktree, true)
 		if _, err := os.Stat(requests); !os.IsNotExist(err) {
 			t.Fatalf("app-server ran for old Codex: %v", err)
 		}
@@ -600,7 +591,7 @@ func TestCoopFolderTrustPreservesPiDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "pi")}
-	applyCoopExecFolderTrust(c, worktree, true)
+	applyCoopExecFolderTrustForTest(t, c, worktree, true)
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != `{"`+worktree+`":false}` {
 		t.Fatalf("Pi denial changed: %s, %v", data, err)
@@ -672,6 +663,29 @@ func TestCoopFolderTrustPreservesConcurrentWriter(t *testing.T) {
 	}
 }
 
+func makeHomeGitStart(t *testing.T) (string, string) {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := filepath.Join(home, "sub")
+	if err := os.Mkdir(start, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return home, start
+}
+
+func applyCoopExecFolderTrustForTest(t *testing.T, c *coopExecRun, wd string, interactive bool) {
+	t.Helper()
+	if err := applyCoopExecFolderTrust(c, wd, interactive); err != nil {
+		t.Fatalf("folder trust launch: %v", err)
+	}
+}
+
 func TestCoopFolderTrustSkipsClaudeSymlink(t *testing.T) {
 	main, _ := makeLinkedWorktree(t, "")
 	config := t.TempDir()
@@ -685,7 +699,7 @@ func TestCoopFolderTrustSkipsClaudeSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &coopExecRun{binaryPath: filepath.Join(t.TempDir(), "claude")}
-	applyCoopExecFolderTrust(c, main, true)
+	applyCoopExecFolderTrustForTest(t, c, main, true)
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != string(before) {
 		t.Fatalf("symlink target changed: %s, %v", data, err)
