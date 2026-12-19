@@ -85,7 +85,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	start, end := strings.Index(html, `id="view-newteam"`), strings.Index(html, `id="view-requests"`)
+	start, end := strings.Index(html, `id="view-new-team"`), strings.Index(html, `id="view-inbox"`)
 	if start < 0 || end <= start {
 		t.Fatal("New team view is missing from the registered page")
 	}
@@ -137,9 +137,9 @@ func TestNewTeamLeadsPrimaryNavigationWithoutChangingLanding(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	newTeamLink := strings.Index(html, `data-view-link="newteam"`)
+	newTeamLink := strings.Index(html, `data-view-link="new-team"`)
 	inboxLink := strings.Index(html, `data-view-link="inbox"`)
-	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="newteam"`) != 1 {
+	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="new-team"`) != 1 {
 		t.Fatal("New team is not the first and only primary navigation link")
 	}
 	if !strings.Contains(html, `data-default-view="inbox"`) {

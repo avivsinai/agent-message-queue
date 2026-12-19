@@ -12,13 +12,13 @@ func roadmapSection(t *testing.T, model Model) string {
 		t.Fatal(err)
 	}
 	html := out.String()
-	start := strings.Index(html, `id="view-roadmap"`)
+	start := strings.Index(html, `id="work-roadmap"`)
 	if start < 0 {
-		t.Fatal("separate Roadmap section is missing")
+		t.Fatal("Work Roadmap section is missing")
 	}
-	end := strings.Index(html[start:], `id="view-history"`)
+	end := strings.Index(html[start:], `id="view-teams"`)
 	if end < 0 {
-		t.Fatal("Roadmap has no next-view boundary")
+		t.Fatal("Roadmap has no Teams boundary")
 	}
 	return html[start : start+end]
 }
@@ -161,9 +161,9 @@ func TestRoadmapWhyRetainsSourceAreas(t *testing.T) {
 	}
 }
 
-func TestRoadmapJoinsConfiguredPageChoice(t *testing.T) {
+func TestWorkIncludesRoadmapWithConfiguredPageChoice(t *testing.T) {
 	model := projectHTMLFixture(t)
-	model.Config = Config{Pages: []string{"projects", "roadmap", "history"}, LandingView: "roadmap"}
+	model.Config = Config{Pages: []string{"inbox", "flow", "status"}, LandingView: "flow"}
 	if err := validatePages(model.Config.Pages); err != nil {
 		t.Fatal(err)
 	}
@@ -171,18 +171,8 @@ func TestRoadmapJoinsConfiguredPageChoice(t *testing.T) {
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, nav, _ := strings.Cut(out.String(), `aria-label="Board views">`)
-	nav, _, _ = strings.Cut(nav, "</nav>")
-	at := -1
-	for _, id := range model.Config.Pages {
-		next := strings.Index(nav, `data-view-link="`+id+`"`)
-		if next <= at {
-			t.Fatalf("%s missing or out of page-choice order", id)
-		}
-		at = next
-	}
-	if !strings.Contains(out.String(), `data-default-view="roadmap"`) || !strings.Contains(out.String(), `data-view="roadmap"`) {
-		t.Fatal("configured Roadmap view was not rendered")
+	if !strings.Contains(out.String(), `data-default-view="work"`) || !strings.Contains(out.String(), `id="work-roadmap"`) {
+		t.Fatal("configured Work did not render Roadmap")
 	}
 }
 

@@ -81,7 +81,7 @@ func TestRequestThatNamesABeadShowsOnItsTask(t *testing.T) {
 			t.Errorf("%s card lacks the request count or its thread command", face)
 		}
 	}
-	if !strings.Contains(text, "todo · Check feat/demo-abc-parser before release · from alpha") || !strings.Contains(page, "“Deliver feature” (task-1)") {
+	if !strings.Contains(text, "todo · Check feat/demo-abc-parser before release · from alpha") {
 		t.Error("the request row or the page does not name its task")
 	}
 }

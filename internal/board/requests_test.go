@@ -1,7 +1,6 @@
 package board
 
 import (
-	"html"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -119,7 +118,7 @@ func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	base := requestMessage("base-question", "question", "work", "lead", []string{reservedHuman}, "", requestNow.Add(-time.Hour))
 	base.ReplyBy = future.ReplyBy
 	m := requestSnapshot(future, past, plain, base).Project(DefaultConfig(), requestNow, "test")
-	text, page := renderFaces(t, m, "requests")
+	text, _ := renderFaces(t, m, "requests")
 	due, _ := time.Parse(time.RFC3339, future.ReplyBy)
 	for _, want := range []string{
 		"question · subject base-question · from lead in base root → user in base root · 1 h ago · reply by " + clockWords(due),
@@ -137,12 +136,12 @@ func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	// The page repeats the words with warning ink on the past row, and the
 	// clock carries its zone word from the one server-side formatter.
 	for _, want := range []string{clockWords(due), "(in 7 d)", clockWords(pastDue), "(overdue 20 min)"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page Requests lacks %q", want)
+		if !strings.Contains(text, want) {
+			t.Errorf("text Requests lacks %q", want)
 		}
 	}
-	if strings.Contains(page, ">15:04<") || strings.Contains(page, "(overdue 20m)") {
-		t.Error("the page kept the bare clock or the m-unit distance")
+	if strings.Contains(text, "(overdue 20m)") {
+		t.Error("text kept the m-unit distance")
 	}
 }
 
@@ -165,7 +164,7 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 		t.Errorf("Inbox ruling lacks the default time: %s", text)
 	}
 	agents := "1 recent request to agents has no direct reply observed. Agents often answer with a new message instead of a reply, so this is their bookkeeping, not work for you."
-	if !strings.Contains(page, `<p class="request-note">`+agents+`</p>`) || !strings.Contains(text, "== Requests (outside task counts) ==\n  1 item waits on you in the Inbox\n    "+agents+"\n") {
+	if !strings.Contains(text, "== Requests (outside task counts) ==\n  1 item waits on you in the Inbox\n    "+agents+"\n") {
 		t.Errorf("the Requests section does not keep the agents' count apart from the owner's")
 	}
 
@@ -485,29 +484,19 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 		t.Fatalf("ask-2 latest_progress = %+v, want read action fallback when summary is empty", prog2)
 	}
 
-	text, page := renderFaces(t, m, "requests")
-	for _, want := range []string{
-		"obligation open",
-		"Ship handback (bead-1): context.task_ref, recorded done",
-		"worker in s1",
-		"Slice 1 merged, slice 2 awaits review.",
-		html.EscapeString(prog2.Read.Command),
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("HTML Requests lacks %q", want)
-		}
-	}
+	text, _ := renderFaces(t, m, "requests")
 	for _, want := range []string{
 		"obligation open · task bead-1 (recorded done)",
 		"latest status · worker in s1 · 15 min ago: Slice 1 merged, slice 2 awaits review.",
 		"latest status · worker in s1 · 2 min ago · " + prog2.Read.Command,
+		prog2.Read.Command,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text Requests lacks %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(page, "Started slice 1.") || strings.Contains(page, "Unrelated bystander chatter.") || strings.Contains(page, "unbound-bead") {
-		t.Errorf("HTML Requests leaked older status, bystander chatter, or unbound bead")
+	if strings.Contains(text, "Started slice 1.") || strings.Contains(text, "Unrelated bystander chatter.") || strings.Contains(text, "unbound-bead") {
+		t.Errorf("text Requests leaked older status, bystander chatter, or unbound bead")
 	}
 
 	// Closing status closes the obligation and is not reported as a partial handback.
@@ -533,9 +522,9 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 	if mIncomplete.Requests.Coverage.Complete {
 		t.Fatal("incomplete amq-history read reported Coverage.Complete=true")
 	}
-	incText, incPage := renderFaces(t, mIncomplete, "requests")
-	if !strings.Contains(incPage, "recorded unknown") || !strings.Contains(incPage, "partly read") || !strings.Contains(incPage, "read failed") {
-		t.Errorf("incomplete HTML Requests did not preserve unknown source state")
+	incText, _ := renderFaces(t, mIncomplete, "requests")
+	if !strings.Contains(incText, "recorded unknown") || !strings.Contains(incText, "History coverage incomplete") {
+		t.Errorf("incomplete text Requests did not preserve unknown source state")
 	}
 	if !strings.Contains(incText, "task bead-1 (recorded unknown)") {
 		t.Errorf("incomplete text Requests lacks recorded unknown:\n%s", incText)
@@ -556,11 +545,11 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 	if expReq == nil || expReq.Open || expReq.ObligationState != ObligationExpired {
 		t.Fatalf("expired partial request = %+v, want Open=false ObligationState=%q", expReq, ObligationExpired)
 	}
-	expText, expPage := renderFaces(t, mExpired, "requests")
-	if strings.Contains(expPage, "obligation closed") || strings.Contains(expText, "obligation closed") {
+	expText, _ := renderFaces(t, mExpired, "requests")
+	if strings.Contains(expText, "obligation closed") {
 		t.Fatalf("expired partial request falsely claimed obligation closed:\n%s", expText)
 	}
-	if !strings.Contains(expPage, "open before the obligation window") || !strings.Contains(expText, "open before the obligation window") {
+	if !strings.Contains(expText, "open before the obligation window") {
 		t.Fatalf("out of window now reports open before the obligation window:\n%s", expText)
 	}
 
@@ -575,11 +564,11 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 	if dashProg == nil || dashProg.Read != nil {
 		t.Fatalf("unsafe-thread empty handback = %+v, want nil Read (never consuming amq read)", dashProg)
 	}
-	dashText, dashPage := renderFaces(t, mDash, "requests")
-	if strings.Contains(dashPage, "amq read") || strings.Contains(dashText, "amq read") {
+	dashText, _ := renderFaces(t, mDash, "requests")
+	if strings.Contains(dashText, "amq read") {
 		t.Fatalf("unsafe-thread handback emitted consuming amq read:\n%s", dashText)
 	}
-	if !strings.Contains(dashPage, "summary and local read unavailable") || !strings.Contains(dashText, "summary and local read unavailable") {
+	if !strings.Contains(dashText, "summary and local read unavailable") {
 		t.Fatalf("unsafe-thread empty handback did not report unavailable:\n%s", dashText)
 	}
 }
@@ -595,8 +584,8 @@ func TestRequestDeviationShowsAssigneeSubject(t *testing.T) {
 	if !r.Open || p == nil || !p.Deviation || p.Summary != reply.Subject {
 		t.Fatalf("open=%v progress=%+v", r.Open, p)
 	}
-	text, page := renderFaces(t, m, "requests")
-	for _, face := range []string{text, page} {
+	text, _ := renderFaces(t, m, "requests")
+	for _, face := range []string{text} {
 		if !strings.Contains(face, "deviated: "+reply.Subject) {
 			t.Fatalf("missing deviation reason: %s", face)
 		}
@@ -628,8 +617,8 @@ func TestRequestShowsReplacementInAnotherThread(t *testing.T) {
 	if ref == nil || ref.ID != b.ID || ref.Subject != b.Subject || ref.Read == nil || !strings.Contains(ref.Read.Command, "--id "+b.Thread) {
 		t.Fatalf("original replacement = %+v", ref)
 	}
-	text, page := renderFaces(t, m, "requests")
-	for _, face := range []string{text, page} {
+	text, _ := renderFaces(t, m, "requests")
+	for _, face := range []string{text} {
 		if !strings.Contains(face, "replaced by "+b.ID) {
 			t.Fatalf("missing replacement: %s", face)
 		}

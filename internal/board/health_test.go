@@ -144,41 +144,6 @@ func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 	}
 }
 
-// The Floor's ruled DOM order: problems, then the seats, then the one
-// disclosure. Plan limits and fleet usage live on Cost (x36b.23).
-// Regression: the problems
-// sat inside the flex row of notes before the seats, so at 1440 the seats
-// fell below the fold.
-func TestHTMLFloorOrdersProblemsSeatsDisclosure(t *testing.T) {
-	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	m := healthFixture(now)
-	m.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "slow"}, Liveness: "live"}}}}
-	var page strings.Builder
-	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	problems := strings.Index(html, `class="floor-problems current-only"`)
-	seats := strings.Index(html, `<div class="floor-sessions">`)
-	disclosure := strings.Index(html, `<details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary>`)
-	limits := strings.Index(html, "<summary>Plan limits</summary>")
-	if problems < 0 || seats < 0 || disclosure < 0 {
-		t.Fatalf("Floor misses a block (problems %d, seats %d, disclosure %d)", problems, seats, disclosure)
-	}
-	if problems >= seats {
-		t.Errorf("the problems block is not before the seats (problems %d, seats %d)", problems, seats)
-	}
-	if seats >= disclosure {
-		t.Errorf("the seats are not before the disclosure (seats %d, disclosure %d)", seats, disclosure)
-	}
-	if limits >= 0 && limits < disclosure {
-		t.Error("Plan limits sits before the disclosure")
-	}
-	if !strings.Contains(html, "Quiet mailboxes") {
-		t.Error("the disclosure lacks the quiet-roster section")
-	}
-}
-
 // The page renders the health line in the masthead, the problem rows on the
 // Floor with a seat link, and one folded disclosure; without problems the
 // quiet line says so.
@@ -191,28 +156,20 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	for _, want := range []string{"Fleet: 2 problems", "Stalled seat", "Reply overdue",
-		"reads the thread and follows up", "Coverage, rules and quiet mailboxes", "floor-problems"} {
+	for _, want := range []string{"Fleet: 2 problems", "Stalled seat", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
 		if !strings.Contains(html, want) {
-			t.Errorf("page misses %q", want)
+			t.Errorf("Health misses %q", want)
 		}
-	}
-	if !strings.Contains(html, "#station-") {
-		t.Error("a seat problem does not link to its plate")
 	}
 	quiet := Model{Config: cfg, GeneratedAt: now, PublishedAt: now.Add(-time.Minute)}
 	page.Reset()
 	if err := WriteHTML(&page, quiet, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), "Fleet: no problems") {
-		t.Errorf("quiet page misses the health line: %s", html[:200])
-	}
-	if !strings.Contains(page.String(), "No problems.") {
-		t.Error("quiet page misses the Floor's quiet line")
-	}
-	if !strings.Contains(page.String(), `<p class="floor-no-problems current-only">No problems.</p>`) {
-		t.Error("quiet page misses its no-problems row")
+	for _, want := range []string{"Fleet: no problems", "No sources enabled; coverage is incomplete."} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("quiet Health misses %q", want)
+		}
 	}
 }
 

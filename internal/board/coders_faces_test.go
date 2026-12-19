@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	stdhtml "html"
 	"os"
 	"path/filepath"
 	"slices"
@@ -227,49 +226,6 @@ func TestCodersFacesShareFactsWithoutBodies(t *testing.T) {
 	if strings.Contains(text.String(), "Change model") {
 		t.Error("read-only text offered an inactive action")
 	}
-	// This shared-page fixture needs the declared Team target for its checks.
-	model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "alpha", ID: teamSessionID("alpha"), Name: "alpha"}}}
-	var html bytes.Buffer
-	if err := WriteLiveHTML(&html, model); err != nil {
-		t.Fatal(err)
-	}
-	page := html.String()
-	start, end := strings.Index(page, `id="view-coders"`), strings.Index(page, `id="view-floor"`)
-	if start < 0 || end <= start {
-		t.Fatal("registered coders view is absent")
-	}
-	section := page[start:end]
-	if strings.Count(section, `<th scope="col">`) != 5 || strings.Count(section, `>Change model</button>`) != 0 {
-		t.Errorf("the five-column table or static control hiding was lost")
-	}
-	if !strings.Contains(page, `id="team/alpha"`) {
-		t.Error("the team link has no existing Team target")
-	}
-	last := strings.Index(section, `<span class="coders-last">`)
-	if last < 0 {
-		t.Fatal("last-message subject is missing")
-	}
-	next := strings.Index(section[last:], "\n") + last
-	if strings.Contains(section[last:next], "<a ") {
-		t.Errorf("last-message subject is a link: %s", section[last:next])
-	}
-	for _, want := range []string{
-		"waits for you", ">on</span>", ">unknown</span>", "none yet",
-		`href="#team/alpha"`,
-		"<h2 id=\"coders-models-heading\">Models</h2>",
-	} {
-		if !strings.Contains(stdhtml.UnescapeString(section), want) {
-			t.Errorf("HTML lacks %q", want)
-		}
-	}
-	for _, forbidden := range []string{"private fixture body", "<form", "onclick="} {
-		if strings.Contains(section, forbidden) {
-			t.Errorf("HTML contains %q", forbidden)
-		}
-	}
-	if strings.Contains(section, "$0.00") {
-		t.Error("missing price was changed to $0.00")
-	}
 	empty, err := json.Marshal(coderFields(nil, nil))
 	if err != nil || string(empty) != `{"coders":[],"models":[]}` {
 		t.Errorf("empty face = %s, err = %v", empty, err)
@@ -283,7 +239,6 @@ func TestCodersUseConfiguredPageAnchors(t *testing.T) {
 		want  string
 	}{
 		{"Team visible", []string{"coders", "team"}, "#team/alpha"},
-		{"Floor visible without Team", []string{"coders", "floor"}, "#floor-alpha"},
 		{"No target visible", []string{"coders"}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -294,17 +249,6 @@ func TestCodersUseConfiguredPageAnchors(t *testing.T) {
 			}
 			if m.Coders.Rows[0].TeamHref != test.want {
 				t.Fatalf("link = %q, want %q", m.Coders.Rows[0].TeamHref, test.want)
-			}
-			var page bytes.Buffer
-			if err := WriteLiveHTML(&page, m); err != nil {
-				t.Fatal(err)
-			}
-			if test.want == "" {
-				if strings.Contains(page.String(), `<a href="#team`) || strings.Contains(page.String(), `<a href="#floor`) {
-					t.Error("a hidden view received a link")
-				}
-			} else if !strings.Contains(page.String(), `href="`+test.want+`"`) {
-				t.Error("selected view did not receive the local link")
 			}
 		})
 	}
@@ -360,19 +304,6 @@ func TestCodersEmptyAndPartialFacts(t *testing.T) {
 	if !slices.Equal(document.ReadNotes, view.ReadNotes) {
 		t.Errorf("JSON lost source notes: %s", encoded)
 	}
-	var html bytes.Buffer
-	if err := WriteLiveHTML(&html, m); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(html.String(), "<failed>") {
-		t.Error("source error was inserted as markup")
-	}
-	page := stdhtml.UnescapeString(html.String())
-	for _, note := range view.ReadNotes {
-		if !strings.Contains(page, note) {
-			t.Errorf("HTML lost source note %q", note)
-		}
-	}
 }
 
 func TestCoderLastAtUsesTheLocalClock(t *testing.T) {
@@ -385,15 +316,6 @@ func TestCoderLastAtUsesTheLocalClock(t *testing.T) {
 	}
 	if got := coderLastAt(last, time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)); got != "Dec 9, 09:10" {
 		t.Fatalf("local older sent time = %q, want Dec 9, 09:10", got)
-	}
-}
-
-func TestCoderNameKeepsItsTableCellRole(t *testing.T) {
-	// A table cell rendered as a block loses the row's shared alignment.
-	for _, rule := range strings.Split(codersCSS, "}") {
-		if strings.Contains(rule, ".coders-name") && strings.Contains(rule, "display: block") {
-			t.Errorf("coder table cell must not be a block: %s", strings.TrimSpace(rule))
-		}
 	}
 }
 

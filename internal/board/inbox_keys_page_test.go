@@ -145,7 +145,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	}
 	source := string(page)
 	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
-	end := strings.Index(source[start:], "\n  var states =")
+	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("Inbox answer script block not found")
 	}

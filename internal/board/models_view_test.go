@@ -27,13 +27,13 @@ func modelsSection(t *testing.T, model Model) string {
 		t.Fatal(err)
 	}
 	html := out.String()
-	start := strings.Index(html, `id="view-models"`)
+	start := strings.Index(html, `id="usage-models"`)
 	if start < 0 {
-		t.Fatal("separate Models section is missing")
+		t.Fatal("Usage Models section is missing")
 	}
-	end := strings.Index(html[start:], `id="view-requests"`)
+	end := strings.Index(html[start:], `</section>`)
 	if end < 0 {
-		t.Fatal("Models has no next-view boundary")
+		t.Fatal("Models has no section boundary")
 	}
 	return html[start : start+end]
 }

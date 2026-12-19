@@ -252,7 +252,7 @@ func TestMachineHistoryWindowHeaderLinks(t *testing.T) {
 	choices := []struct{ value, label string }{{"5h", "5 h"}, {"7d", "7 d"}, {"30d", "30 d"}, {"all", "All"}}
 	previous := -1
 	for _, choice := range choices {
-		link := `<a href="?view=cost&amp;history_window=` + choice.value + `#view-cost" data-history-window="` + choice.value + `"`
+		link := `<a href="?view=cost&amp;history_window=` + choice.value + `#usage" data-history-window="` + choice.value + `"`
 		at := strings.Index(section, link)
 		if at < 0 || at < previous {
 			t.Errorf("missing or out-of-order %s navigation link", choice.value)
