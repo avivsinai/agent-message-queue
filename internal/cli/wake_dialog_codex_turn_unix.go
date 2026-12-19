@@ -166,6 +166,11 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 }
 
 func codexDarwinOtherRolloutHolder(ctx context.Context, path string, owned map[int]bool) (bool, error) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	} else {
+		path = filepath.Clean(path)
+	}
 	cmd := exec.CommandContext(ctx, "lsof", "-a", "-Fn", "--", path)
 	output := harness.BoundedOutput{Limit: codexNamedMaxToolOutput}
 	cmd.Stdout, cmd.Stderr = &output, &output
