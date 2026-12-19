@@ -883,8 +883,11 @@ that decision. AMQ does not read Pi `trust.json` for that seat on start or
 replay. Without a denial flag, the resulting argv is part of the trusted plan
 digest, Prepare and Apply must use the same opt-in, and a nearest saved `false`
 wins: AMQ omits its automatic `--approve` and logs the checked file and
-matching key. An unreadable or invalid trust store fails closed. AMQ only
-reads this state and never creates or changes `trust.json`.
+matching key. An unreadable or invalid trust store fails closed. Managed
+launch only reads this state and never creates or changes `trust.json`.
+A hand-started interactive `amq coop exec pi` instead saves the exact start
+folder unless a denial or caller trust decision applies; it never adds
+`--approve`. See [amq coop exec](cli.md#amq-coop-exec).
 
 AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
 way as Pi. A relative result is refused because AMQ and the seat can have
@@ -903,7 +906,9 @@ Older releases refuse that seat (code 6) and can start the other seats.
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
-Claude Code and Codex retain their read-only startup checks and doorbell hold.
+The hand-started `coop exec` folder-trust write is outside this managed
+launch trust subject. Managed Claude Code and Codex retain their read-only
+startup checks and doorbell hold.
 
 ## Claude launch plan trust and preview placeholder
 

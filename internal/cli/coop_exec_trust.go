@@ -170,8 +170,9 @@ func codexStartupTrust(dir string) startupTrust {
 // projects["<dir>"].hasTrustDialogAccepted is true for dir or an ancestor
 // inside its git checkout. Seen live on Claude Code 2.1.308: a
 // subdirectory of a trusted checkout asks nothing, while a new checkout
-// below a trusted non-git directory asks. Outside a checkout every
-// ancestor counts, which reads as accepted where in doubt.
+// below a trusted non-git directory asks. A linked worktree also uses the
+// main checkout's native trust key. Outside a checkout every ancestor
+// counts, which reads as accepted where in doubt.
 func claudeStartupTrust(dir string) startupTrust {
 	configDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
 	if configDir == "" {
@@ -201,6 +202,13 @@ func claudeStartupTrust(dir string) startupTrust {
 			}
 			if d == top || filepath.Dir(d) == d {
 				break
+			}
+		}
+	}
+	if root := codexlaunch.GitTrustRoot(dir); root != "" {
+		for _, key := range codexlaunch.TrustKeys(root) {
+			if config.Projects[key].HasTrustDialogAccepted {
+				return startupTrustAccepted
 			}
 		}
 	}

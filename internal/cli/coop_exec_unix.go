@@ -1012,6 +1012,10 @@ func (c *coopExecRun) execAgent() error {
 	codex := launch.ProviderForExecutable(c.binaryPath) == launch.CodexProvider
 	// syscall.Getwd, not os.Getwd: the TUI's cwd is getcwd, not $PWD.
 	wd, wdErr := syscall.Getwd()
+	if wdErr == nil {
+		interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+		applyCoopExecFolderTrust(c, wd, interactive)
+	}
 	named := c.named
 	// The effective resume mode, read once before naming or recording.
 	resumeChoice := "unknown"

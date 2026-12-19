@@ -300,6 +300,13 @@ seat replacement never confirm trust on their own. Unknown or suffixed bypass
 forms fail the adapter grammar. Use the committed safe provider settings or
 consult `amq coop exec --help` before using a bypass.
 
+A hand-started interactive Claude Code, Codex, or Pi session also saves the
+physical start folder's native project trust. Codex must be 0.135.0 or later.
+Pi records trust without adding `--approve`. Saved denials and explicit Pi
+trust arguments win. HOME, non-Git folders, and failed writes keep the native
+prompt with one stderr line. Print, headless, managed, and unattended starts
+do not write this folder trust.
+
 Seat naming of the Cursor CLI creates the chat first: `coop exec` runs
 `create-chat` and starts the CLI with `--resume <id>`, so the name is set on
 that chat. `--named=false`, or any chat-selecting argument of your own, starts

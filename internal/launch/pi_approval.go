@@ -118,7 +118,7 @@ func evaluatePiApproval(cwd string, env map[string]string) (piApprovalDecision, 
 	if !ok {
 		raw = os.Getenv(piAgentDirEnv)
 	}
-	configDir, err := normalizePiAgentDir(raw)
+	configDir, err := ResolvePiAgentDir(raw)
 	if err != nil {
 		return piApprovalDecision{}, err
 	}
@@ -140,9 +140,9 @@ func pinPiAgentDir(env map[string]string, configDir string) map[string]string {
 	return pinned
 }
 
-// normalizePiAgentDir matches pi's normalizePath for environment paths. A
+// ResolvePiAgentDir matches pi's normalizePath for environment paths. A
 // relative result is refused because AMQ and the seat can have different cwd.
-func normalizePiAgentDir(raw string) (string, error) {
+func ResolvePiAgentDir(raw string) (string, error) {
 	if raw == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -185,35 +185,41 @@ func normalizePiAgentDir(raw string) (string, error) {
 }
 
 func piProjectExplicitlyDenied(cwd, trustPath string) (bool, string, error) {
+	trusted, decided, key, err := PiProjectTrust(cwd, trustPath)
+	return decided && !trusted, key, err
+}
+
+// PiProjectTrust returns the nearest saved decision for cwd and its key.
+func PiProjectTrust(cwd, trustPath string) (trusted, decided bool, matchedKey string, err error) {
 	data, err := os.ReadFile(trustPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, "", nil
+		return false, false, "", nil
 	}
 	if err != nil {
-		return false, "", err
+		return false, false, "", err
 	}
 	var entries map[string]*bool
 	if err := json.Unmarshal(data, &entries); err != nil {
-		return false, "", fmt.Errorf("invalid trust store: %w", err)
+		return false, false, "", fmt.Errorf("invalid trust store: %w", err)
 	}
 	if entries == nil {
-		return false, "", errors.New("invalid trust store: expected an object")
+		return false, false, "", errors.New("invalid trust store: expected an object")
 	}
 	current, err := resolvedPath(cwd)
 	if err != nil {
-		return false, "", err
+		return false, false, "", err
 	}
 	for {
 		found := false
-		trusted := false
-		matchedKey := ""
+		trusted = false
+		matchedKey = ""
 		for key, decision := range entries {
 			if decision == nil {
 				continue
 			}
 			candidate, err := resolvedPath(key)
 			if err != nil {
-				return false, "", err
+				return false, false, "", err
 			}
 			if !piTrustPathsEqual(candidate, current) {
 				continue
@@ -224,11 +230,11 @@ func piProjectExplicitlyDenied(cwd, trustPath string) (bool, string, error) {
 			}
 		}
 		if found {
-			return !trusted, matchedKey, nil
+			return trusted, true, matchedKey, nil
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return false, "", nil
+			return false, false, "", nil
 		}
 		current = parent
 	}

@@ -43,7 +43,7 @@ func ProjectTrust(codexHome, dir string) (level string, recorded bool, err error
 		return "", false, err
 	}
 	keys := TrustKeys(dir)
-	if root := codexGitTrustRoot(dir); root != "" {
+	if root := GitTrustRoot(dir); root != "" {
 		keys = append(keys, TrustKeys(root)...)
 	}
 	for _, key := range keys {
@@ -62,11 +62,11 @@ func TrustKeys(path string) []string {
 	return []string{path}
 }
 
-// codexGitTrustRoot is the repository root Codex uses for trust
+// GitTrustRoot is the repository root Codex uses for trust
 // (git-utils/src/trust.rs resolve_root_git_project_for_trust): the nearest
 // checkout, and for a linked worktree the main checkout that owns it. It is
 // "" when Codex would find none.
-func codexGitTrustRoot(cwd string) string {
+func GitTrustRoot(cwd string) string {
 	base := cwd
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
 		base = filepath.Dir(cwd)
