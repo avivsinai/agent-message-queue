@@ -93,6 +93,15 @@ Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
 
+A confirmed schema-2 team Start uses the same signed flow when its fresh
+Prepare facts require a passkey. The page requests the challenge at Start, not
+at Preview. The challenge binds the credential, action ID, confirmation
+digest, and nonce. Start recomputes the requirement and checks the assertion,
+verified-record expiry, and current key in the owner-answer lock before
+reservation. Challenges and verified records expire after 60 seconds. A saved
+result can replay without a new assertion only during the preview's 15-minute
+lifetime.
+
 `amq-board passkey status [--session NAME] [--json]` is read-only and takes no
 lock. It shows the fingerprint and registration time, or one sanitized status.
 Normal removal requires the current authenticator. `remove --lost` skips that

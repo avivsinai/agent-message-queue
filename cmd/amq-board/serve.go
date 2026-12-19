@@ -136,7 +136,11 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
 		return exitGeneral
 	}
-	live.Submit = ownerAnswer(ctx, store, pinned)
+	browserTeams := &teamNewBrowserAuthority{}
+	live.Submit = ownerAnswerWithTeamAuthority(ctx, store, pinned, browserTeams)
+	live.TeamCreateDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+		return browserTeams.signoffDigest(ctx, store, pinned, q, credentialID)
+	}
 	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
 		state, err := store.ReadContext(ctx)
 		if err != nil {

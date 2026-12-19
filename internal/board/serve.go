@@ -79,6 +79,9 @@ type Live struct {
 	Dialog  SubmitDialogAnswer
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
 	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
+	// TeamCreateDigest verifies the confirmed preview and binds this credential
+	// to its action and confirmation digest without reserving the action.
+	TeamCreateDigest func(context.Context, AnswerRequest, string) (string, error)
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
