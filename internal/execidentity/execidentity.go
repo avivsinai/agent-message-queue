@@ -62,6 +62,16 @@ type CurrentRoot struct {
 	Handles []string
 }
 
+// ReadError identifies the kind of exec-store file that could not be read.
+// Other readable entries remain available to the caller.
+type ReadError struct {
+	Kind string
+	err  error
+}
+
+func (e *ReadError) Error() string { return "exec store " + e.Kind + " unreadable" }
+func (e *ReadError) Unwrap() error { return e.err }
+
 const (
 	schema   = 1
 	maxBytes = 4096
@@ -152,9 +162,22 @@ func listCurrent(roots []CurrentRoot) ([]Entry, error) {
 		return nil, err
 	}
 	candidates := make(map[string]bool)
+	var readErr error
+	rememberError := func(kind string, err error) {
+		if readErr == nil {
+			readErr = &ReadError{Kind: kind, err: err}
+		}
+	}
 	readMarker := func(path string) {
 		var cur currentRecord
-		if _, err := readStrict(path, &cur); err != nil || cur.Schema != schema || !validProcessKey(cur.Process) {
+		if _, err := readStrict(path, &cur); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("marker", err)
+			}
+			return
+		}
+		if cur.Schema != schema || !validProcessKey(cur.Process) {
+			rememberError("marker", fmt.Errorf("invalid current exec marker"))
 			return
 		}
 		candidates[cur.Process] = true
@@ -173,18 +196,30 @@ func listCurrent(roots []CurrentRoot) ([]Entry, error) {
 	slices.Sort(keys)
 	entries := make([]Entry, 0, len(keys))
 	for _, key := range keys {
-		entry, ok := readEntry(dir, key)
-		if !ok || !matchesCurrentRoot(entry.Record, roots) {
+		entry, err := readEntryStrict(dir, key)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("record", err)
+			}
+			continue
+		}
+		if !matchesCurrentRoot(entry.Record, roots) {
 			continue
 		}
 		var cur currentRecord
-		if err := readCurrent(dir, entry.Record, &cur); err != nil || cur.Process != key {
+		if err := readCurrent(dir, entry.Record, &cur); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("current", err)
+			}
+			continue
+		}
+		if cur.Process != key {
 			continue
 		}
 		entry.Current = true
 		entries = append(entries, entry)
 	}
-	return entries, nil
+	return entries, readErr
 }
 
 func matchesCurrentRoot(record Record, roots []CurrentRoot) bool {
@@ -202,12 +237,23 @@ func matchesCurrentRoot(record Record, roots []CurrentRoot) bool {
 }
 
 func readEntry(dir, key string) (Entry, bool) {
+	entry, err := readEntryStrict(dir, key)
+	return entry, err == nil
+}
+
+func readEntryStrict(dir, key string) (Entry, error) {
 	var r Record
 	info, err := readStrict(filepath.Join(dir, "records", key+".json"), &r)
-	if err != nil || r.check() != nil || processKey(r) != key {
-		return Entry{}, false
+	if err != nil {
+		return Entry{}, err
 	}
-	return Entry{Record: r, RecordedAt: info.ModTime()}, true
+	if err := r.check(); err != nil {
+		return Entry{}, err
+	}
+	if processKey(r) != key {
+		return Entry{}, fmt.Errorf("exec record does not match its process key")
+	}
+	return Entry{Record: r, RecordedAt: info.ModTime()}, nil
 }
 
 func validProcessKey(key string) bool {

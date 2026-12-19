@@ -1,6 +1,7 @@
 package board
 
 import (
+	"errors"
 	"path/filepath"
 
 	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -13,11 +14,12 @@ type execRecordReader func([]execidentity.CurrentRoot) ([]execidentity.Entry, er
 type execHolderInspector func(launch.HolderIdentity) (launch.LeaseState, string)
 
 type teamAdmission struct {
-	sessions         map[string]bool
-	launched         map[string]bool
-	launchUnreadable map[string]bool
-	coopExec         map[string]bool
-	coopExecSeats    map[usagefacts.RosterKey]bool
+	sessions            map[string]bool
+	launched            map[string]bool
+	launchUnreadable    map[string]bool
+	coopExec            map[string]bool
+	coopExecSeats       map[usagefacts.RosterKey]bool
+	execStoreUnreadable string
 }
 
 // readTeamAdmission is the single admission decision used by publication and
@@ -28,10 +30,10 @@ func readTeamAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 
 func readTeamAdmissionWithSources(baseRoot, baseRootInput string, roster []RosterSession, records map[string]teamRecordFacts, read execRecordReader, inspect execHolderInspector) teamAdmission {
 	launched, unreadable := launchTicketSessions(baseRoot, roster)
-	coopExec, coopExecSeats := coopExecAdmission(baseRoot, baseRootInput, roster, read, inspect)
+	coopExec, coopExecSeats, execStoreUnreadable := coopExecAdmission(baseRoot, baseRootInput, roster, read, inspect)
 	admission := teamAdmission{
 		sessions: teamRecordSessions(roster, records), launched: launched,
-		launchUnreadable: unreadable, coopExec: coopExec, coopExecSeats: coopExecSeats,
+		launchUnreadable: unreadable, coopExec: coopExec, coopExecSeats: coopExecSeats, execStoreUnreadable: execStoreUnreadable,
 	}
 	for session := range launched {
 		admission.sessions[session] = true
@@ -56,11 +58,12 @@ func (a teamAdmission) coopOnly(session string, recorded bool) bool {
 // coopExecAdmission requires one exact current live process for a session.
 // Once admitted, fillTeam retains every roster seat; seats without their own
 // live record are marked not measured rather than dropped.
-func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, read execRecordReader, inspect execHolderInspector) (map[string]bool, map[usagefacts.RosterKey]bool) {
+func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, read execRecordReader, inspect execHolderInspector) (map[string]bool, map[usagefacts.RosterKey]bool, string) {
 	sessions := make(map[string]bool)
 	seats := make(map[usagefacts.RosterKey]bool)
+	storeUnreadable := ""
 	if baseRoot == "" {
-		return sessions, seats
+		return sessions, seats, storeUnreadable
 	}
 	baseSpellings := []string{baseRoot}
 	addBaseSpelling := func(path string) {
@@ -82,7 +85,7 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 	}
 	baseID, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
-		return sessions, seats
+		return sessions, seats, storeUnreadable
 	}
 	type rosterRoot struct {
 		session, path, id string
@@ -117,7 +120,12 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 	}
 	entries, err := read(selectors)
 	if err != nil {
-		return sessions, seats
+		var readErr *execidentity.ReadError
+		if errors.As(err, &readErr) && readErr.Kind != "" {
+			storeUnreadable = readErr.Kind
+		} else {
+			storeUnreadable = "store"
+		}
 	}
 	for _, group := range roots {
 		for _, entry := range entries {
@@ -128,6 +136,9 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 				continue
 			}
 			state, _ := inspect(record.Holder)
+			if state == launch.LeaseUnverified && storeUnreadable == "" {
+				storeUnreadable = "process"
+			}
 			if state != launch.LeaseValid {
 				continue
 			}
@@ -135,7 +146,7 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 			seats[usagefacts.RosterKey{Session: record.Session, Handle: record.Me}] = true
 		}
 	}
-	return sessions, seats
+	return sessions, seats, storeUnreadable
 }
 
 func sameTeamRoot(left, right string) bool {

@@ -3,6 +3,7 @@ package execidentity
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,6 +50,34 @@ func TestListCurrentForReadsOnlyMarkerReferencedRecords(t *testing.T) {
 	}
 	if len(entries) != 2 || !got[processKey(current)] || !got[processKey(other)] || got[processKey(old)] {
 		t.Fatalf("current entries = %+v", entries)
+	}
+}
+
+func TestListCurrentForReturnsUnreadableCurrentRecord(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	record := Record{
+		Harness: launch.CodexProvider, Holder: launch.HolderIdentity{PID: 4242, ProcessStart: "current", BootID: "boot"}, StartUnix: 1,
+		Root: filepath.Join(home, "root"), BaseRoot: home, Me: "alpha", RootID: "v1:root:1:2", BaseRootID: "v1:home:1:2",
+	}
+	valid := record
+	valid.Me = "beta"
+	valid.Holder = launch.HolderIdentity{PID: 4243, ProcessStart: "valid", BootID: "boot"}
+	for _, current := range []Record{record, valid} {
+		if err := Publish(current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", storeName, "records", processKey(record)+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ListCurrentFor([]CurrentRoot{{Root: record.Root, RootID: record.RootID, Handles: []string{record.Me, valid.Me}}})
+	var readErr *ReadError
+	if !errors.As(err, &readErr) || readErr.Kind != "record" {
+		t.Fatalf("unreadable current record error = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Record.Me != valid.Me {
+		t.Fatalf("readable entries after record failure = %+v", entries)
 	}
 }
 

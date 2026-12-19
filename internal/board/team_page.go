@@ -34,6 +34,7 @@ type TeamViewPage struct {
 	Sessions              []TeamSessionPage `json:"sessions"`
 	RecordReadError       bool              `json:"record_read_error,omitempty"`
 	ModelRequestReadError bool              `json:"model_request_read_error,omitempty"`
+	ExecStoreReadError    string            `json:"exec_store_read_error,omitempty"`
 	recordsPresent        bool
 	coopExecSeats         map[usagefacts.RosterKey]bool
 }
@@ -238,9 +239,19 @@ func (page TeamSessionPage) RecordFallbackNote() string {
 	return "record unreadable."
 }
 
+func (view TeamViewPage) ExecStoreNotice() string {
+	if view.ExecStoreReadError == "" {
+		return ""
+	}
+	return fmt.Sprintf("Some coop teams may be missing: the exec store could not be read (%s).", view.ExecStoreReadError)
+}
+
 func writeTeam(b *strings.Builder, view TeamViewPage) {
 	view.Sessions = openTeamSessions(view.Sessions)
 	b.WriteString("\n== Team ==\n")
+	if notice := view.ExecStoreNotice(); notice != "" {
+		b.WriteString(notice + "\n")
+	}
 	if view.RecordReadError {
 		b.WriteString("Team records could not be read.\n")
 		return

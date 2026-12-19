@@ -138,6 +138,82 @@ func TestCoopExecTeamReadsSymlinkedRootMarker(t *testing.T) {
 	}
 }
 
+func TestCoopExecUnreadableRecordSetsExecStoreNotice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	entry := coopExecTestEntry(t, base, "plain", "codex")
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Record.Holder = holder
+	if err := execidentity.Publish(entry.Record); err != nil {
+		t.Fatal(err)
+	}
+	records := filepath.Join(home, ".amq", "exec-records", "records")
+	names, err := os.ReadDir(records)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("exec records = %v, err %v", names, err)
+	}
+	if err := os.WriteFile(filepath.Join(records, names[0].Name()), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
+		{Session: "plain", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
+			{RosterEntry: RosterEntry{Session: "plain", Handle: "pi", Harness: "pi"}},
+		}},
+	}}
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	const notice = "Some coop teams may be missing: the exec store could not be read (record)."
+	if got := model.TeamPage.ExecStoreNotice(); got != notice {
+		t.Fatalf("unreadable current record notice = %q, want %q", got, notice)
+	}
+}
+
+func TestTeamRecordsReadyChecksExecStoreNotice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	writeTeamRecordAt(t, base, "managed", "", "2026-12-01T09:00:00Z")
+	entry := coopExecTestEntry(t, base, "plain", "codex")
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Record.Holder = holder
+	if err := execidentity.Publish(entry.Record); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(home, ".amq", "exec-records")
+	names, err := os.ReadDir(filepath.Join(store, "records"))
+	if err != nil || len(names) != 1 {
+		t.Fatalf("exec records = %v, err %v", names, err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "records", names[0].Name()), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{BaseRoot: base, GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
+		{Session: "managed", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-lead", Role: "lead", Harness: "codex"}}}},
+		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}},
+	}}
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	l.model = model
+	if !l.teamRecordsReady() {
+		t.Fatal("initial exec-store notice was not cache-ready")
+	}
+	if err := os.RemoveAll(store); err != nil {
+		t.Fatal(err)
+	}
+	if l.teamRecordsReady() {
+		t.Fatal("cache kept the old exec-store notice after the store became readable")
+	}
+}
+
 func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	base := t.TempDir()
 	entry := coopExecTestEntry(t, base, "plain", "codex")
@@ -145,9 +221,24 @@ func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	state := launch.LeaseValid
 	read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
 	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}}}
-	sessions, seats := coopExecAdmission(base, "", roster, read, inspect)
-	if len(sessions) != 0 || len(seats) != 0 {
+	sessions, seats, unknown := coopExecAdmission(base, "", roster, read, inspect)
+	if len(sessions) != 0 || len(seats) != 0 || len(unknown) != 0 {
 		t.Fatalf("wrong root identity admitted a team: %+v, %+v", sessions, seats)
+	}
+}
+
+func TestCoopExecUnverifiedHolderSetsExecStoreNotice(t *testing.T) {
+	base := t.TempDir()
+	entry := coopExecTestEntry(t, base, "plain", "codex")
+	state := launch.LeaseUnverified
+	read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
+		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}},
+	}}
+	(Snapshot{BaseRoot: base}).fillTeamWithAdmissionSources(&model, read, inspect)
+	const notice = "Some coop teams may be missing: the exec store could not be read (process)."
+	if got := model.TeamPage.ExecStoreNotice(); got != notice {
+		t.Fatalf("unverified holder notice = %q, want %q", got, notice)
 	}
 }
 

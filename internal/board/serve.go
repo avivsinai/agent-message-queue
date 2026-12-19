@@ -292,6 +292,9 @@ func (l *Live) teamRecordsReady() bool {
 		}
 	}
 	admission := readTeamAdmission(baseRoot, baseRootInput, roster, records)
+	if page.ExecStoreReadError != admission.execStoreUnreadable {
+		return false
+	}
 	expected := admission.sessions
 	for session := range expected {
 		if record, recorded := records[session]; recorded && record.closed && !listedClosed[session] {
