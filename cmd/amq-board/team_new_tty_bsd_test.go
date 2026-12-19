@@ -16,8 +16,8 @@ func TestTeamNewConfirmFlushesPendingInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer master.Close()
-	defer slave.Close()
+	defer func() { _ = master.Close() }()
+	defer func() { _ = slave.Close() }()
 	if _, err := master.WriteString("stale\n"); err != nil {
 		t.Fatal(err)
 	}
