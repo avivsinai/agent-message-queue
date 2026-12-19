@@ -2961,13 +2961,14 @@ default_session from .amq/launch.json, or collab when none is declared.
 The agent handle is derived from the command basename unless --me is set.
 
 For a hand-started interactive Claude Code, Codex, or Pi session, coop exec
-saves the physical start folder's native project trust before exec. Claude
-Code uses its main Git checkout in `.claude.json`; Codex 0.135.0 and later
-uses `config/batchWrite` in its app-server; Pi uses the exact start folder in
-`trust.json`. This does not add Pi `--approve`, change tool permissions, or
-change sandbox settings.
+saves native project trust before exec. Claude Code and Codex 0.135.0 and
+later trust the main Git checkout, covering its repository folders. Pi trusts
+only the exact start folder. Claude linked worktrees keep the native prompt
+because their native key is unproven. These records remain after the run.
+This does not add Pi `--approve`, change tool permissions, or change sandbox
+settings.
 
-HOME, a folder outside Git, a folder above the repository, a saved denial, a
+HOME, a folder outside Git, a saved denial, a
 caller-supplied trust decision, agy while its native settings merge is
 disabled, and failed trust writes keep the native prompt. Each skip prints
 one stderr line and the launch continues. Print, headless, managed, and

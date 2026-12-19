@@ -300,10 +300,12 @@ seat replacement never confirm trust on their own. Unknown or suffixed bypass
 forms fail the adapter grammar. Use the committed safe provider settings or
 consult `amq coop exec --help` before using a bypass.
 
-A hand-started interactive Claude Code, Codex, or Pi session also saves the
-physical start folder's native project trust. Codex must be 0.135.0 or later.
-Pi records trust without adding `--approve`. Saved denials and explicit Pi
-trust arguments win. HOME, non-Git folders, and failed writes keep the native
+A hand-started interactive Claude Code, Codex, or Pi session also saves
+native project trust. Claude Code and Codex trust the main Git checkout,
+covering its repository folders. Codex must be 0.135.0 or later. Pi records
+only the exact start folder and does not add `--approve`. Claude linked
+worktrees keep the native prompt because their native key is unproven. Saved
+denials and explicit trust arguments win. HOME, non-Git folders, and failed writes keep the native
 prompt with one stderr line. Print, headless, managed, and unattended starts
 do not write this folder trust.
 

@@ -770,9 +770,11 @@ event as missing only when that release supports it.
 
 ### Startup prompts
 
-A hand-started interactive Claude Code, Codex, or Pi session first saves its
-native folder trust as described in [amq coop exec](cli.md#amq-coop-exec).
-A failed or ineligible write leaves the existing startup behavior unchanged.
+A hand-started interactive Claude Code, Codex, or Pi session first saves
+repository or exact-folder trust as described in
+[amq coop exec](cli.md#amq-coop-exec). Claude linked worktrees skip because
+their native key is unproven. A failed or ineligible write leaves the existing
+startup behavior unchanged.
 A saved trust record is not proof that the harness accepts input, so the
 startup hook and hold evidence below still apply.
 
@@ -785,8 +787,7 @@ startup hook and hold evidence below still apply.
   harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
   `CLAUDE_CONFIG_DIR` or the home directory) for the directory or an
-  ancestor inside its Git checkout, including the main checkout of a linked
-  worktree, and Codex's `config.toml` `[projects]`
+  ancestor inside its Git checkout, and Codex's `config.toml` `[projects]`
   for the directory or its Git trust root. Outside any Git checkout Codex
   may ask on every start and record no answer, so AMQ treats trust there as
   pending. Once its

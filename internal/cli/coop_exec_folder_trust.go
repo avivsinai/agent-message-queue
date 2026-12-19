@@ -24,59 +24,68 @@ import (
 var errFolderTrustConflict = errors.New("provider trust file changed during write")
 
 // applyCoopExecFolderTrust grants provider folder trust only for an eligible
-// hand-started interactive coop exec. Every skip preserves the native launch.
-func applyCoopExecFolderTrust(c *coopExecRun, wd string, interactive bool) {
+// hand-started interactive coop exec. Ineligible and failed writes preserve
+// the native launch. An app-server that cannot be reaped stops the launch
+// because its write may have committed.
+func applyCoopExecFolderTrust(c *coopExecRun, wd string, interactive bool) error {
 	if c.managedLaunchNonce != "" || !interactive {
-		return
+		return nil
 	}
 	provider := launch.ProviderForExecutable(c.binaryPath)
 	switch provider {
 	case launch.ClaudeProvider:
 		if !claudeInteractiveSession(c.agentArgs) {
-			return
+			return nil
 		}
 	case launch.PiProvider:
 		if !piInteractiveSession(c.agentArgs) {
-			return
+			return nil
 		}
 	case launch.CodexProvider:
 		_, unknown, tui := codexLaunchArgs(c.agentArgs)
 		if !tui || unknown {
-			return
+			return nil
 		}
 	case launch.AgyProvider:
 		if !agyInteractiveSession(c.agentArgs) {
-			return
+			return nil
 		}
 	default:
-		return
+		return nil
 	}
 	checkout := codexlaunch.NearestGitAncestor(wd)
 	root := codexlaunch.GitTrustRoot(wd)
 	if checkout == "" || root == "" {
 		writeFolderTrustSkip(provider, wd, "outside a Git repository")
-		return
+		return nil
 	}
-	if folderTrustSamePath(wd, osUserHome()) {
+	home := osUserHome()
+	if folderTrustSamePath(wd, home) {
 		writeFolderTrustSkip(provider, wd, "the home folder is never trusted automatically")
-		return
+		return nil
 	}
-	if !folderTrustWithin(checkout, wd) {
-		writeFolderTrustSkip(provider, wd, "the start folder is above the repository")
-		return
+	if (provider == launch.ClaudeProvider || provider == launch.CodexProvider) && home != "" &&
+		(folderTrustWithin(checkout, home) || folderTrustWithin(root, home)) {
+		writeFolderTrustSkip(provider, wd, "the Git trust root contains the home folder")
+		return nil
+	}
+	if provider == launch.ClaudeProvider && !folderTrustSamePath(checkout, root) {
+		writeFolderTrustSkip(provider, wd, "Claude linked-worktree trust is unproven")
+		return nil
 	}
 	if provider == launch.AgyProvider {
 		writeFolderTrustSkip(provider, wd, "native settings merging is not enabled")
-		return
+		return nil
 	}
 	switch provider {
 	case launch.ClaudeProvider:
 		applyClaudeFolderTrust(c, wd, root)
 	case launch.CodexProvider:
-		applyCodexFolderTrust(c, wd, root)
+		return applyCodexFolderTrust(c, wd, root)
 	case launch.PiProvider:
 		applyPiFolderTrust(c, wd)
 	}
+	return nil
 }
 
 func applyClaudeFolderTrust(c *coopExecRun, wd, root string) {
@@ -85,7 +94,7 @@ func applyClaudeFolderTrust(c *coopExecRun, wd, root string) {
 		configDir = osUserHome()
 	}
 	path := filepath.Join(configDir, ".claude.json")
-	changed, err := writeFolderTrustJSON(path, func(state map[string]json.RawMessage) (bool, error) {
+	changed, err := writeExistingFolderTrustJSON(path, func(state map[string]json.RawMessage) (bool, error) {
 		projects := map[string]json.RawMessage{}
 		if raw, ok := state["projects"]; ok {
 			if err := json.Unmarshal(raw, &projects); err != nil {
@@ -129,44 +138,73 @@ func applyClaudeFolderTrust(c *coopExecRun, wd, root string) {
 	}
 }
 
-func applyCodexFolderTrust(c *coopExecRun, wd, root string) {
+func applyCodexFolderTrust(c *coopExecRun, wd, root string) error {
 	if codexCallerProjectConfig(c.agentArgs) {
 		writeFolderTrustSkip(launch.CodexProvider, wd, "the caller supplied the project-trust decision")
-		return
+		return nil
 	}
 	codexHome, err := codexHomeDir()
 	if err != nil {
 		writeFolderTrustSkip(launch.CodexProvider, wd, err.Error())
-		return
+		return nil
 	}
 	level, recorded, err := codexlaunch.ProjectTrust(codexHome, wd)
 	if err != nil {
 		writeFolderTrustSkip(launch.CodexProvider, wd, err.Error())
-		return
+		return nil
 	}
 	if recorded {
 		if level == "untrusted" {
 			writeFolderTrustSkip(launch.CodexProvider, wd, "saved denial at "+root)
 		}
-		return
+		return nil
 	}
 	installed, known := codexInstalledVersion(c.binaryPath)
 	if !known || codexVersionNewer([3]uint64{0, 135, 0}, installed) {
 		writeFolderTrustSkip(launch.CodexProvider, wd, "Codex config/batchWrite needs version 0.135.0 or later")
-		return
+		return nil
+	}
+	level, recorded, err = codexlaunch.ProjectTrust(codexHome, wd)
+	if err != nil {
+		writeFolderTrustSkip(launch.CodexProvider, wd, err.Error())
+		return nil
+	}
+	if recorded {
+		if level == "untrusted" {
+			writeFolderTrustSkip(launch.CodexProvider, wd, "saved denial at "+root)
+		}
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), codexHooksProbeTimeout)
 	defer cancel()
-	if err := writeCodexFolderTrust(ctx, c.binaryPath, codexHome, root); err != nil {
-		writeFolderTrustSkip(launch.CodexProvider, wd, err.Error())
-		return
+	writeErr := writeCodexFolderTrust(ctx, c.binaryPath, codexHome, root)
+	return finishCodexFolderTrust(wd, root, codexHome, writeErr)
+}
+
+type codexFolderTrustShutdownError struct{ err error }
+
+func (e *codexFolderTrustShutdownError) Error() string {
+	return fmt.Sprintf("codex folder trust write may have committed and its app-server could not be stopped: %v", e.err)
+}
+
+func (e *codexFolderTrustShutdownError) Unwrap() error { return e.err }
+
+func finishCodexFolderTrust(wd, root, codexHome string, writeErr error) error {
+	var shutdown *codexFolderTrustShutdownError
+	if errors.As(writeErr, &shutdown) {
+		return shutdown
 	}
-	level, recorded, err = codexlaunch.ProjectTrust(codexHome, wd)
-	if err != nil || !recorded || level != "trusted" {
-		writeFolderTrustSkip(launch.CodexProvider, wd, "Codex trust read-back did not retain "+root)
-		return
+	level, recorded, readErr := codexlaunch.ProjectTrust(codexHome, wd)
+	if readErr == nil && recorded && level == "trusted" {
+		writeFolderTrustGrant(launch.CodexProvider, root, "saved")
+		return nil
 	}
-	writeFolderTrustGrant(launch.CodexProvider, root, "saved")
+	if writeErr != nil {
+		writeFolderTrustSkip(launch.CodexProvider, wd, writeErr.Error())
+		return nil
+	}
+	writeFolderTrustSkip(launch.CodexProvider, wd, "Codex trust read-back did not retain "+root)
+	return nil
 }
 
 func codexCallerProjectConfig(args []string) bool {
@@ -214,6 +252,9 @@ func writeCodexFolderTrust(ctx context.Context, binaryPath, codexHome, root stri
 		Done: func(out []byte) bool { done, _ := codexFolderTrustWriteReply(out); return done },
 	})
 	if reply.Failure != "" {
+		if reply.Err != nil && strings.Contains(reply.Err.Error(), "descendants not killed") {
+			return &codexFolderTrustShutdownError{err: reply.Err}
+		}
 		return fmt.Errorf("codex config/batchWrite: %v", reply.Err)
 	}
 	done, err := codexFolderTrustWriteReply(reply.Stdout)
@@ -280,20 +321,30 @@ func applyPiFolderTrust(c *coopExecRun, wd string) {
 		}
 		return
 	}
-	changed, err := writeFolderTrustJSON(path, func(state map[string]json.RawMessage) (bool, error) {
-		var trusted bool
-		if raw, ok := state[wd]; ok && json.Unmarshal(raw, &trusted) == nil && trusted {
-			return false, nil
-		}
-		state[wd] = json.RawMessage("true")
-		return true, nil
-	}, nil)
+	changed, err := writeFolderTrustJSON(path, piFolderTrustMutation(wd), nil)
 	if err != nil {
 		writeFolderTrustSkip(launch.PiProvider, wd, err.Error())
 		return
 	}
 	if changed {
 		writeFolderTrustGrant(launch.PiProvider, wd, "saved")
+	}
+}
+
+func piFolderTrustMutation(wd string) func(map[string]json.RawMessage) (bool, error) {
+	return func(state map[string]json.RawMessage) (bool, error) {
+		if raw, ok := state[wd]; ok {
+			var trusted bool
+			if err := json.Unmarshal(raw, &trusted); err != nil {
+				return false, fmt.Errorf("decode pi project %q: %w", wd, err)
+			}
+			if !trusted {
+				return false, fmt.Errorf("pi saved denial at %s", wd)
+			}
+			return false, nil
+		}
+		state[wd] = json.RawMessage("true")
+		return true, nil
 	}
 }
 
@@ -362,6 +413,15 @@ func piInteractiveSession(args []string) bool {
 }
 
 func folderTrustWithin(root, dir string) bool {
+	if root == "" || dir == "" {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
 	rel, err := filepath.Rel(root, dir)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
@@ -395,14 +455,30 @@ func writeFolderTrustGrant(provider, key, persistence string) {
 // writeFolderTrustJSON changes one provider record without overwriting a
 // concurrent writer. beforeCompare is a named fault-injection point for the
 // read/rename window and is nil in production.
-func writeFolderTrustJSON(path string, mutate func(map[string]json.RawMessage) (bool, error), beforeCompare func()) (changed bool, returnErr error) {
+func writeFolderTrustJSON(path string, mutate func(map[string]json.RawMessage) (bool, error), beforeCompare func()) (bool, error) {
+	return writeFolderTrustJSONMode(path, true, mutate, beforeCompare)
+}
+
+func writeExistingFolderTrustJSON(path string, mutate func(map[string]json.RawMessage) (bool, error), beforeCompare func()) (bool, error) {
+	return writeFolderTrustJSONMode(path, false, mutate, beforeCompare)
+}
+
+func writeFolderTrustJSONMode(path string, allowCreate bool, mutate func(map[string]json.RawMessage) (bool, error), beforeCompare func()) (changed bool, returnErr error) {
+	if !allowCreate {
+		if _, err := os.Lstat(path); err != nil {
+			return false, err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
 	}
 	deadline := time.Now().Add(2 * time.Second)
+	// Keep the lock file. Unlinking it after unlock lets a waiter hold the old
+	// inode while a later writer locks a new inode; the helper has no safe
+	// unlink handoff.
 	returnErr = lock.WithExclusiveFileLockUntil(path+".amq.lock", func() bool { return time.Now().After(deadline) }, func() error {
 		for attempt := 0; attempt < 2; attempt++ {
-			written, err := writeFolderTrustJSONOnce(path, mutate, beforeCompare)
+			written, err := writeFolderTrustJSONOnce(path, allowCreate, mutate, beforeCompare)
 			if errors.Is(err, errFolderTrustConflict) && attempt == 0 {
 				continue
 			}
@@ -414,9 +490,12 @@ func writeFolderTrustJSON(path string, mutate func(map[string]json.RawMessage) (
 	return changed, returnErr
 }
 
-func writeFolderTrustJSONOnce(path string, mutate func(map[string]json.RawMessage) (bool, error), beforeCompare func()) (bool, error) {
+func writeFolderTrustJSONOnce(path string, allowCreate bool, mutate func(map[string]json.RawMessage) (bool, error), beforeCompare func()) (bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if errors.Is(err, os.ErrNotExist) && !allowCreate {
 		return false, err
 	}
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
