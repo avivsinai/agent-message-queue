@@ -168,7 +168,7 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 		}
 		return 0
 	}
-	document, documentErr := buildRetroDocument(state, cfg, since, reviews, now)
+	document, documentErr := buildRetroDocument(state, cfg, since, reviews && asJSON, now)
 	if documentErr != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", documentErr)
 		return exitGeneral
@@ -194,7 +194,11 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 			err = writeRetroAskRoutes(os.Stdout, retroAskRouteResult{routes: document.AskRoutes, facts: document.AskRouteFacts}, "Ask routes:")
 		}
 		if reviews && err == nil {
-			err = board.WriteRetroReviewText(os.Stdout, *document.Reviews)
+			report, ok := reviewFor(document.Since, now)
+			if !ok {
+				return exitGeneral
+			}
+			err = board.WriteRetroReviewText(os.Stdout, report)
 		}
 	}
 	if err != nil {

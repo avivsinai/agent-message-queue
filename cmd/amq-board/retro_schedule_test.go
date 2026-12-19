@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -505,6 +506,43 @@ func TestRetroSchedulerFutureClaimIsStale(t *testing.T) {
 	got, acquired, err := store.acquire(now)
 	if err != nil || !acquired || got.Token == claim.Token || !got.ClaimedAt.Equal(now) {
 		t.Fatalf("future claim acquire = %+v, %t, %v", got, acquired, err)
+	}
+}
+
+func TestRetroSchedulerIdleSyncWritesNoClaim(t *testing.T) {
+	store := newRetroScheduleStore(t.TempDir())
+	now := time.Date(2026, 12, 21, 7, 30, 0, 0, time.UTC)
+	anchor := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
+	if err := writeRetroScheduleJSON(store.statePath(), retroScheduleState{Schema: retroScheduleSchema, LastSlot: &anchor}); err != nil {
+		t.Fatal(err)
+	}
+	scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, nil)
+	if _, attempted, err := scheduler.Sync(context.Background(), now, time.UTC); attempted || err != nil {
+		t.Fatalf("idle Sync attempted %t, err %v", attempted, err)
+	}
+	if _, err := os.Stat(store.claimPath()); !os.IsNotExist(err) {
+		t.Fatalf("idle Sync left a claim file: %v", err)
+	}
+}
+
+func TestRetroTextWritesHistoryBeforeReviewError(t *testing.T) {
+	// Review finding: text mode must retain main's output before a review error.
+	state := retroCommandFixture()
+	now := state.PublishedAt
+	cfg := board.FileConfig{Board: state.Input.Config}
+	wantCode := 0
+	wantOut, wantErr := captureTestOutput(t, func() {
+		wantCode = retroPublishedAtReviews(state, cfg, "0d", false, false, false, board.Freshness{}, now)
+	})
+	if wantCode != 0 || wantOut == "" || wantErr != "" {
+		t.Fatalf("text fixture code %d, stdout %q, stderr %q", wantCode, wantOut, wantErr)
+	}
+	code := 0
+	gotOut, gotErr := captureTestOutput(t, func() {
+		code = retroPublishedAtReviews(state, cfg, "0d", false, false, true, board.Freshness{}, now)
+	})
+	if code != exitGeneral || gotOut != wantOut || !strings.Contains(gotErr, "model history requires since < until") {
+		t.Fatalf("review error code %d, stdout %q, stderr %q", code, gotOut, gotErr)
 	}
 }
 

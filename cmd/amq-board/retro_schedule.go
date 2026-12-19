@@ -24,7 +24,8 @@ type retroScheduleResult struct {
 type retroScheduleCompute func(context.Context, time.Time) (retroDocument, error)
 
 type retroScheduleMailbox interface {
-	// HasSlot checks new, current, and archived owner mailbox messages.
+	// HasSlot checks new, current, and archived owner mailbox messages and
+	// returns when ctx ends.
 	HasSlot(context.Context, string) (bool, error)
 	// SendRetro sends "Your 2-week retro is ready" with the slot label.
 	SendRetro(context.Context, string) error
@@ -50,6 +51,16 @@ func (s *retroScheduler) RunNow(ctx context.Context, now time.Time, zone *time.L
 func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Location, manual bool) (retroScheduleState, bool, error) {
 	if zone == nil {
 		zone = time.Local
+	}
+	if !manual {
+		preview, err := s.store.Load()
+		if err != nil {
+			return retroScheduleState{}, false, err
+		}
+		throttled := preview.LastFailure != nil && !preview.LastFailure.After(now) && now.Before(preview.LastFailure.Add(retroScheduleRetryDelay))
+		if _, due := retroDueSlot(preview.LastSlot, now, zone); !due || throttled {
+			return preview, false, nil
+		}
 	}
 	claim, acquired, err := s.store.acquire(now)
 	if err != nil || !acquired {
