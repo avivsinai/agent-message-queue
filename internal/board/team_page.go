@@ -36,6 +36,8 @@ type TeamViewPage struct {
 	OwnerSeats            []pageStation           `json:"-"`
 	UsageRoster           []pageSession           `json:"-"`
 	RemovableWorktrees    []pageRemovableWorktree `json:"-"`
+	ListRows              []TeamListRow           `json:"-"`
+	ListFilters           []TeamListFilter        `json:"-"`
 	recordsPresent        bool
 }
 

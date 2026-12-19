@@ -291,6 +291,7 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 
 func buildTeamHTMLViewPage(p *pageData, m Model) TeamViewPage {
 	page := m.TeamPage
+	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org)
 	if p != nil {
 		page.UsageRoster = append(append([]pageSession{}, p.Roster...), p.QuietRoster...)
 	}

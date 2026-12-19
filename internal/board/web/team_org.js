@@ -249,6 +249,24 @@
     if (!selected && teamPanel.coordinator && teamPanel.route) { selected = document.getElementById(teamPanel.route); }
     return selected || null;
   }
+  var teamListFilter = "all";
+  function applyTeamListFilter(container, kind) {
+    var buttons = Array.prototype.slice.call(container.querySelectorAll("[data-team-list-filter]"));
+    var valid = buttons.some(function (button) { return button.getAttribute("data-team-list-filter") === kind; });
+    teamListFilter = valid ? kind : "all";
+    buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.getAttribute("data-team-list-filter") === teamListFilter)); });
+    var shown = 0;
+    Array.prototype.forEach.call(container.querySelectorAll("[data-team-list-row]"), function (row) {
+      var groups = " " + (row.getAttribute("data-team-list-groups") || "") + " ";
+      var visible = teamListFilter === "all" || groups.indexOf(" " + teamListFilter + " ") >= 0;
+      row.hidden = !visible;
+      if (visible) { shown++; }
+    });
+    var empty = container.querySelector("[data-team-list-empty]");
+    if (empty) { empty.hidden = shown !== 0; }
+    var table = container.querySelector("[data-team-list-table]");
+    if (table) { table.hidden = shown === 0; }
+  }
   function syncTeamPanel(view) {
     var selected = teamPanelRouteArticle(view), route = selected ? selected.id : "";
     if (route !== teamPanel.route) {
@@ -259,8 +277,8 @@
       teamPanel.coordinator = false;
       teamPanel.active = false;
     }
-    var parts = teamPanelParts(view), cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]")), coordinatorSection = view.querySelector("[data-team-coordinator]");
-    if (!canvasActive(canvasParts(view))) {
+    var parts = teamPanelParts(view), cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]")).filter(function (entry) { return !entry.hasAttribute("data-team-list-row"); }), coordinatorSection = view.querySelector("[data-team-coordinator]");
+    if (!teamPanelInputActive(canvasParts(view))) {
       cards.forEach(function (card) { card.hidden = true; card.disabled = false; card.removeAttribute("aria-expanded"); card.removeAttribute("aria-controls"); });
       restoreTeamPanelNode();
       if (coordinatorSection) { coordinatorSection.hidden = false; }
@@ -335,6 +353,12 @@
     if (!parts || !parts.container || !parts.frame || !parts.container.classList.contains("is-canvas")) { return false; }
     var overflow = window.getComputedStyle(parts.frame).overflow;
     return overflow === "clip" || overflow === "hidden";
+  }
+  function teamPanelInputActive(parts) {
+    if (canvasActive(parts)) { return true; }
+    if (!parts || !parts.container || !parts.container.classList.contains("is-list")) { return false; }
+    var list = parts.container.querySelector("[data-team-list]");
+    return !!list && !list.hidden && window.getComputedStyle(list).display !== "none";
   }
   function loadCanvasMode(model) {
     if (canvasModeLoaded) { return; }
@@ -535,6 +559,11 @@
     canvasState.mode = mode;
     saveCanvasMode(model);
     parts.container.classList.toggle("is-canvas", mode === "canvas");
+    parts.container.classList.toggle("is-list", mode === "list");
+    var list = parts.container.querySelector("[data-team-list]");
+    if (list) { list.hidden = mode !== "list"; }
+    if (mode === "list") { applyTeamListFilter(parts.container, teamListFilter); }
+    Array.prototype.forEach.call(parts.container.querySelectorAll("[data-team-org-zoom], [data-team-org-fit], [data-team-org-percent]"), function (control) { control.hidden = mode !== "canvas"; });
     parts.frame.tabIndex = mode === "canvas" ? 0 : -1;
     Array.prototype.forEach.call(parts.container.querySelectorAll("[data-team-org-mode]"), function (button) {
       button.setAttribute("aria-pressed", String(button.getAttribute("data-team-org-mode") === mode));
@@ -591,8 +620,11 @@
       boundCanvasContainer = parts.container;
       parts.container.addEventListener("click", function (event) {
         var open = event.target.closest("[data-team-org-open]");
+        var filterButton = event.target.closest("[data-team-list-filter]");
+        if (filterButton && canvasState.mode === "list") { applyTeamListFilter(parts.container, filterButton.getAttribute("data-team-list-filter")); return; }
         if (open) {
-          if (!canvasActive(parts)) { return; }
+          if (!teamPanelInputActive(parts)) { return; }
+          if (open.hasAttribute("data-team-list-row")) { open = open.querySelector("[data-team-list-open]") || open; }
           event.preventDefault();
           var coordinator = open.hasAttribute("data-team-org-coordinator"), lead = open.hasAttribute("data-team-org-lead"), session = open.getAttribute("data-team-session"), handle = open.getAttribute("data-team-handle") || "";
           var view = parts.container.closest(".view");
@@ -604,7 +636,7 @@
             }
           }
           var liveOpen = Array.prototype.filter.call(view.querySelectorAll("[data-team-org-open]"), function (entry) {
-            return entry.getAttribute("data-team-session") === session && (entry.getAttribute("data-team-handle") || "") === handle && entry.hasAttribute("data-team-org-coordinator") === coordinator && entry.hasAttribute("data-team-org-lead") === lead;
+            return !entry.hasAttribute("data-team-list-row") && entry.getAttribute("data-team-session") === session && (entry.getAttribute("data-team-handle") || "") === handle && entry.hasAttribute("data-team-org-coordinator") === coordinator && entry.hasAttribute("data-team-org-lead") === lead;
           })[0] || open;
           var panelNode = openTeamPanel(view, session, handle, liveOpen, coordinator);
           if (panelNode && panelNode.focus) { panelNode.focus({preventScroll:true}); }
