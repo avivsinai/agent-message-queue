@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -197,7 +198,10 @@ func passkeyRoute(ctx context.Context, env board.Env, session string) (boardCont
 		return selected, err
 	}
 	if err := amqroute.ValidateSessionRoot(selected.Root); err != nil {
-		return boardContext{}, exitcode.NotFoundError("no session named %q in this project", session)
+		if errors.Is(err, fs.ErrNotExist) {
+			return boardContext{}, exitcode.NotFoundError("no session named %q in this project", session)
+		}
+		return boardContext{}, err
 	}
 	return selected, nil
 }

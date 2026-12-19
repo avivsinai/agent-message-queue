@@ -993,12 +993,14 @@ func TestPasskeyMutationLockFailsFastBeforeRead(t *testing.T) {
 	}
 }
 
-// Review finding: passkey status must reject a direct folder that is not a session.
+// A session route requires the on-disk session layout and preserves inspection errors.
 func TestPasskeyStatusSessionLayout(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		root      func(*testing.T) string
-		wantLoads int
+		name       string
+		root       func(*testing.T) string
+		wantLoads  int
+		wantError  string
+		permission bool
 	}{
 		{name: "missing agents", root: func(t *testing.T) string {
 			root := filepath.Join(t.TempDir(), "crew")
@@ -1006,7 +1008,7 @@ func TestPasskeyStatusSessionLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 			return root
-		}},
+		}, wantError: "no session named"},
 		{name: "real session", root: func(t *testing.T) string {
 			root := filepath.Join(t.TempDir(), "crew")
 			if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
@@ -1025,7 +1027,22 @@ func TestPasskeyStatusSessionLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 			return root
-		}},
+		}, wantError: "not a direct directory"},
+		{name: "unreadable parent", root: func(t *testing.T) string {
+			if runtime.GOOS == "windows" {
+				t.Skip("chmod does not create an unreadable parent on Windows")
+			}
+			base := t.TempDir()
+			root := filepath.Join(base, "crew")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(base, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(base, 0o700) })
+			return root
+		}, permission: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			clearPasskeyOwnerEnv(t)
@@ -1042,8 +1059,13 @@ func TestPasskeyStatusSessionLayout(t *testing.T) {
 			if store.loads != test.wantLoads || (test.wantLoads == 0) != (err != nil) {
 				t.Fatalf("status: err=%v loads=%d, want loads=%d", err, store.loads, test.wantLoads)
 			}
-			if test.wantLoads == 0 && !strings.Contains(err.Error(), "no session named") {
-				t.Fatalf("refusal = %v", err)
+			if test.wantLoads == 0 {
+				if test.permission && (!errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "no session named")) {
+					t.Fatalf("inspection error = %v", err)
+				}
+				if !test.permission && !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("refusal = %v", err)
+				}
 			}
 		})
 	}
