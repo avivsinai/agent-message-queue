@@ -455,6 +455,35 @@ func hermeticWakeAlive(sessionRoot, handle string) bool {
 	return wake.Exists && wake.Status == wakeLockValid && wake.IdentityConfirmed && wake.Process.Running
 }
 
+func TestStopHermeticTmuxServerAllowsServerExitBeforeKill(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	testenv.LeaveCallerTmux(t)
+	socketDir, err := os.MkdirTemp("/tmp", "amq-tmux-teardown-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	t.Setenv("TMUX_TMPDIR", socketDir)
+	if output, err := exec.Command("tmux", "new-session", "-d", "sleep 60").CombinedOutput(); err != nil {
+		t.Fatalf("start hermetic tmux server: %v\n%s", err, output)
+	}
+	t.Cleanup(func() { _ = exec.Command("tmux", "kill-server").Run() })
+
+	before := beforeHermeticTmuxKillServer
+	defer func() { beforeHermeticTmuxKillServer = before }()
+	beforeHermeticTmuxKillServer = func() {
+		beforeHermeticTmuxKillServer = before
+		if output, err := exec.Command("tmux", "kill-server").CombinedOutput(); err != nil {
+			t.Fatalf("stop hermetic tmux server during teardown: %v\n%s", err, output)
+		}
+	}
+	stopHermeticTmuxServer(t, socketDir, filepath.Join(socketDir, "missing-root"), "unused", false)
+}
+
+var beforeHermeticTmuxKillServer = func() {}
+
 func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string, requireServer bool) {
 	t.Helper()
 	processes, serverFound, wakeFound, err := hermeticTmuxProcesses(socketDir, sessionRoot, handle)
@@ -473,9 +502,10 @@ func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string,
 		t.Fatalf("hermetic tmux pane had no wake lock for %s\n%s", handle, hermeticWakeDiagnostics(socketDir, sessionRoot, handle))
 	}
 	if serverFound {
+		beforeHermeticTmuxKillServer()
 		cmd := exec.Command("tmux", "kill-server")
 		cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+socketDir)
-		if output, err := cmd.CombinedOutput(); err != nil {
+		if output, err := cmd.CombinedOutput(); err != nil && !strings.HasPrefix(string(output), "no server running on ") {
 			t.Fatalf("kill hermetic tmux server: %v\n%s", err, output)
 		}
 	}
