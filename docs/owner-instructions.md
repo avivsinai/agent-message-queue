@@ -253,9 +253,45 @@ amq instruction start-numbering --root /path/to/queue --me user --json
 
 The command is owner-only and idempotent. It refuses a base or session that
 already has owner records: import the existing numbers first. It also refuses
-a session root. Existing unaliased records wait for the import or backfill
-path. A root with only native owner records has no bundle to import, so it
-cannot start numbering until backfill ships.
+a session root. For a root that already has native records, preview and
+confirm backfill from the unpinned owner terminal:
+
+```sh
+amq instruction backfill --root /path/to/queue --me user --dry-run --json
+amq instruction backfill --root /path/to/queue --me user --confirm <plan-sha256> --json
+```
+
+The preview binds the exact assignments and shows counts and number ranges.
+Missing native records append in `(created, canonical ID, target root)` order.
+Imported and existing native aliases never move, so native source times do not
+interleave with legacy imported numbers. Import first, then backfill. A later
+import whose legacy numbers overlap backfilled numbers refuses with
+`duplicate_number` instead of moving aliases. Confirmation scans before the
+alias lock and rechecks only history filenames under it. A changed history is
+scanned again after releasing the lock. Three changing attempts refuse with
+`history_changed`. One atomic write commits the batch. After confirmation,
+new native records number exactly as after `start-numbering`; running
+`start-numbering` later returns `started: false` without rewriting the
+sidecar. A changed plan requires a new dry-run. Repeating the dry-run and
+confirmation after a commit is a no-op.
+
+A native record committed during a backfill can still exceed its 750 ms alias
+lock wait and defer its alias. Run backfill again to repair any deferred
+alias. Damaged record projections are listed in `skipped` with their reasons;
+valid records still receive aliases even when only their lifecycle projection
+is damaged. Sessions that cannot be opened or whose owner outbox cannot be
+stat'ed are also listed in `skipped`. Sessions without an owner outbox are
+ignored. An unreadable inbox under a readable owner outbox aborts the whole
+plan. Run `amq instruction list --root /path/to/queue --json` and
+`amq doctor --root /path/to/queue --json` to inspect damaged evidence. The
+sidecar has a 16 MiB whole-batch limit. An oversized root stays
+canonical-ID-only: move future work to a new base root and start numbering
+there. Numbering the old root requires a separate sidecar format or retention
+change, not a partial backfill.
+
+Backfill reads Claude and Pi capture records through the same record path.
+Claude and Pi owner input is captured. Codex and agy owner input is not
+captured.
 
 Writer use requires a release that contains the display-alias reader. Hosts
 that run `amq-zap` on a numbered root need that reader release or newer.
@@ -269,16 +305,16 @@ separate commits, so a crash, lock timeout, or staged capture can leave an
 alias missing until a later backfill. This never rolls back the canonical
 record. During a pending import, a native record still commits without an
 alias. Rerun the pending import to clear the reservation. Import completion
-does not allocate an alias for that native record; it remains unaliased in
-this release. Later native records can receive aliases after the import
-completes.
+does not allocate an alias for that native record. Run backfill after the
+import completes to allocate it. Later native records can receive aliases
+after the import completes.
 
 Writer fields have these meanings:
 
 | Field | Meaning |
 | --- | --- |
 | `next` | The next unused positive number for each kind. It is greater than every allocated or imported number of that kind. |
-| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases and remain unaliased in this release. Rerun the pending import to clear the reservation and allow later native aliases. |
+| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases. Rerun the pending import to clear the reservation, then run backfill for those records and allow later native aliases. |
 | `import_batch` | Present only while pending. `sha256`, `max`, and `reserved_at` bind the exact bundle and its reserved maxima. |
 | `last_import_abort` | Reserved for a future import abort. This release preserves it but never writes it. The reserved range stays used, so numbers are not reused. |
 

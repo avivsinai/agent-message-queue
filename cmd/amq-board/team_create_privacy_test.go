@@ -67,6 +67,44 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 	}
 }
 
+func TestTeamNewCLIFieldsClassified(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed struct {
+		Defaults map[string]bool `json:"team_defaults"`
+		CLI      map[string]bool `json:"team_new_cli"`
+	}
+	if err := json.Unmarshal(data, &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"Seats", "Launcher"} {
+		if public, classified := reviewed.Defaults[field]; !classified || public {
+			t.Errorf("team defaults field %s: classified=%t public=%t", field, classified, public)
+		}
+	}
+	for _, test := range []struct {
+		typeOf reflect.Type
+		prefix string
+	}{
+		{typeOf: reflect.TypeOf(teamNewPreview{})},
+		{typeOf: reflect.TypeOf(teamNewSeatPreview{}), prefix: "Seat."},
+	} {
+		for i := 0; i < test.typeOf.NumField(); i++ {
+			field := test.typeOf.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
+			name := test.prefix + field.Name
+			public, classified := reviewed.CLI[name]
+			if !classified || public {
+				t.Errorf("team new CLI field %s: classified=%t public=%t", name, classified, public)
+			}
+		}
+	}
+}
+
 func teamPrivateValuePresent(data []byte, value string) bool {
 	if value == "" {
 		return false
