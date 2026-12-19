@@ -95,8 +95,8 @@ func TestDialogSignedAllowUsesSignoffWithoutClientHold(t *testing.T) {
 		t.Fatal("dialog click block not found")
 	}
 	harness := `const assert = require("assert");
-var click, signoffCalls = 0, holds = 0, fetches = 0;
-var row = {dataset:{dialogItem:"agent-dialog/d-1",dialogDigest:"sha256:dialog"}};
+var click, signoffCalls = 0, holds = 0, fetches = 0, answerText = "";
+var row = {dataset:{dialogItem:"agent-dialog/d-1",dialogDigest:"sha256:dialog"}, querySelectorAll(){return [{hidden:false}];}};
 var button = {dataset:{dialogOption:"1",dialogChoice:"Allow once",dialogSignoff:"true"}, disabled:false, textContent:"Allow once",
   closest(selector){if (selector === "[data-dialog-item]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
 var content = {addEventListener(name, fn){if (name === "click") click = fn;}};
@@ -106,16 +106,17 @@ var window = {amqInboxKeys:{holdThenSend(){holds++;}}};
 var document = {body:{dataset:{answerHoldMs:"15000"}}};
 function disable() {}
 function stale() { return false; }
-function result() {}
+function result(target, text) { assert.strictEqual(target, row); answerText = text; }
 function fetch() { fetches++; throw new Error("ordinary dialog POST reached"); }
-async function signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "1"); assert.strictEqual(payload.expect, "sha256:dialog"); return null; }
+async function signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "1"); assert.strictEqual(payload.expect, "sha256:dialog"); return {response:{ok:true,status:200},reply:{id:"d-1",ok:true,replayed:true}}; }
 ` + source[start:start+end] + `
 (async function () {
   await click({target:button});
   assert.strictEqual(signoffCalls, 1);
   assert.strictEqual(holds, 0);
   assert.strictEqual(fetches, 0);
-  console.log("signed dialog uses passkey flow without a client hold");
+  assert.strictEqual(answerText, "Already approved; nothing new was sent.");
+  console.log("signed dialog uses passkey flow and reports exact replay");
 })().catch(function (err) { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-")

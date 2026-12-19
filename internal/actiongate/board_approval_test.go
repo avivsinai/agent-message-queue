@@ -105,6 +105,10 @@ func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	rootBefore := actionGateTreeDigest(t, store.root.Base())
 	dialogBefore := actionGateTreeDigest(t, dir)
 	replayed, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(5*time.Second))
+	if !replayed.Replayed {
+		t.Fatal("exact replay did not report its read-only result")
+	}
+	replayed.Replayed = false
 	if err != nil || !reflect.DeepEqual(replayed, first) {
 		t.Fatalf("exact replay = %+v, %v; first = %+v", replayed, err, first)
 	}
@@ -172,10 +176,18 @@ func TestRecordBoardApprovalConcurrentReplay(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
+	replays := 0
 	for index := range results {
+		if results[index].Replayed {
+			replays++
+		}
+		results[index].Replayed = false
 		if errs[index] != nil || results[index].Decision != gate.Allow || !reflect.DeepEqual(results[index], results[0]) {
 			t.Fatalf("concurrent result %d = %+v, %v", index, results[index], errs[index])
 		}
+	}
+	if replays != 1 {
+		t.Fatalf("concurrent replay reports = %d, want 1", replays)
 	}
 	request, err := store.View(id, testTime.Add(2*time.Second))
 	if err != nil {

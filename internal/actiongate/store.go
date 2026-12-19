@@ -40,6 +40,7 @@ type Authorization struct {
 	Fingerprint string    `json:"fingerprint,omitempty"`
 	AttemptID   string    `json:"attempt_id,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at,omitempty"`
+	Replayed    bool      `json:"-"`
 }
 
 func denied(reason string) (Authorization, error) {

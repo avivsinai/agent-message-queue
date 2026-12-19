@@ -50,6 +50,8 @@ type InboxDialog struct {
 	ToolCallID      string
 	ApprovalOption  string
 	ApprovalLabel   string
+	ApprovalTool    string
+	ApprovalText    string
 	ApprovalRoute   *ToolApprovalRoute
 }
 
@@ -105,11 +107,14 @@ func SelectDialogApprovalReplay(m Model, requestID, toolCallID string) (InboxDia
 		selected = InboxDialog{ID: request.ID, Binding: record.dialogBinding,
 			Digest:  dialog.BoardActionDigest(dialog.RequestDigest(raw), boardBinding),
 			Options: map[string]int{}, Permission: true, ApprovalRequest: requestID, ToolCallID: toolCallID, ApprovalRoute: record.Route}
+		if request.Complete && !request.Truncated && clean(request.Tool) == request.Tool && clean(request.Text) == request.Text {
+			selected.ApprovalTool, selected.ApprovalText = request.Tool, request.Text
+		}
 		for _, option := range request.Options {
 			number := strconv.Itoa(option.N)
 			selected.Options[number] = option.N
 			selected.OptionNumbers = append(selected.OptionNumbers, option.N)
-			if !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" {
+			if !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" && selected.ApprovalText != "" && selected.ApprovalTool != "" {
 				if selected.ApprovalOption != "" {
 					return InboxDialog{}, false
 				}
@@ -297,6 +302,9 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: dialog.BoardActionDigest(item.Digest, item.Route), Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
 	if validGated {
 		route.ApprovalRequest, route.ToolCallID = req.ApprovalRequest, req.ToolCallID
+		if req.Complete && !req.Truncated && clean(req.Tool) == req.Tool && clean(req.Text) == req.Text {
+			route.ApprovalTool, route.ApprovalText = req.Tool, req.Text
+		}
 		if m.ToolApprovals != nil {
 			for _, record := range m.ToolApprovals.Records {
 				if record.ID != req.ApprovalRequest || record.toolCallID != req.ToolCallID || record.Route == nil || record.Status != "pending" || record.requestedChannel == "external" {
@@ -327,7 +335,7 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 		owner.Summary = "Deny here or answer in the agent's terminal. Allow requires signed owner approval."
 		owner.NoAnswer = "Allow is not available on this board yet. Answer in terminal to inspect the full request."
 		for _, option := range req.Options {
-			if validGated && !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" {
+			if validGated && route.ApprovalText != "" && route.ApprovalTool != "" && !option.Deny && option.Scope == dialog.ScopeOnce && option.Value == "allow" {
 				if route.ApprovalOption != "" {
 					return dialogOwnerItemFromRequest(m, DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
 				}
@@ -341,10 +349,7 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 			}
 			route.Options[strconv.Itoa(option.N)] = option.N
 		}
-		if validGated {
-			if route.ApprovalOption == "" {
-				return dialogOwnerItemFromRequest(m, DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
-			}
+		if validGated && route.ApprovalOption != "" {
 			owner.NoAnswer = ""
 		}
 	}

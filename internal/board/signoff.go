@@ -132,7 +132,7 @@ func DialogAnswerBinding(q AnswerRequest, selected InboxDialog, toolDigest, cred
 		binding.RouteRootID, binding.RouteScope = selected.ApprovalRoute.RootID, selected.ApprovalRoute.Scope
 	}
 	if q.Action != ActionDialogAnswer || q.Text != "" || q.Expect != selected.Digest ||
-		q.Option == "" || q.Option != selected.ApprovalOption || binding.OptionLabel == "" || binding.RequestID == "" || binding.ToolCallID == "" ||
+		q.Option == "" || q.Option != selected.ApprovalOption || binding.OptionLabel == "" || selected.ApprovalTool == "" || selected.ApprovalText == "" || binding.RequestID == "" || binding.ToolCallID == "" ||
 		binding.RouteRootID == "" || len(toolDigest) != 64 {
 		return DialogSignoffBinding{}, errors.New("dialog approval identity changed; refresh the board")
 	}

@@ -80,7 +80,7 @@ func (s *Store) RecordBoardApproval(requestID, toolCallID string, proof BoardSig
 					return fmt.Errorf("%w: board approval has no original reservation", ErrBoardDecisionConflict)
 				}
 				auth = Authorization{Decision: gate.Allow, Reason: "owner approved exact action", Action: r.Action, Target: r.Target,
-					RequestID: r.ID, AttemptID: r.Attempt, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}
+					RequestID: r.ID, AttemptID: r.Attempt, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt, Replayed: true}
 				return errReadOnly
 			}
 			return fmt.Errorf("%w: approved request has no exact board replay", ErrBoardDecisionConflict)

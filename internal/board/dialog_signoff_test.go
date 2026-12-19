@@ -29,6 +29,7 @@ func newDialogSignoffFixture(t *testing.T) *dialogSignoffFixture {
 	f.current = InboxDialog{ID: dialogSignoffID, Binding: "binding-one", Digest: dialogSignoffDigest,
 		Options: map[string]int{"1": 1, "2": 2}, OptionNumbers: []int{1, 2}, Permission: true,
 		ApprovalRequest: dialogSignoffRequest, ToolCallID: "tool-call-one", ApprovalOption: "1", ApprovalLabel: "Allow once",
+		ApprovalTool: "Bash", ApprovalText: "Review exact tool input",
 		ApprovalRoute: &ToolApprovalRoute{RootID: "root-one"}}
 	f.live.model.Inbox.Items = []OwnerItem{{ID: "agent-dialog/" + dialogSignoffID, dialog: &f.current}}
 	f.live.DialogSignoff = func(_ Model, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
@@ -134,6 +135,27 @@ func TestDialogSignoffRejectsCrossDomainReplay(t *testing.T) {
 				t.Fatalf("cross-domain verify HTTP %d submissions=%d", response.Code, f.count())
 			}
 		})
+	}
+}
+
+func TestDialogSignoffBindsAssertionToNonce(t *testing.T) {
+	// Review finding: an assertion for one challenge must not verify with a new nonce.
+	f := newDialogSignoffFixture(t)
+	first, second := f.issueDialog(t), f.issueDialog(t)
+	challenge, err := base64.RawURLEncoding.DecodeString(first.Challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
+	response := signoffPOST(f.live, "signoff/verify", signoffWire{
+		Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest,
+		Nonce: second.Nonce, CredentialID: first.CredentialID, ClientData: clientData, Authenticator: authData, Signature: signature,
+	}, "localhost:1234", "http://localhost:1234", "write-token")
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("old assertion with new nonce = %d: %s", response.Code, response.Body)
+	}
+	if len(f.submissions) != 0 {
+		t.Fatal("old assertion entered the commit window")
 	}
 }
 

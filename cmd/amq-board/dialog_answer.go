@@ -142,8 +142,6 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			return refuse(err.Error())
 		}
 		defer func() { _ = handle.close() }()
-		record, viewErr := handle.store.View(fresh.RequestID, now)
-		result.Replayed = viewErr == nil && record.Status == actiongate.Approved
 		auth, err := handle.store.RecordBoardApproval(fresh.RequestID, fresh.ToolCallID, proof, now)
 		if errors.Is(err, actiongate.ErrBoardDecisionConflict) {
 			return refuse("the dialog changed or was already answered; refresh the board")
@@ -153,7 +151,7 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 			result.Indeterminate = true
 			return refuse("answer not recorded or already answered; refresh before retrying")
 		}
-		result.ID, result.OK = selected.ID, true
+		result.ID, result.OK, result.Replayed = selected.ID, true, auth.Replayed
 		return result
 	}
 	if selected.ApprovalRequest != "" && q.Option == selected.ApprovalOption {

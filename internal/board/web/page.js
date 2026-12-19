@@ -1697,7 +1697,11 @@
           if (response.ok && reply && reply.ok && reply.id === dialogID) {
             row.dataset.delivery = "sent";
             row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
-            result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
+            if (reply.replayed) {
+              result(row, "Already approved; nothing new was sent.", "Update shows the dialog outcome.", false);
+            } else {
+              result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
+            }
           } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
             failed("Not recorded: " + reply.reason + ".");
           } else { unconfirmed(); }

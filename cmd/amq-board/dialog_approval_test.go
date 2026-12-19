@@ -184,7 +184,7 @@ func TestDialogSignedAllowAndExactReplay(t *testing.T) {
 }
 
 func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
-	for _, kind := range []string{"missing proof", "owner verified record", "nil opener", "changed request", "terminal wins"} {
+	for _, kind := range []string{"missing proof", "owner verified record", "nil opener", "changed request", "binding relaunch", "terminal wins"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSignedDialogFixture(t)
 			q := f.request("1")
@@ -207,6 +207,11 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 				request.Text = "changed after verification"
 				raw, _ := json.Marshal(request)
 				if err := os.WriteFile(filepath.Join(f.dialogDir, "requests", f.dialogID+".json"), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "binding relaunch":
+				// The proof and final write stay inside the hold; only the binding incarnation changes.
+				if err := binding.WriteNamed(binding.Binding{Name: f.bindingName, Root: f.route.Path, Target: "claude:signed-dialog", Harness: "claude", NativeSession: "relaunched-session", BoundAt: "2026-12-15T00:00:01Z"}); err != nil {
 					t.Fatal(err)
 				}
 			case "terminal wins":

@@ -172,10 +172,15 @@ A terminal-channel permission dialog can instead offer `Allow once` through
 the board passkey flow. Its verified proof binds the exact request, tool call,
 dialog, request body, selected option and tool digest. The server consumes the
 challenge after the Undo hold and records the approval through
-`RecordBoardApproval`; an unsigned Allow writes nothing. Dialog Deny keeps its
+`RecordBoardApproval`. The write-token page shows the exact tool and full
+request text before the passkey prompt. Signed Allow requires complete,
+untruncated, display-safe text; otherwise Allow stays terminal-only. The
+public model still omits the request text. An unsigned Allow writes nothing.
+Dialog Deny keeps its
 two-click confirmation and uses the existing denial recorder. External
-approval and the permission-learning user-wide settings answer remain
-terminal-only. The server derives the tool-call ID, verified operation digest, root and
+approval keeps its existing passkey-signed phone retry. Permission-learning
+writes keep their separate signed answer digest domain. The server derives
+the tool-call ID, verified operation digest, root and
 membership. Pending queue requests must match the published roster seat and
 exact `ready` harness conversation; revoked conversations retain history only.
 Native requests use their exact trusted native binding and harness session.
@@ -192,6 +197,12 @@ receipt and intent is idempotent. A different receipt cannot replace the first
 decision. A spent approval cannot be reopened; an expired one grants no new
 execution. The board never executes
 the tool call.
+
+Board approvals store `owner_proof_by=board`. Older releases reject that
+value and fail closed on the action-gate state. Restore this or a newer
+release after a downgrade. Discarding the action-gate state file also
+discards approval history and needs explicit owner acceptance; no automatic
+downgrade rewrite exists.
 ## Doctor self-test
 
 When Claude settings exist, `amq doctor` locates the installed AMQ

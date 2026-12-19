@@ -149,7 +149,7 @@ func TestAttachDialogsGatedPermissionShowsSignedAllow(t *testing.T) {
 	now := time.Now().UTC()
 	requestID := "g-0123456789abcdef0123456789abcdef"
 	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindPermission,
-		Text: "Review exact tool input", OpenedAt: now.Add(-10 * time.Minute), Tool: "Bash",
+		Text: "Review exact tool input", OpenedAt: now.Add(-10 * time.Minute), Tool: "Bash", Complete: true,
 		ApprovalRequest: requestID, ToolCallID: "tool-call-one",
 		Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce},
 			{N: 3, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
@@ -171,6 +171,45 @@ func TestAttachDialogsGatedPermissionShowsSignedAllow(t *testing.T) {
 	if !strings.Contains(text, `data-dialog-signoff="true"`) || !strings.Contains(text, `data-dialog-option="1"`) ||
 		!strings.Contains(text, `data-dialog-deny="3"`) || !strings.Contains(text, dialog.BoardActionDigest("sha256:private-request-digest", route)) {
 		t.Fatalf("signed dialog controls = %s", text)
+	}
+	if !strings.Contains(text, "Tool: <code>Bash</code>") || !strings.Contains(text, "<pre>Review exact tool input</pre>") {
+		t.Fatalf("signed card does not show the exact request: %s", text)
+	}
+	encoded, err := json.Marshal(model.Inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var publicPage strings.Builder
+	if err := WriteLiveHTML(&publicPage, model); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), req.Text) || strings.Contains(publicPage.String(), req.Text) {
+		t.Fatal("request text escaped the write-token display path")
+	}
+}
+
+func TestAttachDialogsIncompleteGatedPermissionKeepsAllowInTerminal(t *testing.T) {
+	now := time.Now().UTC()
+	requestID := "g-0123456789abcdef0123456789abcdef"
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindPermission,
+		Text: "incomplete tool input", OpenedAt: now.Add(-10 * time.Minute), Tool: "Edit", Complete: false,
+		ApprovalRequest: requestID, ToolCallID: "tool-call-one",
+		Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce},
+			{N: 3, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+	model := Model{GeneratedAt: now, Config: DefaultConfig(), ToolApprovals: &ToolApprovals{Records: []ToolApproval{{
+		ID: requestID, toolCallID: "tool-call-one", Status: "pending", requestedChannel: "terminal", Route: &ToolApprovalRoute{RootID: "root-one"},
+	}}}}
+	AttachDialogs(&model, []DialogItem{{ID: req.ID, Request: req, Digest: "sha256:private-request-digest"}})
+	selected, ok := SelectDialog(model, "agent-dialog/"+req.ID)
+	if ok && selected.ApprovalOption != "" {
+		t.Fatalf("incomplete request has signed Allow: %+v", selected)
+	}
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "fixture", ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), `data-dialog-signoff="true"`) || !strings.Contains(page.String(), `data-dialog-deny="3"`) {
+		t.Fatalf("incomplete request controls = %s; want Deny only", page.String())
 	}
 }
 
