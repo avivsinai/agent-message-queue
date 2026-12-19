@@ -225,6 +225,9 @@ const window = {
   dispatchEvent(event){dispatched.push(event.type);},
   addEventListener(name, fn){if (name === "pagehide") pagehide = fn;}};
 makeRow("");
+// Review finding: j/k navigation must skip rows hidden by the type filter.
+const filteredRow = {hidden:true, dataset:{question:"filtered"}, focus(){throw new Error("filtered row received focus");}, closest(){return this;}, querySelector(selector){if (selector === ".answer-controls") return controls; if (selector === ".answer-result") return result; if (selector === ".answer-note") return note; return null;}, querySelectorAll(){return [];}};
+inbox.rows.push(filteredRow);
 const context = {document, window, Map, WeakMap, Number, console, Event:function(type){this.type = type;}, writeToken:"token",
   confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
@@ -252,6 +255,9 @@ function key(value, target, extra) {
 function newRow(door) { makeRow(door); }
 function focus(target) { activeElement = target; if (focusin) focusin({target:target}); }
 function click(target) { clicks.forEach(fn => fn({target:target, preventDefault(){}})); }
+
+key("j", row);
+assert.strictEqual(activeElement, row, "j focused a row hidden by the type filter");
 
 newRow("");
 key("2");

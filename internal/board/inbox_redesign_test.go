@@ -10,10 +10,11 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey, Inbox: Inbox{
 		Items: []OwnerItem{
-			{ID: "decision", Kind: "question", Title: "Pick a path", Options: []OwnerOption{{Label: "A"}}, Since: now.Add(-time.Hour)},
+			{ID: "decision", Kind: "decision", Title: "Pick a path", Options: []OwnerOption{{Label: "A"}}, Since: now.Add(-time.Hour)},
 			{ID: "permission", Kind: "question", Title: "Allow a tool", ToolApproval: &InboxToolApproval{}, Since: now.Add(-2 * time.Hour)},
-			{ID: "instruction", Kind: "instruction", Title: "Keep the rule", Since: now.Add(-3 * time.Hour)},
+			{ID: "review", Kind: "review_request", Title: "Review the change", Since: now.Add(-3 * time.Hour)},
 			{ID: "question", Kind: "question", Title: "Plain question", Since: now.Add(-4 * time.Hour)},
+			{ID: "undated", Kind: "question", Title: "Undated question"},
 		},
 		Answered: []AnsweredItem{{ID: "answered", Title: "Answered question", Answer: "Use A", AnsweredAt: now.Add(-time.Hour)}},
 		Mail:     []OwnerMail{{Session: "s1", Unread: 2, OldestAgeSeconds: 60}},
@@ -28,6 +29,9 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}
 	m.Requests.Recent = []Request{request("open", true, nil), request("replied", true, []string{"answer"}), request("unknown", false, nil)}
 	page := buildInboxHTMLPage(m, "", map[string]bool{"teams": true, "work": true})
+	if page.Oldest != "4 h" {
+		t.Fatalf("oldest = %q, want the oldest dated item", page.Oldest)
+	}
 	if page.MailUnread != 5 || page.BetweenOpen != 1 || page.BetweenReplied != 1 || page.BetweenUnknown != 1 {
 		t.Fatalf("tab counts = mail %d, open %d, replied %d, unknown %d", page.MailUnread, page.BetweenOpen, page.BetweenReplied, page.BetweenUnknown)
 	}
@@ -35,7 +39,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	for _, filter := range page.Filters {
 		counts[filter.Kind] = filter.Count
 	}
-	for kind, want := range map[string]int{"all": 4, "decision": 1, "question": 1, "instruction": 1, "permission": 1} {
+	for kind, want := range map[string]int{"all": 5, "decision": 1, "question": 2, "approval": 1, "review": 1} {
 		if counts[kind] != want {
 			t.Errorf("filter %s = %d, want %d", kind, counts[kind], want)
 		}
@@ -48,8 +52,8 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	for _, want := range []string{
 		`href="#inbox"`, `href="#inbox/mail"`, `href="#inbox/answered"`, `href="#inbox/between"`,
 		`data-inbox-panel="waiting"`, `data-inbox-panel="mail"`, `data-inbox-panel="answered"`, `data-inbox-panel="between"`,
-		`data-inbox-kind="decision"`, `data-inbox-kind="permission"`, `data-inbox-kind="instruction"`, `data-inbox-kind="question"`,
-		"No reply yet", "Reply observed", "Replies not assessed", "amq thread", "5 new",
+		`data-inbox-kind="decision"`, `data-inbox-kind="approval"`, `data-inbox-kind="review"`, `data-inbox-kind="question"`,
+		"No reply yet", "Reply observed", "Replies not assessed", "amq thread", "5 new", "teams are open",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox lacks %q", want)
@@ -62,6 +66,31 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}
 	if strings.Contains(html, "amq thread") && strings.Contains(html, "--team") {
 		t.Fatal("Between agents uses an invented --team flag")
+	}
+}
+
+func TestInboxFiltersUseProductionItemKinds(t *testing.T) {
+	// Review finding: filter chips use the kinds emitted by the Inbox projection.
+	kinds := []string{"question", "todo", "review_request"}
+	var messages []Message
+	for _, kind := range kinds {
+		messages = append(messages, requestMessage(kind, kind, "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow))
+	}
+	m := requestSnapshot(messages...).Project(DefaultConfig(), requestNow, "test")
+	page := buildInboxHTMLPage(m, "", nil)
+	got := map[string]string{}
+	for _, item := range page.Items {
+		got[item.Title] = item.FilterKind
+	}
+	for kind, want := range map[string]string{"question": "question", "todo": "question", "review_request": "review"} {
+		if got["subject "+kind] != want {
+			t.Errorf("production %s filter = %q, want %q (all rows: %+v)", kind, got["subject "+kind], want, page.Items)
+		}
+	}
+	for kind, want := range map[string]string{"decision": "decision", "task": "task", "bead": "task", "tool_approval": "approval", "permission": "permission", "prompt": "permission"} {
+		if got := ownerItemFilterKind(OwnerItem{Kind: kind}); got != want {
+			t.Errorf("%s filter = %q, want %q", kind, got, want)
+		}
 	}
 }
 

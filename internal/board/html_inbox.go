@@ -243,16 +243,20 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 
 func ownerItemFilterKind(it OwnerItem) string {
 	switch {
-	case it.ToolApproval != nil || it.dialog != nil || it.permissionLearning:
-		return "permission"
-	case it.Kind == "approval":
+	case it.ToolApproval != nil || it.Kind == "tool_approval":
 		return "approval"
-	case it.Kind == "instruction":
-		return "instruction"
-	case len(it.Options) > 0:
+	case it.dialog != nil || it.permissionLearning || it.Kind == "permission" || it.Kind == "prompt":
+		return "permission"
+	case it.Kind == "decision":
 		return "decision"
-	default:
+	case it.Kind == "question" || it.Kind == "todo":
 		return "question"
+	case it.Kind == "review_request":
+		return "review"
+	case it.Kind == "task" || it.Kind == "bead":
+		return "task"
+	default:
+		return ""
 	}
 }
 
@@ -268,8 +272,8 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 	}
 	p.HasTeams, p.HasWork = available["teams"], available["work"]
-	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: len(p.Items)})
-	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"instruction", "Instructions"}, {"permission", "Permissions"}} {
+	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count})
+	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"permission", "Permissions"}, {"review", "Reviews"}, {"task", "Tasks"}} {
 		filter := pageInboxFilter{Kind: kind.id, Label: kind.label}
 		for _, item := range p.Items {
 			if item.FilterKind == kind.id {
@@ -280,6 +284,9 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	}
 	var oldest time.Time
 	for _, item := range m.Inbox.Items {
+		if item.Since.IsZero() {
+			continue
+		}
 		if oldest.IsZero() || item.Since.Before(oldest) {
 			oldest = item.Since
 		}

@@ -3,7 +3,7 @@
   var holds = new Map();
 
   function rows(list) {
-    return Array.prototype.slice.call(list.querySelectorAll("[data-question]"));
+    return Array.prototype.slice.call(list.querySelectorAll("[data-question]")).filter(function (row) { return !row.hidden; });
   }
   function options(row) {
     return Array.prototype.slice.call(row.querySelectorAll("[data-option]"));

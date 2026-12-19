@@ -74,11 +74,14 @@ func TestPageScriptRouteFocusesInboxHeading(t *testing.T) {
 const vm = require("vm");
 const heading = {tabIndex:0, setAttribute(){}, removeAttribute(){}, addEventListener(){}, focus(){context.focused = this;}};
 const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(selector){return selector === "h1" ? heading : null;}, querySelectorAll(){return [];}};
+const details = {open:false};
+const answeredHeading = {tabIndex:0, closest(selector){return selector === "details" ? details : null;}, focus(){context.focused = this;}};
+const answered = {matches(){return false;}, closest(selector){return selector === ".view" ? inbox : null;}, querySelector(selector){return selector === "h2" ? answeredHeading : null;}, scrollIntoView(){}};
 const work = {dataset:{view:"work"}, hidden:false, querySelector(){return null;}};
 const root = {setAttribute(){}};
 const context = {
   views:[inbox, work], links:[], root, current:undefined, keyboardNav:true, olderToggle:null, olderGroup:null,
-  document:{body:{dataset:{defaultView:"inbox"}}, activeElement:null, getElementById(){return null;}, addEventListener(){}},
+  document:{body:{dataset:{defaultView:"inbox"}}, activeElement:null, getElementById(id){return id === "inbox/answered" ? answered : null;}, addEventListener(){}},
   window:{location:{hash:"#inbox"}, sessionStorage:{setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
   saved:{}, hashTarget(){return null;}, filter(){}, save(){}, say(){}
 };
@@ -86,6 +89,9 @@ vm.createContext(context);
 vm.runInContext(SOURCE, context);
 context.selectView(true);
 if (context.focused !== heading) throw new Error("Inbox route did not focus its h1");
+// Review finding: Answered focuses a visible heading, not one inside closed details.
+context.window.location.hash = "#inbox/answered"; context.selectView(true);
+if (!details.open || context.focused !== answeredHeading) throw new Error("Answered heading stayed inside closed details");
 `
 	runPageScript(t, harness, block)
 }
