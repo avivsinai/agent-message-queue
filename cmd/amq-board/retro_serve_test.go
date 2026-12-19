@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,12 +54,13 @@ func publishRetroServeRequest(t *testing.T, store board.Store, now time.Time) {
 	}
 }
 
-func TestProductionRetroUsesCurrentSnapshotAndRefusesBrokenConfig(t *testing.T) {
+func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	store, _ := retroServeStore(t)
+	project := t.TempDir()
 	mail := &retroScheduleFakeMail{labels: map[string]bool{}}
-	scheduler := newProductionRetroScheduler(store, "", nil)
+	scheduler := newProductionRetroScheduler(store, project, nil)
 	scheduler.mail = mail
-	first := time.Date(2026, 11, 23, 6, 30, 0, 0, time.UTC)
+	first := time.Date(2026, 11, 9, 6, 30, 0, 0, time.UTC)
 	result, attempted, err := scheduler.Sync(context.Background(), first, time.UTC)
 	if err != nil || !attempted || result.Result == nil || result.Result.View == nil || result.Result.View.Requests != 0 {
 		t.Fatalf("first Retro = %+v, attempted %t, %v", result.Result, attempted, err)
@@ -69,15 +71,49 @@ func TestProductionRetroUsesCurrentSnapshotAndRefusesBrokenConfig(t *testing.T) 
 	if err != nil || !attempted || result.Result == nil || result.Result.View == nil || result.Result.View.Requests != 1 {
 		t.Fatalf("second Retro = %+v, attempted %t, %v", result.Result, attempted, err)
 	}
-	if err := os.MkdirAll(filepath.Join(store.Dir, ".amq"), 0o700); err != nil {
+	open := 0
+	for _, seat := range result.Result.View.Seats {
+		open += seat.Open
+	}
+	if open != 1 {
+		t.Fatalf("default open requests = %d, want 1", open)
+	}
+	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(store.Dir, ".amq", "board.json"), []byte("{"), 0o600); err != nil {
+	configPath := filepath.Join(project, ".amq", "board.json")
+	if err := os.WriteFile(configPath, []byte(`{"obligation_max_age":"0"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, attempted, err = scheduler.RunNow(context.Background(), second.Add(time.Hour), time.UTC)
+	third := second.AddDate(0, 0, 14)
+	result, attempted, err = scheduler.Sync(context.Background(), third, time.UTC)
+	if err != nil || !attempted || result.Result == nil || result.Result.View == nil {
+		t.Fatalf("project-config Retro = %+v, attempted %t, %v", result.Result, attempted, err)
+	}
+	open = 0
+	for _, seat := range result.Result.View.Seats {
+		open += seat.Open
+	}
+	if open != 0 {
+		t.Fatalf("project obligation_max_age was ignored: %d open", open)
+	}
+	runner := &retroMailRunner{}
+	production := newProductionRetroScheduler(store, project, runner)
+	if err := store.Commit(context.Background(), board.Acquisition{ProjectID: store.ProjectID, NotifierHandle: "fresh-notifier"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := production.mail.SendRetro(context.Background(), "retro-slot-notifier"); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 1 || !strings.Contains(strings.Join(runner.calls[0], " "), "--me fresh-notifier") {
+		t.Fatalf("runtime notifier argv = %v", runner.calls)
+	}
+	if err := os.WriteFile(configPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, attempted, err = scheduler.RunNow(context.Background(), third.Add(time.Hour), time.UTC)
 	if !attempted || err == nil {
-		t.Fatalf("broken config run = attempted %t, %v", attempted, err)
+		t.Fatalf("broken project config run = attempted %t, %v", attempted, err)
 	}
 }
 

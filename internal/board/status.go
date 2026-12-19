@@ -259,9 +259,11 @@ func statusAbsentTool(src SourceView) bool {
 }
 
 func statusViewPage(page *pageData, m Model) any {
-	v := statusForModel(m)
+	var v StatusView
 	if page != nil && page.healthStatus != nil {
 		v = *page.healthStatus
+	} else {
+		v = statusForModel(m)
 	}
 	health := ""
 	if page != nil {

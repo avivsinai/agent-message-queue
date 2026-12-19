@@ -105,7 +105,7 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore, retroEnabled: true, retroRunner: execRunner{amqExe: amq}}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore, retroEnabled: true, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
 	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
 	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
 	host, signoffReason := "", ""
@@ -138,7 +138,7 @@ func runServe(args []string) int {
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
 	live.RetroRun = func(ctx context.Context) (bool, error) {
-		scheduler := newProductionRetroScheduler(store, "", execRunner{amqExe: amq})
+		scheduler := newProductionRetroScheduler(store, dir, execRunner{amqExe: amq})
 		_, attempted, err := scheduler.RunNow(ctx, time.Now(), time.Local)
 		cache.mu.Lock()
 		cache.bucket = -1

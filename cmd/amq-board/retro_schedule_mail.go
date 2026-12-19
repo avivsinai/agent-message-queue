@@ -18,6 +18,7 @@ type retroScheduleRunner interface {
 type retroScheduleCLIMailbox struct {
 	root, sender, dir string
 	run               retroScheduleRunner
+	notifier          func(context.Context) (string, error)
 }
 
 func (m retroScheduleCLIMailbox) HasSlot(ctx context.Context, label string) (bool, error) {
@@ -39,6 +40,13 @@ func (m retroScheduleCLIMailbox) HasSlot(ctx context.Context, label string) (boo
 
 func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) error {
 	sender := m.sender
+	if m.notifier != nil {
+		current, err := m.notifier(ctx)
+		if err != nil {
+			return err
+		}
+		sender = current
+	}
 	if sender == "" {
 		sender = "amq-board"
 	}
@@ -51,7 +59,7 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	return err
 }
 
-func newProductionRetroScheduler(store board.Store, notifierHandle string, runner retroScheduleRunner) *retroScheduler {
+func newProductionRetroScheduler(store board.Store, projectDir string, runner retroScheduleRunner) *retroScheduler {
 	return &retroScheduler{
 		store: newRetroScheduleStore(store.Dir),
 		compute: func(ctx context.Context, now time.Time) (retroDocument, error) {
@@ -59,13 +67,16 @@ func newProductionRetroScheduler(store board.Store, notifierHandle string, runne
 			if err != nil {
 				return retroDocument{}, err
 			}
-			cfg, warnings := loadConfig(store.Dir)
+			cfg, warnings := loadConfig(projectDir)
 			if len(warnings) > 0 {
 				return retroDocument{}, errors.New(strings.Join(warnings, "; "))
 			}
 			return retroScheduleView(state, cfg, now)
 		},
-		mail: retroScheduleCLIMailbox{root: store.BaseRoot, sender: notifierHandle, dir: store.Dir, run: runner},
+		mail: retroScheduleCLIMailbox{root: store.BaseRoot, dir: store.Dir, run: runner, notifier: func(ctx context.Context) (string, error) {
+			state, err := store.ReadContext(ctx)
+			return state.NotifierHandle, err
+		}},
 	}
 }
 

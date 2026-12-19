@@ -2082,8 +2082,8 @@ The optional `pages` and `landing_view` keys control the view registry. For exam
 `{"pages":["inbox","flow","orders"],"landing_view":"inbox"}`
 renders only those three HTML pages, in that flat navigation order, and
 lands on Inbox. `landing_view` must name a listed HTML view. The old `nav_layout`
-key remains valid but is deprecated and has no effect: desktop always uses the
-sidebar, while narrow screens keep the compact layout.
+key is ignored as an unknown key, with no warning or stored behavior. Desktop
+always uses the sidebar, while narrow screens keep the compact layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,

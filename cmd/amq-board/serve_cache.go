@@ -48,6 +48,7 @@ type serveSnapshot struct {
 	historyProblem       string
 
 	retroEnabled bool
+	retroDir     string
 	retro        *retroScheduler
 	retroRunner  retroScheduleRunner
 }
@@ -287,7 +288,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			if runner == nil {
 				runner = execRunner{}
 			}
-			c.retro = newProductionRetroScheduler(*c.store, retained.NotifierHandle, runner)
+			c.retro = newProductionRetroScheduler(*c.store, c.retroDir, runner)
 		}
 		_, _, retroErr := c.retro.Sync(ctx, at, time.Local)
 		if retroErr != nil {
