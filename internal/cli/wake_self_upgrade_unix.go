@@ -198,6 +198,9 @@ func coopWakeLaunchLocator(argv0 string) string {
 		if filepath.IsAbs(locator) && filepath.Clean(locator) == locator {
 			info, statErr := os.Lstat(locator)
 			if statErr == nil && info.Mode().IsRegular() {
+				if selfupgrade.InStore(locator) {
+					return locator
+				}
 				stable, warning, stableErr := loginservice.StableBinary(locator, "amq")
 				if stableErr == nil && warning == "" && filepath.IsAbs(stable) && filepath.Clean(stable) == stable {
 					return stable

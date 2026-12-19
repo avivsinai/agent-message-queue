@@ -5,6 +5,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -141,15 +142,18 @@ func TestCoopWakeLaunchLocatorKeepsTemporaryDirectImage(t *testing.T) {
 }
 
 func TestCoopWakeLaunchLocatorKeepsVersionStoreImagePinned(t *testing.T) {
-	root := t.TempDir()
+	if runtime.GOOS != "darwin" {
+		t.Skip("AMQ keeps its version store on Darwin")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("TMPDIR", t.TempDir())
-	storeDir := filepath.Join(root, ".amq", "versions", strings.Repeat("a", 64))
+	storeDir := filepath.Join(home, ".amq", "state", "versions", strings.Repeat("a", 64))
 	if err := os.MkdirAll(storeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	stored := writeWakeSelfUpgradeCandidate(t, storeDir, "amq")
-	installed := writeWakeSelfUpgradeCandidate(t, root, "installed-amq")
-	linkWakeSelfUpgradeCandidateOnPath(t, root, installed)
+	linkWakeSelfUpgradeCandidateOnPath(t, home, stored)
 
 	locator := coopWakeLaunchLocator(stored)
 	if locator != stored {
