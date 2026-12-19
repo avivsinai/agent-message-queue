@@ -45,7 +45,6 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 }
 
 func TestNewTeamCancelKeepsServerRoute(t *testing.T) {
-	// Review finding: New team Cancel must keep its server-rendered Inbox route.
 	script, err := os.ReadFile("web/page.js")
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +88,6 @@ vm.createContext(context);
 vm.runInContext(SOURCE, context);
 context.selectView(true);
 if (context.focused !== heading) throw new Error("Inbox route did not focus its h1");
-// Review finding: Answered focuses a visible heading, not one inside closed details.
 context.window.location.hash = "#inbox/answered"; context.selectView(true);
 if (!details.open || context.focused !== answeredHeading) throw new Error("Answered heading stayed inside closed details");
 `

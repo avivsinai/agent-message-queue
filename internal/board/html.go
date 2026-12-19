@@ -117,6 +117,7 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 
 func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 	m = publicPathModel(m)
+	m.RetroRunEnabled = m.RetroRunEnabled && answerNotice == ""
 	p := buildPage(m, "")
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice

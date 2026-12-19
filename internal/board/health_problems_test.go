@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// Review finding: enabled partial sources were incorrectly listed as lead problems.
 func TestBuildHealthProblems(t *testing.T) {
 	failed := func(names ...string) []SourceView {
 		sources := make([]SourceView, 0, len(names))
@@ -52,7 +51,6 @@ func TestBuildHealthProblemsUsesStationFields(t *testing.T) {
 	}
 }
 
-// Review finding: different problem kinds with equal severity kept builder order.
 func TestBuildHealthProblemsOrdersEqualSeverityByName(t *testing.T) {
 	model := healthProblemsFixture(nil, []Station{
 		{Session: "zeta", Handle: "worker", State: StationModelError, StateWhy: "model stopped"},

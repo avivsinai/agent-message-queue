@@ -13,6 +13,10 @@ type retroRunResult struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+func (l *Live) retroRunEnabled() bool {
+	return l.RetroRun != nil && l.AnswerNotice == ""
+}
+
 func (l *Live) handleRetroRun(w http.ResponseWriter, r *http.Request, host string) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "application/json")
@@ -43,6 +47,10 @@ func (l *Live) handleRetroRun(w http.ResponseWriter, r *http.Request, host strin
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil || len(body) != 0 {
 		write(http.StatusBadRequest, retroRunResult{Reason: "expected an empty JSON object"})
+		return
+	}
+	if !l.retroRunEnabled() {
+		write(http.StatusForbidden, retroRunResult{Reason: "Retro Run now is disabled for this board"})
 		return
 	}
 	attempted, err := l.RetroRun(r.Context())

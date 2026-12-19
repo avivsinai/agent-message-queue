@@ -71,7 +71,6 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 }
 
 func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
-	// Review finding: every filter count uses the same full item set as All.
 	m := Model{GeneratedAt: requestNow, Config: DefaultConfig()}
 	for i := 0; i < viewLimit; i++ {
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "question-" + strconv.Itoa(i), Kind: "question", Since: requestNow})
@@ -84,7 +83,6 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if page.More == "" {
 		t.Fatal("default view lost its overflow count")
 	}
-	// Review finding: a counted kind beyond the default limit appears under its filter.
 	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
 		t.Fatalf("overflow row = %+v", page.Items[viewLimit])
 	}
@@ -130,7 +128,6 @@ if(rows[0].hidden||!rows[1].hidden||more.hidden)throw new Error("All did not res
 }
 
 func TestInboxFiltersUseProductionItemKinds(t *testing.T) {
-	// Review finding: filter chips use the kinds emitted by the Inbox projection.
 	kinds := []string{"question", "todo", "review_request"}
 	var messages []Message
 	for _, kind := range kinds {

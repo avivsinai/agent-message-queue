@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// Review finding: a source's last update is not the finish time.
 func TestBuildWorkDoneFinishedStates(t *testing.T) {
 	at := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	finished := at.Add(-time.Minute)
@@ -26,14 +25,11 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 			Owners: []Owner{{Handle: "lead", Session: "beta"}}}, wantState: "owner-cancelled", wantFinished: "Cancelled"},
 		{name: "no longer tracked", card: Card{ID: "bead:demo-untracked", Title: "Pager", HistoryStatus: "not reported", UpdatedAt: at},
 			wantState: "not reported", wantFinished: "No longer tracked"},
-		// Review finding: hidden historical cards keep their recorded state label.
 		{name: "recorded state", card: Card{ID: "bead:demo-recorded", HistoryStatus: "recorded active", UpdatedAt: at},
 			wantState: "recorded active", wantFinished: "recorded active"},
-		// Review finding: completed work without a close time is Done, not Shipped.
 		{name: "completion time unknown", card: Card{ID: "bead:demo-no-close-time", HistoryStatus: "completed", UpdatedAt: at,
 			Items: []Item{{Ref: Ref{Kind: RefBead, ID: "demo-no-close-time"}, State: StateDone}}},
 			wantState: "completed", wantFinished: "Done"},
-		// Review finding: a merge into a stack branch is not default-branch delivery.
 		{name: "stack merge", card: Card{ID: "github.com/demo/project#14", HistoryStatus: "completed", UpdatedAt: at,
 			Items: []Item{{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#14"}, State: StateDone, Reason: Reason{Since: finished},
 				Evidence: []Evidence{{Field: "default_base_merge", Value: "false"}}}}},
@@ -62,7 +58,6 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 	}
 }
 
-// Review finding: finish time, then last update, determines the row order.
 func TestBuildWorkDoneOrderingAndMissingData(t *testing.T) {
 	at := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	tests := []struct {
@@ -87,7 +82,6 @@ func TestBuildWorkDoneOrderingAndMissingData(t *testing.T) {
 			cards: []Card{{ID: "linked", UpdatedAt: at, Items: []Item{{Evidence: []Evidence{
 				{URL: "javascript:alert(1)"}, {URL: "https://github.com/demo/project/pull/13"}}}}}},
 			wantIDs: []string{"linked"}, wantLinks: []string{"https://github.com/demo/project/pull/13"}},
-		// Review finding: a secondary alias's CI link must not hide the card item's link.
 		{name: "card item link comes before secondary aliases",
 			cards: []Card{{ID: "bead:demo-linked", UpdatedAt: at, Items: []Item{
 				{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#99"}, Evidence: []Evidence{{URL: "https://github.com/demo/project/actions/runs/99"}}},

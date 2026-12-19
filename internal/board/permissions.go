@@ -219,7 +219,7 @@ func AttachToolPermissions(m *Model) {
 	})
 	for i := range m.Inbox.Items {
 		item := &m.Inbox.Items[i]
-		if item.Kind != "permission" {
+		if !item.permissionLearning && item.Kind != "permission" {
 			continue
 		}
 		question := item.ID[strings.LastIndex(item.ID, "#")+1:]

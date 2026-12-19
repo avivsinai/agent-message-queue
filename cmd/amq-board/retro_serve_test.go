@@ -57,6 +57,13 @@ func publishRetroServeRequest(t *testing.T, store board.Store, now time.Time) {
 func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	store, _ := retroServeStore(t)
 	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(project, ".amq", "board.json")
+	if err := os.WriteFile(configPath, []byte(`{"pages":["home","decisions","inbox"],"landing_view":"home"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	mail := &retroScheduleFakeMail{labels: map[string]bool{}}
 	scheduler := newProductionRetroScheduler(store, project, nil)
 	scheduler.mail = mail
@@ -64,6 +71,9 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	result, attempted, err := scheduler.Sync(context.Background(), first, time.UTC)
 	if err != nil || !attempted || result.Result == nil || result.Result.View == nil || result.Result.View.Requests != 0 {
 		t.Fatalf("first Retro = %+v, attempted %t, %v", result.Result, attempted, err)
+	}
+	if len(mail.sent()) != 0 {
+		t.Fatalf("default Retro mail = %v, want opt-in", mail.sent())
 	}
 	second := first.AddDate(0, 0, 14)
 	publishRetroServeRequest(t, store, second.Add(-time.Hour))
@@ -78,11 +88,7 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	if open != 1 {
 		t.Fatalf("default open requests = %d, want 1", open)
 	}
-	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	configPath := filepath.Join(project, ".amq", "board.json")
-	if err := os.WriteFile(configPath, []byte(`{"obligation_max_age":"0"}`), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte(`{"obligation_max_age":"0","retro_mail":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	third := second.AddDate(0, 0, 14)
@@ -96,6 +102,9 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	}
 	if open != 0 {
 		t.Fatalf("project obligation_max_age was ignored: %d open", open)
+	}
+	if len(mail.sent()) != 1 {
+		t.Fatalf("opt-in Retro mail = %v, want one slot", mail.sent())
 	}
 	runner := &retroMailRunner{}
 	production := newProductionRetroScheduler(store, project, runner)

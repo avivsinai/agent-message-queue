@@ -40,6 +40,7 @@
   {{template "work-roadmap" $section}}
   </section>
   <section class="work-done" data-work-panel="done" id="work/done" aria-labelledby="heading-done"><div class="view-heading"><div><h2 id="heading-done">Done</h2><p class="view-description">Tasks that shipped, were completed, were cancelled, or are no longer tracked.</p></div></div>
+    {{if .DoneNote}}<p class="request-note">{{.DoneNote}}</p>{{end}}
     <div class="list">{{range .Done}}<div class="row"><h3 class="row-title">{{if .Link}}<a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a>{{else}}{{.Title}}{{end}}</h3>
       <p class="row-meta"><span class="state-tag{{if eq .Finished "Shipped"}} is-good{{end}}">{{.Finished}}</span>{{if .TeamLink}}<a href="{{.TeamLink}}">{{.Session}}</a>{{else if .Session}}<span>{{.Session}}</span>{{end}}{{if .Owner}}<span>{{.Owner}}</span>{{end}}{{if .HasFinishedAt}}<span>Finished <time datetime="{{.FinishedAt}}">{{.FinishedText}}</time></span>{{else if .HasUpdatedAt}}<span>Last update <time datetime="{{.UpdatedAt}}">{{.UpdatedText}}</time></span>{{end}}</p>
     <details class="item-details"><summary>Evidence and commands</summary>{{template "strip" (stripArgs "history" .Strip)}}</details>

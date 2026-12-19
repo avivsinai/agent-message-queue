@@ -35,11 +35,9 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	for _, row := range rows {
 		byHandle[row.Handle] = row
 	}
-	// Review finding: owner waits do not erase the measured stalled state.
 	if got := byHandle["coder"].Groups; got != "look you" {
 		t.Fatalf("stalled waiting coder groups = %q", got)
 	}
-	// Review finding: non-team stations appear in All and state filters with a real panel.
 	base := byHandle["base-coder"]
 	if base.Team != "Not on a team" || base.Groups != "working" || !base.StandalonePanel || base.PanelID == "" {
 		t.Fatalf("non-team List row = %+v", base)

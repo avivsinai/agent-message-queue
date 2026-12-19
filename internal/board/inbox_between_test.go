@@ -64,14 +64,12 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	if gotReplied[0].Kind != "Review" || gotReplied[0].Status != "replied" || gotReplied[0].Read != nil {
 		t.Fatalf("replied row = %+v", gotReplied[0])
 	}
-	// Review finding: a closed request without a direct reply is not open or overdue.
 	if len(gotClosed) != 1 || gotClosed[0].Status != "closed" || gotClosed[0].Overdue || gotClosed[0].Read != nil {
 		t.Fatalf("closed row = %+v", gotClosed)
 	}
 	if gotUnknown[0].Kind != "To-do" || gotUnknown[0].Status != "reply state unknown" || gotUnknown[0].Read != nil {
 		t.Fatalf("unknown row = %+v", gotUnknown[0])
 	}
-	// Review finding: expiry is not closure, and a direct reply stays Replied when closed.
 	if gotUnknown[1].Status != "expired" || gotReplied[1].Status != "replied" {
 		t.Fatalf("expired or answered-closed rows = %+v, %+v", gotUnknown[1], gotReplied[1])
 	}
@@ -129,7 +127,6 @@ func TestBuildInboxBetweenMultipleRecipients(t *testing.T) {
 }
 
 func TestBuildInboxBetweenScopedWithoutLaterAssessmentIsOpen(t *testing.T) {
-	// Review finding: missing later history does not erase direct-reply evidence.
 	request := inboxBetweenRequest("no-thread", inboxBetweenNow)
 	request.Message.Thread = ""
 	request.Recipients[0].LaterAssessed = false

@@ -75,7 +75,9 @@ type Config struct {
 	AnswerHold time.Duration
 	// DailyDigest is the optional host-local wall time for one owner digest.
 	// Empty disables it. It is server-only configuration, not a page fact.
-	DailyDigest   string `json:"-"`
+	DailyDigest string `json:"-"`
+	// RetroMail opts in to the scheduled owner notice. Manual runs never mail.
+	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
 }

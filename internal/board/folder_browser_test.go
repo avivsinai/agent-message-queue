@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-// Review finding: token checks could follow filesystem access or accept an empty server token.
 func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 	home := t.TempDir()
 	live := &Live{WriteToken: "write-token"}
@@ -67,7 +66,6 @@ func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 	}
 }
 
-// Review finding: hidden and Library folders appeared in folder listings.
 func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	home := t.TempDir()
 	for _, path := range []string{"code/storefront", "code/docs-site", "code/sandbox", "code/.hidden", "Library", "library", "LIBRARY"} {
@@ -138,7 +136,6 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	}
 }
 
-// Review finding: a default home listing probed macOS privacy-guarded folders for Git metadata.
 func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 	home := t.TempDir()
 	for name := range folderMacOSPrivateFolders {
@@ -165,24 +162,6 @@ func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 	}
 }
 
-// Review finding: typed paths could enumerate hidden folders.
-func TestFolderBrowserRefusesHiddenTypedPaths(t *testing.T) {
-	home := t.TempDir()
-	for _, path := range []string{".ssh/keys", "Library/secret", "library/secret", "LIBRARY/secret", "visible/.config/secret"} {
-		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	live := &Live{WriteToken: "write-token"}
-	for _, path := range []string{"~/.ssh", "~/Library", "~/library", "~/LIBRARY", "~/visible/.config"} {
-		status, _, body := folderBrowserRequest(t, live, home, path, "", "write-token")
-		if status != http.StatusBadRequest || strings.Contains(body, "secret") || strings.Contains(body, "keys") {
-			t.Fatalf("hidden path %q status = %d, body = %s", path, status, body)
-		}
-	}
-}
-
-// Review finding: result limits were inexact and truncated lists were unsorted.
 func TestFolderBrowserResultLimitIsExact(t *testing.T) {
 	home := t.TempDir()
 	parent := filepath.Join(home, "many")
@@ -226,63 +205,55 @@ func TestFolderBrowserAllowsSymlinkWithinHome(t *testing.T) {
 	}
 }
 
-// Review finding: traversal and relative-path refusals used nonexistent targets.
-func TestFolderBrowserRefusesTraversalAndOutsideHome(t *testing.T) {
+func TestFolderBrowserRefusals(t *testing.T) {
 	home := t.TempDir()
-	for _, path := range []string{"code", "outside", "relative/path"} {
+	for _, path := range []string{".ssh/keys", "Library/secret", "library/secret", "LIBRARY/secret", "visible/.config/secret", "code", "outside", "relative/path"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	live := &Live{WriteToken: "write-token"}
-	for _, path := range []string{"~/code/../outside", filepath.Join(t.TempDir(), "outside"), "relative/path"} {
-		status, _, body := folderBrowserRequest(t, live, home, path, "", "write-token")
-		if status != http.StatusBadRequest {
-			t.Fatalf("path %q status = %d, body = %s", path, status, body)
-		}
-	}
-	status, _, _ := folderBrowserRequest(t, live, home, "~", "../", "write-token")
-	if status != http.StatusBadRequest {
-		t.Fatalf("prefix traversal status = %d", status)
-	}
-}
-
-func TestFolderBrowserRefusesSymlinkEscape(t *testing.T) {
-	home := t.TempDir()
 	outside := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, "code"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Mkdir(filepath.Join(outside, "secret-folder"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(home, "code", "escape")); err != nil {
 		t.Fatal(err)
 	}
-	live := &Live{WriteToken: "write-token"}
-	status, _, body := folderBrowserRequest(t, live, home, "~/code/escape", "", "write-token")
-	if status != http.StatusBadRequest || strings.Contains(body, "secret-folder") {
-		t.Fatalf("symlink escape status = %d, body = %s", status, body)
-	}
-	status, _, body = folderBrowserRequest(t, live, home, "~/code", "", "write-token")
-	if status != http.StatusOK || strings.Contains(body, "escape") {
-		t.Fatalf("symlink child listed: status = %d, body = %s", status, body)
-	}
-}
-
-func TestFolderBrowserRefusesFilePath(t *testing.T) {
-	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, "notes.txt"), []byte("private contents"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	live := &Live{WriteToken: "write-token"}
-	status, _, body := folderBrowserRequest(t, live, home, "~/notes.txt", "", "write-token")
-	if status != http.StatusBadRequest || strings.Contains(body, "private contents") {
-		t.Fatalf("file path status = %d, body = %s", status, body)
+	for _, test := range []struct {
+		name, path, prefix string
+		wantStatus         int
+		forbidden          []string
+	}{
+		{name: "ssh", path: "~/.ssh", wantStatus: http.StatusBadRequest, forbidden: []string{"secret", "keys"}},
+		{name: "Library", path: "~/Library", wantStatus: http.StatusBadRequest, forbidden: []string{"secret"}},
+		{name: "lowercase library", path: "~/library", wantStatus: http.StatusBadRequest, forbidden: []string{"secret"}},
+		{name: "uppercase library", path: "~/LIBRARY", wantStatus: http.StatusBadRequest, forbidden: []string{"secret"}},
+		{name: "nested hidden", path: "~/visible/.config", wantStatus: http.StatusBadRequest, forbidden: []string{"secret"}},
+		{name: "traversal", path: "~/code/../outside", wantStatus: http.StatusBadRequest},
+		{name: "absolute outside", path: filepath.Join(t.TempDir(), "outside"), wantStatus: http.StatusBadRequest},
+		{name: "relative path", path: "relative/path", wantStatus: http.StatusBadRequest},
+		{name: "prefix traversal", path: "~", prefix: "../", wantStatus: http.StatusBadRequest},
+		{name: "symlink escape", path: "~/code/escape", wantStatus: http.StatusBadRequest, forbidden: []string{"secret-folder"}},
+		{name: "symlink child omitted", path: "~/code", wantStatus: http.StatusOK, forbidden: []string{"escape"}},
+		{name: "file path", path: "~/notes.txt", wantStatus: http.StatusBadRequest, forbidden: []string{"private contents"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			status, _, body := folderBrowserRequest(t, &Live{WriteToken: "write-token"}, home, test.path, test.prefix, "write-token")
+			if status != test.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", status, test.wantStatus, body)
+			}
+			for _, text := range test.forbidden {
+				if strings.Contains(body, text) {
+					t.Fatalf("response disclosed %q: %s", text, body)
+				}
+			}
+		})
 	}
 }
 
-// Review finding: roots disappeared, and unprobed outside roots claimed Git status.
 func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	home := t.TempDir()
 	configured := filepath.Join(home, "configured")
@@ -330,7 +301,6 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	if len(items) != 4 {
 		t.Fatalf("repositories = %#v", items)
 	}
-	// Review finding: a configured alias does not validate a different recent path.
 	for _, item := range items {
 		if item["path"] == "~/evil" {
 			t.Fatalf("forged recent path was accepted for a configured alias: %#v", item)
@@ -350,7 +320,6 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	}
 }
 
-// Review finding: hidden configured roots disappeared from recent choices.
 func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	home := t.TempDir()
 	hidden := filepath.Join(home, ".local", "src", "repo")
@@ -368,7 +337,6 @@ func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	}
 }
 
-// Review finding: the recent scan cap counts files read, including unrelated actions.
 func TestFolderBrowserRecentFileCapCountsReads(t *testing.T) {
 	home := t.TempDir()
 	completed := filepath.Join(home, "completed")
@@ -417,7 +385,6 @@ func (c *folderCancelContext) Err() error {
 }
 
 func TestFolderBrowserRecentScanStopsOnCancellation(t *testing.T) {
-	// Review finding: cancellation stops owner-action reads during the scan.
 	state := t.TempDir()
 	for index := 0; index < 8; index++ {
 		writeFolderTeamAction(t, state, fmt.Sprintf("A-%08x-%012x", index+1, index+1), filepath.Join("/home", "recent"), time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC))

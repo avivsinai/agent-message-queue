@@ -59,6 +59,20 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	return err
 }
 
+func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {
+	cfg, warnings := loadConfig(projectDir)
+	var own []string
+	for _, warning := range warnings {
+		if strings.Contains(warning, "using defaults") || strings.Contains(warning, "obligation_max_age") || strings.Contains(warning, "retro_mail") {
+			own = append(own, warning)
+		}
+	}
+	if len(own) > 0 {
+		return cfg, errors.New(strings.Join(own, "; "))
+	}
+	return cfg, nil
+}
+
 func newProductionRetroScheduler(store board.Store, projectDir string, runner retroScheduleRunner) *retroScheduler {
 	return &retroScheduler{
 		store: newRetroScheduleStore(store.Dir),
@@ -67,9 +81,9 @@ func newProductionRetroScheduler(store board.Store, projectDir string, runner re
 			if err != nil {
 				return retroDocument{}, err
 			}
-			cfg, warnings := loadConfig(projectDir)
-			if len(warnings) > 0 {
-				return retroDocument{}, errors.New(strings.Join(warnings, "; "))
+			cfg, err := loadRetroScheduleConfig(projectDir)
+			if err != nil {
+				return retroDocument{}, err
 			}
 			return retroScheduleView(state, cfg, now)
 		},
@@ -77,6 +91,10 @@ func newProductionRetroScheduler(store board.Store, projectDir string, runner re
 			state, err := store.ReadContext(ctx)
 			return state.NotifierHandle, err
 		}},
+		mailEnabled: func(context.Context) (bool, error) {
+			cfg, err := loadRetroScheduleConfig(projectDir)
+			return cfg.Board.RetroMail, err
+		},
 	}
 }
 

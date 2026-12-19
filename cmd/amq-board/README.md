@@ -152,6 +152,8 @@ recovery does not resend notices for ongoing incidents.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
+
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
 
 The page-header links select one local-history window for machine-wide totals, teams/models and By project. They also select the matching 5 h or 7 d project/fleet presentation. For 30 d and All, plan limits remain visible and the page explains that the board has no matching project/fleet window. Model JSON keeps the full project source facts; window selection does not recollect them. The lower project/fleet card reports its separate account and status-line sources, with native or list-price estimates, so its seat figures can differ from local history. The combined page keeps one Plan limits card and one visible By model table. Local-history models take precedence; account-facts models remain when machine totals are unavailable. Standalone Cost keeps its existing account and limits presentation. The project/fleet money line, when shown, precedes the price date and limit bars.
@@ -185,13 +187,16 @@ full-width column.
 
 Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
 from other completed, cancelled, and no-longer-tracked work, and preserves the
-existing evidence and commands in closed details. Retro reads stored measured
+existing evidence and commands in closed details. It shows the 25 most recently
+updated of N tasks when history exceeds that cap. Retro reads stored measured
 request and owner-wait facts. Its schedule runs on every second Monday at
 06:30 in the owner's time zone, on the first production sync or board read
 after the slot, when the last run is at least 13 days old. Static HTML never
-runs the scheduler. The authenticated **Run now** POST computes without sending
-mail and does not move the schedule anchor. A held claim reports `a retro run
-is in progress`. Corrupt schedule state and claims stay visible as sanitized
+runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
+the default is off. The authenticated **Run now** POST computes without sending
+mail and does not move the schedule anchor. A seat-pinned board hides Run now
+and refuses its direct POST before the run starts. A held claim reports `a retro
+run is in progress`. Corrupt schedule state and claims stay visible as sanitized
 errors.
 
 Rules includes applied rule-written Tool permissions and their existing Forget
@@ -2070,7 +2075,8 @@ Native acquisition does not use model inference.
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
-`3m`), `shipped_window` (default `7d`), `owner_question_reminder` (default
+`3m`), `shipped_window` (default `7d`), `retro_mail` (default `false`),
+`owner_question_reminder` (default
 unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
 `decided_window` (default 24 h), and user-only
@@ -2086,8 +2092,13 @@ The optional `pages` and `landing_view` keys control the view registry. For exam
 `{"pages":["inbox","flow","orders"],"landing_view":"inbox"}`
 renders only those three HTML pages, in that flat navigation order, and
 lands on Inbox. `landing_view` must name a listed HTML view. The old `nav_layout`
-key is ignored as an unknown key, with no warning or stored behavior. Desktop
-always uses the sidebar, while narrow screens keep the compact layout.
+key is ignored as an unknown key, with no warning or stored behavior. Retired
+`pages` and `landing_view` IDs migrate with one warning per file: `home`,
+`decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;
+`projects`, `roadmap`, and `history` become `flow`; `models` becomes `cost`;
+`sources` becomes `status`. Duplicate mapped IDs are removed in their original
+order. Desktop always uses the sidebar, while narrow screens keep the compact
+layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,

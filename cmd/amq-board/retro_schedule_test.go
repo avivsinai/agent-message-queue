@@ -102,43 +102,38 @@ func TestRetroDueSlotUsesLocalDatesAcrossDST(t *testing.T) {
 
 func TestRetroDueSlotFirstMissedAndFutureCases(t *testing.T) {
 	zone := time.UTC
-	beforeMonday := time.Date(2026, 12, 7, 6, 29, 0, 0, zone)
-	wantPrevious := time.Date(2026, 11, 30, 6, 30, 0, 0, zone)
-	if slot, due := retroDueSlot(nil, beforeMonday, zone); !due || !slot.Equal(wantPrevious) {
-		t.Fatalf("first slot before Monday 06:30 = %s, %t", slot, due)
-	}
-	onMonday := beforeMonday.Add(time.Minute)
-	wantCurrent := time.Date(2026, 12, 7, 6, 30, 0, 0, zone)
-	if slot, due := retroDueSlot(nil, onMonday, zone); !due || !slot.Equal(wantCurrent) {
-		t.Fatalf("first slot at Monday 06:30 = %s, %t", slot, due)
-	}
-
-	missed := time.Date(2026, 1, 5, 6, 30, 0, 0, zone)
+	current := time.Date(2026, 12, 7, 6, 30, 0, 0, zone)
 	monthLater := time.Date(2026, 2, 9, 6, 30, 0, 0, zone)
-	latest, due := retroDueSlot(&missed, monthLater, zone)
-	if !due || !latest.Equal(monthLater) {
-		t.Fatalf("missed month due slot = %s, %t", latest, due)
-	}
-	if _, due := retroDueSlot(&latest, monthLater, zone); due {
-		t.Fatal("the latest completed slot ran twice")
-	}
-
-	if _, due := retroDueSlot(&wantCurrent, wantCurrent.Add(-90*time.Minute), zone); due {
-		t.Fatal("a clock moved back a few hours repeated the stored slot")
-	}
-	farFuture := wantCurrent.Add(15 * 24 * time.Hour)
-	if slot, due := retroDueSlot(&farFuture, wantCurrent, zone); !due || !slot.Equal(wantCurrent) {
-		t.Fatalf("far-future anchor was not ignored: %s, %t", slot, due)
-	}
-	fourteenDays := wantCurrent.Add(14 * 24 * time.Hour)
-	if _, due := retroDueSlot(&fourteenDays, wantCurrent, zone); due {
-		t.Fatal("an anchor exactly 14 days ahead was ignored")
+	for _, test := range []struct {
+		name    string
+		last    time.Time
+		hasLast bool
+		now     time.Time
+		want    time.Time
+		due     bool
+	}{
+		{name: "first slot before Monday", now: current.Add(-time.Minute), want: time.Date(2026, 11, 30, 6, 30, 0, 0, zone), due: true},
+		{name: "first slot on Monday", now: current, want: current, due: true},
+		{name: "missed month", last: time.Date(2026, 1, 5, 6, 30, 0, 0, zone), hasLast: true, now: monthLater, want: monthLater, due: true},
+		{name: "completed slot", last: monthLater, hasLast: true, now: monthLater},
+		{name: "small clock rollback", last: current, hasLast: true, now: current.Add(-90 * time.Minute)},
+		{name: "far future anchor", last: current.Add(15 * 24 * time.Hour), hasLast: true, now: current, want: current, due: true},
+		{name: "fourteen day future anchor", last: current.Add(14 * 24 * time.Hour), hasLast: true, now: current},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var last *time.Time
+			if test.hasLast {
+				last = &test.last
+			}
+			slot, due := retroDueSlot(last, test.now, zone)
+			if due != test.due || due && !slot.Equal(test.want) {
+				t.Fatalf("retroDueSlot = %s, %t; want %s, %t", slot, due, test.want, test.due)
+			}
+		})
 	}
 }
 
 func TestRetroDueSlotLargeMoveEastRunsOnce(t *testing.T) {
-	// Review finding: local calendar dates must run this slot although its
-	// instant is less than 13 elapsed days after the stored slot.
 	west := retroScheduleLocation(t, "Etc/GMT+12")
 	last := time.Date(2026, 12, 7, 6, 30, 0, 0, west).UTC()
 	kiritimati := retroScheduleLocation(t, "Pacific/Kiritimati")
@@ -351,8 +346,6 @@ func retroScheduleAwaitRun(t *testing.T, result <-chan retroScheduleRunResult) r
 func TestRetroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
 	for _, second := range []string{"scheduled", "manual"} {
 		t.Run(second, func(t *testing.T) {
-			// Review finding: a run that waits for mail completion must not use
-			// state loaded before its claim to compute again or restore an old anchor.
 			store := newRetroScheduleStore(t.TempDir())
 			mail := &retroScheduleBlockingMail{started: make(chan struct{}), release: make(chan struct{})}
 			var mu sync.Mutex
@@ -446,8 +439,6 @@ func (retroScheduleDeadlineMail) SendRetro(context.Context, string) error {
 }
 
 func TestRetroSchedulerMailHasDeadlineAndReleasesClaim(t *testing.T) {
-	// Review finding: canceled mail must not leave the repository lock or claim
-	// blocking the next run.
 	store := newRetroScheduleStore(t.TempDir())
 	scheduler := retroScheduleTestScheduler(store, retroScheduleDeadlineMail{}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -464,7 +455,6 @@ func TestRetroSchedulerMailHasDeadlineAndReleasesClaim(t *testing.T) {
 func TestRetroSchedulerRunNowPreservesScheduledFailure(t *testing.T) {
 	for _, computeFails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("compute_fails_%t", computeFails), func(t *testing.T) {
-			// Review finding: a manual result must not move or clear scheduled back-off.
 			store := newRetroScheduleStore(t.TempDir())
 			now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
 			anchor := now.AddDate(0, 0, -14)
@@ -496,7 +486,6 @@ func TestRetroSchedulerRunNowPreservesScheduledFailure(t *testing.T) {
 }
 
 func TestRetroSchedulerFutureClaimIsStale(t *testing.T) {
-	// Review finding: a future claim timestamp must not block a clock correction.
 	store := newRetroScheduleStore(t.TempDir())
 	now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
 	claim := retroScheduleClaim{Schema: retroScheduleClaimSchema, Token: "future", ClaimedAt: now.Add(24 * time.Hour)}
@@ -527,7 +516,6 @@ func TestRetroSchedulerIdleSyncWritesNoClaim(t *testing.T) {
 }
 
 func TestRetroTextWritesHistoryBeforeReviewError(t *testing.T) {
-	// Review finding: text mode must retain main's output before a review error.
 	state := retroCommandFixture()
 	now := state.PublishedAt
 	cfg := board.FileConfig{Board: state.Input.Config}
@@ -548,7 +536,6 @@ func TestRetroTextWritesHistoryBeforeReviewError(t *testing.T) {
 }
 
 func TestRetroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
-	// Review finding: a newer nested retro document must remain readable after downgrade.
 	store := newRetroScheduleStore(t.TempDir())
 	raw := []byte(`{"schema":"amq/board-retro-schedule/v1","result":{"ran_at":"2026-12-21T06:30:00Z","view":{"since":"2026-12-07T06:30:00Z","requests":7,"future_retro_field":{"value":1}}}}`)
 	if err := os.WriteFile(store.statePath(), raw, 0o600); err != nil {
@@ -561,7 +548,6 @@ func TestRetroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
 }
 
 func TestRetroScheduleViewMatchesFourteenDayWindow(t *testing.T) {
-	// Review finding: the stored result must equal the complete CLI JSON document.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AMQ_GLOBAL_ROOT", t.TempDir())
 	t.Setenv("AM_ROOT", t.TempDir())

@@ -215,6 +215,8 @@ func statusMissingDetail(code string) string {
 
 type statusSource struct {
 	Name, Detail, State string
+	Scope, Gap, Age     string
+	ReadDetail          string
 	Alert, Partial      bool
 	Muted               bool
 }
@@ -347,10 +349,43 @@ func statusViewPage(page *pageData, m Model) any {
 		if absentTool {
 			state = "not present"
 		}
+		gap := ""
+		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
+			gap = clean(sourceGap(src).Gap)
+		}
+		readDetail := ""
+		if src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed {
+			readDetail = clean(src.Detail)
+			if readDetail == "" && !src.Partial {
+				readDetail = clean(sourceGap(src).Gap)
+			}
+		}
+		unbound := 0
+		for _, part := range strings.Split(src.Coverage.Detail, "; ") {
+			if strings.HasPrefix(part, unboundClaudeListPrefix) {
+				unbound++
+			}
+		}
+		if src.Partial && unbound > 0 {
+			readDetail = clean(src.Coverage.Detail)
+			word := "task lists"
+			if unbound == 1 {
+				word = "task list"
+			}
+			gap = strconv.Itoa(unbound) + " unbound native " + word
+		}
+		sourceAge := ""
+		if !src.ObservedAt.IsZero() {
+			sourceAge = age(m.GeneratedAt.Sub(src.ObservedAt))
+		}
+		detail := statusSourceDetail(src, m.Config, m.GeneratedAt)
+		if src.Partial || detail == readDetail {
+			detail = ""
+		}
 		p.Sources = append(p.Sources, statusSource{
-			Name:   sourceDisplayName(src.Name),
-			Detail: statusSourceDetail(src, m.Config, m.GeneratedAt),
-			State:  state, Alert: !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed), Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
+			Name: sourceDisplayName(src.Name), Detail: detail,
+			Scope: clean(src.Coverage.Scope), Gap: gap, Age: sourceAge, ReadDetail: readDetail,
+			State: state, Alert: !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed), Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
 		})
 	}
 	p.Releases = v.Unreleased
@@ -449,9 +484,6 @@ func statusSourceDetail(src SourceView, cfg Config, now time.Time) string {
 		return "the optional tool's home is not present; no read failure"
 	}
 	var parts []string
-	if !src.ObservedAt.IsZero() {
-		parts = append(parts, "checked "+src.ObservedAt.UTC().Format(time.RFC3339))
-	}
 	if sourceReadIncomplete(src, cfg, now) {
 		if detail := clean(sourceGap(src).Gap); detail != "" {
 			parts = append(parts, detail)

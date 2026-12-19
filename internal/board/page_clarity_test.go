@@ -20,6 +20,34 @@ func renderClarityPage(t *testing.T, m Model) string {
 
 func before(haystack, needle string) int { return strings.Index(haystack, needle) }
 
+func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
+	t.Setenv("HOME", "/tmp/amq-owner-home")
+	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}
+	home, list := "/tmp/amq-owner-home", "team-a"
+	gap := UnboundClaudeListGap(testLabelKey, home, list)
+	m.Sources = []SourceView{{
+		Name: "claude-tasks", Status: StatusOK, Partial: true,
+		unboundClaudeLists: []ClaudeUnboundList{{Home: home, List: list}},
+		Coverage:           Coverage{Scope: "Claude task identity", Detail: gap},
+	}}
+	out := renderClarityPage(t, m)
+	want := "<p>1 unbound native task list</p><details><summary>Read details</summary><p>" + gap + "</p></details>"
+	if !strings.Contains(out, want) {
+		t.Fatalf("source identity missing from details: %s", out)
+	}
+	if strings.Contains(out, "<p>"+gap+"</p><details>") {
+		t.Fatal("task identity appeared outside Read details")
+	}
+	var regenerated strings.Builder
+	if err := WriteHTML(&regenerated, withTestLabelKeyModel(m), "amq-board sync --init"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(regenerated.String(), "Regenerate in the terminal:") || !strings.Contains(regenerated.String(), "<code>amq-board sync --init</code>") {
+		t.Fatal("Health lost its static Regenerate command")
+	}
+}
+
 // Each row below is one observed logic defect in bead agent-message-queue-x36b.23 and the page pass of 2026-11-29.
 func TestPageClarityLogic(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)

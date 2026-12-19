@@ -102,6 +102,7 @@ type rawConfig struct {
 	DailyDigest           *string           `json:"daily_digest"`
 	OwnerQuestionReminder *string           `json:"owner_question_reminder"`
 	ObligationMaxAge      *string           `json:"obligation_max_age"`
+	RetroMail             *bool             `json:"retro_mail"`
 	DecidedWindow         *string           `json:"decided_window"`
 	OwnerAudit            *rawOwnerAudit    `json:"owner_audit"`
 	Notifications         *rawNotifications `json:"notifications"`
@@ -410,6 +411,20 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	pagesChanged, landingChanged := false, false
+	if raw.Pages != nil {
+		var mapped []string
+		mapped, pagesChanged = migrateRetiredPages(*raw.Pages)
+		raw.Pages = &mapped
+	}
+	if raw.LandingView != nil {
+		var mapped string
+		mapped, landingChanged = migrateRetiredPage(*raw.LandingView)
+		raw.LandingView = &mapped
+	}
+	if pagesChanged || landingChanged {
+		warn("%s: retired page IDs mapped to current HTML views", path)
+	}
 	landingFitsPages := false
 	if raw.Pages != nil && raw.LandingView != nil {
 		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
@@ -478,6 +493,9 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.Board.ObligationMaxAge = *v
 		}
 	}
+	if raw.RetroMail != nil {
+		cfg.Board.RetroMail = *raw.RetroMail
+	}
 	if v := raw.DecidedWindow; v != nil {
 		if d, err := ParseDuration(*v); err != nil || d < time.Minute {
 			warn("%s: decided_window %q is not a duration of one minute or more; ignored", path, *v)
@@ -508,6 +526,44 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.ReadyToMergeWaitsH = *g.ReadyToMergeWaitsOnHuman
 		}
 	}
+}
+
+var retiredPageViewIDs = map[string]string{
+	"home": "inbox", "decisions": "inbox", "requests": "inbox",
+	"coders": "team", "floor": "team",
+	"projects": "flow", "roadmap": "flow", "history": "flow",
+	"models": "cost", "sources": "status",
+}
+
+func migrateRetiredPage(id string) (string, bool) {
+	mapped, ok := retiredPageViewIDs[id]
+	if !ok {
+		return id, false
+	}
+	return mapped, true
+}
+
+func migrateRetiredPages(pages []string) ([]string, bool) {
+	mapped := append([]string(nil), pages...)
+	changed := false
+	for index, id := range mapped {
+		var retired bool
+		mapped[index], retired = migrateRetiredPage(id)
+		changed = changed || retired
+	}
+	if !changed {
+		return mapped, false
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(mapped))
+	for _, id := range mapped {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, true
 }
 
 func validatePages(pages []string) error {

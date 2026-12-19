@@ -363,6 +363,7 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 		l.Logf("refresh: pane not encoded: %v", err)
 		return l.currentView()
 	}
+	m.RetroRunEnabled = m.RetroRunEnabled && l.RetroRun != nil
 	var page bytes.Buffer
 	if err := writeLiveHTML(&page, m, l.WriteToken, l.AnswerNotice); err != nil {
 		l.Logf("refresh: page not rendered: %v", err)

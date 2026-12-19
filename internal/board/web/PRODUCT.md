@@ -146,16 +146,19 @@ structured identity controls how source records are grouped.
   Shipped only for Flow-shipped work, Done for other completed work, Cancelled,
   and No longer tracked. It uses the real close time only for Shipped and
   otherwise names the last update. Evidence links and existing commands remain
-  in each row's closed details. The CLI-only History machine view retains the
-  same records. Requests remain distinct from tasks.
+  in each row's closed details. At most 25 rows appear, with the total named
+  when history is larger. The CLI-only History machine view retains every
+  record. Requests remain distinct from tasks.
 - Work → Retro stores measured request timings, open counts, owner wait, and
   AMQ/dialog totals. It invents no overall median, reply time, or earlier run.
   The schedule runs on every second Monday at 06:30 in the owner's time zone,
   at the first production sync or board read after the slot, and only when the
   last stored run is at least 13 days old. Static HTML reads stored state
-  without running it. Run now uses the authenticated POST path, sends no mail,
-  and leaves the schedule anchor unchanged. A busy run reports that a retro run
-  is in progress. Corrupt state and claims remain visible as sanitized errors.
+  without running it. Scheduled owner mail requires `retro_mail: true` and is
+  off by default. Run now uses the authenticated POST path, sends no mail, and
+  leaves the schedule anchor unchanged. Seat-pinned boards hide it and refuse
+  direct POSTs. A busy run reports that a retro run is in progress. Corrupt
+  state and claims remain visible as sanitized errors.
 - Rules → Tool permissions lists applied rule-written rows only. Pending
   permission questions stay in Inbox → Waiting. Forget uses the existing
   `amq permissions forget` command and is unavailable for unresolved or
@@ -163,7 +166,9 @@ structured identity controls how source records are grouped.
 - Health shows Problems, Sources, and This Mac. Problems contain only the
   status projection's lead problems. Partly read sources remain in Sources,
   and navigation needs-attention state continues to use the broader health
-  projection. Usage keeps its measured limits, cost, models, and turn tables.
+  projection. Source Read details retain exact task-list identities. Static
+  Health HTML includes the Regenerate command in Snapshot details. Usage keeps
+  its measured limits, cost, models, and turn tables.
 - Terminology: owner, worker/agent, handle, session, source, card, evidence,
   "Waiting on you", bead, PR.
 

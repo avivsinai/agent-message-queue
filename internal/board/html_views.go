@@ -26,6 +26,7 @@ type pageFlow struct {
 	Stages   []pageStage
 	Dispatch projectDispatchPage
 	Done     []pageWorkDoneRow
+	DoneNote string
 	Retro    pageRetro
 	// Attention is the one line that says what waits on the owner and
 	// links to the Inbox; it replaces the Needs you tiles and the unread
@@ -69,11 +70,15 @@ var stageEmpty = map[Stage]string{
 // that links to the Inbox, where what waits on the owner lives.
 func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
 	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), Retro: buildRetroPage(m, now)}
+	limited := newestCards(m.Historical)
+	if omitted := len(m.Historical) - len(limited); omitted > 0 {
+		f.DoneNote = "Showing the " + strconv.Itoa(len(limited)) + " most recently updated of " + pluralize(len(m.Historical), "task") + "; " + jsonPointer + "."
+	}
 	historical := map[string]Card{}
-	for _, card := range m.Historical {
+	for _, card := range limited {
 		historical[card.ID] = card
 	}
-	for _, row := range BuildWorkDone(m) {
+	for _, row := range BuildWorkDone(Model{Historical: limited}) {
 		f.Done = append(f.Done, pageWorkDoneRow{WorkDoneRow: row, Strip: buildStrip(historical[row.ID], now, live)})
 	}
 	cards := m.FlowCards()

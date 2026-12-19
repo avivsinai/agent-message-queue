@@ -576,7 +576,9 @@
     function showFolderGuidance(alias, path) {
       var guidance = page.querySelector("[data-folder-guidance]");
       guidance.hidden = !!alias;
-      page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus";
+      var example = (config.repositories || []).find(function (repo) { return repo.harness && repo.models && repo.models.length; });
+      var modelFlags = example ? " --model " + folderShellPart(example.models[0].alias + "=" + example.models[0].id) + " --default-coder " + folderShellPart(example.models[0].alias) : "";
+      page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness " + folderShellPart(example ? example.harness : "claude") + " --launcher tmux" + modelFlags;
     }
     function renderLead() {
       var repo = repository(repoField.value), node = page.querySelector("[data-new-team-lead]");

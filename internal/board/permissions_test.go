@@ -103,7 +103,6 @@ func permissionModelForTest(base string, sessions ...SessionInfo) Model {
 	return model
 }
 
-// Review finding: an in-progress rule write is rule-written but cannot be forgotten.
 func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	base := permissionModelRoot(t)
 	alpha := permissionModelRoot(t)
@@ -127,8 +126,8 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	model := permissionModelForTest(base,
 		SessionInfo{Name: "alpha", Path: alpha}, SessionInfo{Name: "beta", Path: beta}, SessionInfo{Name: "missing", Path: missing})
 	model.Inbox.Items = []OwnerItem{
-		{ID: "other#" + pendingRecord.Question.ID, Kind: "permission", permissionRoot: alpha},
-		{ID: "queue#" + pendingRecord.Question.ID, Kind: "permission", permissionRoot: beta},
+		{ID: "other#" + pendingRecord.Question.ID, Kind: "question", permissionLearning: true, permissionRoot: alpha},
+		{ID: "queue#" + pendingRecord.Question.ID, Kind: "question", permissionLearning: true, permissionRoot: beta},
 	}
 	AttachToolPermissions(&model)
 	set := model.ToolPermissions
@@ -187,13 +186,12 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 		t.Fatalf("question from another root received permission metadata: %+v", model.Inbox.Items[0])
 	}
 	item := model.Inbox.Items[1]
-	if item.Kind != "permission" || item.Permission == nil || item.Permission.Project != "beta" ||
+	if item.Kind != "question" || item.Permission == nil || item.Permission.Project != "beta" ||
 		item.Permission.Pattern != "npm test" || item.Permission.Rule == "" {
 		t.Fatalf("inbox permission = %+v", item)
 	}
 }
 
-// Review finding: an unknown decision kind must not become a remembered permission.
 func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
 	path := permissionModelRoot(t)
 	identity, err := fsq.SnapshotDeliveryRoot(path)

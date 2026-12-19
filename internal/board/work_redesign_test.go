@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,28 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		if strings.Contains(html, `data-work-panel="`+panel+`" hidden`) {
 			t.Errorf("server hid Work %s without JavaScript", panel)
 		}
+	}
+}
+
+func TestWorkDoneKeepsHistoryLimit(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{GeneratedAt: now, Config: DefaultConfig()}
+	for index := 0; index < viewLimit+5; index++ {
+		m.Historical = append(m.Historical, Card{ID: fmt.Sprintf("done-%02d", index), Title: fmt.Sprintf("Task %02d", index), UpdatedAt: now.Add(time.Duration(index) * time.Minute)})
+	}
+	page := buildFlowPage(m, now, nil, func(string) string { return "inbox" })
+	if len(page.Done) != viewLimit || !strings.Contains(page.DoneNote, "Showing the 25 most recently updated of 30 tasks") {
+		t.Fatalf("Done rows = %d, note = %q", len(page.Done), page.DoneNote)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), page.DoneNote) {
+		t.Fatal("Done dropped its cap note")
+	}
+	if strings.Contains(out.String(), `<h3 class="row-title">Task 00</h3>`) {
+		t.Fatal("Done rendered the oldest overflow card")
 	}
 }
 
