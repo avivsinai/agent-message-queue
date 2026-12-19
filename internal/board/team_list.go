@@ -25,15 +25,6 @@ type TeamListFilter struct {
 	Count       int
 }
 
-func teamListNeedsLook(state StationState) bool {
-	switch state {
-	case StationDialog, StationModelError, StationLimit, StationStalled:
-		return true
-	default:
-		return false
-	}
-}
-
 func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilter) {
 	if org == nil {
 		return nil, nil
@@ -76,7 +67,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 			}
 		}
 		var groups []string
-		if teamListNeedsLook(StationState(node.State)) {
+		if stationNeedsLook(StationState(node.State)) {
 			groups = append(groups, "look")
 		}
 		if node.WaitingCount > 0 {
@@ -87,9 +78,6 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 			groups = append(groups, "working")
 		case StationQuiet:
 			groups = append(groups, "idle")
-		}
-		if node.State == "starting" {
-			groups = append(groups, "starting")
 		}
 		row.Groups = strings.Join(groups, " ")
 		rows = append(rows, row)
@@ -114,10 +102,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		}
 	}
 	filters := []TeamListFilter{}
-	for _, filter := range []struct{ kind, label string }{{"all", "All"}, {"look", "Needs a look"}, {"you", "Waiting on you"}, {"working", "Working"}, {"idle", "Idle"}, {"starting", "Starting"}} {
-		if filter.kind == "starting" && counts[filter.kind] == 0 {
-			continue
-		}
+	for _, filter := range []struct{ kind, label string }{{"all", "All"}, {"look", "Needs a look"}, {"you", "Waiting on you"}, {"working", "Working"}, {"idle", "Idle"}} {
 		filters = append(filters, TeamListFilter{Kind: filter.kind, Label: filter.label, Count: counts[filter.kind]})
 	}
 	return rows, filters

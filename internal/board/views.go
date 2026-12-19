@@ -238,11 +238,19 @@ func (v ViewSpec) routeID() string {
 	return v.ID
 }
 
+func stationNeedsLook(state StationState) bool {
+	switch state {
+	case StationDialog, StationModelError, StationLimit, StationStalled:
+		return true
+	default:
+		return false
+	}
+}
+
 func teamNeedsLookCount(m Model) int {
 	count := 0
 	for _, station := range m.Stations {
-		switch station.State {
-		case StationDialog, StationModelError, StationLimit, StationStalled:
+		if stationNeedsLook(station.State) {
 			count++
 		}
 	}

@@ -275,8 +275,8 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count})
 	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"permission", "Permissions"}, {"review", "Reviews"}, {"task", "Tasks"}} {
 		filter := pageInboxFilter{Kind: kind.id, Label: kind.label}
-		for _, item := range p.Items {
-			if item.FilterKind == kind.id {
+		for _, item := range m.Inbox.Items {
+			if ownerItemFilterKind(item) == kind.id {
 				filter.Count++
 			}
 		}

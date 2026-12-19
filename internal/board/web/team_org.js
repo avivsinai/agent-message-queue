@@ -277,8 +277,13 @@
       teamPanel.coordinator = false;
       teamPanel.active = false;
     }
-    var parts = teamPanelParts(view), cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]")).filter(function (entry) { return !entry.hasAttribute("data-team-list-row"); }), coordinatorSection = view.querySelector("[data-team-coordinator]");
-    if (!teamPanelInputActive(canvasParts(view))) {
+    var parts = teamPanelParts(view), canvas = canvasParts(view), active = teamPanelInputActive(canvas), listSurface = active && canvas.container.classList.contains("is-list");
+    var cards = Array.prototype.slice.call(view.querySelectorAll("[data-team-org-open]")).filter(function (entry) {
+      if (entry.hasAttribute("data-team-list-row")) { return false; }
+      var inList = !!entry.closest("[data-team-list]");
+      return !active || (listSurface ? inList : !inList);
+    }), coordinatorSection = view.querySelector("[data-team-coordinator]");
+    if (!active) {
       cards.forEach(function (card) { card.hidden = true; card.disabled = false; card.removeAttribute("aria-expanded"); card.removeAttribute("aria-controls"); });
       restoreTeamPanelNode();
       if (coordinatorSection) { coordinatorSection.hidden = false; }
@@ -635,8 +640,10 @@
               if (window.amqRestoreTeamChat) { window.amqRestoreTeamChat(view); }
             }
           }
+          var listSurface = parts.container.classList.contains("is-list");
           var liveOpen = Array.prototype.filter.call(view.querySelectorAll("[data-team-org-open]"), function (entry) {
-            return !entry.hasAttribute("data-team-list-row") && entry.getAttribute("data-team-session") === session && (entry.getAttribute("data-team-handle") || "") === handle && entry.hasAttribute("data-team-org-coordinator") === coordinator && entry.hasAttribute("data-team-org-lead") === lead;
+            var inList = !!entry.closest("[data-team-list]");
+            return !entry.hasAttribute("data-team-list-row") && (listSurface ? inList : !inList) && entry.getAttribute("data-team-session") === session && (entry.getAttribute("data-team-handle") || "") === handle && entry.hasAttribute("data-team-org-coordinator") === coordinator && entry.hasAttribute("data-team-org-lead") === lead;
           })[0] || open;
           var panelNode = openTeamPanel(view, session, handle, liveOpen, coordinator);
           if (panelNode && panelNode.focus) { panelNode.focus({preventScroll:true}); }

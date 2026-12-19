@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,31 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}
 	if strings.Contains(html, "amq thread") && strings.Contains(html, "--team") {
 		t.Fatal("Between agents uses an invented --team flag")
+	}
+}
+
+func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
+	// Review finding: every filter count uses the same full item set as All.
+	m := Model{GeneratedAt: requestNow, Config: DefaultConfig()}
+	for i := 0; i < viewLimit; i++ {
+		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "question-" + strconv.Itoa(i), Kind: "question", Since: requestNow})
+	}
+	m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "review", Kind: "review_request", Since: requestNow})
+	page := buildInboxHTMLPage(m, "", nil)
+	if len(page.Items) != viewLimit || page.Count != viewLimit+1 {
+		t.Fatalf("row limit = %d, Waiting = %d", len(page.Items), page.Count)
+	}
+	total := 0
+	for _, filter := range page.Filters {
+		if filter.Kind == "review" && filter.Count != 1 {
+			t.Errorf("omitted review count = %d, want 1", filter.Count)
+		}
+		if filter.Kind != "all" {
+			total += filter.Count
+		}
+	}
+	if total != page.Count {
+		t.Fatalf("kind counts = %d, All = %d", total, page.Count)
 	}
 }
 
