@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -612,5 +614,54 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	marker.Launch = nil
 	if codexEmbeddedStartupReady(marker) {
 		t.Fatal("shared-client evidence released without a launch")
+	}
+}
+
+// Review finding: codexEmbeddedRollout must refuse another holder, not only
+// report that holder from the path-scoped helper.
+func TestCodexEmbeddedRolloutRefusesAnotherHolder(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the other-holder check uses lsof on macOS")
+	}
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof is required to inspect rollout holders")
+	}
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
+	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
+	if err := os.WriteFile(path, []byte(meta+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CodexProvider,
+		SessionID: startupSignalTestSession, OpenedAt: openedAt.Format(time.RFC3339Nano), RolloutEvidence: true, Launch: &holder}
+	pidFile := filepath.Join(t.TempDir(), "other-holder.pid")
+	holderCmd := exec.Command("/bin/sh", "-c", `sleep 30 < "$1" >/dev/null 2>&1 & echo $! > "$2"`, "sh", path, pidFile)
+	if err := holderCmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	rawPID, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProcess, err := os.FindProcess(otherPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = otherProcess.Kill() }()
+	if _, _, err := codexEmbeddedRollout(marker); !errors.Is(err, errCodexThreadNotReady) {
+		t.Fatalf("another rollout holder produced error %v, want %v", err, errCodexThreadNotReady)
 	}
 }

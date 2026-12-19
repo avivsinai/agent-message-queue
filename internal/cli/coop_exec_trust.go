@@ -26,8 +26,8 @@ import (
 // quits. A doorbell at Codex's update prompt runs the upgrade. Startup holds
 // release on launch-specific provider evidence, exact provider exit, the
 // bounded evidence fallback, exact operator close, or a later clear
-// launch. A shared trust record and marker age alone never release it.
-// Launches without an automatic evidence path keep plain-doorbell behavior.
+// launch. A Codex marker never closes on a shared trust record or marker age
+// alone. Launches without an automatic evidence path keep plain-doorbell behavior.
 const wakeDialogStartupEvent = "Startup"
 
 // wakeStartupKindUpdate marks a Codex Startup marker written only because
@@ -1130,9 +1130,9 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 		AgeSeconds: int64(now.Sub(modTime).Seconds()), Release: release,
 	}
 	if now.Sub(modTime) >= startupEvidenceFallback {
-		hold.senderWarning = hold.summary(handle) + "; startup evidence is missing, so its owner wake releases at 120 seconds with a warning"
+		hold.senderWarning = hold.summary(handle) + "; startup evidence is missing; its owner wake should have released it after 120 seconds. Its owner can see how to recover it: amq wake check --me " + handle
 		action := "If it is still present after provider exit or the fallback, close it with: " + startupCloseCommand(root, handle, marker) + "."
-		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake releases at 120 seconds while the exact provider is alive and removes the launch-local signal files. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
+		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake should have released it after 120 seconds and removed the launch-local signal files. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
 	}
 	return hold
 }
