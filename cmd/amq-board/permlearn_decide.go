@@ -156,6 +156,9 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		result.MarkOwnerIdentityRefusal()
 		return result
 	}
+	if decision.Kind == permlearn.KindWrite && record.Decision != nil && record.Decision.AutoAllowForgotten {
+		return refuse("permission rule was forgotten; choose Keep blocked")
+	}
 	sameDecision := false
 	if record.Decision != nil {
 		existing := *record.Decision

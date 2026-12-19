@@ -317,6 +317,36 @@ func TestPermlearnBoardRetryCompletesPhoneWrite(t *testing.T) {
 	}
 }
 
+// Review finding: a forgotten pending write must not close as a successful board retry.
+func TestPermlearnBoardRetryRefusesForgottenWrite(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	application := recordPermlearnWriteMidApply(t, f, "buzz")
+	if err := os.WriteFile(application.SettingsPath, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := learningStore.ForgetAutoAllow(application.Key, application.Rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := learningStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result := submitPermlearnWriteForTest(t, f)
+	if result.OK || !strings.Contains(result.Reason, "forgotten") {
+		t.Fatalf("forgotten-write retry = %+v", result)
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
+		t.Fatalf("forgotten-write retry closed the question: %d", closed)
+	}
+	data, err := os.ReadFile(application.SettingsPath)
+	if err != nil || strings.Contains(string(data), application.Rule) {
+		t.Fatalf("forgotten-write retry changed settings: %s, %v", data, err)
+	}
+}
+
 func permlearnCloseMarkers(t *testing.T, rootDir, questionID string) int {
 	t.Helper()
 	closed := 0
