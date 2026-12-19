@@ -27,8 +27,8 @@ func newDialogSignoffFixture(t *testing.T) *dialogSignoffFixture {
 	t.Helper()
 	f := &dialogSignoffFixture{signoffFixture: newSignoffFixture(t), toolDigest: dialogSignoffTool}
 	f.current = InboxDialog{ID: dialogSignoffID, Binding: "binding-one", Digest: dialogSignoffDigest,
-		Options: map[string]int{"Allow once": 1, "Deny": 2}, Permission: true,
-		ApprovalRequest: dialogSignoffRequest, ToolCallID: "tool-call-one", ApprovalOption: "Allow once",
+		Options: map[string]int{"1": 1, "2": 2}, OptionNumbers: []int{1, 2}, Permission: true,
+		ApprovalRequest: dialogSignoffRequest, ToolCallID: "tool-call-one", ApprovalOption: "1", ApprovalLabel: "Allow once",
 		ApprovalRoute: &ToolApprovalRoute{RootID: "root-one"}}
 	f.live.model.Inbox.Items = []OwnerItem{{ID: "agent-dialog/" + dialogSignoffID, dialog: &f.current}}
 	f.live.DialogSignoff = func(_ Model, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
@@ -45,7 +45,7 @@ func newDialogSignoffFixture(t *testing.T) *dialogSignoffFixture {
 
 func (f *dialogSignoffFixture) issueDialog(t *testing.T) signoffIssued {
 	t.Helper()
-	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "Allow once", Expect: dialogSignoffDigest}
+	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest}
 	response := signoffPOST(f.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
@@ -60,13 +60,13 @@ func (f *dialogSignoffFixture) issueDialog(t *testing.T) signoffIssued {
 func (f *dialogSignoffFixture) verifyDialog(issued signoffIssued, expect, credential string) *httptest.ResponseRecorder {
 	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
 	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
-	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "Allow once", Expect: expect, Nonce: issued.Nonce,
+	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: expect, Nonce: issued.Nonce,
 		CredentialID: credential, ClientData: clientData, Authenticator: authData, Signature: signature}
 	return signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
 }
 
 func (f *dialogSignoffFixture) commitDialog(issued signoffIssued, expect string) *httptest.ResponseRecorder {
-	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "Allow once", Expect: expect, Nonce: issued.Nonce}
+	wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: expect, Nonce: issued.Nonce}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
 }
 
@@ -100,13 +100,50 @@ func TestDialogSignoffSuccessHoldsProofUntilCommit(t *testing.T) {
 	}
 }
 
+// Review finding: permission-learning and dialog approvals must not share proof.
+func TestDialogSignoffRejectsCrossDomainReplay(t *testing.T) {
+	for _, direction := range []string{"write to dialog", "dialog to write"} {
+		t.Run(direction, func(t *testing.T) {
+			f := newDialogSignoffFixture(t)
+			f.live.PermlearnDigest = func(context.Context, AnswerRequest, string) (string, error) {
+				return strings.Repeat("d", 64), nil
+			}
+			wire := signoffWire{Action: ActionPermlearnWrite, Item: "agent-dialog/" + dialogSignoffID, Option: "Remember and write user rule"}
+			if direction == "dialog to write" {
+				wire = signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest}
+			}
+			response := signoffPOST(f.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token")
+			if response.Code != http.StatusOK {
+				t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
+			}
+			var fields map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
+				t.Fatal(err)
+			}
+			challenge, _ := base64.RawURLEncoding.DecodeString(fields["challenge"])
+			clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
+			wire.Nonce, wire.CredentialID = fields["nonce"], f.key.CredentialID
+			wire.ClientData, wire.Authenticator, wire.Signature = clientData, authData, signature
+			if direction == "write to dialog" {
+				wire.Action, wire.Option, wire.Expect = ActionDialogAnswer, "1", dialogSignoffDigest
+			} else {
+				wire.Action, wire.Option, wire.Expect = ActionPermlearnWrite, "Remember and write user rule", ""
+			}
+			response = signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
+			if response.Code == http.StatusOK || f.count() != 0 {
+				t.Fatalf("cross-domain verify HTTP %d submissions=%d", response.Code, f.count())
+			}
+		})
+	}
+}
+
 func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
 	for _, change := range []string{"expect", "body", "tool", "request", "tool call", "dialog", "route", "credential", "expired", "cancelled", "non-once"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDialogSignoffFixture(t)
 			if change == "non-once" {
 				f.current.ApprovalOption = ""
-				wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "Allow once", Expect: dialogSignoffDigest}
+				wire := signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest}
 				if response := signoffPOST(f.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token"); response.Code == http.StatusOK || f.count() != 0 {
 					t.Fatalf("non-once challenge HTTP %d submissions=%d", response.Code, f.count())
 				}

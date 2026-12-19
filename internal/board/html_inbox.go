@@ -151,6 +151,7 @@ type pageInboxItem struct {
 
 type pageOption struct {
 	DialogOption   int
+	DialogSignoff  bool
 	Label, Summary string
 	Recommended    bool
 	// Effect decides pagehide delivery. Empty and unknown values cancel.
@@ -429,7 +430,8 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if effect != format.DecisionEffectAllow && effect != format.DecisionEffectDeny {
 			effect = ""
 		}
-		po := pageOption{DialogOption: dialogOption, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
+		signedDialog := it.dialog != nil && dialogOption != 0 && strconv.Itoa(dialogOption) == it.dialog.ApprovalOption && o.Label == it.dialog.ApprovalLabel
+		po := pageOption{DialogOption: dialogOption, DialogSignoff: signedDialog, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}

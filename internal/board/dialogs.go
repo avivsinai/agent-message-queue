@@ -339,9 +339,7 @@ func dialogOwnerItemFromRequest(m *Model, item DialogItem) OwnerItem {
 				owner.Options = append(owner.Options, OwnerOption{Label: "Deny"})
 				route.OptionNumbers = append(route.OptionNumbers, option.N)
 			}
-			if validGated || option.Deny {
-				route.Options[strconv.Itoa(option.N)] = option.N
-			}
+			route.Options[strconv.Itoa(option.N)] = option.N
 		}
 		if validGated {
 			if route.ApprovalOption == "" {

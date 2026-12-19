@@ -77,6 +77,55 @@ vm.createContext(context);
 	}
 }
 
+// Review finding: the signed dialog control must use passkey flow without an ordinary hold.
+func TestDialogSignedAllowUsesSignoffWithoutClientHold(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	page, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	start := strings.Index(source, `content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-dialog-option],`)
+	end := strings.Index(source[start:], "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-option],")
+	if start < 0 || end < 0 {
+		t.Fatal("dialog click block not found")
+	}
+	harness := `const assert = require("assert");
+var click, signoffCalls = 0, holds = 0, fetches = 0;
+var row = {dataset:{dialogItem:"agent-dialog/d-1",dialogDigest:"sha256:dialog"}};
+var button = {dataset:{dialogOption:"1",dialogChoice:"Allow once",dialogSignoff:"true"}, disabled:false, textContent:"Allow once",
+  closest(selector){if (selector === "[data-dialog-item]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
+var content = {addEventListener(name, fn){if (name === "click") click = fn;}};
+var confirmedAt = Date.now(), freshnessWindow = 60, writeToken = "token";
+Object.defineProperty(globalThis, "navigator", {value:{onLine:true}, configurable:true});
+var window = {amqInboxKeys:{holdThenSend(){holds++;}}};
+var document = {body:{dataset:{answerHoldMs:"15000"}}};
+function disable() {}
+function stale() { return false; }
+function result() {}
+function fetch() { fetches++; throw new Error("ordinary dialog POST reached"); }
+async function signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "1"); assert.strictEqual(payload.expect, "sha256:dialog"); return null; }
+` + source[start:start+end] + `
+(async function () {
+  await click({target:button});
+  assert.strictEqual(signoffCalls, 1);
+  assert.strictEqual(holds, 0);
+  assert.strictEqual(fetches, 0);
+  console.log("signed dialog uses passkey flow without a client hold");
+})().catch(function (err) { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("signed dialog click: %v\n%s", err, output)
+	}
+}
+
 func TestDialogUndoHoldPostsClickTimeDigestAfterRefresh(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

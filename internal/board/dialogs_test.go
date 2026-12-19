@@ -145,6 +145,35 @@ func TestAttachDialogsPermissionShowsDenyWithoutToolInput(t *testing.T) {
 	}
 }
 
+func TestAttachDialogsGatedPermissionShowsSignedAllow(t *testing.T) {
+	now := time.Now().UTC()
+	requestID := "g-0123456789abcdef0123456789abcdef"
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindPermission,
+		Text: "Review exact tool input", OpenedAt: now.Add(-10 * time.Minute), Tool: "Bash",
+		ApprovalRequest: requestID, ToolCallID: "tool-call-one",
+		Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce},
+			{N: 3, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+	route := dialog.BoardBinding{RootID: "private-root-id", Target: "private-target", Incarnation: "private-incarnation"}
+	model := Model{GeneratedAt: now, Config: DefaultConfig(), ToolApprovals: &ToolApprovals{Records: []ToolApproval{{
+		ID: requestID, toolCallID: "tool-call-one", Status: "pending", requestedChannel: "terminal",
+		Route: &ToolApprovalRoute{RootID: "root-one"},
+	}}}}
+	AttachDialogs(&model, []DialogItem{{ID: req.ID, Binding: "private-binding", Route: route, Request: req, Digest: "sha256:private-request-digest"}})
+	selected, ok := SelectDialog(model, "agent-dialog/"+req.ID)
+	if !ok || selected.ApprovalOption != "1" || selected.ApprovalLabel != "Allow once" || selected.ApprovalRoute == nil {
+		t.Fatalf("signed route = %+v, %t", selected, ok)
+	}
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "fixture", ""); err != nil {
+		t.Fatal(err)
+	}
+	text := page.String()
+	if !strings.Contains(text, `data-dialog-signoff="true"`) || !strings.Contains(text, `data-dialog-option="1"`) ||
+		!strings.Contains(text, `data-dialog-deny="3"`) || !strings.Contains(text, dialog.BoardActionDigest("sha256:private-request-digest", route)) {
+		t.Fatalf("signed dialog controls = %s", text)
+	}
+}
+
 func TestAttachDialogsTerminalReasonIsFixedAndOneWayIsSkipped(t *testing.T) {
 	now := time.Now().UTC()
 	model := Model{GeneratedAt: now, Config: DefaultConfig()}

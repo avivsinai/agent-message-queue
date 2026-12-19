@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
@@ -35,6 +36,9 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 	base := newGateHTTPFixture(t)
 	t.Cleanup(base.close)
 	f := &signedDialogFixture{gateHTTPFixture: base, route: &base.route}
+	if err := binding.WriteNamed(binding.Binding{Name: f.bindingName, Root: f.route.Path, Target: "claude:signed-dialog", Harness: "claude", NativeSession: f.call.Facts.Session, BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
 	seed := sha256.Sum256([]byte("signed dialog fixture"))
 	f.private = ed25519.NewKeyFromSeed(seed[:])
 	der, err := x509.MarshalPKIXPublicKey(f.private.Public())
@@ -47,8 +51,12 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 		if err != nil {
 			return err
 		}
+		nativeRoute, _, err := dialog.ReadBoardBinding(f.bindingName)
+		if err != nil {
+			return err
+		}
 		for i := range items {
-			items[i].Binding = f.bindingName
+			items[i].Binding, items[i].Route = f.bindingName, nativeRoute
 		}
 		board.AttachDialogs(model, items)
 		return nil
@@ -93,7 +101,7 @@ func (f *signedDialogFixture) request(option string) board.AnswerRequest {
 
 func (f *signedDialogFixture) signedRequest(t *testing.T) board.AnswerRequest {
 	t.Helper()
-	q := f.request("Allow once")
+	q := f.request("1")
 	model := f.build()
 	selected, ok := board.SelectDialog(model, q.Item)
 	if !ok {
@@ -176,16 +184,19 @@ func TestDialogSignedAllowAndExactReplay(t *testing.T) {
 }
 
 func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
-	for _, kind := range []string{"missing proof", "nil opener", "changed request", "terminal wins"} {
+	for _, kind := range []string{"missing proof", "owner verified record", "nil opener", "changed request", "terminal wins"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSignedDialogFixture(t)
-			q := f.request("Allow once")
+			q := f.request("1")
 			submit := f.dialogLive.Dialog
 			terminal := false
-			if kind != "missing proof" {
+			if kind != "missing proof" && kind != "owner verified record" {
 				q = f.signedRequest(t)
 			}
 			switch kind {
+			case "owner verified record":
+				// Review finding: typed owner evidence is not dialog approval.
+				q.Context = json.RawMessage(`{"owner_verified":{"approved":true}}`)
 			case "nil opener":
 				submit = ownerDialog(t.Context(), f.boardStore, f.env, nil, f.ownerRead)
 			case "changed request":
@@ -243,7 +254,7 @@ func TestDialogSignedAllowFakeHookConsumesOneResolution(t *testing.T) {
 
 func TestDialogGatedDenyUsesDenialRecorder(t *testing.T) {
 	f := newSignedDialogFixture(t)
-	result := f.dialogLive.Dialog(t.Context(), f.request("Deny"))
+	result := f.dialogLive.Dialog(t.Context(), f.request("3"))
 	if !result.OK {
 		t.Fatalf("Deny = %+v", result)
 	}

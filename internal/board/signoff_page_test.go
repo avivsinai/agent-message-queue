@@ -124,12 +124,13 @@ row.closest = function (selector) { if (selector === "[data-write-token]") { ret
 (async function () {
   var success = fixture();
   var flow = amqSignoffFlow(success.deps);
-  var pending = flow(row, {action: "answer", item: "item", text: "Ship it"}, function (message) { success.reports.push(message); });
+  var pending = flow(row, {action: "answer", item: "item", text: "Ship it", expect: "sha256:dialog"}, function (message) { success.reports.push(message); });
   await flush();
   if (success.answers.length !== 0 || success.verifications.length !== 1 || success.timers.length !== 1 || success.timers[0].ms !== 15000) { throw new Error("answer posted during hold: " + JSON.stringify({answers: success.answers.length, verifications: success.verifications.length, timers: success.timers.length})); }
   success.timers[0].fn();
   var signed = await pending;
   if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce" || success.answers[0].text !== "Ship it" || success.cancels.length !== 0) { throw new Error("hold did not post exactly once with exact text and no cancel"); }
+  if (success.verifications[0].expect !== "sha256:dialog" || success.answers[0].expect !== "sha256:dialog") { throw new Error("dialog digest did not reach verify and final answer"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);
