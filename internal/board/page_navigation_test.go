@@ -47,7 +47,7 @@ const context = {
   views:[work, inbox], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
   document:{body:{dataset:{defaultView:"inbox"}}, getElementById(){return null;}},
   window:{location:{hash:""}, sessionStorage:{getItem(){return JSON.stringify({view:"decisions"});}, setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
-  saved:{view:"decisions"}, hashTarget(){return null;}, filter(){}, save(){}, say(){}
+  saved:{view:"decisions"}, hashTarget(){return null;}, syncInboxTabs(){}, filter(){}, save(){}, say(){}
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);

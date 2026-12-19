@@ -1,6 +1,7 @@
 package board
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +44,17 @@ func TestRedesignShellRoutesAndRemovals(t *testing.T) {
 	}
 }
 
+func TestNewTeamCancelKeepsServerRoute(t *testing.T) {
+	// Review finding: New team Cancel must keep its server-rendered Inbox route.
+	script, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(script), "#view-") {
+		t.Fatal("New team Cancel is rewritten to a legacy view route")
+	}
+}
+
 func TestRedesignLinksResolveOnEveryPageSet(t *testing.T) {
 	for _, pages := range [][]string{nil, {"flow"}, {"status"}, {"inbox", "flow"}} {
 		var out strings.Builder
@@ -57,16 +69,16 @@ func TestRedesignLinksResolveOnEveryPageSet(t *testing.T) {
 }
 
 func TestPageScriptRouteFocusesInboxHeading(t *testing.T) {
-	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
+	block := pageScriptBlock(t, "  var inboxFilter", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
 const heading = {tabIndex:0, setAttribute(){}, removeAttribute(){}, addEventListener(){}, focus(){context.focused = this;}};
-const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(selector){return selector === "h1" ? heading : null;}};
+const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(selector){return selector === "h1" ? heading : null;}, querySelectorAll(){return [];}};
 const work = {dataset:{view:"work"}, hidden:false, querySelector(){return null;}};
 const root = {setAttribute(){}};
 const context = {
   views:[inbox, work], links:[], root, current:undefined, keyboardNav:true, olderToggle:null, olderGroup:null,
-  document:{body:{dataset:{defaultView:"inbox"}}, activeElement:null, getElementById(){return null;}},
+  document:{body:{dataset:{defaultView:"inbox"}}, activeElement:null, getElementById(){return null;}, addEventListener(){}},
   window:{location:{hash:"#inbox"}, sessionStorage:{setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
   saved:{}, hashTarget(){return null;}, filter(){}, save(){}, say(){}
 };

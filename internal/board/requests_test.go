@@ -2,7 +2,6 @@ package board
 
 import (
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -324,9 +323,7 @@ func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
 	}
 }
 
-// The answered fixture keeps the decision column open through both history
-// groups; Mail is the sibling column, not a child of a prematurely closed row.
-func TestAnsweredAndMailStayInsideInboxColumns(t *testing.T) {
+func TestInboxPanelsContainTheirOwnContent(t *testing.T) {
 	now := requestNow
 	m := Model{GeneratedAt: now, Inbox: Inbox{
 		Answered: []AnsweredItem{{ID: "answered", Title: "Answered"}},
@@ -339,63 +336,21 @@ func TestAnsweredAndMailStayInsideInboxColumns(t *testing.T) {
 	if err := writePage(&out, m, data, boardViews, loadPageTemplate()); err != nil {
 		t.Fatal(err)
 	}
-	if !hasHTMLParentClass(out.String(), "inbox-answered", "inbox-decisions") ||
-		!hasHTMLParentClass(out.String(), "inbox-decided", "inbox-decisions") ||
-		!hasHTMLParentClass(out.String(), "inbox-mail", "inbox-layout") {
-		t.Fatal("answered, decided, or mail escaped its inbox column")
+	html := out.String()
+	panel := func(name, next string) string {
+		start := strings.Index(html, `data-inbox-panel="`+name+`"`)
+		end := strings.Index(html, `data-inbox-panel="`+next+`"`)
+		if start < 0 || end <= start {
+			t.Fatalf("Inbox panel order is invalid for %s", name)
+		}
+		return html[start:end]
 	}
-}
-
-// hasHTMLParentClass tracks the template's three container element types;
-// void elements and inline markup never change the container stack.
-func hasHTMLParentClass(document, childClass, parentClass string) bool {
-	start := strings.Index(document, `class="inbox-layout"`)
-	if start < 0 {
-		return false
+	answered := panel("answered", "mail")
+	if !strings.Contains(answered, "inbox-answered") || !strings.Contains(answered, "inbox-decided") || strings.Contains(answered, "inbox-mail") {
+		t.Fatal("Answered panel lost its history or absorbed Mail")
 	}
-	body := document[strings.LastIndex(document[:start], "<"):]
-	type element struct {
-		name    string
-		classes []string
-	}
-	var stack []element
-	for pos := 0; ; {
-		start := strings.Index(body[pos:], "<")
-		if start < 0 {
-			return false
-		}
-		start += pos
-		end := strings.Index(body[start:], ">")
-		if end < 0 {
-			return false
-		}
-		end += start
-		tag := body[start+1 : end]
-		pos = end + 1
-		closing := strings.HasPrefix(tag, "/")
-		name := strings.Fields(strings.TrimPrefix(tag, "/"))[0]
-		if name != "div" && name != "section" && name != "details" {
-			continue
-		}
-		if closing {
-			for i := len(stack) - 1; i >= 0; i-- {
-				if stack[i].name == name {
-					stack = stack[:i]
-					break
-				}
-			}
-			continue
-		}
-		var classes []string
-		if at := strings.Index(tag, `class="`); at >= 0 {
-			rest := tag[at+len(`class="`):]
-			value, _, _ := strings.Cut(rest, `"`)
-			classes = strings.Fields(value)
-		}
-		if slices.Contains(classes, childClass) && len(stack) > 0 && slices.Contains(stack[len(stack)-1].classes, parentClass) {
-			return true
-		}
-		stack = append(stack, element{name: name, classes: classes})
+	if mail := panel("mail", "between"); !strings.Contains(mail, "inbox-mail") || strings.Contains(mail, "inbox-answered") {
+		t.Fatal("Mail panel lost its mail or absorbed Answered")
 	}
 }
 

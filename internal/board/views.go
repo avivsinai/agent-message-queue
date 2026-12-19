@@ -45,7 +45,7 @@ var boardViews = viewRegistry{
 			return s.FillInbox(&m.Inbox, bounded)
 		},
 		badge:  func(m Model) int { return len(m.Inbox.Items) },
-		page:   func(p *pageData, _ Model) any { return p.Inbox },
+		page:   func(p *pageData, m Model) any { return buildInboxHTMLPage(m, p.WriteToken, p.views) },
 		text:   func(b *strings.Builder, m Model) { writeInbox(b, m.Inbox, m.GeneratedAt, true) },
 		fields: func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
 	},

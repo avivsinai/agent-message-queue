@@ -101,6 +101,7 @@ h2.section .aside{font-weight:400;color:var(--muted);font-size:15px;margin-left:
 .section-head h2.section{margin:0}
 .muted{color:var(--muted)}
 .small{font-size:14px}
+.flag-warn{color:var(--amber-ink);font-weight:600}
 
 /* ---------- lead sentence (Inbox, Agents, Health, Usage) ---------- */
 .lead{margin:0 0 6px;font:400 26px/1.25 var(--serif);max-width:40ch}

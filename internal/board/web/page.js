@@ -147,6 +147,44 @@
     var list = view.querySelector(".work-list");
     if (list) { list.hidden = !!query && matched === 0; }
   }
+  var inboxFilter = "all";
+  function applyInboxFilter(view, kind) {
+    if (!view) { return; }
+    var buttons = Array.prototype.slice.call(view.querySelectorAll("[data-inbox-filter]"));
+    var valid = buttons.some(function (button) { return button.dataset.inboxFilter === kind; });
+    inboxFilter = valid ? kind : "all";
+    var bar = view.querySelector("[data-inbox-filters]");
+    if (bar) { bar.hidden = false; }
+    buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.dataset.inboxFilter === inboxFilter)); });
+    var shown = 0;
+    var current = view.querySelector("[data-inbox-current]") || view;
+    Array.prototype.forEach.call(current.querySelectorAll("[data-inbox-kind]"), function (row) {
+      var visible = inboxFilter === "all" || row.dataset.inboxKind === inboxFilter;
+      row.hidden = !visible;
+      if (visible) { shown++; }
+    });
+    var empty = view.querySelector("[data-inbox-filter-empty]");
+    if (empty) { empty.hidden = shown !== 0; }
+  }
+  function syncInboxTabs(view) {
+    if (!view || view.dataset.view !== "inbox") { return; }
+    var requested = "";
+    try { requested = decodeURIComponent(window.location.hash); } catch (e) { /* Waiting is the safe route. */ }
+    var selected = {"#inbox/mail":"mail", "#inbox/answered":"answered", "#inbox/between":"between"}[requested] || "waiting";
+    Array.prototype.forEach.call(view.querySelectorAll("[data-inbox-panel]"), function (panel) { panel.hidden = panel.dataset.inboxPanel !== selected; });
+    Array.prototype.forEach.call(view.querySelectorAll("[data-inbox-tab]"), function (tab) {
+      if (tab.dataset.inboxTab === selected) { tab.setAttribute("aria-current", "page"); }
+      else { tab.removeAttribute("aria-current"); }
+    });
+    applyInboxFilter(view, inboxFilter);
+  }
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest && event.target.closest("[data-inbox-filter]");
+    if (!button) { return; }
+    var view = button.closest(".view-inbox");
+    if (view) { event.preventDefault(); applyInboxFilter(view, button.dataset.inboxFilter); }
+  });
+
   // A fragment names a view (#inbox) or a record inside one, such as
   // an Inbox item the Needs-you attention line links to; a record opens its view.
   function hashTarget() {
@@ -170,6 +208,7 @@
     var content = document.getElementById("content");
     if (content) { content.classList.toggle("is-wide", current === "teams" || current === "work"); }
     views.forEach(function (view) { view.hidden = view !== chosen; });
+    if (current === "inbox") { syncInboxTabs(chosen); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
       if (current === "teams" && link.dataset.viewLink === "teams") { return; }
@@ -756,11 +795,6 @@
         var button = event.target.closest("button[data-new-team-choice-index]");
         if (button) { chooseDecision(Number(button.dataset.newTeamChoiceIndex), button.dataset.newTeamDecision); }
       });
-    }
-    var cancel = page.querySelector(".newteam-cancel");
-    if (cancel) {
-      var destination = "inbox";
-      cancel.dataset.viewHref = "#view-" + destination; cancel.dataset.viewLink = destination;
     }
     var saved = readStore(), selected = saved.working;
     if (selected && repository(selected.repository)) {

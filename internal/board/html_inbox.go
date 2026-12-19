@@ -40,12 +40,41 @@ type pageInbox struct {
 	AwayUntilAt    string
 	DecidedAway    []pageDecided
 	Mail           []pageMail
+	Filters        []pageInboxFilter
+	MailUnread     int
+	Oldest         string
+	TeamCount      int
+	Progress       int
+	NeedsLook      int
+	BetweenOpen    int
+	BetweenReplied int
+	BetweenUnknown int
+	OpenBetween    []pageBetween
+	RepliedBetween []pageBetween
+	UnknownBetween []pageBetween
+	HasTeams       bool
+	HasWork        bool
 	// OldMail is the unread mail older than the mail split age, folded to
 	// one line; MaxAge names that age.
 	OldMail *pageOldMail
 	MaxAge  string
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
+}
+
+type pageInboxFilter struct {
+	Kind, Label string
+	Count       int
+}
+
+type pageBetween struct {
+	ID, Title, Summary, Kind         string
+	From, To, Session, TeamLink      string
+	Age, AgeAt                       string
+	Deadline, DeadlineAt, DeadlineIn string
+	Overdue                          bool
+	Status                           string
+	Read                             *Action
 }
 
 type inboxTemplateItem struct {
@@ -65,7 +94,9 @@ type pageOlderObligations struct {
 }
 
 func newInboxTemplateItem(it OwnerItem, now time.Time, writeToken string, answerLimit string) inboxTemplateItem {
-	return inboxTemplateItem{pageInboxItem: buildInboxItem(it, now), WriteToken: writeToken, AnswerLimit: answerLimit}
+	item := buildInboxItem(it, now)
+	item.FilterKind = ownerItemFilterKind(it)
+	return inboxTemplateItem{pageInboxItem: item, WriteToken: writeToken, AnswerLimit: answerLimit}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -122,6 +153,7 @@ type pageInboxItem struct {
 	LookFor, Effort                            string
 	Links                                      []format.Link
 	Kind, From                                 string
+	FilterKind                                 string
 	Age, AgeAt                                 string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
 	Overdue, Blocking                          bool
@@ -217,6 +249,139 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 		pd.Commands = append(pd.Commands, *rec.Read)
 	}
 	return pd
+}
+
+func ownerItemFilterKind(it OwnerItem) string {
+	switch {
+	case it.ToolApproval != nil || it.dialog != nil || it.permissionLearning:
+		return "permission"
+	case it.Kind == "approval":
+		return "approval"
+	case it.Kind == "instruction":
+		return "instruction"
+	case len(it.Options) > 0:
+		return "decision"
+	default:
+		return "question"
+	}
+}
+
+func buildBetweenPage(r Request, recipient RequestRecipient, now time.Time) pageBetween {
+	sender := clean(r.Message.From)
+	if r.Sender != nil {
+		sender = clean(r.Sender.Handle)
+	}
+	row := pageBetween{
+		ID:    inboxAnchor("between/" + r.Message.ID + "/" + recipient.Session + "/" + recipient.Handle),
+		Title: cleanTitle(r.Message.Subject), Summary: clean(r.Summary), Kind: clean(r.Message.Kind),
+		From: sender, To: clean(recipient.Handle), Session: clean(sessionLabel(recipient.Session)),
+		TeamLink: "#team/base", Read: r.read,
+	}
+	if recipient.Session != "" {
+		row.TeamLink = "#team/" + url.PathEscape(recipient.Session)
+	}
+	if created, ok := messageTime(r.Message); ok {
+		row.Age = age(now.Sub(created)) + " ago"
+		row.AgeAt = created.Format(time.RFC3339)
+	}
+	if !r.ReplyBy.IsZero() {
+		row.Deadline = clockWords(r.ReplyBy)
+		row.DeadlineAt = r.ReplyBy.Format(time.RFC3339)
+		row.Overdue = now.After(r.ReplyBy)
+		if row.Overdue {
+			row.DeadlineIn = "overdue " + age(now.Sub(r.ReplyBy))
+		} else {
+			row.DeadlineIn = "in " + age(r.ReplyBy.Sub(now))
+		}
+	}
+	return row
+}
+
+func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
+	now := m.GeneratedAt
+	p := buildInboxPage(m.Inbox, now)
+	for i := range p.Items {
+		p.Items[i].WriteToken = writeToken
+	}
+	if p.Older != nil {
+		for i := range p.Older.Owner {
+			p.Older.Owner[i].WriteToken = writeToken
+		}
+	}
+	p.HasTeams, p.HasWork = available["teams"], available["work"]
+	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: len(p.Items)})
+	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"instruction", "Instructions"}, {"permission", "Permissions"}} {
+		filter := pageInboxFilter{Kind: kind.id, Label: kind.label}
+		for _, item := range p.Items {
+			if item.FilterKind == kind.id {
+				filter.Count++
+			}
+		}
+		p.Filters = append(p.Filters, filter)
+	}
+	var oldest time.Time
+	for _, item := range m.Inbox.Items {
+		if oldest.IsZero() || item.Since.Before(oldest) {
+			oldest = item.Since
+		}
+	}
+	if !oldest.IsZero() {
+		p.Oldest = age(now.Sub(oldest))
+	}
+	for _, mail := range m.Inbox.Mail {
+		p.MailUnread += mail.Unread
+	}
+	if m.Inbox.OldMail != nil {
+		p.MailUnread += m.Inbox.OldMail.Unread
+	}
+	if m.TeamPage.Org != nil {
+		p.TeamCount = len(m.TeamPage.Org.Teams)
+	} else {
+		for _, team := range m.TeamPage.Sessions {
+			if !team.Closed {
+				p.TeamCount++
+			}
+		}
+	}
+	for _, stage := range m.Flow {
+		if stage.ID == StageInProgress {
+			p.Progress = len(stage.CardIDs) + stage.Omitted
+		}
+	}
+	p.NeedsLook = teamNeedsLookCount(m)
+	for _, request := range m.Requests.Recent {
+		if request.Message.From == reservedHuman || request.Sender != nil && request.Sender.Handle == reservedHuman {
+			continue
+		}
+		for _, recipient := range request.Recipients {
+			if recipient.Handle == reservedHuman {
+				continue
+			}
+			row := buildBetweenPage(request, recipient, now)
+			switch {
+			case len(recipient.DirectReplies) > 0:
+				row.Status = "Reply observed"
+				p.BetweenReplied++
+				p.RepliedBetween = append(p.RepliedBetween, row)
+			case !recipient.LaterAssessed:
+				row.Status = "Replies not assessed"
+				p.BetweenUnknown++
+				p.UnknownBetween = append(p.UnknownBetween, row)
+			default:
+				row.Status = "No reply yet"
+				p.BetweenOpen++
+				p.OpenBetween = append(p.OpenBetween, row)
+			}
+		}
+	}
+	if !p.HasTeams {
+		for _, rows := range [][]pageBetween{p.OpenBetween, p.RepliedBetween, p.UnknownBetween} {
+			for i := range rows {
+				rows[i].TeamLink = ""
+			}
+		}
+	}
+	return p
 }
 
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
