@@ -167,9 +167,21 @@ An approved reservation that expires without a successful run is labeled
 `Approved, expired before a successful run` and leaves Inbox and Status Needs
 you. Failed approval reads make Status Needs you unknown, not a complete count.
 
-The browser sends only its deny choice and owner action receipt ID. The board
-does not approve requests; owners use the existing terminal or signed Buzz
-approval path. The server derives the tool-call ID, verified operation digest, root and
+The tool-approval card sends only its deny choice and owner action receipt ID.
+A terminal-channel permission dialog can instead offer `Allow once` through
+the board passkey flow. Its verified proof binds the exact request, tool call,
+dialog, request body, selected option and tool digest. The server consumes the
+challenge after the Undo hold and records the approval through
+`RecordBoardApproval`. The write-token page shows the tool name and full
+unredacted request text before the passkey prompt. Signed Allow requires
+complete, untruncated printable ASCII plus newlines. Redacted or otherwise
+ineligible text keeps Allow terminal-only. The
+public model still omits the request text. An unsigned Allow writes nothing.
+Dialog Deny keeps its
+two-click confirmation and uses the existing denial recorder. External
+approval keeps its existing owner-key signed Buzz reply. Permission-learning
+writes keep their separate signed answer digest domain. The server derives
+the tool-call ID, verified operation digest, root and
 membership. Pending queue requests must match the published roster seat and
 exact `ready` harness conversation; revoked conversations retain history only.
 Native requests use their exact trusted native binding and harness session.
@@ -185,7 +197,15 @@ original tool binding before recording `ByBoard` evidence. Replaying the same
 receipt and intent is idempotent. A different receipt cannot replace the first
 decision. A spent approval cannot be reopened; an expired one grants no new
 execution. The board never executes
-the tool call.
+the tool call. If answer publication fails after state recording, the state
+rolls back but any written dialog answer files remain; only the terminal can
+answer that dialog.
+
+Board approvals store `owner_proof_by=board`. Older releases reject that
+value and fail closed on the action-gate state. Restore this or a newer
+release after a downgrade. Discarding the action-gate state file also
+discards approval history and needs explicit owner acceptance; no automatic
+downgrade rewrite exists.
 ## Doctor self-test
 
 When Claude settings exist, `amq doctor` locates the installed AMQ

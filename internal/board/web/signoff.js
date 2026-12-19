@@ -107,6 +107,7 @@ function amqSignoffFlow(deps) {
         item: payload.item,
         option: payload.option,
         text: payload.text || "",
+        expect: payload.expect || "",
         nonce: challenge.nonce,
         credential_id: amqSignoffBase64(credential.rawId),
         client_data_json: amqSignoffBase64(credential.response.clientDataJSON),
@@ -166,7 +167,7 @@ function amqSignoffFlow(deps) {
       amqSignoffActiveRows.delete(row);
       delete row.amqSignoffCancel;
       try {
-        var response = await post("signoff/answer", {action: answer.action, item: answer.item, option: answer.option, text: answer.text, nonce: answer.nonce}, token);
+        var response = await post("signoff/answer", {action: answer.action, item: answer.item, option: answer.option, text: answer.text, expect: answer.expect, nonce: answer.nonce}, token);
         var reply = await response.json().catch(function () { return null; });
         return {response: response, reply: reply};
       } catch (_) {

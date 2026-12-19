@@ -75,8 +75,9 @@ type Live struct {
 	GateApprovals func(context.Context, *Model, time.Time) error
 	// Dialogs attaches fleet-filtered ordinary agent dialogs to every fresh
 	// read face. Dialog resolves writes through the same fresh projection.
-	Dialogs func(context.Context, *Model, time.Time) error
-	Dialog  SubmitDialogAnswer
+	Dialogs       func(context.Context, *Model, time.Time) error
+	Dialog        SubmitDialogAnswer
+	DialogSignoff DialogSignoffBinder
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
 	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
 	// TeamCreateDigest verifies the confirmed preview and binds this credential
@@ -551,19 +552,19 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
 			l.handleSignoffChallenge(w, r, host)
 			return
 		}
-		if rest == "signoff/verify" && r.URL.EscapedPath() == "/"+token+"/signoff/verify" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+		if rest == "signoff/verify" && r.URL.EscapedPath() == "/"+token+"/signoff/verify" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
 			l.handleSignoffVerify(w, r, host)
 			return
 		}
-		if rest == "signoff/cancel" && r.URL.EscapedPath() == "/"+token+"/signoff/cancel" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+		if rest == "signoff/cancel" && r.URL.EscapedPath() == "/"+token+"/signoff/cancel" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
 			l.handleSignoffCancel(w, r, host)
 			return
 		}
-		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.DialogSignoff != nil) {
 			l.handleSignoffAnswer(w, r, host)
 			return
 		}
