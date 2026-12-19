@@ -305,28 +305,42 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	}
 }
 
-func TestTeamNewBrowserSignedBypassStartWithoutTrustQuestion(t *testing.T) {
-	fixture, _, request := newTeamNewBrowserFixture(t)
-	authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepared, details, err := launchapi.PrepareDetailed(ctx, input)
-		prepared.RequiredActions = nil
-		details.Participants[0].BypassArgs = []string{"--dangerously-skip-permissions"}
-		return prepared, details, err
-	}}
-	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
-	if result.Reason != "" || !preview.PasskeyRequired {
-		t.Fatalf("bypass preview = %+v, result = %+v", preview, result)
-	}
-	applyCalls := 0
-	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
-	query := teamNewBrowserStartQuery(t, preview, preview.Request)
-	credential := "credential-one"
-	query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
-	query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-	query.SetSignoffGuard(func(context.Context) error { return nil })
-	started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
-	if started.Reason != "" || started.ID == "" || applyCalls != 1 {
-		t.Fatalf("signed bypass Start = %+v, Apply calls = %d", started, applyCalls)
+func TestTeamNewBrowserSignedIndependentTriggersWithoutTrustQuestion(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*launchapi.PrepareParticipantDetails)
+	}{
+		{name: "bypass", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
+		}},
+		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+			participant.ApprovalReviewer = "codex-reviewer"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
+				prepared.RequiredActions = nil
+				test.mutate(&details.Participants[0])
+				return prepared, details, err
+			}}
+			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+			if result.Reason != "" || !preview.PasskeyRequired {
+				t.Fatalf("%s preview = %+v, result = %+v", test.name, preview, result)
+			}
+			applyCalls := 0
+			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+			query := teamNewBrowserStartQuery(t, preview, preview.Request)
+			credential := "credential-one"
+			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
+			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+			query.SetSignoffGuard(func(context.Context) error { return nil })
+			started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+			if started.Reason != "" || started.ID == "" || applyCalls != 1 {
+				t.Fatalf("signed %s Start = %+v, Apply calls = %d", test.name, started, applyCalls)
+			}
+		})
 	}
 }
 
