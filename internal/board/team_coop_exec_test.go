@@ -217,7 +217,7 @@ type coopExecProcess struct {
 
 func startCoopExecProcess(t *testing.T) *coopExecProcess {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", "printf 'ready\\n'; read || true")
+	cmd := exec.Command("sh", "-c", "printf 'ready\\n'; read -r line || true")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
