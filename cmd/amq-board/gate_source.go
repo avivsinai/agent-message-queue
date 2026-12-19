@@ -101,10 +101,12 @@ func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoo
 	return out, nil
 }
 
-// gateApprovals is the one acquisition/owner-action adapter. It reads every
-// selected root with the action-gate reader, applies exact membership proof,
+// gateApprovals attaches learned permissions and is the acquisition/owner-action
+// adapter for tool approvals. It reads every selected root with the action-gate
+// reader, applies exact membership proof,
 // and carries only the authenticated source route beside private tool IDs.
 func gateApprovals(ctx context.Context, m *board.Model, now time.Time) error {
+	board.AttachToolPermissions(m)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

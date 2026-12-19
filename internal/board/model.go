@@ -192,6 +192,9 @@ type Model struct {
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
+	// ToolPermissions is decided permission-learning data from the queue roots
+	// already admitted by board membership. Pending records stay in the Inbox.
+	ToolPermissions *ToolPermissions `json:"tool_permissions,omitempty"`
 	// Passkey is the sanitized macOS Keychain credential state. Fingerprints
 	// and registration times are public, non-secret identifiers.
 	Passkey     *passkey.Status `json:"passkey,omitempty"`

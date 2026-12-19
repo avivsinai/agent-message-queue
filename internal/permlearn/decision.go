@@ -35,6 +35,16 @@ const (
 	labelBlockNew    = "Deny"
 )
 
+// RememberOnly reports whether the decision records a choice without a settings write.
+func RememberOnly(kind Kind) bool {
+	switch kind {
+	case KindAllow, KindTool, KindTeach, kindRememberNew:
+		return true
+	default:
+		return false
+	}
+}
+
 // DecisionLabel is the exact owner-visible label for a learning choice.
 func DecisionLabel(kind Kind) (string, bool) {
 	switch kind {

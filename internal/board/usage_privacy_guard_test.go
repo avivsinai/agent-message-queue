@@ -657,6 +657,16 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	markedApprovals := markNativeStrings(reflect.ValueOf(approvals).Elem(), "Snapshot.ToolApprovals", marked, true).Interface().(ToolApprovals)
 	attachToolApprovals(&model, &markedApprovals)
 	attachToolApprovals(&teamModel, &markedApprovals)
+	permissions := ToolPermissions{Items: []ToolPermission{{ID: "id", Pattern: "pattern", Project: "project", Risk: "risk",
+		Answer: ToolPermissionRuleWritten, Source: "source", LastSeen: snapshot.PublishedAt, Root: "/fixture/private/permission-root", Session: "session",
+		Forget: &Action{Purpose: ActionOwnerMutation, Label: "label", Argv: []string{"amq", "permissions", "forget", "key"}, Command: "command"}}},
+		Counts: map[ToolPermissionAnswer]int{ToolPermissionAll: 1, ToolPermissionRemembered: 0, ToolPermissionRuleWritten: 1, ToolPermissionBlocked: 0},
+		Errors: []ToolPermissionError{{Project: "project", Code: "code"}}}
+	markedPermissions := markNativeStrings(reflect.ValueOf(&permissions).Elem(), "Snapshot.ToolPermissions", marked, true).Interface().(ToolPermissions)
+	model.ToolPermissions = &markedPermissions
+	teamModel.ToolPermissions = &markedPermissions
+	ownerPermission := markNativeStrings(reflect.ValueOf(&PermissionQuestion{Pattern: "pattern", Project: "project", Risk: "risk", Rule: "rule"}).Elem(),
+		"OwnerItem.Permission", marked, true).Interface().(PermissionQuestion)
 	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Fingerprint: "fingerprint", RegisteredAt: "registered", Detail: "detail"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
 	model.Passkey = &passkeyStatus
 	const ownerNoticeID = "PageOwnerNotice.ID"
@@ -664,7 +674,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	const ownerOptionEffect = "OwnerItem.Options[0].Effect"
 	marked[ownerOptionEffect] = true
 	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true,
-		Options: []OwnerOption{{Label: "Remember", Effect: ownerOptionEffect + nativeMarkerSuffix}}})
+		Permission: &ownerPermission, Options: []OwnerOption{{Label: "Remember", Effect: ownerOptionEffect + nativeMarkerSuffix}}})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
