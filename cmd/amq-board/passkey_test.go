@@ -993,6 +993,84 @@ func TestPasskeyMutationLockFailsFastBeforeRead(t *testing.T) {
 	}
 }
 
+// A session route requires the on-disk session layout and preserves inspection errors.
+func TestPasskeyStatusSessionLayout(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		root       func(*testing.T) string
+		wantLoads  int
+		wantError  string
+		permission bool
+	}{
+		{name: "missing agents", root: func(t *testing.T) string {
+			root := filepath.Join(t.TempDir(), "crew")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}, wantError: "no session named"},
+		{name: "real session", root: func(t *testing.T) string {
+			root := filepath.Join(t.TempDir(), "crew")
+			if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}, wantLoads: 1},
+		{name: "symlinked session", root: func(t *testing.T) string {
+			base := t.TempDir()
+			target := filepath.Join(base, "target")
+			if err := os.MkdirAll(filepath.Join(target, "agents"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(base, "crew")
+			if err := os.Symlink(target, root); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}, wantError: "not a direct directory"},
+		{name: "unreadable parent", root: func(t *testing.T) string {
+			if runtime.GOOS == "windows" {
+				t.Skip("chmod does not create an unreadable parent on Windows")
+			}
+			base := t.TempDir()
+			root := filepath.Join(base, "crew")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(base, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(base, 0o700) })
+			return root
+		}, permission: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearPasskeyOwnerEnv(t)
+			root := test.root(t)
+			raw, err := json.Marshal(map[string]string{"root": root, "root_id": "root", "base_root": filepath.Dir(root),
+				"base_root_id": "base", "session_name": "crew", "me": "user"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := passkeyTestEnv(t)
+			env.Run = ownerSendFunc(func([]string) ([]byte, error) { return raw, nil })
+			store := &fakePasskeyStore{err: passkey.ErrNoKey}
+			_, err = runPasskeyWithEnv(context.Background(), []string{"status", "--session", "crew"}, strings.NewReader(""), ioDiscard{}, store, env)
+			if store.loads != test.wantLoads || (test.wantLoads == 0) != (err != nil) {
+				t.Fatalf("status: err=%v loads=%d, want loads=%d", err, store.loads, test.wantLoads)
+			}
+			if test.wantLoads == 0 {
+				if test.permission && (!errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "no session named")) {
+					t.Fatalf("inspection error = %v", err)
+				}
+				if !test.permission && !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("refusal = %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	baseRoot := t.TempDir()
@@ -1001,8 +1079,12 @@ func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
+	sessionRoot := filepath.Join(baseRoot, "crew")
+	if err := os.MkdirAll(filepath.Join(sessionRoot, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	env := passkeyTestEnv(t)
-	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
+	raw := `{"root":"` + sessionRoot + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
 	var routeArgs []string
 	env.Run = ownerSendFunc(func(args []string) ([]byte, error) { routeArgs = args; return []byte(raw), nil })
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
