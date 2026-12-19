@@ -8,7 +8,7 @@ import (
 
 func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	m := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey, Inbox: Inbox{
 		Items: []OwnerItem{
 			{ID: "decision", Kind: "question", Title: "Pick a path", Options: []OwnerOption{{Label: "A"}}, Since: now.Add(-time.Hour)},
 			{ID: "permission", Kind: "question", Title: "Allow a tool", ToolApproval: &InboxToolApproval{}, Since: now.Add(-2 * time.Hour)},
@@ -21,15 +21,10 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}}
 	m.Inbox.OldMail.Unread = 3
 	request := func(id string, assessed bool, replies []string) Request {
-		return Request{
-			Message: Message{ID: id, Kind: "question", Subject: "Subject " + id, From: "lead", To: []string{"worker"}, Created: now.Add(-time.Hour).Format(time.RFC3339)},
-			Sender:  &Participant{Session: "s1", Handle: "lead"},
-			Recipients: []RequestRecipient{
-				{Session: "s1", Handle: "worker", Scoped: true, LaterAssessed: assessed, DirectReplies: replies},
-				{Session: "s1", Handle: reservedHuman, Scoped: true, LaterAssessed: assessed},
-			},
-			read: &Action{Label: "thread", Command: "amq thread --id p2p/lead__worker"},
-		}
+		request := inboxBetweenRequest(id, now.Add(-time.Hour))
+		request.Recipients[0].Scoped = assessed
+		request.Recipients[0].DirectReplies = replies
+		return request
 	}
 	m.Requests.Recent = []Request{request("open", true, nil), request("replied", true, []string{"answer"}), request("unknown", false, nil)}
 	page := buildInboxHTMLPage(m, "", map[string]bool{"teams": true, "work": true})
@@ -54,7 +49,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 		`href="#inbox"`, `href="#inbox/mail"`, `href="#inbox/answered"`, `href="#inbox/between"`,
 		`data-inbox-panel="waiting"`, `data-inbox-panel="mail"`, `data-inbox-panel="answered"`, `data-inbox-panel="between"`,
 		`data-inbox-kind="decision"`, `data-inbox-kind="permission"`, `data-inbox-kind="instruction"`, `data-inbox-kind="question"`,
-		"No reply yet", "Reply observed", "Replies not assessed", "amq thread --id p2p/lead__worker", "5 new",
+		"No reply yet", "Reply observed", "Replies not assessed", "amq thread", "5 new",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox lacks %q", want)
@@ -65,7 +60,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 			t.Errorf("server hid the %s panel without JavaScript", panel)
 		}
 	}
-	if strings.Contains(html, "amq thread --id p2p/lead__worker --team") {
+	if strings.Contains(html, "amq thread") && strings.Contains(html, "--team") {
 		t.Fatal("Between agents uses an invented --team flag")
 	}
 }

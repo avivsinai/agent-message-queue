@@ -49,9 +49,9 @@ type pageInbox struct {
 	BetweenOpen    int
 	BetweenReplied int
 	BetweenUnknown int
-	OpenBetween    []pageBetween
-	RepliedBetween []pageBetween
-	UnknownBetween []pageBetween
+	OpenBetween    []InboxBetweenRow
+	RepliedBetween []InboxBetweenRow
+	UnknownBetween []InboxBetweenRow
 	HasTeams       bool
 	HasWork        bool
 	// OldMail is the unread mail older than the mail split age, folded to
@@ -65,16 +65,6 @@ type pageInbox struct {
 type pageInboxFilter struct {
 	Kind, Label string
 	Count       int
-}
-
-type pageBetween struct {
-	ID, Title, Summary, Kind         string
-	From, To, Session, TeamLink      string
-	Age, AgeAt                       string
-	Deadline, DeadlineAt, DeadlineIn string
-	Overdue                          bool
-	Status                           string
-	Read                             *Action
 }
 
 type inboxTemplateItem struct {
@@ -266,37 +256,6 @@ func ownerItemFilterKind(it OwnerItem) string {
 	}
 }
 
-func buildBetweenPage(r Request, recipient RequestRecipient, now time.Time) pageBetween {
-	sender := clean(r.Message.From)
-	if r.Sender != nil {
-		sender = clean(r.Sender.Handle)
-	}
-	row := pageBetween{
-		ID:    inboxAnchor("between/" + r.Message.ID + "/" + recipient.Session + "/" + recipient.Handle),
-		Title: cleanTitle(r.Message.Subject), Summary: clean(r.Summary), Kind: clean(r.Message.Kind),
-		From: sender, To: clean(recipient.Handle), Session: clean(sessionLabel(recipient.Session)),
-		TeamLink: "#team/base", Read: r.read,
-	}
-	if recipient.Session != "" {
-		row.TeamLink = "#team/" + url.PathEscape(recipient.Session)
-	}
-	if created, ok := messageTime(r.Message); ok {
-		row.Age = age(now.Sub(created)) + " ago"
-		row.AgeAt = created.Format(time.RFC3339)
-	}
-	if !r.ReplyBy.IsZero() {
-		row.Deadline = clockWords(r.ReplyBy)
-		row.DeadlineAt = r.ReplyBy.Format(time.RFC3339)
-		row.Overdue = now.After(r.ReplyBy)
-		if row.Overdue {
-			row.DeadlineIn = "overdue " + age(now.Sub(r.ReplyBy))
-		} else {
-			row.DeadlineIn = "in " + age(r.ReplyBy.Sub(now))
-		}
-	}
-	return row
-}
-
 func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
 	now := m.GeneratedAt
 	p := buildInboxPage(m.Inbox, now)
@@ -349,34 +308,12 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 	}
 	p.NeedsLook = teamNeedsLookCount(m)
-	for _, request := range m.Requests.Recent {
-		if request.Message.From == reservedHuman || request.Sender != nil && request.Sender.Handle == reservedHuman {
-			continue
-		}
-		for _, recipient := range request.Recipients {
-			if recipient.Handle == reservedHuman {
-				continue
-			}
-			row := buildBetweenPage(request, recipient, now)
-			switch {
-			case len(recipient.DirectReplies) > 0:
-				row.Status = "Reply observed"
-				p.BetweenReplied++
-				p.RepliedBetween = append(p.RepliedBetween, row)
-			case !recipient.LaterAssessed:
-				row.Status = "Replies not assessed"
-				p.BetweenUnknown++
-				p.UnknownBetween = append(p.UnknownBetween, row)
-			default:
-				row.Status = "No reply yet"
-				p.BetweenOpen++
-				p.OpenBetween = append(p.OpenBetween, row)
-			}
-		}
-	}
-	if !p.HasTeams {
-		for _, rows := range [][]pageBetween{p.OpenBetween, p.RepliedBetween, p.UnknownBetween} {
-			for i := range rows {
+	p.OpenBetween, p.RepliedBetween, p.UnknownBetween = BuildInboxBetween(m.Requests.Recent, now)
+	p.BetweenOpen, p.BetweenReplied, p.BetweenUnknown = len(p.OpenBetween), len(p.RepliedBetween), len(p.UnknownBetween)
+	for _, rows := range [][]InboxBetweenRow{p.OpenBetween, p.RepliedBetween, p.UnknownBetween} {
+		for i := range rows {
+			rows[i].ID = inboxAnchor("between/" + rows[i].ID)
+			if !p.HasTeams {
 				rows[i].TeamLink = ""
 			}
 		}
