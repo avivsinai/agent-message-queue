@@ -89,6 +89,9 @@ context.openTeamPanel(view,"","base-coder",card,false);
 if(custom.parentElement!==body||custom.hidden||panel.hidden)throw new Error("non-team panel did not open its server section");
 context.closeTeamPanel(view,false);
 if(custom.parentElement!==home||!custom.hidden||!panel.hidden||alpha.hidden||!base.hidden)throw new Error("non-team panel did not return and restore articles");
+context.openTeamPanel(view,"","base-coder",card,false);
+context.openTeamPanel(view,"missing","base-coder",null,false);
+if(custom.parentElement!==home||!custom.hidden||!panel.hidden||alpha.hidden||!base.hidden)throw new Error("surface change stranded the non-team panel");
 `
 	runPageScript(t, harness, block)
 }

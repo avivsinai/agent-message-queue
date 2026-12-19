@@ -29,8 +29,8 @@ type InboxBetweenRow struct {
 }
 
 // BuildInboxBetween partitions requests by exact per-recipient reply evidence.
-// Closed state is independent of replies. Unscoped recipients and unassessed
-// later history stay unknown. Within each
+// Direct replies take precedence over closure. Expiry and unassessed history
+// stay unknown rather than claiming closure. Within each
 // partition, newest requests come first, with message keys breaking ties.
 func BuildInboxBetween(requests []Request, now time.Time) (open, replied, closed, unknown []InboxBetweenRow) {
 	open, replied, closed, unknown = []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}
@@ -76,36 +76,32 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, closed
 			row.Overdue = request.ReplyBy.Before(now)
 		}
 
-		if !request.Open {
-			row.Status = "not open"
-			switch request.ObligationState {
-			case ObligationClosed:
-				row.Status = "closed"
-			case ObligationExpired:
-				row.Status = "expired"
-			}
+		unknownScope := false
+		allReplied := true
+		for _, recipient := range request.Recipients {
+			unknownScope = unknownScope || !recipient.Scoped
+			allReplied = allReplied && len(recipient.DirectReplies) > 0
+		}
+		if allReplied && !unknownScope {
+			row.Status = "replied"
+			row.Overdue = false
+			replied = append(replied, row)
+			continue
+		}
+		if request.ObligationState == ObligationClosed {
+			row.Status = "closed"
 			row.Overdue = false
 			closed = append(closed, row)
 			continue
 		}
-		unknownState := false
-		for _, recipient := range request.Recipients {
-			unknownState = unknownState || !recipient.Scoped
-		}
+		unknownState := request.ObligationState == ObligationExpired || !request.Open || unknownScope
 		if unknownState {
 			row.Status = "reply state unknown"
+			if request.ObligationState == ObligationExpired {
+				row.Status = "expired"
+			}
 			row.Overdue = false
 			unknown = append(unknown, row)
-			continue
-		}
-		allReplied := true
-		for _, recipient := range request.Recipients {
-			allReplied = allReplied && len(recipient.DirectReplies) > 0
-		}
-		if allReplied {
-			row.Status = "replied"
-			row.Overdue = false
-			replied = append(replied, row)
 			continue
 		}
 		row.Read = request.read

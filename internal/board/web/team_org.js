@@ -186,11 +186,16 @@
   function openTeamPanel(view, session, handle, card, coordinator) {
     var parts = teamPanelParts(view);
     if (!parts.panel || !parts.body) { return; }
-    var node = coordinator ? document.getElementById("team-coordinator") : document.getElementById(teamArticleID(session));
-    if (card && card.getAttribute("data-team-panel-id")) { node = document.getElementById(card.getAttribute("data-team-panel-id")); }
-    if (!node) { return; }
+    var target = coordinator ? "team-coordinator" : teamArticleID(session);
+    if (card && card.getAttribute("data-team-panel-id")) { target = card.getAttribute("data-team-panel-id"); }
+    if (teamPanel.node && teamPanel.node.id !== target) { restoreTeamPanelNode(); }
+    var node = document.getElementById(target);
+    if (!node) {
+      parts.panel.hidden = true;
+      if (parts.workspace) { parts.workspace.classList.remove("is-panel-open"); }
+      return;
+    }
     if (teamPanel.node !== node) {
-      restoreTeamPanelNode();
       teamPanel.node = node;
       teamPanel.home = node.parentElement;
       teamPanel.next = node.nextSibling;

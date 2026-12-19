@@ -42,9 +42,16 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	closed.Open = false
 	closed.ObligationState = ObligationClosed
 	closed.ReplyBy = inboxBetweenNow.Add(-time.Hour)
+	answeredClosed := inboxBetweenRequest("answered-closed", inboxBetweenNow.Add(-6*time.Hour))
+	answeredClosed.Open = false
+	answeredClosed.ObligationState = ObligationClosed
+	answeredClosed.Recipients[0].DirectReplies = []string{"answer"}
+	expired := inboxBetweenRequest("expired", inboxBetweenNow.Add(-7*time.Hour))
+	expired.Open = false
+	expired.ObligationState = ObligationExpired
 
-	gotOpen, gotReplied, gotClosed, gotUnknown := BuildInboxBetween([]Request{unknown, done, open, base, closed}, inboxBetweenNow)
-	if !slices.Equal(inboxBetweenIDs(gotOpen), []string{"open", "base"}) || !slices.Equal(inboxBetweenIDs(gotReplied), []string{"done"}) || !slices.Equal(inboxBetweenIDs(gotUnknown), []string{"unknown"}) {
+	gotOpen, gotReplied, gotClosed, gotUnknown := BuildInboxBetween([]Request{unknown, done, open, base, closed, answeredClosed, expired}, inboxBetweenNow)
+	if !slices.Equal(inboxBetweenIDs(gotOpen), []string{"open", "base"}) || !slices.Equal(inboxBetweenIDs(gotReplied), []string{"done", "answered-closed"}) || !slices.Equal(inboxBetweenIDs(gotUnknown), []string{"unknown", "expired"}) {
 		t.Fatalf("partitions = %v, %v, %v", inboxBetweenIDs(gotOpen), inboxBetweenIDs(gotReplied), inboxBetweenIDs(gotUnknown))
 	}
 	row := gotOpen[0]
@@ -63,6 +70,10 @@ func TestBuildInboxBetweenPartitions(t *testing.T) {
 	}
 	if gotUnknown[0].Kind != "To-do" || gotUnknown[0].Status != "reply state unknown" || gotUnknown[0].Read != nil {
 		t.Fatalf("unknown row = %+v", gotUnknown[0])
+	}
+	// Review finding: expiry is not closure, and a direct reply stays Replied when closed.
+	if gotUnknown[1].Status != "expired" || gotReplied[1].Status != "replied" {
+		t.Fatalf("expired or answered-closed rows = %+v, %+v", gotUnknown[1], gotReplied[1])
 	}
 	if row.Read == nil || len(row.Read.Argv) < 2 || row.Read.Argv[0] != "amq" || row.Read.Argv[1] != "thread" || strings.Contains(row.Read.Command, "settle") {
 		t.Fatalf("open read action = %+v", row.Read)

@@ -345,10 +345,12 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		}
 		item := newInboxTemplateItem(it, now, "", answerTextLimit())
 		item.BeyondLimit = i >= viewLimit
-		p.shown[item.ID] = true
+		if i < viewLimit {
+			p.shown[item.ID] = true
+		}
 		p.Items = append(p.Items, item)
 	}
-	if n := len(inbox.Items) - len(p.Items); n > 0 {
+	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
 		p.More = omittedLine(n, "item")
 	}
 	for _, it := range inbox.Answered {

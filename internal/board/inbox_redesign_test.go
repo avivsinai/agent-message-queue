@@ -81,6 +81,9 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if len(page.Items) != viewLimit+1 || page.Count != viewLimit+1 {
 		t.Fatalf("rendered rows = %d, Waiting = %d", len(page.Items), page.Count)
 	}
+	if page.More == "" {
+		t.Fatal("default view lost its overflow count")
+	}
 	// Review finding: a counted kind beyond the default limit appears under its filter.
 	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
 		t.Fatalf("overflow row = %+v", page.Items[viewLimit])

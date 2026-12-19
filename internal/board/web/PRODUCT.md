@@ -68,7 +68,7 @@ structured identity controls how source records are grouped.
   Answered retains answers of the last 12 hours, decided records, and exact
   receipt evidence. Mail groups unread owner mail per session and never
   counts it as a decision. Between agents separates open, replied, closed,
-  and not-assessed agent requests. Closure is independent of direct replies; none counts as owner waiting work, and its
+  and not-assessed agent requests. Direct replies take precedence over closure; expiry is not closure; none counts as owner waiting work, and its
   thread actions use the existing command projection.
   Away periods pause only non-ruling owner question and overrule clocks;
   rulings keep their default time. An active band
