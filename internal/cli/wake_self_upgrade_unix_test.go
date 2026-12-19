@@ -18,6 +18,20 @@ func writeWakeSelfUpgradeCandidate(t *testing.T, dir, name string) string {
 	return path
 }
 
+func linkWakeSelfUpgradeCandidateOnPath(t *testing.T, root, target string) string {
+	t.Helper()
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(bin, "amq")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return link
+}
+
 func replaceWakeSelfUpgradeLocator(t *testing.T, locator, target string) {
 	t.Helper()
 	temporary := locator + ".next"
@@ -77,6 +91,76 @@ func TestCaptureWakeSelfUpgradeStartupStateDistinguishesPinnedAndSymlinkLocator(
 	stable := captureWakeSelfUpgradeStartupState(locator, true, running)
 	if !stable.Eligible || stable.Locator != locator {
 		t.Fatalf("stable symlink state = %#v", stable)
+	}
+}
+
+func TestCoopWakeLaunchLocatorUsesStableLinkForDirectImage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	cellarBin := filepath.Join(root, "Cellar", "amq", "0.279.0", "bin")
+	if err := os.MkdirAll(cellarBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := writeWakeSelfUpgradeCandidate(t, cellarBin, "amq")
+	link := linkWakeSelfUpgradeCandidateOnPath(t, root, target)
+
+	locator := coopWakeLaunchLocator(target)
+	if locator != link {
+		t.Fatalf("launch locator = %q, want stable link %q", locator, link)
+	}
+	running, err := captureWakeImageEvidence(target, "0.56.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := captureWakeSelfUpgradeStartupState(locator, true, running)
+	if !state.Eligible || state.Locator != link {
+		t.Fatalf("stable-link startup state = %#v", state)
+	}
+}
+
+func TestCoopWakeLaunchLocatorKeepsDirectImageWhenPathDiffers(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	target := writeWakeSelfUpgradeCandidate(t, root, "cellar-amq")
+	other := writeWakeSelfUpgradeCandidate(t, root, "other-amq")
+	linkWakeSelfUpgradeCandidateOnPath(t, root, other)
+
+	if locator := coopWakeLaunchLocator(target); locator != target {
+		t.Fatalf("launch locator = %q, want direct image %q", locator, target)
+	}
+}
+
+func TestCoopWakeLaunchLocatorKeepsTemporaryDirectImage(t *testing.T) {
+	root := t.TempDir()
+	target := writeWakeSelfUpgradeCandidate(t, root, "amq")
+	linkWakeSelfUpgradeCandidateOnPath(t, root, target)
+
+	if locator := coopWakeLaunchLocator(target); locator != target {
+		t.Fatalf("launch locator = %q, want temporary direct image %q", locator, target)
+	}
+}
+
+func TestCoopWakeLaunchLocatorKeepsVersionStoreImagePinned(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	storeDir := filepath.Join(root, ".amq", "versions", strings.Repeat("a", 64))
+	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stored := writeWakeSelfUpgradeCandidate(t, storeDir, "amq")
+	installed := writeWakeSelfUpgradeCandidate(t, root, "installed-amq")
+	linkWakeSelfUpgradeCandidateOnPath(t, root, installed)
+
+	locator := coopWakeLaunchLocator(stored)
+	if locator != stored {
+		t.Fatalf("launch locator = %q, want version-store image %q", locator, stored)
+	}
+	running, err := captureWakeImageEvidence(stored, "0.56.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := captureWakeSelfUpgradeStartupState(locator, true, running); state.Eligible {
+		t.Fatalf("version-store startup state = %#v, want pinned", state)
 	}
 }
 
