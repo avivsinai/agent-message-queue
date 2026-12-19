@@ -6,14 +6,18 @@ import (
 	"strings"
 )
 
-// The unit renderers. They reproduce amq-remote's unit bytes exactly — the
-// eight fixtures under testdata were rendered by the code they replace — so
-// an upgrade never turns an installed service stale.
+// AssociatedBundleIdentifier names the helper app shipped in the macOS
+// Homebrew archive. Executables stay in bin; launchd only associates them
+// with this signed bundle for the Login Items label.
+const AssociatedBundleIdentifier = "io.github.avivsinai.amq.app"
+
+// The unit renderers preserve the established service layout. The Darwin
+// bundle association is optional in an otherwise identical installed unit.
 
 // plist is the launchd user agent. It starts at load (login) and is
-// restarted only when the service exits with a failure. The unit bytes are
-// amq-remote's established bytes, moved with optional working-directory and
-// log settings for its other caller. A service with a working directory
+// restarted only when the service exits with a failure. Optional working-
+// directory and log settings preserve the established layout. A service with
+// a working directory
 // selects its project there; a service with a file log uses it for both
 // standard streams.
 func (u Unit) plist(path string) []byte {
@@ -23,6 +27,7 @@ func (u Unit) plist(path string) []byte {
 	b.WriteString("<!-- " + u.Marker + " -->\n")
 	b.WriteString(`<plist version="1.0">` + "\n<dict>\n")
 	plistString(&b, "\t", "Label", u.Label)
+	plistString(&b, "\t", "AssociatedBundleIdentifiers", AssociatedBundleIdentifier)
 	b.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n")
 	for _, arg := range append([]string{u.Exe}, u.Args...) {
 		b.WriteString("\t\t<string>")
@@ -43,6 +48,17 @@ func (u Unit) plist(path string) []byte {
 	plistString(&b, "\t\t", "PATH", path)
 	b.WriteString("\t</dict>\n</dict>\n</plist>\n")
 	return b.Bytes()
+}
+
+// SameDefinition reports whether installed matches the current render. An
+// otherwise identical Darwin unit without the bundle association stays
+// current; every other difference remains stale.
+func SameDefinition(installed, rendered []byte) bool {
+	if bytes.Equal(installed, rendered) {
+		return true
+	}
+	association := []byte("\t<key>AssociatedBundleIdentifiers</key>\n\t<string>" + AssociatedBundleIdentifier + "</string>\n")
+	return bytes.Equal(installed, bytes.Replace(rendered, association, nil, 1))
 }
 
 func plistString(b *bytes.Buffer, indent, key, value string) {
