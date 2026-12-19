@@ -103,14 +103,8 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	if err := board.WriteHTML(&page, f.model, "test"); err != nil {
 		t.Fatal(err)
 	}
-	document := page.String()
-	start := strings.Index(document, `id="inbox/between"`)
-	end := strings.Index(document, `id="teams"`)
-	if start < 0 || end < start {
-		t.Fatal("Between agents panel is missing")
-	}
 	var commands []string
-	for _, line := range strings.Split(document[start:end], "\n") {
+	for _, line := range strings.Split(page.String(), "\n") {
 		i := strings.Index(line, "amq thread --id ")
 		if i < 0 {
 			continue

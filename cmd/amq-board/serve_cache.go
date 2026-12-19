@@ -287,7 +287,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			if runner == nil {
 				runner = execRunner{}
 			}
-			c.retro = newProductionRetroScheduler(*c.store, retained, cfg, runner)
+			c.retro = newProductionRetroScheduler(*c.store, retained.NotifierHandle, runner)
 		}
 		_, _, retroErr := c.retro.Sync(ctx, at, time.Local)
 		if retroErr != nil {

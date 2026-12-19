@@ -4,8 +4,7 @@ import "slices"
 
 const healthProblemVisibleLimit = 5
 
-// HealthProblem is one Health-page problem. State is the typed problem kind,
-// or "partial" for an enabled source whose read was incomplete.
+// HealthProblem is one Health-page problem. State is the typed problem kind.
 type HealthProblem struct {
 	Name   string
 	State  string
@@ -16,7 +15,10 @@ type HealthProblem struct {
 // then name, kind and detail for a deterministic split. Partial sources stay
 // in the Sources table; they are not problems for a lead to fix.
 func BuildHealthProblems(m Model) (visible, hidden []HealthProblem) {
-	status := statusForModel(m)
+	return buildHealthProblems(statusForModel(m))
+}
+
+func buildHealthProblems(status StatusView) (visible, hidden []HealthProblem) {
 	rows := make([]HealthProblem, 0, len(status.Problems))
 	for _, problem := range status.Problems {
 		rows = append(rows, HealthProblem{Name: healthProblemName(problem), State: string(problem.Kind), Detail: problem.Text})

@@ -27,13 +27,21 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	for _, want := range []string{
 		`href="#work"`, `href="#work/done"`, `href="#work/retro"`,
 		`data-work-panel="board"`, `data-work-panel="done"`, `data-work-panel="retro"`,
-		"Your average wait", "5 min", "coder", "1 min / 2 min", ">2</strong> through AMQ", ">1</strong> left in chat",
+		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", ">2</strong> through AMQ", ">1</strong> left in chat",
 		`data-retro-run`, "Tool permissions", "git push", "Rule written", "amq permissions forget p1",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Work page lacks %q", want)
 		}
+	}
+	start := strings.Index(html, `<section class="view view-flow"`)
+	if start < 0 {
+		t.Fatal("Work section is missing")
+	}
+	end := strings.Index(html[start:], ">")
+	if end < 0 || !strings.Contains(html[start:start+end], `data-write-token="write-token"`) {
+		t.Fatalf("Work opening tag has no write token: %s", html[start:start+end+1])
 	}
 	for _, panel := range []string{"board", "done", "retro"} {
 		if strings.Contains(html, `data-work-panel="`+panel+`" hidden`) {

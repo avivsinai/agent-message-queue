@@ -51,13 +51,21 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	return err
 }
 
-func newProductionRetroScheduler(store board.Store, state board.Snapshot, cfg board.FileConfig, runner retroScheduleRunner) *retroScheduler {
+func newProductionRetroScheduler(store board.Store, notifierHandle string, runner retroScheduleRunner) *retroScheduler {
 	return &retroScheduler{
 		store: newRetroScheduleStore(store.Dir),
-		compute: func(_ context.Context, now time.Time) (retroDocument, error) {
+		compute: func(ctx context.Context, now time.Time) (retroDocument, error) {
+			state, err := store.ReadContext(ctx)
+			if err != nil {
+				return retroDocument{}, err
+			}
+			cfg, warnings := loadConfig(store.Dir)
+			if len(warnings) > 0 {
+				return retroDocument{}, errors.New(strings.Join(warnings, "; "))
+			}
 			return retroScheduleView(state, cfg, now)
 		},
-		mail: retroScheduleCLIMailbox{root: store.BaseRoot, sender: state.NotifierHandle, dir: store.Dir, run: runner},
+		mail: retroScheduleCLIMailbox{root: store.BaseRoot, sender: notifierHandle, dir: store.Dir, run: runner},
 	}
 }
 

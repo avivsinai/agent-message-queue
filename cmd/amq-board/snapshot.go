@@ -542,7 +542,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 			if runner == nil {
 				runner = execRunner{}
 			}
-			r.retro = newProductionRetroScheduler(store, state, cfg, runner)
+			r.retro = newProductionRetroScheduler(store, state.NotifierHandle, runner)
 		}
 		if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
 			r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))

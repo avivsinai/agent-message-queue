@@ -162,6 +162,7 @@ type pageData struct {
 	views             map[string]bool
 	Inbox             pageInbox
 	live              map[[2]string]string
+	healthStatus      *StatusView
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under

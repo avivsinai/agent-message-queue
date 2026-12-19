@@ -138,12 +138,7 @@ func runServe(args []string) int {
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
 	live.RetroRun = func(ctx context.Context) (bool, error) {
-		state, err := store.ReadContext(ctx)
-		if err != nil {
-			return false, err
-		}
-		cfg, _ := loadConfig(dir)
-		scheduler := newProductionRetroScheduler(store, state, cfg, execRunner{amqExe: amq})
+		scheduler := newProductionRetroScheduler(store, "", execRunner{amqExe: amq})
 		_, attempted, err := scheduler.RunNow(ctx, time.Now(), time.Local)
 		cache.mu.Lock()
 		cache.bucket = -1

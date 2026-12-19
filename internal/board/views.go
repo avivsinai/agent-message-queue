@@ -219,8 +219,8 @@ func openRequestCount(m Model) int {
 	return n
 }
 
-func healthNeedsLook(m Model) bool {
-	if len(statusForModel(m).Problems) > 0 {
+func healthNeedsLook(m Model, status StatusView) bool {
+	if len(status.Problems) > 0 {
 		return true
 	}
 	for _, source := range m.Sources {
@@ -364,7 +364,9 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			link.Warn = link.Count > 0
 		}
 		if v.routeID() == "health" {
-			link.Dot = healthNeedsLook(m)
+			status := statusForModel(m)
+			p.healthStatus = &status
+			link.Dot = healthNeedsLook(m, status)
 		}
 		p.PrimaryNav = append(p.PrimaryNav, link)
 	}
