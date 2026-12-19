@@ -2972,6 +2972,7 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		commands:                &wakeCommands{dir: activeAgentDir},
 		dialogHoldDetail:        wakeDialogHoldDetailInDir(activeAgentDir),
 		desktopNotify:           desktopnotice.Notifier(),
+		startupTrustRelease:     wakeStartupTrustReleaseInDir(activeAgentDir),
 		settingsObserved:        startupSettings.observed,
 		machineSettingsSource:   machineWakeSettingsSource(),
 		machineSettingsObserved: startupSettings.machineObserved,

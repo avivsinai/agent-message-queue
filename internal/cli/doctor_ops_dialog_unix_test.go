@@ -369,9 +369,11 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
-	// The board shows the WAKE's truth: Startup holds at any age. Launch
-	// identity is not prompt-close evidence, and a suspected gap goes to the
-	// wake, not to a board-side override.
+	// The board shows the WAKE's truth: the wake's own inspection holds a
+	// startup marker by its freshness alone (the wake's quiet hold), so a
+	// marker that ages out reads may still wait even though its launch is
+	// a live process — the launch proof is not part of the inspection, and
+	// a suspected gap goes to the wake, not to a board-side override.
 	t.Run("a Startup marker whose launch is a live process reads its age, never closed", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Cursor)
@@ -385,19 +387,21 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		if d == nil || d.State != dialogStateOpen {
 			t.Fatalf("dialog = %+v, want open: the launch runs, the marker is fresh", d)
 		}
-		// Age and a missing hook do not release Startup.
+		// Past the wake's quiet hold the marker reads unknown, and with
+		// no guard installed that reads closed at the recipient view: the
+		// seat is not measured. The wake's truth, not a board-side proof.
 		old := now.Add(-3 * time.Hour)
 		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &self, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
 		d = dialogOf(t, root, "alice")
-		if d == nil || d.State != dialogStateOpen {
-			t.Fatalf("dialog = %+v, want open: age and a missing hook do not release Startup", d)
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: the wake holds a guardless Cursor marker only while it is fresh", d, dialogStateNotAssessed)
 		}
 	})
 
 	// The board applies no holder inspection of its own: an unverified
 	// launch (a live pid with a start token the process state cannot
 	// confirm, an empty start token, a pid from another pid namespace)
-	// changes nothing here — the wake's Startup rule alone decides.
+	// changes nothing here — the wake's freshness rule alone decides.
 	t.Run("a startup marker whose launch is unverified keeps its state", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Codex)

@@ -41,7 +41,7 @@ type Lock struct {
 	SourceFloorDigest     string                     `json:"source_floor_digest,omitempty"`     // Exact repair floor inherited by a repaired wake
 	ControlSocket         string                     `json:"control_socket,omitempty"`          // Generation-derived cooperative control endpoint
 	HealthSchema          int                        `json:"health_schema,omitempty"`           // Read-only notification-loop probe protocol
-	StartupHoldCapability string                     `json:"startup_hold_capability,omitempty"` // marker-v1: no-hook Startup never ages into input
+	StartupHoldCapability string                     `json:"startup_hold_capability,omitempty"` // marker-v1: exact evidence or bounded fallback releases Startup
 	OwnerSchema           int                        `json:"owner_schema,omitempty"`            // Non-zero only for an authoritative owner-bound lock
 	Owner                 *Owner                     `json:"owner,omitempty"`                   // Exact owner identity for an authoritative owner-bound lock
 	ResumeSchema          int                        `json:"resume_schema,omitempty"`           // Agent-safe self-exec protocol; independent of OwnerSchema

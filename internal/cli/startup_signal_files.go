@@ -124,7 +124,10 @@ func writeStartupSignalFiles(ticket launch.ExecutionTicket, root, handle string,
 		executable, _ := json.Marshal(ticket.AMQExecutable)
 		data := []byte("import { spawn } from \"node:child_process\";\n" +
 			"export default function(pi) {\n" +
+			"  let closed = false;\n" +
 			"  const closeStartup = () => {\n" +
+			"    if (closed) return;\n" +
+			"    closed = true;\n" +
 			"    const child = spawn(" + string(executable) + ", " + string(args) + ", { stdio: \"ignore\" });\n" +
 			"    child.on(\"error\", () => {});\n" +
 			"  };\n" +
@@ -226,33 +229,6 @@ func startupSignalNonce(marker wakeDialogMarker) string {
 		return marker.SignalNonce
 	}
 	return marker.PromptID
-}
-
-func writeManualStartupSignal(root, handle, binaryPath string, marker wakeDialogMarker) (args, paths []string, err error) {
-	provider := launch.ProviderForExecutable(binaryPath)
-	if provider != launch.PiProvider {
-		return nil, nil, nil
-	}
-	const kind = launch.DynamicArgPiStartupExtension
-	const flag = "--extension"
-	executable, err := os.Executable()
-	if err != nil {
-		return nil, nil, err
-	}
-	ticket := launch.ExecutionTicket{
-		Handle: handle, LaunchNonce: startupSignalNonce(marker), Provider: provider,
-		AMQExecutable: executable, DynamicArgv: []launch.DynamicArg{{Kind: kind}},
-	}
-	paths, err = writeStartupSignalFiles(ticket, root, handle, marker)
-	if err != nil {
-		return nil, nil, err
-	}
-	path, err := launch.StartupSignalPath(ticket, kind)
-	if err != nil {
-		removeStartupSignalFiles(paths)
-		return nil, nil, err
-	}
-	return []string{flag, path}, paths, nil
 }
 
 func dropStartupSignalSlots(ticket launch.ExecutionTicket) launch.ExecutionTicket {

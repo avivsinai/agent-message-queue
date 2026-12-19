@@ -14,15 +14,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-// A manual coop exec with no AMQ dialog hook keeps its plain doorbell.
-// Managed unclear starts hold instead; Startup markers left by an older
-// launch keep holding even without a hook (startup_hold_test.go).
+// Owner ruling on bead agent-message-queue-r6h: seats looked unwakeable
+// because the wake held its doorbell without any hook installed, for a
+// Codex startup screen only a hook could release and for a marker older
+// than the quiet hold. With no AMQ dialog hook the wake rings a plain
+// doorbell: text and Enter, never held for a dialog.
 func TestWakeRingsAPlainDoorbellWithoutDialogHooks(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	// An untrusted folder outside any git checkout exercises the unchanged
-	// manual coop exec path, which publishes no new Startup marker.
+	// An untrusted folder outside any git checkout, where Codex shows its
+	// trust screen.
 	if err := os.Remove(filepath.Join(real, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	// A Claude Code Startup marker an earlier launch left behind.
+	stale := `{"schema":1,"event":"Startup","harness":"claude","cwd":"` + real + `","opened_at":"x"}` + "\n"
+	if err := os.WriteFile(marker, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := h.now.Add(-wakeDialogQuietHold - time.Minute)
+	if err := os.Chtimes(marker, opened, opened); err != nil {
 		t.Fatal(err)
 	}
 	h.send("a", format.PriorityNormal)

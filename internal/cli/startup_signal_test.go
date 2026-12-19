@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -155,9 +156,7 @@ func TestDropStartupSignalSlotsKeepsInitialInputLast(t *testing.T) {
 	}
 }
 
-// #2713 merge review: the reader resolved argv before the writer created
-// the signal file, so every held launch lost its automatic release.
-func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
+func runHeldPiLaunchExecForTest(t *testing.T, version string, markerSession ...string) (string, string, string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -176,7 +175,7 @@ func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	}
 	provider := filepath.Join(t.TempDir(), "pi")
 	record := filepath.Join(project, "argv")
-	script := "#!/bin/sh\nif test \"$1\" = --version; then printf '1.8.0\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$STARTUP_RECORD\"\nif test -f \"$EXPECTED_SIGNAL\"; then printf 'exists\\n' >> \"$STARTUP_RECORD\"; fi\n"
+	script := "#!/bin/sh\nif test \"$1\" = --version; then printf '" + version + "\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$STARTUP_RECORD\"\nif test -f \"$EXPECTED_SIGNAL\"; then printf 'exists\\n' >> \"$STARTUP_RECORD\"; fi\n"
 	if err := os.WriteFile(provider, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +220,9 @@ func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	_ = root.Close()
 	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.PiProvider, Cwd: project, Kind: "trust",
 		OpenedAt: time.Now().UTC().Format(time.RFC3339Nano), PromptID: "launch-token"}
+	if len(markerSession) > 0 {
+		marker.SessionID = markerSession[0]
+	}
 	raw, _ := json.Marshal(marker)
 	markerPath := filepath.Join(session, "agents", "pi", ".wake.dialog")
 	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
@@ -269,6 +271,12 @@ func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	if waitErr != nil {
 		t.Fatalf("held __launch-exec: %v\n%s", waitErr, output.Bytes())
 	}
+	return record, markerPath, path
+}
+
+// The provider must see its launch-local signal file after argv resolution.
+func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
+	record, _, path := runHeldPiLaunchExecForTest(t, "1.8.0")
 	argv, err := os.ReadFile(record)
 	if err != nil {
 		t.Fatal(err)
@@ -282,6 +290,20 @@ func TestHeldPiLaunchExecWritesSignalBeforeResolve(t *testing.T) {
 	}
 	if !found || lines[len(lines)-1] != "exists" {
 		t.Fatalf("provider argv/file = %q, want --extension %s and an existing file", argv, path)
+	}
+}
+
+func TestLaunchExecDropsHoldWhenPiEvidenceUnavailable(t *testing.T) {
+	_, markerPath, _ := runHeldPiLaunchExecForTest(t, "unknown")
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("unavailable Pi evidence left the Startup marker: %v", err)
+	}
+}
+
+func TestLaunchExecDropsHoldWhenSignalSetupFails(t *testing.T) {
+	_, markerPath, _ := runHeldPiLaunchExecForTest(t, "1.8.0", "01999999-9999-7999-8999-999999999999")
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("failed signal setup left the Startup marker: %v", err)
 	}
 }
 
@@ -332,6 +354,34 @@ func TestStartupSignalCloseRequiresExactLaunch(t *testing.T) {
 	}
 	if got := readStartupMarkerForTest(t, markerPath); got.SessionID != held.SessionID {
 		t.Fatalf("wrong session closed marker: %#v", got)
+	}
+	child := exec.Command("/bin/sh", "-c", "sleep 30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = child.Process.Kill()
+		_, _ = child.Process.Wait()
+	}()
+	childHolder, err := launch.HolderOf(child.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong = held
+	wrong.Launch = &childHolder
+	raw, _ = json.Marshal(wrong)
+	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWakeDialog(startupSignalCloseArgs(h.root, "codex", wrong), startupCloseStdin{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readStartupMarkerForTest(t, markerPath); got.Launch == nil || got.Launch.PID != childHolder.PID {
+		t.Fatalf("a provider token from outside the launch ancestry closed the marker: %#v", got)
+	}
+	raw, _ = json.Marshal(held)
+	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := runWakeDialog(startupSignalCloseArgs(h.root, "codex", held), startupCloseStdin{}); err != nil {
 		t.Fatal(err)
@@ -446,6 +496,23 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 	}
 }
 
+func TestCodexLaterSessionMetaMustMatchLaunch(t *testing.T) {
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
+	first := `{"timestamp":"` + openedAt.Add(-time.Second).Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
+	wrongRelease := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"01999999-9999-7999-8999-999999999999","thread_source":"user"}}`
+	if err := os.WriteFile(path, []byte(first+"\n"+wrongRelease+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fileIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scanCodexTurn(&codexTurnScan{first: true}, path, identity, startupSignalTestSession, openedAt) {
+		t.Fatal("a later session_meta for another thread released Startup")
+	}
+}
+
 // Rollout read-bound check: repeated whole-file scans and long lines blocked release.
 func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
@@ -520,6 +587,27 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	fresh.SessionID = ""
 	if !codexEmbeddedStartupReady(fresh) {
 		t.Fatalf("fresh launch did not bind its rollout session_meta: %+v", codexTurnScanForMarker(fresh))
+	}
+	parentHolder, err := launch.HolderOf(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendant := marker
+	descendant.Launch = &parentHolder
+	if !codexEmbeddedStartupReady(descendant) {
+		t.Fatal("a rollout held by the launch PID's descendant did not release Startup")
+	}
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		other, err := codexDarwinOtherRolloutHolder(ctx, path, map[int]bool{})
+		if err != nil || !other {
+			t.Fatalf("unowned rollout holder = %v, %v; want refusal", other, err)
+		}
+		other, err = codexDarwinOtherRolloutHolder(ctx, path, map[int]bool{os.Getpid(): true})
+		if err != nil || other {
+			t.Fatalf("launch-owned rollout holder = %v, %v; want acceptance", other, err)
+		}
 	}
 	marker.Launch = nil
 	if codexEmbeddedStartupReady(marker) {

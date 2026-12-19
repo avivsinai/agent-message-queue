@@ -125,6 +125,7 @@ const startupEvidenceFallback = 120 * time.Second
 type wakeDialogEvidence struct {
 	view    wakeHoldView
 	harness string
+	startup startupDialogCache
 	handle  string
 	logf    func(string, ...any)
 	proofs  map[string]*claudeDialogProof
@@ -160,31 +161,33 @@ func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, er
 
 func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, read claudeTranscriptReader, retire func(host int) bool) (wakeDialogState, error) {
 	raw, info, readErr := entry.raw, entry.info, entry.readErr
+	if e.view != senderHoldView && readErr == nil && startupDialogClosed(raw, &e.startup) {
+		return wakeDialogClosed, nil
+	}
 	if host, gone := wakeDialogHostGone(raw); gone && retire(host) {
 		return wakeDialogClosed, nil
 	}
 	if readErr == nil {
 		var marker wakeDialogMarker
-		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent {
-			if e.view == wakeOwnerHoldView {
-				providerState := launch.LeaseUnverified
-				if marker.Launch != nil {
-					providerState, _ = launch.InspectHolder(*marker.Launch)
-					if providerState == launch.LeaseStale && e.retireStartup(marker, retire, "provider exited; Startup closed") {
-						return wakeDialogClosed, nil
-					}
-				}
-				if codexEmbeddedStartupReady(marker) && e.retireStartup(marker, retire, "") {
-					return wakeDialogClosed, nil
-				}
-				if providerState == launch.LeaseValid && startupFallbackDue(marker, info, now) &&
-					e.retireStartup(marker, retire, "Startup provider evidence missing for 120s; releasing the hold and removing its signal files") {
+		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent && marker.RolloutEvidence && marker.Launch != nil && e.view != wakeOwnerHoldView {
+			return wakeDialogOpen, nil
+		}
+		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent && e.view == wakeOwnerHoldView {
+			if marker.Launch != nil {
+				providerState, _ := launch.InspectHolder(*marker.Launch)
+				if providerState == launch.LeaseStale && e.retireStartup(marker, retire, "provider exited; Startup closed") {
 					return wakeDialogClosed, nil
 				}
 			}
-			// Startup has no shared-record or age-only release. Only exact provider
-			// evidence, provider exit, the bounded live-provider fallback, or a later
-			// launch can close it.
+			if codexEmbeddedStartupReady(marker) && e.retireStartup(marker, retire, "") {
+				return wakeDialogClosed, nil
+			}
+			if startupFallbackDue(marker, info, now) &&
+				e.retireStartup(marker, retire, "Startup provider evidence missing for 120s; releasing the hold and removing its signal files") {
+				return wakeDialogClosed, nil
+			}
+			// Exact provider evidence, provider exit, the bounded fallback, or a
+			// later launch closes Startup. Claude also keeps its trust-record release.
 			return wakeDialogOpen, nil
 		}
 	}
@@ -269,6 +272,28 @@ func wakeDialogSourceLoggingInDir(agentDir *wakeAgentDir, harnessName string, lo
 			}
 		}
 		return state, stateErr
+	}
+}
+
+// wakeStartupTrustReleaseInDir reports whether the agent's Startup marker
+// is still present and reads closed only because the harness recorded its
+// trust decision. That record proves the trust dialog is gone, not that
+// the harness accepts input yet: the harness's SessionStart hook removes
+// the marker once the session is ready. Any doubt reads as a trust
+// release.
+func wakeStartupTrustReleaseInDir(agentDir *wakeAgentDir) func() bool {
+	var startup startupDialogCache
+	return func() bool {
+		entries, err := readWakeDialogEntriesInDir(agentDir)
+		if err != nil {
+			return true
+		}
+		for _, entry := range entries {
+			if entry.readErr != nil || startupDialogClosed(entry.raw, &startup) {
+				return true
+			}
+		}
+		return false
 	}
 }
 
@@ -388,7 +413,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 		"the hook's session_id.",
 		"On macOS the Claude submit hook records the submitting host and closes the dialog.",
 		"close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.",
-		"Always exits 0 once the arguments parse and prints nothing.")
+		"A late provider-token close exits 0 quietly; an unmatched operator close returns not found.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil {
 		return err
 	} else if handled {

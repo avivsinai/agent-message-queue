@@ -114,12 +114,19 @@ func codexEmbeddedStartupReady(marker wakeDialogMarker) bool {
 func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	providerPIDs := []int{marker.Launch.PID}
+	parents, err := codexProcessParents(ctx)
+	if err != nil {
+		return "", codexFileIdentity{}, err
+	}
+	providerPIDs := codexDescendantPIDs(marker.Launch.PID, parents)
 	path, identity, err := codexExactOpenRollout(ctx, providerPIDs, marker.SessionID)
 	if err != nil || path == "" {
 		return "", codexFileIdentity{}, err
 	}
-	owned := map[int]bool{marker.Launch.PID: true}
+	owned := make(map[int]bool, len(providerPIDs))
+	for _, pid := range providerPIDs {
+		owned[pid] = true
+	}
 	// Once the exact rollout exists, a second process holding it makes the
 	// turn ambiguous. macOS checks all holders with one path-scoped call.
 	if runtime.GOOS == "darwin" {
@@ -131,10 +138,6 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 			return "", codexFileIdentity{}, errCodexThreadNotReady
 		}
 		return path, identity, nil
-	}
-	parents, err := codexProcessParents(ctx)
-	if err != nil {
-		return "", codexFileIdentity{}, err
 	}
 	for pid := range parents {
 		if owned[pid] {

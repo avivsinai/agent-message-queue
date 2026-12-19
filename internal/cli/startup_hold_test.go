@@ -14,39 +14,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/creack/pty"
 )
-
-// Another terminal's Claude trust record is shared state, not evidence that
-// this terminal's startup screen closed. The hold has no hook or age limit.
-func TestClaudeStartupRecordDoesNotReleaseNoHookHold(t *testing.T) {
-	h, _, real, marker := newCodexTrustDialogHarness(t)
-	configDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
-	raw := []byte(`{"schema":1,"event":"Startup","harness":"claude","cwd":"` + real + `","opened_at":"x"}` + "\n")
-	if err := os.WriteFile(marker, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	opened := h.now.Add(-wakeDialogQuietHold - time.Minute)
-	if err := os.Chtimes(marker, opened, opened); err != nil {
-		t.Fatal(err)
-	}
-	trusted := `{"projects":{"` + real + `":{"hasTrustDialogAccepted":true}}}`
-	if err := os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte(trusted), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	h.send("a", format.PriorityUrgent)
-	h.scan(h.cfg)
-	if len(h.injected) != 0 {
-		t.Fatalf("typed %q after another terminal recorded trust", h.injected)
-	}
-	if got, err := os.ReadFile(marker); err != nil || string(got) != string(raw) {
-		t.Fatalf("Startup marker = %q, %v; want the original hold", got, err)
-	}
-	hold := inspectWakeHolds(h.root, "codex", h.now, recipientHoldView).startup
-	if hold == nil || !strings.Contains(hold.Remedy, "close-startup") || strings.Contains(hold.Remedy, "install-dialog-hook") {
-		t.Fatalf("legacy hold remedy = %#v, want the explicit close command without hook installation", hold)
-	}
-}
 
 func fakeVersionBinaryForTest(t *testing.T, name, output string) string {
 	t.Helper()
@@ -133,6 +102,31 @@ func TestStartupEvidenceFallbackReleasesLiveProvider(t *testing.T) {
 	}
 }
 
+func TestStartupFallbackReleasesMarkerWithoutLaunchIdentity(t *testing.T) {
+	h, _, real, markerPath := newCodexTrustDialogHarness(t)
+	opened := h.now.Add(-startupEvidenceFallback - time.Second)
+	held := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: "cursor", Cwd: real,
+		OpenedAt: opened.Format(time.RFC3339Nano)}
+	raw, _ := json.Marshal(held)
+	if err := os.WriteFile(markerPath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(markerPath, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+	h.send("a", format.PriorityUrgent)
+	_, stderr, err := captureEnvOutput(t, func() error { h.scan(h.cfg); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "120s") {
+		t.Fatalf("legacy-marker fallback wake log = %q", stderr)
+	}
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("marker without launch identity remains after fallback: %v", err)
+	}
+}
+
 func readStartupMarkerForTest(t *testing.T, path string) wakeDialogMarker {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -156,28 +150,25 @@ func TestStartupEvidenceAvailable(t *testing.T) {
 	oldPiBinary := fakeVersionBinaryForTest(t, "pi", "1.7.0")
 	codexBinary := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
 	ephemeralCodexBinary := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, `{"id":4,"result":{"config":{"check_for_update_on_startup":false,"ephemeral":true},"origins":{"check_for_update_on_startup":{"name":{"type":"sessionFlags"},"version":"sha256:ab"}}}}`)
-	oldCodexBinary := fakeVersionBinaryForTest(t, "codex", "codex-cli 0.167.0")
+	oldCodexBinary := fakeCodexForTest(t, t.TempDir(), "0.167.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
+	unknownCodexBinary := fakeCodexForTest(t, t.TempDir(), "unknown", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
+	unknownPiBinary := fakeVersionBinaryForTest(t, "pi", "unknown")
 	for _, test := range []struct {
 		name, binary string
 		args         []string
 		managed      bool
 		want         bool
 	}{
-		{name: "managed Claude", binary: "/usr/local/bin/claude", managed: true},
-		{name: "hand Claude identity", binary: "/usr/local/bin/claude", args: []string{"--session-id", id}},
-		{name: "hand Claude missing identity", binary: "/usr/local/bin/claude"},
-		{name: "print", binary: "/usr/local/bin/claude", args: []string{"--print", "--session-id", id}},
-		{name: "hand settings override", binary: "/usr/local/bin/claude", args: []string{"--session-id", id, "--settings", "other.json"}},
-		{name: "hooks disabled by argv", binary: "/usr/local/bin/claude", args: []string{"--no-hooks"}, managed: true},
 		{name: "Pi identity", binary: piBinary, args: []string{"--session-id", id}, want: true},
 		{name: "Pi missing identity", binary: piBinary},
 		{name: "Pi extensions disabled", binary: piBinary, args: []string{"--no-extensions"}, managed: true},
 		{name: "Pi before source proof", binary: oldPiBinary, args: []string{"--session-id", id}},
+		{name: "Pi unknown version", binary: unknownPiBinary, args: []string{"--session-id", id}},
 		{name: "embedded Codex", binary: codexBinary, want: true},
 		{name: "Codex resume", binary: codexBinary, args: []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}},
 		{name: "Codex before source proof", binary: oldCodexBinary},
 		{name: "Codex ephemeral", binary: ephemeralCodexBinary},
-		{name: "Codex unknown version", binary: "/usr/local/bin/codex"},
+		{name: "Codex unknown version", binary: unknownCodexBinary},
 		{name: "Codex noninteractive", binary: codexBinary, args: []string{"exec", "help"}},
 		{name: "agy", binary: "/usr/local/bin/agy", args: []string{"--dangerously-skip-permissions"}, managed: true},
 		{name: "Cursor", binary: "/usr/local/bin/cursor-agent", managed: true},
@@ -189,9 +180,6 @@ func TestStartupEvidenceAvailable(t *testing.T) {
 		})
 	}
 	newCodexProperModeHarness(t)
-	if startupEvidenceAvailable(ephemeralCodexBinary, nil, false) {
-		t.Fatal("the dialog guard admitted an ephemeral Codex hold")
-	}
 	if !startupEvidenceAvailable(codexBinary, []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}, false) {
 		t.Fatal("a guarded Codex resume lost its prompt-hook hold")
 	}
@@ -364,6 +352,42 @@ func TestManagedClaudeTrustedStartupClearsOldHold(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "dialog guard: plain\n") {
 		t.Fatalf("trusted managed start stderr = %q, want plain delivery", stderr)
+	}
+}
+
+func TestHandStartedCodexBypassExecsOnPTY(t *testing.T) {
+	h, _, _, _ := newCodexTrustDialogHarness(t)
+	fake := fakeCodexForTest(t, t.TempDir(), "0.178.0", emptyCodexHooksForTest(), `{"id":3,"result":{"requirements":null}}`, "")
+	master, terminal, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = master.Close() }()
+	defer func() { _ = terminal.Close() }()
+	oldStdin := os.Stdin
+	os.Stdin = terminal
+	t.Cleanup(func() { os.Stdin = oldStdin })
+	execCalls := 0
+	oldExec := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error {
+		execCalls++
+		return nil
+	}
+	t.Cleanup(func() { coopExecProcess = oldExec })
+	session, root, noWake := "", h.root, false
+	c := &coopExecRun{
+		rootFlag: &root, sessionFlag: &session, noWakeFlag: &noWake,
+		root: h.root, agentHandle: "codex", binaryPath: fake, cmdName: fake,
+		agentArgs: []string{"--dangerously-bypass-approvals-and-sandbox"},
+		baseEnv:   os.Environ(), wakeOwned: true,
+		cleanupWakeHelper: func(bool) error { return nil },
+	}
+	_, _, err = captureEnvOutput(t, c.execAgent)
+	if err == nil || !strings.Contains(err.Error(), "exec returned without replacing process") {
+		t.Fatalf("hand-started bypass error = %v, want the fake exec boundary", err)
+	}
+	if execCalls != 1 {
+		t.Fatalf("hand-started Codex bypass exec calls = %d, want direct exec", execCalls)
 	}
 }
 

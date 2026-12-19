@@ -107,7 +107,7 @@ func runLaunchExec(args []string) error {
 		providerArgs = providerArgs[1:]
 	}
 	missingIdentity := prepared.Provider == launch.PiProvider && prepared.ConversationID == ""
-	evidenceUnavailable := prepared.Provider != launch.CodexProvider && !startupEvidenceAvailable(prepared.ProviderExecutable, providerArgs, true)
+	evidenceUnavailable := prepared.Provider == launch.PiProvider && !startupEvidenceAvailable(prepared.ProviderExecutable, providerArgs, true)
 	if startupHeld && (prepared.PreSpawnAcquire || missingIdentity || evidenceUnavailable) {
 		if err := syncStartupDialogMarkerState(*rootFlag, *handleFlag, wakeDialogMarker{}, false); err != nil {
 			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
@@ -125,7 +125,14 @@ func runLaunchExec(args []string) error {
 		signalPaths, startupSignalErr = writeStartupSignalFiles(prepared, *rootFlag, *handleFlag, startupMarker)
 	}
 	if startupSignalErr != nil {
-		_ = writeStderr("startup signal unavailable for %s (%v); the operator close remains available\n", *handleFlag, startupSignalErr)
+		_ = writeStderr("startup signal unavailable for %s (%v); starting without a Startup hold\n", *handleFlag, startupSignalErr)
+		if startupHeld {
+			if err := syncStartupDialogMarkerState(*rootFlag, *handleFlag, wakeDialogMarker{}, false); err != nil {
+				revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+				return errors.Join(ActionRequiredError("refusing unavailable Startup signal setup: %v", err), revertErr)
+			}
+			startupHeld = false
+		}
 		prepared = dropStartupSignalSlots(prepared)
 	}
 	if !startupHeld {
@@ -143,8 +150,10 @@ func runLaunchExec(args []string) error {
 		}
 		startupHold = nil
 	}
-	if flushErr := flushStartupTerminalInput(); flushErr != nil {
-		_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+	if startupHeld {
+		if flushErr := flushStartupTerminalInput(); flushErr != nil {
+			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+		}
 	}
 	execErr := launchExecProcess(*targetFlag, resolvedArgv, environment)
 	if execErr == nil {

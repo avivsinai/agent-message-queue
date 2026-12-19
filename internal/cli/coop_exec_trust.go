@@ -186,7 +186,9 @@ func providerReleaseAtLeast(binaryPath, floor string) bool {
 }
 
 func codexStartupEvidence(binaryPath string, args []string, wd string, recorded bool) (sessionMeta, available bool) {
-	available = dialogGuardEnabled(harness.Codex)
+	if dialogGuardEnabled(harness.Codex) {
+		return false, true
+	}
 	installed, known := codexInstalledVersion(binaryPath)
 	if !known || codexVersionNewer([3]uint64{0, 178, 0}, installed) {
 		return false, available
@@ -350,7 +352,8 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 		marker.Kind = "bypass"
 		hold = true
 	}
-	if hold && launch.ProviderForExecutable(binaryPath) == launch.CodexProvider {
+	provider := launch.ProviderForExecutable(binaryPath)
+	if hold && provider == launch.CodexProvider {
 		wd, wdErr := os.Getwd()
 		if wdErr != nil {
 			return wdErr
@@ -360,7 +363,7 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 		if !available {
 			marker, hold = wakeDialogMarker{}, false
 		}
-	} else if hold && !startupEvidenceAvailable(binaryPath, args, managed) {
+	} else if hold && managed && guard == "" && (provider != launch.PiProvider || !startupEvidenceAvailable(binaryPath, args, managed)) {
 		marker, hold = wakeDialogMarker{}, false
 	}
 	if hold && gate != nil {
@@ -472,10 +475,10 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true); err != nil {
 			return codexLaunchDecision{}, err
 		}
-		// A daemon thread has no launch-owned terminal rollout. Keep main's
-		// daemon behavior instead of creating a hold with no release signal.
-		decision.marker, decision.hold, decision.decided = wakeDialogMarker{}, false, true
-		return decision, nil
+		if !decision.hold {
+			decision.decided = true
+			return decision, nil
+		}
 	}
 	embeddedArgs := pinCodexShellIdentity(binaryPath, pinCodexResumeLaunchDir(binaryPath, args, wd, false, resumeChoice), env, false)
 	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true); err != nil {
@@ -926,6 +929,55 @@ func startupDialogMarkerDecision(harness, dir string, trust startupTrust, update
 	return marker, trust == startupTrustPending
 }
 
+// startupDialogClosed reports whether marker is a Claude Code Startup trust
+// marker whose harness now records that it trusts the directory. A Codex
+// Startup marker never closes on a record: the trust record is shared by
+// every terminal, and another terminal's answer does not close this one's
+// screen, so only a prompt hook of its launch releases it. A record that cannot be
+// read or does not decide keeps the marker open, and so does an update
+// prompt marker. cache keeps the last answer while the harness's trust file
+// is unchanged, so a held wake does not reparse it on every recheck.
+func startupDialogClosed(raw []byte, cache *startupDialogCache) bool {
+	var marker wakeDialogMarker
+	if json.Unmarshal(raw, &marker) != nil || marker.Event != wakeDialogStartupEvent || marker.Kind != "" ||
+		marker.Harness != launch.ClaudeProvider || !filepath.IsAbs(marker.Cwd) {
+		return false
+	}
+	stamp := startupTrustFileStamp(marker.Harness)
+	if cache.valid && cache.harness == marker.Harness && cache.cwd == marker.Cwd && cache.stamp == stamp {
+		return cache.closed
+	}
+	closed := readStartupTrust(marker.Harness, marker.Cwd) == startupTrustAccepted
+	*cache = startupDialogCache{valid: true, harness: marker.Harness, cwd: marker.Cwd, stamp: stamp, closed: closed}
+	return closed
+}
+
+type startupDialogCache struct {
+	valid        bool
+	harness, cwd string
+	stamp        string
+	closed       bool
+}
+
+// startupTrustFileStamp identifies the current version of the file where
+// harness records trust: its path, size and mtime, or "" if unreadable.
+func startupTrustFileStamp(harness string) string {
+	var path string
+	switch harness {
+	case launch.ClaudeProvider:
+		configDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+		if configDir == "" {
+			configDir, _ = os.UserHomeDir()
+		}
+		path = filepath.Join(configDir, ".claude.json")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s\x00%d\x00%d", path, info.ModTime().UnixNano(), info.Size())
+}
+
 // codexStartupHoldHint reports a Codex Startup marker for handle that still
 // holds input. Without a
 // Codex record of the answer the hold releases only through the Codex
@@ -1070,7 +1122,7 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 		if name == "" {
 			name = "the harness"
 		}
-		release = fmt.Sprintf("a shared trust record does not release the hold; the doorbell rings when %s's SessionStart dialog hook runs or the person closes the hold after the screen is gone; %s", name, held)
+		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s", name, held)
 	}
 	// The wake measures the hold from the marker file's mtime. Use that same
 	// instant for both the opening timestamp and the elapsed time.

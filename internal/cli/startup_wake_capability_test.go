@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -22,32 +21,6 @@ func TestWakeStartupMarkerCapability(t *testing.T) {
 		if got := wakeHasStartupMarkerSemantics(wakelock.Lock{StartupHoldCapability: test.capability}); got != test.want {
 			t.Errorf("capability %q = %v, want %v", test.capability, got, test.want)
 		}
-	}
-}
-
-// Clear launches do not restart; refused holds write no marker.
-func TestStartupGateRunsOnlyForHoldBeforeMarkerWrite(t *testing.T) {
-	h, _, _, markerPath := newCodexTrustDialogHarness(t)
-	binary := fakeVersionBinaryForTest(t, "pi", "1.8.0")
-	calls := 0
-	gate := func() error {
-		calls++
-		return errors.New("cannot restart exact owner")
-	}
-	if err := syncStartupDialogMarkerModeGated(h.root, "codex", binary, nil, false, true, gate); err == nil {
-		t.Fatal("unclear startup passed a refused wake gate")
-	}
-	if calls != 1 {
-		t.Fatalf("hold gate calls = %d", calls)
-	}
-	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
-		t.Fatalf("refused gate wrote Startup marker: %v", err)
-	}
-	if err := syncStartupDialogMarkerModeGated(h.root, "codex", binary, []string{"--approve"}, false, true, gate); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatalf("clear startup ran the wake gate: calls = %d", calls)
 	}
 }
 

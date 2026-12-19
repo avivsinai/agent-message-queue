@@ -29,8 +29,6 @@ func startupSignalFilePresent(path string) (bool, error) {
 	return true, nil
 }
 
-// StartupSignalPath resolves a persisted signal slot to its per-user,
-// launch-local path. It does not create the file or change provider settings.
 // RemoveStartupSignalFiles removes only the signal slots declared by this
 // ticket. Missing files are already clean; other errors preserve the residue
 // for an explicit retry.
@@ -50,6 +48,8 @@ func RemoveStartupSignalFiles(ticket ExecutionTicket) error {
 	return nil
 }
 
+// StartupSignalPath resolves a persisted signal slot to its per-user,
+// launch-local path. It does not create the file or change provider settings.
 func StartupSignalPath(ticket ExecutionTicket, kind DynamicArgKind) (string, error) {
 	stateDir, err := DefaultLaunchStateDir()
 	if err != nil {

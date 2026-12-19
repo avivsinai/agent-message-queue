@@ -79,7 +79,8 @@ func TestCodexTrustDialogDoesNotReleaseOnTrustRecord(t *testing.T) {
 	}
 
 	// A directory that stays untrusted has no readiness signal without the
-	// Codex SessionStart hook. Marker age never turns Startup into input.
+	// Codex SessionStart hook. Before the bounded fallback deadline, neither
+	// the trust record nor marker age turns Startup into input.
 	writeCodexConfigForTest(t, config, untrusted)
 	syncStartupMarkerForTest(t, h.root, []string{"-c", "check_for_update_on_startup=false"})
 	if err := os.Chtimes(marker, h.now, h.now); err != nil {
@@ -87,7 +88,7 @@ func TestCodexTrustDialogDoesNotReleaseOnTrustRecord(t *testing.T) {
 	}
 	rang := len(h.injected)
 	h.send("b", format.PriorityUrgent)
-	h.advance(wakeDialogQuietHold)
+	h.advance(wakeDialogRecheck)
 	h.scan(h.cfg)
 	if len(h.injected) != rang || h.cfg.dialogHold != wakeDialogOpen {
 		t.Fatalf("aged untrusted hold: injected %q, dialog state %v; want an open Startup hold", h.injected[rang:], h.cfg.dialogHold)
@@ -412,6 +413,7 @@ func newCodexTrustDialogHarness(t *testing.T) (h *wakeHoldHarness, config, real,
 	}
 	t.Cleanup(func() { _ = agentDir.Close() })
 	h.cfg.dialogSource = wakeDialogSourceInDir(agentDir, "codex")
+	h.cfg.startupTrustRelease = wakeStartupTrustReleaseInDir(agentDir)
 	return h, filepath.Join(codexHome, "config.toml"), real, filepath.Join(fsq.AgentBase(h.root, "codex"), wakeDialogFileName)
 }
 
@@ -845,9 +847,10 @@ func TestCodexResumeLaunchKeepsTheLaunchDirectory(t *testing.T) {
 	}
 }
 
-// A daemon resume has no launch-owned rollout descriptor. It keeps daemon
-// behavior and publishes no hold instead of forcing an embedded provider.
-func TestCodexDaemonResumeWithoutLaunchEvidenceDoesNotHold(t *testing.T) {
+// A recorded resume runs its hooks in the Codex daemon, where this launch's
+// prompt hook cannot release its Startup marker. A resume whose screen may
+// show runs its own app-server, and its marker names this launch's process.
+func TestCodexResumeWithAStartupScreenLaunchesEmbedded(t *testing.T) {
 	_, config, real, _ := newCodexProperModeHarness(t)
 	untrusted := "[projects.\"" + real + "\"]\ntrust_level = \"untrusted\"\n"
 	writeCodexConfigForTest(t, config, untrusted)
@@ -857,12 +860,12 @@ func TestCodexDaemonResumeWithoutLaunchEvidenceDoesNotHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.hold || decision.embeddedOnly || decision.marker.Event != "" {
-		t.Fatalf("decision = %+v, want unchanged daemon behavior without a hold", decision)
+	if !decision.hold || !decision.embeddedOnly || decision.marker.Launch == nil || decision.marker.Launch.PID != os.Getpid() {
+		t.Fatalf("decision = %+v, want an embedded launch whose marker names this process", decision)
 	}
 	final := pinCodexShellIdentity("/usr/local/bin/codex", args, env, !decision.embeddedOnly)
-	if !slices.Equal(final, args) {
-		t.Fatalf("daemon resume args = %q, want no embedded identity overrides", final)
+	if !strings.Contains(strings.Join(final, " "), "shell_environment_policy") {
+		t.Fatalf("embedded resume args = %q, want the identity overrides", final)
 	}
 }
 
