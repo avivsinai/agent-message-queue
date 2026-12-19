@@ -232,6 +232,15 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	}
 }
 
+// ReadOwnerAction reads one owner action by id for an owner-terminal resume.
+// Callers still authenticate the request fingerprint before any mutation.
+func (s Store) ReadOwnerAction(actionID string) (OwnerActionRecord, bool, error) {
+	if !validOwnerActionID(actionID) {
+		return OwnerActionRecord{}, false, errors.New("invalid owner action id")
+	}
+	return s.readOwnerAction(actionID)
+}
+
 // LookupOwnerAction examines the durable journal without reserving a new
 // action. The dispatch path calls it before every transient source guard.
 func (s Store) LookupOwnerAction(q AnswerRequest) (OwnerActionRecord, bool, error) {
