@@ -114,6 +114,7 @@ type teamCreateOperations struct {
 	prepare            func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error)
 	prepareDetailed    teamNewDetailedPrepareFunc
 	expectedTrust      *teamNewExpectedTrust
+	confirmedTrust     bool
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
 	closeRunner        board.Runner
@@ -986,14 +987,15 @@ func teamChoice(action launchapi.RequiredActionV1) board.TeamCreateChoice {
 	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, Authority: slices.Clone(action.Authority), AllowedDecisions: allowed}
 }
 
-func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest) ([]launchapi.DecisionV1, bool, error) {
+func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest, confirmedTrust ...bool) ([]launchapi.DecisionV1, bool, error) {
+	confirmed := len(confirmedTrust) == 1 && confirmedTrust[0]
 	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
 	for _, action := range prepared.RequiredActions {
 		if action.Kind == launchapi.RequiredActionTrustConfirmation {
 			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
 				return nil, false, errors.New("exact-subject trust is unavailable")
 			}
-			if q.Item != action.ActionID || q.Option != string(launchapi.DecisionTrustExactSubject) {
+			if !confirmed && (q.Item != action.ActionID || q.Option != string(launchapi.DecisionTrustExactSubject)) {
 				return nil, false, errors.New("exact-subject trust requires an explicit choice")
 			}
 			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
@@ -1115,13 +1117,15 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			}
 			plan.SubjectDigest = prepared.SubjectDigest
 			plan.Choices = choices
-			if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
-				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
+			if !operations.confirmedTrust {
+				if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
+					return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
+				}
+				result.Choices = choices
+				return result
 			}
-			result.Choices = choices
-			return result
 		}
-		if q.Item == "" || q.Option == "" {
+		if !operations.confirmedTrust && (q.Item == "" || q.Option == "") {
 			result.Choices = choices
 			return result
 		}
@@ -1137,7 +1141,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return result
 		}
 		var refused bool
-		decisions, refused, err = teamDecisions(prepared, q)
+		decisions, refused, err = teamDecisions(prepared, q, operations.confirmedTrust)
 		if err != nil {
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
 		}

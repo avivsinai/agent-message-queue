@@ -293,7 +293,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		return result
 	}
 	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
+		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: true, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
