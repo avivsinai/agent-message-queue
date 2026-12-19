@@ -516,6 +516,7 @@ func TestRetroSchedulerIdleSyncWritesNoClaim(t *testing.T) {
 	if err := writeRetroScheduleJSON(store.statePath(), retroScheduleState{Schema: retroScheduleSchema, LastSlot: &anchor}); err != nil {
 		t.Fatal(err)
 	}
+	store.beforeAcquire = func() { t.Fatal("idle Sync acquired a claim") }
 	scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, nil)
 	if _, attempted, err := scheduler.Sync(context.Background(), now, time.UTC); attempted || err != nil {
 		t.Fatalf("idle Sync attempted %t, err %v", attempted, err)
