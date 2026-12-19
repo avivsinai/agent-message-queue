@@ -72,6 +72,7 @@ func TestBoardServiceUnit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			assertLoginItemAssociation(t, platform, got)
 			want, err := os.ReadFile(filepath.Join("testdata", "board-service", platform+".golden"))
 			if err != nil {
 				t.Fatal(err)
@@ -85,6 +86,7 @@ func TestBoardServiceUnit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			assertLoginItemAssociation(t, platform, got)
 			want, err = os.ReadFile(filepath.Join("testdata", "board-service", platform+"-serve.golden"))
 			if err != nil {
 				t.Fatal(err)
@@ -93,6 +95,17 @@ func TestBoardServiceUnit(t *testing.T) {
 				t.Fatalf("serve got:\n%s\nwant:\n%s", got, want)
 			}
 		})
+	}
+}
+
+func assertLoginItemAssociation(t *testing.T, platform string, unit []byte) {
+	t.Helper()
+	associated := bytes.Contains(unit, []byte("<key>AssociatedBundleIdentifiers</key>\n\t<string>io.github.avivsinai.amq.app</string>"))
+	if platform == "darwin" && !associated {
+		t.Fatalf("Darwin login service does not name AMQ.app:\n%s", unit)
+	}
+	if platform != "darwin" && associated {
+		t.Fatalf("non-Darwin login service names AMQ.app:\n%s", unit)
 	}
 }
 

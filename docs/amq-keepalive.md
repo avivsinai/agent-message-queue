@@ -87,6 +87,10 @@ amq-keepalive supervise --interval 1m
 amq-keepalive install-launchd
 ```
 
+On macOS, `install-launchd` associates the unit with the signed `AMQ.app`
+used for the Login Items label. Upgrades do not rewrite an installed unit;
+rerun `install-launchd` to refresh an older definition.
+
 The supervisor probes saved targets, starts or verifies exact wakes, and records
 transition state. `doctor` prints the registry as JSON. `gc` is dry-run by
 default; `gc --apply` forgets only entries detached for the requested age after

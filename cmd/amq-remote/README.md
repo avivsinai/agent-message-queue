@@ -685,8 +685,11 @@ exits 6 with the state and the command to start it.
 
 - macOS: the launchd user agent
   `~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist`, logging to
-  `ROOT/extensions/remote/up.log` (see [Endpoint log](#endpoint-log)). Over SSH, with no login session to start it
-  in, install writes it and it starts at the next login.
+  `ROOT/extensions/remote/up.log` (see [Endpoint log](#endpoint-log)). The
+  Homebrew install associates it with the signed `AMQ.app` for the Login Items
+  label. An older unit becomes stale after this change; run `amq-remote
+  service install` again to refresh the label. Over SSH, with no login session
+  to start it in, install writes it and it starts at the next login.
 - Linux: the systemd user unit
   `$XDG_CONFIG_HOME/systemd/user/amq-remote.service` (default `~/.config`),
   logging to the journal (`journalctl --user -u amq-remote`). A user unit
