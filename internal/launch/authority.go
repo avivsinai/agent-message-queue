@@ -47,8 +47,12 @@ func PlanAuthorityLines(plan Plan) ([]string, error) {
 		if agent.Provider == "" {
 			return nil, fmt.Errorf("authority for %s: provider identity is missing", agent.Handle)
 		}
-		if _, err := ManagedProvider(agent.Provider); err != nil {
+		resolved, err := ManagedProvider(agent.Provider)
+		if err != nil {
 			return nil, fmt.Errorf("authority for %s: %w", agent.Handle, err)
+		}
+		if agent.Provider != ACPProvider && resolved == "" {
+			return nil, fmt.Errorf("authority for %s: unknown provider %q", agent.Handle, agent.Provider)
 		}
 		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper)...)
 		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)

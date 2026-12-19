@@ -260,7 +260,9 @@ func TestAuthorityLinesQuotesDaemonReviewer(t *testing.T) {
 }
 
 func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
-	if _, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder"}}}); err == nil {
-		t.Fatal("missing provider produced an empty authority answer")
+	for _, provider := range []string{"", "unknown"} {
+		if _, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: provider}}}); err == nil {
+			t.Fatalf("provider %q produced an empty authority answer", provider)
+		}
 	}
 }
