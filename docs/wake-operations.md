@@ -825,8 +825,8 @@ event as missing only when that release supports it.
   `startup`, `new` or `resume`, or on `turn_start`; `reload` and `fork` do not close
   the original launch. Fresh Codex releases on launch-owned `session_meta`
   at or after `OpenedAt`, or a later exact root `task_started`. Cursor retains its
-  existing session-start and prompt-hook release. A Codex marker never closes
-  on a shared trust record or marker age alone.
+  existing session-start and prompt-hook release. A guarded Codex marker
+  never closes on a shared trust record or marker age alone.
 
   Provider-exit cleanup takes precedence. The owner wake matches the
   provider PID and process-start identity and removes the exact marker and

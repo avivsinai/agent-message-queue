@@ -389,11 +389,11 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 	provider := launch.ProviderForExecutable(binaryPath)
 	if provider == launch.PiProvider {
-		// Pi has no bypass flag or bypass screen; startupTrustDialog covers trust.
+		// Pi has no bypass screen; startupTrustDialog covers trust.
 		return false
 	}
-	_, bypass, err := launch.PartitionStaticProviderArgs(provider, args)
-	return err != nil || len(bypass) > 0
+	contains, err := launch.ProviderArgsContainBypass(provider, args)
+	return err != nil || contains
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness
@@ -530,7 +530,11 @@ func publishStartupDialogMarker(root, handle string, marker wakeDialogMarker, ho
 		return err
 	}
 	if hold {
-		_ = writeStderr("startup: %s starts with its doorbell held; provider evidence, provider exit, or the 120-second evidence fallback releases it; exact close: %s\n", handle, startupCloseCommand(root, handle, marker))
+		release := "provider evidence or provider exit"
+		if startupEvidenceFallbackEligible(marker) {
+			release = "provider evidence, provider exit, or the 120-second evidence fallback"
+		}
+		_ = writeStderr("startup: %s starts with its doorbell held; %s releases it; exact close: %s\n", handle, release, startupCloseCommand(root, handle, marker))
 	}
 	if guard == "" {
 		_ = writeStderr("dialog guard: plain\n")

@@ -391,6 +391,7 @@ func TestHandStartedCodexBypassExecsOnPTY(t *testing.T) {
 	}
 }
 
+// Codex accepts --yolo as a bypass alias, including beside other provider args.
 func TestStartupBypassMayShowScreenUsesAdapterArgs(t *testing.T) {
 	for _, args := range [][]string{
 		{"--dangerously-bypass-approvals-and-sandbox"},
@@ -400,6 +401,36 @@ func TestStartupBypassMayShowScreenUsesAdapterArgs(t *testing.T) {
 		if !startupBypassMayShowScreen("/usr/local/bin/codex", args) {
 			t.Errorf("Codex args %q did not select a bypass hold", args)
 		}
+	}
+}
+
+// AMQ-owned Codex notify config is not an operator bypass flag.
+func TestManagedCodexPlanDoesNotInventBypassHold(t *testing.T) {
+	project := secureTempDirForTest(t)
+	session := filepath.Join(project, "session")
+	if err := os.Mkdir(session, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	provider := filepath.Join(secureTempDirForTest(t), "codex")
+	if err := os.WriteFile(provider, []byte("provider"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	amq, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := launch.NewCodexAdapter(provider).PlanFresh(launch.PlanRequest{
+		Handle: "codex", LaunchNonce: "72727272-7272-4272-8272-727272727272",
+		ProjectRoot: project, SessionRoot: session, Cwd: project, AMQExecutable: amq, ResumePolicy: launch.ResumeEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(plan.Argv, " "), "notify=") {
+		t.Fatalf("Codex plan lacks its notify tail: %q", plan.Argv)
+	}
+	if startupBypassMayShowScreen(provider, plan.Argv) {
+		t.Fatalf("Codex plan without a bypass flag selected a hold: %q", plan.Argv)
 	}
 }
 

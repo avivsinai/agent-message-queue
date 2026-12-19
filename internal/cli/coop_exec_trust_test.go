@@ -561,6 +561,7 @@ func TestCoopWakeTypesNothingBeforeTheStartupHoldIsReleased(t *testing.T) {
 	}
 }
 
+// Guarded Codex waits for its prompt hook; rollout advice requires rollout evidence.
 func TestCodexStartupHoldReleaseMatchesEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -621,7 +622,8 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	}
 	hold := result.StartupHold
 	if hold == nil || hold.Harness != "codex" || hold.Dir != "/work" || hold.AgeSeconds < 600 ||
-		!strings.Contains(hold.Release, "the Codex dialog hook releases it at the first prompt") {
+		!strings.Contains(hold.Release, "the Codex dialog hook releases it at the first prompt") ||
+		!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness codex") || strings.Contains(hold.Remedy, "120 seconds") {
 		t.Fatalf("startup hold = %#v", hold)
 	}
 

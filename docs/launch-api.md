@@ -939,6 +939,17 @@ trust. Cursor retains its existing hold when its dialog hook is installed.
 | Managed Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
 | Cursor | The installed session-start or prompt hook, as before |
 
+Provider source ordering makes the unguarded events safe release evidence.
+Codex 0.178.0 maps `--yolo` directly to full-access and never-ask policies,
+without a separate bypass-onboarding step
+(`tui/src/startup_orchestration.rs:89-99`). It awaits directory trust before
+`App::run` (`tui/src/lib.rs:2043-2055,2469`) and then starts rollout
+persistence (`core/src/session/session.rs:1241`). Pi 1.8.0 resolves project
+trust in `createAgentSessionServices` before `bindExtensions` emits
+`_sessionStartEvent` (`dist/main.js.map` `src/main.ts:827-857`;
+`dist/core/agent-session-runtime.js.map`
+`src/core/agent-session-runtime.ts:3476-3499`).
+
 New unguarded managed Claude launches, daemon Codex, agy, print and other
 non-interactive launches, disabled hooks or extensions, missing provider
 identity, and reused wakes without Startup semantics do not get a new
