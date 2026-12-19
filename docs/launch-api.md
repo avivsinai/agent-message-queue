@@ -903,7 +903,7 @@ Older releases refuse that seat (code 6) and can start the other seats.
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
-Codex and Pi retain their read-only startup checks and evidence-bounded doorbell hold. Claude keeps its existing startup delivery until its live evidence ordering is proven.
+Codex and Pi retain their read-only startup checks and evidence-bounded doorbell hold. Guarded and native Claude keep their existing Startup behavior and trust-record release.
 
 ## Managed startup hold
 
@@ -915,40 +915,43 @@ trust. Cursor retains its existing hold when its dialog hook is installed.
 
 | Provider | Automatic Startup release |
 | --- | --- |
+| Guarded or native Claude | Existing trust-record, `SessionStart`, or prompt-hook release, unchanged |
 | Fresh Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
-| Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
+| Managed Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
 | Cursor | The installed session-start or prompt hook, as before |
 
-Claude, daemon or ephemeral Codex, agy, print and other non-interactive launches, disabled
-hooks or extensions, missing provider identity, and reused wakes without
-Startup semantics do not get a Startup hold. Unguarded Codex resume and fork
-also get no hold because resume appends no new `session_meta`; guarded Codex
-keeps its existing prompt-hook evidence. Pi `reload` and `fork` events
+New unguarded managed Claude launches, daemon Codex, agy, print and other
+non-interactive launches, disabled hooks or extensions, missing provider
+identity, and reused wakes without Startup semantics do not get a new hold.
+Unguarded Codex resume, fork, and ephemeral launches also get no hold because
+resume appends no new `session_meta` and ephemeral has no rollout; guarded
+Codex keeps its existing prompt-hook evidence. Pi `reload` and `fork` events
 do not release the original launch. agy's separate OSC 7501 permission
 relay is unchanged and is not a Startup hold.
 
-The provider execs in the launch process. Claude Code's native process
-registry and wake therefore keep the provider PID, and Codex keeps the PID
-it uses for conversation naming. There is no Startup provider relay. AMQ
-flushes pending terminal input before exec so queued input cannot answer a
-startup screen. A flush failure prints a warning and still starts the
-provider.
+Managed launches, and hand-started launches outside agy's existing OSC relay,
+exec the provider in the launch process. Claude Code's native process registry
+and wake therefore keep the provider PID, and Codex keeps the PID it uses for
+conversation naming. There is no Startup provider relay. Held launches flush
+pending terminal input before exec so queued input cannot answer a startup
+screen. Plain launches preserve typed-ahead input. A flush failure prints a
+warning and still starts the provider.
 
 The initial wake pipe closes only after the Startup marker is durable and
 any launch-local signal file is synced. The marker itself then holds input.
 Marker replacement uses a private temp file, rename, and directory sync.
 Pi receives a private `--extension` with
 `session_start` and `turn_start` listeners. These files do not grant trust
-or change persistent settings. Signal setup failure drops the optional
-provider arguments and leaves the bounded marker hold.
+or change persistent settings. Signal setup failure prints an error, removes
+the Startup marker, and drops the optional provider arguments.
 
 Provider-exit cleanup takes precedence over other evidence. The owner wake
 matches the provider PID and process-start identity, removes the exact
 marker and signal files, and cannot confuse PID reuse with the original
-provider. If the exact provider remains alive but produces no evidence,
-the wake releases after 120 seconds, logs a warning, and performs the same
-cleanup. If a startup screen is still open then, the next doorbell can reach
-that screen as it does on main. Doctor and sender views report stored hold state without process,
+provider. If exact evidence does not arrive, including for a legacy marker
+without verifiable launch identity, the wake releases after 120 seconds, logs
+a warning, and performs the same cleanup. If a startup screen is still open
+then, the next doorbell can reach that screen as it can for an unheld launch. Doctor and sender views report stored hold state without process,
 descriptor, or descendant scans. `amq launch close` performs equivalent
 cleanup after proving the seats vacant. `amq cleanup --launch-execution`
 removes signal files declared by its cleaned ticket.

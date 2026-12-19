@@ -322,7 +322,7 @@ once, because it writes the markers; startup protection waits for the next
 launch.
 
 `Startup` is the exception: marker age alone does not release it. Exact
-provider evidence, provider exit, the 120-second live-provider fallback, or
+provider evidence, provider exit, the 120-second evidence fallback, or
 the exact operator close removes it. New wake lock generations advertise
 this behavior as `startup_hold_capability: marker-v1`. A capable reused wake
 reads the marker normally. An older or unknown capability gets no new hold;
@@ -786,11 +786,11 @@ event as missing only when that release supports it.
   directory before the session starts. Enter submits the selected answer.
   Codex can also show its update prompt first, whose default choice runs
   the upgrade. A launch publishes a Startup hold only when that launch shape
-  has automatic provider-generated release evidence. Claude, daemon or ephemeral Codex, agy,
-  print and other non-interactive launches, disabled hooks or extensions,
-  missing provider identity, and old reused wakes keep plain delivery.
-  Unguarded Codex resume and fork also keep plain delivery; guarded ones use
-  their existing prompt-hook evidence. A
+  has automatic provider-generated release evidence. New unguarded managed
+  Claude launches, daemon Codex, agy, print and other non-interactive launches,
+  disabled hooks or extensions, missing provider identity, and old reused wakes
+  keep plain delivery. Unguarded Codex resume, fork, and ephemeral launches
+  also keep plain delivery; guarded ones use their existing prompt-hook evidence. A
   bypass flag is allowed and can produce a hold of kind `bypass`. With the guard
   on, before it execs either harness, `amq coop exec` reads
   where the harness records trust: Claude Code's `.claude.json` (in
@@ -805,28 +805,31 @@ event as missing only when that release supports it.
   which opens on a restricted dialog. For Codex it also writes one when the
   update prompt or, on a release that reviews hooks, the hook review is not
   ruled out (see below). Otherwise it removes a
-  `Startup` marker an earlier launch left. Claude trust and bypass publish
-  no Startup marker in this release because their live evidence ordering has
-  not completed the owner-run proof. Until coop exec has done this, its wake
+  `Startup` marker an earlier launch left. Guarded and native Claude keep
+  their existing Startup markers and trust-record release. New unguarded
+  managed Claude launches use plain delivery. Until coop exec has done this, its wake
   types nothing: coop exec passes the wake a startup-hold pipe and closes it
   only after the marker is durable and any launch-local signal file is
-  synced. The managed wrapper then execs the provider in the same process.
+  synced. If Pi signal setup fails, the managed wrapper removes the marker
+  and prints the error before exec. The managed wrapper then execs the provider
+  in the same process.
   Claude Code native wake and Codex naming retain the provider PID; there
   is no Startup provider relay.
 
-  Pi 1.8.0 and newer releases on `session_start` with reason `startup`,
-  `new` or `resume`, or on `turn_start`; `reload` and `fork` do not close
+  Guarded Claude also releases on its trust record or `SessionStart` hook,
+  as before. Managed Pi 1.8.0 and newer releases on `session_start` with reason
+  `startup`, `new` or `resume`, or on `turn_start`; `reload` and `fork` do not close
   the original launch. Fresh Codex releases on launch-owned `session_meta`
   at or after `OpenedAt`, or a later exact root `task_started`. Cursor retains its
-  existing session-start and prompt-hook release. No marker closes on a
-  shared trust record or marker age alone.
+  existing session-start and prompt-hook release. A Codex marker never closes
+  on a shared trust record or marker age alone.
 
   Provider-exit cleanup takes precedence. The owner wake matches the
   provider PID and process-start identity and removes the exact marker and
-  signal files. If that provider is alive without evidence for 120 seconds,
-  the wake logs a warning and performs the same cleanup. If a startup
-  screen is still open then, the next doorbell can reach that screen as it
-  does on main. Doctor and sender views report stored hold state without
+  signal files. Without exact evidence, including for a legacy marker without
+  verifiable launch identity, the wake releases after 120 seconds, logs a
+  warning, and performs the same cleanup. If a startup screen is still open
+  then, the next doorbell can reach it as it can for an unheld launch. Doctor and sender views report stored hold state without
   process or descriptor scans.
   `amq wake check` reports the hold as `startup_hold`, and `amq doctor
   --ops` reports Codex as `codex_trust_hold`. `amq launch close` cleans

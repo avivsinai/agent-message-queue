@@ -25,7 +25,7 @@ import (
 // dialog ends the session: Claude Code's Enter picks "No, exit", and Codex
 // quits. A doorbell at Codex's update prompt runs the upgrade. Startup holds
 // release on launch-specific provider evidence, exact provider exit, the
-// bounded live-provider fallback, exact operator close, or a later clear
+// bounded evidence fallback, exact operator close, or a later clear
 // launch. A shared trust record and marker age alone never release it.
 // Launches without an automatic evidence path keep plain-doorbell behavior.
 const wakeDialogStartupEvent = "Startup"
@@ -313,9 +313,8 @@ func syncStartupDialogMarker(root, handle, binaryPath string, args []string, rec
 	return syncStartupDialogMarkerMode(root, handle, binaryPath, args, recorded, false)
 }
 
-// syncManagedStartupDialogMarker assesses a managed launch the same way,
-// but starts an unclear no-hook launch with a Startup hold instead of
-// refusing it or typing into its startup screens.
+// syncManagedStartupDialogMarker assesses a managed launch. An unguarded
+// launch holds only when its provider has automatic release evidence.
 func syncManagedStartupDialogMarker(root, handle, binaryPath string, args []string, recorded bool) error {
 	return syncStartupDialogMarkerMode(root, handle, binaryPath, args, recorded, true)
 }
@@ -544,7 +543,7 @@ func publishStartupDialogMarker(root, handle string, marker wakeDialogMarker, ho
 		return err
 	}
 	if hold {
-		_ = writeStderr("startup: %s starts with its doorbell held; provider evidence, provider exit, or the 120-second live-provider fallback releases it; exact close: %s\n", handle, startupCloseCommand(root, handle, marker))
+		_ = writeStderr("startup: %s starts with its doorbell held; provider evidence, provider exit, or the 120-second evidence fallback releases it; exact close: %s\n", handle, startupCloseCommand(root, handle, marker))
 	}
 	if guard == "" {
 		_ = writeStderr("dialog guard: plain\n")
@@ -1108,7 +1107,7 @@ func withWakeStartupHold(source func(time.Time) (wakeDialogState, error), releas
 
 // describeWakeStartupHold preserves the legacy startup_hold wire object.
 func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTime, now time.Time) *wakeStartupHoldStatus {
-	const held = "input stays held until provider evidence, provider exit, or the 120-second live-provider fallback"
+	const held = "input stays held until provider evidence, provider exit, or the 120-second evidence fallback"
 	var release string
 	switch {
 	case marker.Harness == launch.CodexProvider:
