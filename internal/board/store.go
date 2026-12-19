@@ -86,6 +86,8 @@ type Store struct {
 	labelKeyPath   string
 	labelKeyInfo   os.FileInfo
 	evidenceBudget *evidenceBudget
+	// baseRootInput preserves the absolute spelling used for path-keyed records.
+	baseRootInput string
 }
 
 type Snapshot struct {
@@ -107,13 +109,14 @@ type Snapshot struct {
 	Schema            string                       `json:"schema"`
 	BaseRoot          string                       `json:"base_root"`
 	BaseRootID        string                       `json:"base_root_id"`
-	ProjectID         string                       `json:"project_id"`
-	HostID            string                       `json:"host_id"`
-	Generation        uint64                       `json:"generation"`
-	PublishedAt       time.Time                    `json:"published_at"`
-	AwayPeriods       []AwayPeriod                 `json:"away_periods,omitempty"`
-	Input             Input                        `json:"input"`
-	Usage             *UsageView                   `json:"usage,omitempty"`
+	baseRootInput     string
+	ProjectID         string       `json:"project_id"`
+	HostID            string       `json:"host_id"`
+	Generation        uint64       `json:"generation"`
+	PublishedAt       time.Time    `json:"published_at"`
+	AwayPeriods       []AwayPeriod `json:"away_periods,omitempty"`
+	Input             Input        `json:"input"`
+	Usage             *UsageView   `json:"usage,omitempty"`
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
@@ -298,6 +301,10 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	if base == "" || identity == "" || hostID == "" {
 		return Store{}, errors.New("AMQ canonical base_root and base_root_id are required")
 	}
+	absolute, err := filepath.Abs(base)
+	if err != nil {
+		return Store{}, err
+	}
 	real, err := canonicalRootPath(base)
 	if err != nil {
 		return Store{}, err
@@ -315,6 +322,7 @@ func NewStore(base, identity, hostID string) (Store, error) {
 		labelKeyPath:   keyPath,
 		labelKeyInfo:   keyInfo,
 		evidenceBudget: &evidenceBudget{},
+		baseRootInput:  absolute,
 	}, nil
 }
 
@@ -382,7 +390,7 @@ func (s Store) Init(ctx context.Context) error {
 			return err
 		}
 
-		state := Snapshot{Facts: map[string]AliasFact{}, Schema: SnapshotSchema, BaseRoot: s.BaseRoot, BaseRootID: s.BaseRootID, ProjectID: project, HostID: s.HostID, Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{}, Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}}
+		state := Snapshot{Facts: map[string]AliasFact{}, Schema: SnapshotSchema, BaseRoot: s.BaseRoot, BaseRootID: s.BaseRootID, baseRootInput: s.baseRootInput, ProjectID: project, HostID: s.HostID, Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{}, Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}}
 		return s.publish(&state, document{})
 	})
 }
@@ -829,6 +837,7 @@ func (s Store) validateSnapshot(state *Snapshot, generation uint64) error {
 	// A reboot can renumber the base root's device; the next publish records
 	// the current token.
 	state.BaseRootID = s.BaseRootID
+	state.baseRootInput = s.baseRootInput
 	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
 		return ErrProjectChanged
 	}
@@ -2370,6 +2379,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m := Build(input)
 	m.labelKey = s.labelKey
 	m.BaseRoot = s.BaseRoot
+	m.baseRootInput = s.baseRootInput
 	for i := range m.Sources {
 		m.Sources[i].baseRoot = s.BaseRoot
 		m.Sources[i].labelKey = s.labelKey

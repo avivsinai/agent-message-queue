@@ -104,6 +104,63 @@ func TestCoopExecTeamIncludesRosterSeatsWithoutRecords(t *testing.T) {
 	}
 }
 
+func TestCoopExecTeamReadsSymlinkedRootMarker(t *testing.T) {
+	// Review finding: absolute and canonical spellings of one root must find the same current record.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(base, linked); err != nil {
+		t.Fatal(err)
+	}
+	sessionRoot := filepath.Join(linked, "plain")
+	if err := fsq.EnsureRootDirs(sessionRoot); err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := execidentity.Record{
+		Schema: 1, Harness: launch.CodexProvider,
+		Holder: launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}, StartUnix: 1,
+		Root: sessionRoot, BaseRoot: linked, Session: "plain", Me: "codex", RootID: rootID, BaseRootID: baseID,
+	}
+	if err := execidentity.Publish(record); err != nil {
+		t.Fatal(err)
+	}
+	oldList, oldInspect := listCurrentExecRecords, inspectTeamExecHolder
+	listCurrentExecRecords = execidentity.ListCurrentFor
+	inspectTeamExecHolder = func(launch.HolderIdentity) (launch.LeaseState, string) {
+		return launch.LeaseValid, "fake process state"
+	}
+	t.Cleanup(func() {
+		listCurrentExecRecords, inspectTeamExecHolder = oldList, oldInspect
+	})
+	store, err := NewStore(linked, baseID, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
+		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}},
+	}}
+	snapshot.fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Session != "plain" {
+		t.Fatalf("symlinked coop team = %+v", model.TeamPage.Sessions)
+	}
+}
+
 func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	base := t.TempDir()
 	entry := coopExecTestEntry(t, base, "plain", "codex")
@@ -111,7 +168,7 @@ func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	state := launch.LeaseValid
 	stubCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
 	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}}}
-	sessions, seats := coopExecAdmission(base, roster)
+	sessions, seats := coopExecAdmission(base, "", roster)
 	if len(sessions) != 0 || len(seats) != 0 {
 		t.Fatalf("wrong root identity admitted a team: %+v, %+v", sessions, seats)
 	}
@@ -119,25 +176,38 @@ func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 
 func TestDeclaredLaunchedTeamKeepsOffSeatState(t *testing.T) {
 	// Review finding: a live managed seat's exec record must not relabel dead declared seats.
-	base := t.TempDir()
-	roster := []RosterSession{{Session: "managed", Agents: []RosterAgent{
-		{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-lead", Role: "lead", Harness: "codex"}},
-		{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-1", Role: "coder", Harness: "codex"}},
-	}}}
-	writeLaunchedTeamTicketsForModel(t, base, Model{Roster: roster})
-	writeTeamRecordAt(t, base, "managed", "", "2026-12-01T09:00:00Z")
-	entry := coopExecTestEntry(t, base, "managed", "managed-lead")
-	state := launch.LeaseValid
-	stubCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
-	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: roster}
-	(Snapshot{BaseRoot: base}).fillTeam(&model)
-	if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 2 {
-		t.Fatalf("managed teams = %+v", model.TeamPage.Sessions)
-	}
-	for _, agent := range model.TeamPage.Sessions[0].Agents {
-		if agent.Handle == "managed-1" && (agent.State != string(StationOff) || agent.Why != "no recent seat evidence") {
-			t.Fatalf("dead declared seat = %+v", agent)
-		}
+	for _, evidence := range []string{"declared-only", "ticket-only", "unreadable-ticket"} {
+		t.Run(evidence, func(t *testing.T) {
+			base := t.TempDir()
+			roster := []RosterSession{{Session: "managed", Agents: []RosterAgent{
+				{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-lead", Role: "lead", Harness: "codex"}},
+				{RosterEntry: RosterEntry{Session: "managed", Handle: "managed-1", Role: "coder", Harness: "codex"}},
+			}}}
+			switch evidence {
+			case "declared-only":
+				writeTeamRecordAt(t, base, "managed", "", "2026-12-01T09:00:00Z")
+			case "ticket-only", "unreadable-ticket":
+				writeLaunchedTeamTicketsForModel(t, base, Model{Roster: roster})
+			}
+			if evidence == "unreadable-ticket" {
+				if err := os.Chmod(launch.ExecutionTicketPath(filepath.Join(base, "managed"), "managed-lead"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry := coopExecTestEntry(t, base, "managed", "managed-lead")
+			state := launch.LeaseValid
+			stubCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+			model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: roster}
+			(Snapshot{BaseRoot: base}).fillTeam(&model)
+			if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 2 {
+				t.Fatalf("managed teams = %+v", model.TeamPage.Sessions)
+			}
+			for _, agent := range model.TeamPage.Sessions[0].Agents {
+				if agent.Handle == "managed-1" && (agent.State != string(StationOff) || agent.Why != "no recent seat evidence") {
+					t.Fatalf("dead declared seat = %+v", agent)
+				}
+			}
+		})
 	}
 }
 

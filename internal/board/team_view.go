@@ -90,7 +90,7 @@ func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
-	admission := readTeamAdmission(s.BaseRoot, m.Roster, records)
+	admission := readTeamAdmission(s.BaseRoot, s.baseRootInput, m.Roster, records)
 	candidates := admission.sessions
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {

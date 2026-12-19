@@ -24,9 +24,9 @@ type teamAdmission struct {
 
 // readTeamAdmission is the single admission decision used by publication and
 // live-cache validation. Coop process liveness is deliberately re-read.
-func readTeamAdmission(baseRoot string, roster []RosterSession, records map[string]teamRecordFacts) teamAdmission {
+func readTeamAdmission(baseRoot, baseRootInput string, roster []RosterSession, records map[string]teamRecordFacts) teamAdmission {
 	launched, unreadable := launchTicketSessions(baseRoot, roster)
-	coopExec, coopExecSeats := coopExecAdmission(baseRoot, roster)
+	coopExec, coopExecSeats := coopExecAdmission(baseRoot, baseRootInput, roster)
 	admission := teamAdmission{
 		sessions: teamRecordSessions(roster, records), launched: launched,
 		launchUnreadable: unreadable, coopExec: coopExec, coopExecSeats: coopExecSeats,
@@ -54,11 +54,29 @@ func (a teamAdmission) coopOnly(session string, recorded bool) bool {
 // coopExecAdmission requires one exact current live process for a session.
 // Once admitted, fillTeam retains every roster seat; seats without their own
 // live record are marked not measured rather than dropped.
-func coopExecAdmission(baseRoot string, roster []RosterSession) (map[string]bool, map[usagefacts.RosterKey]bool) {
+func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession) (map[string]bool, map[usagefacts.RosterKey]bool) {
 	sessions := make(map[string]bool)
 	seats := make(map[usagefacts.RosterKey]bool)
 	if baseRoot == "" {
 		return sessions, seats
+	}
+	baseSpellings := []string{baseRoot}
+	addBaseSpelling := func(path string) {
+		if path == "" {
+			return
+		}
+		for _, existing := range baseSpellings {
+			if existing == path {
+				return
+			}
+		}
+		baseSpellings = append(baseSpellings, path)
+	}
+	addBaseSpelling(baseRootInput)
+	if resolved, err := filepath.EvalSymlinks(baseRoot); err == nil {
+		if absolute, err := filepath.Abs(resolved); err == nil {
+			addBaseSpelling(absolute)
+		}
 	}
 	baseID, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
@@ -91,7 +109,9 @@ func coopExecAdmission(baseRoot string, roster []RosterSession) (map[string]bool
 			continue
 		}
 		roots = append(roots, rosterRoot{session: group.Session, path: rootPath, id: rootID, handles: handles})
-		selectors = append(selectors, execidentity.CurrentRoot{Root: rootPath, RootID: rootID, Handles: names})
+		for _, spelling := range baseSpellings {
+			selectors = append(selectors, execidentity.CurrentRoot{Root: filepath.Join(spelling, group.Session), RootID: rootID, Handles: names})
+		}
 	}
 	entries, err := listCurrentExecRecords(selectors)
 	if err != nil {

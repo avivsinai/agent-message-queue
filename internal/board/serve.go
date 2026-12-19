@@ -271,7 +271,7 @@ func (l *Live) beforeRead(window string) liveView {
 // closed, replaced or unreadable record invalidates the matching page.
 func (l *Live) teamRecordsReady() bool {
 	l.mu.Lock()
-	baseRoot, project, roster, page := l.model.BaseRoot, l.model.Project, l.model.Roster, l.model.TeamPage
+	baseRoot, baseRootInput, project, roster, page := l.model.BaseRoot, l.model.baseRootInput, l.model.Project, l.model.Roster, l.model.TeamPage
 	launches, conversations := l.model.LaunchSessions, l.model.Conversations
 	l.mu.Unlock()
 	if baseRoot == "" {
@@ -291,7 +291,7 @@ func (l *Live) teamRecordsReady() bool {
 			listedClosed[session.Session] = true
 		}
 	}
-	admission := readTeamAdmission(baseRoot, roster, records)
+	admission := readTeamAdmission(baseRoot, baseRootInput, roster, records)
 	expected := admission.sessions
 	for session := range expected {
 		if record, recorded := records[session]; recorded && record.closed && !listedClosed[session] {
