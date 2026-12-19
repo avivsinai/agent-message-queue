@@ -176,19 +176,20 @@ func TestTeamNewBrowserSavedIndeterminateReturnsWithoutPrepareAfterRestart(t *te
 func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 	for _, test := range []struct {
 		name           string
+		reason         string
 		previewRefusal bool
 		mutateRequest  func(*board.TeamCreateRequest, *teamNewBrowserPreview)
 		mutatePrepare  func(*launchapi.PrepareResultV1, *launchapi.PrepareDetails)
 		mutateFiles    func(*testing.T, teamNewCommandFixture, teamNewBrowserPreview)
 	}{
-		{name: "mission", mutateRequest: func(request *board.TeamCreateRequest, _ *teamNewBrowserPreview) {
+		{name: "mission", reason: "confirmation", mutateRequest: func(request *board.TeamCreateRequest, _ *teamNewBrowserPreview) {
 			request.Mission = "Different mission."
 		}},
-		{name: "model", mutateRequest: func(request *board.TeamCreateRequest, _ *teamNewBrowserPreview) { request.Seats[0].Model = "changed" }},
-		{name: "digest", mutateRequest: func(_ *board.TeamCreateRequest, preview *teamNewBrowserPreview) {
+		{name: "model", reason: "confirmation", mutateRequest: func(request *board.TeamCreateRequest, _ *teamNewBrowserPreview) { request.Seats[0].Model = "changed" }},
+		{name: "digest", reason: "confirmation", mutateRequest: func(_ *board.TeamCreateRequest, preview *teamNewBrowserPreview) {
 			preview.ConfirmationDigest = strings.Repeat("0", 64)
 		}},
-		{name: "configured root", mutateFiles: func(t *testing.T, _ teamNewCommandFixture, _ teamNewBrowserPreview) {
+		{name: "configured root", reason: "confirmation", mutateFiles: func(t *testing.T, _ teamNewCommandFixture, _ teamNewBrowserPreview) {
 			configPath := filepath.Join(os.Getenv("HOME"), ".amq", "board.json")
 			raw, err := os.ReadFile(configPath)
 			if err != nil {
@@ -208,7 +209,7 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "executable", mutateFiles: func(t *testing.T, _ teamNewCommandFixture, preview teamNewBrowserPreview) {
+		{name: "executable", reason: "confirmation", mutateFiles: func(t *testing.T, _ teamNewCommandFixture, preview teamNewBrowserPreview) {
 			executable := preview.Seats[0].Executable
 			raw, err := os.ReadFile(executable)
 			if err != nil {
@@ -219,10 +220,10 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.WriteFile(executable, raw, 0o700) })
 		}},
-		{name: "prepared handle", previewRefusal: true, mutatePrepare: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareDetails) {
+		{name: "prepared handle", reason: "participant", previewRefusal: true, mutatePrepare: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareDetails) {
 			prepared.Preview.Participants[0].Handle = "unexpected"
 		}},
-		{name: "details handle", previewRefusal: true, mutatePrepare: func(_ *launchapi.PrepareResultV1, details *launchapi.PrepareDetails) {
+		{name: "details handle", reason: "participant", previewRefusal: true, mutatePrepare: func(_ *launchapi.PrepareResultV1, details *launchapi.PrepareDetails) {
 			details.Participants[0].Handle = "unexpected"
 		}},
 	} {
@@ -237,8 +238,8 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 			}}
 			preview, previewResult := previewTeamNewBrowser(t, authority, fixture, request)
 			if test.previewRefusal {
-				if previewResult.Reason == "" {
-					t.Fatal("participant handle drift accepted")
+				if !strings.Contains(previewResult.Reason, test.reason) {
+					t.Fatalf("Preview refusal = %q, want substring %q", previewResult.Reason, test.reason)
 				}
 				return
 			}
@@ -258,8 +259,8 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := startTeamNewBrowserRequest(t, authority, fixture, preview, string(raw))
-			if result.Reason == "" || applyCalls != 0 {
-				t.Fatalf("changed Start = %+v, Apply calls = %d", result, applyCalls)
+			if !strings.Contains(result.Reason, test.reason) || applyCalls != 0 {
+				t.Fatalf("changed Start = %+v, want reason substring %q, Apply calls = %d", result, test.reason, applyCalls)
 			}
 			requireNoTeamNewBrowserReservation(t, fixture, preview)
 		})
