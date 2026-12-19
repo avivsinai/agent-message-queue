@@ -270,6 +270,7 @@ type reconcileBackend struct {
 	planHandles               []string
 	persistCandidate          bool
 	createCheck               func(CreateRequest) error
+	afterCreate               func(CreateRequest)
 }
 
 func (b *reconcileBackend) Detect() DetectResult {
@@ -340,6 +341,9 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := req.PersistCandidate(result.Binding); err != nil {
 			return CreateResult{}, err
 		}
+	}
+	if b.afterCreate != nil {
+		b.afterCreate(req)
 	}
 	return result, nil
 }

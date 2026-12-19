@@ -134,9 +134,46 @@ func TestPrepareMintPromotesExactPendingAndExecFailureReverts(t *testing.T) {
 	if err := RevertExecution(fixture.root, "claude", nonce); err != nil {
 		t.Fatal(err)
 	}
+	reverted, err := LoadExecutionTicket(fixture.root, "claude")
+	if err != nil || reverted.ExecutionProcess != nil || reverted.LauncherExecutableIdentity != "" {
+		t.Fatalf("reverted execution proof = %+v, %v", reverted, err)
+	}
 	record, err = LoadConversation(fixture.root, "claude")
 	if err != nil || record.State != CapturePending || record.Reason != "spawn_failed" {
 		t.Fatalf("reverted conversation = %#v, %v", record, err)
+	}
+}
+
+func TestAcknowledgedRevertClearsExecutionProof(t *testing.T) {
+	for _, mode := range []AdapterMode{AdapterModeCapture, AdapterModeUnsupported} {
+		t.Run(string(mode), func(t *testing.T) {
+			fixture := newExecutionFixture(t)
+			lease, err := AcquireLease(fixture.root, "56565656-5656-4565-8565-565656565656")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lease.Release() }()
+			if err := lease.LockHandles("claude"); err != nil {
+				t.Fatal(err)
+			}
+			ticket := mustExecutionTicket(t, fixture, lease.LaunchNonce())
+			ticket.Mode = mode
+			if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+				t.Fatal(err)
+			}
+			acknowledged, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acknowledged, err = compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", nil)
+			if err != nil || acknowledged.ExecutionProcess == nil {
+				t.Fatalf("acknowledged = %+v, %v", acknowledged, err)
+			}
+			reverted, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionAcknowledged, ExecutionPending, "spawn_failed", nil)
+			if err != nil || reverted.ExecutionProcess != nil || reverted.LauncherExecutableIdentity != "" {
+				t.Fatalf("reverted proof = %+v, %v", reverted, err)
+			}
+		})
 	}
 }
 
