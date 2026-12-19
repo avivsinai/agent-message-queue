@@ -47,6 +47,8 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq team new](#amq-team-new)
+- [amq team defaults](#amq-team-defaults)
 - [amq team declare](#amq-team-declare)
 - [amq team list](#amq-team-list)
 - [amq team close](#amq-team-close)
@@ -322,10 +324,12 @@ $ amq team --help
 amq team - Record existing and managed teams
 
 Subcommands:
-  declare  Declare an existing fleet's seats and models
-  list     List valid and skipped team records
-  close    Close a declared team record without touching agents
-  open     Open a declared team record without touching agents
+  new       Preview and create a team with per-seat harnesses
+  defaults  Save or reset owner team defaults
+  declare   Declare an existing fleet's seats and models
+  list      List valid and skipped team records
+  close     Close a declared team record without touching agents
+  open      Open a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -1592,6 +1596,36 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 Subcommands:
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
+```
+
+## amq team new
+
+```text
+$ amq team new --help
+Usage:
+  amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
+               [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER]
+               [--name NAME] [--mission TEXT] [--dry-run|--plan]
+  amq team new --yes --trust sha256:TRUST_TOKEN [options]
+  amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
+
+Preview a schema-2 team from a configured Git worktree, then press Enter once
+to create it. --dry-run and --plan stop after the preview and write nothing.
+--yes requires the exact preview Trust token, covering the plan and trust
+facts. --mission - requires --yes --trust.
+Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+Resume fills the default mission; a custom mission must be given again.
+```
+
+## amq team defaults
+
+```text
+$ amq team defaults --help
+Usage:
+  amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER
+  amq team defaults --reset
+
+Save or remove owner defaults in ~/.amq/team-defaults.json.
 ```
 
 ## amq team declare
