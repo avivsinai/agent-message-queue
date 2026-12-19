@@ -22,7 +22,16 @@ const (
 	folderRecentScanLimit    = 256
 )
 
+// folderBrowserGitProbe is a test-only fault-injection seam. Production never replaces it.
+var folderBrowserGitProbe = folderBrowserGit
+
+var folderMacOSPrivateFolders = map[string]bool{
+	"Desktop": true, "Documents": true, "Downloads": true,
+	"Movies": true, "Music": true, "Pictures": true,
+}
+
 type folderRepository struct {
+	key    string
 	name   string
 	path   string
 	why    string
@@ -32,13 +41,13 @@ type folderRepository struct {
 
 // handleFolderBrowser serves local folder names only. The route token guards
 // the board; the separate write token is required before any path is read.
-func (l *Live) handleFolderBrowser(w http.ResponseWriter, r *http.Request) {
+func (l *Live) handleFolderBrowser(w http.ResponseWriter, r *http.Request, host string) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-	if l.WriteToken == "" || len(r.Header.Values("X-AMQ-Write-Token")) != 1 ||
+	if r.Host != host || l.WriteToken == "" || len(r.Header.Values("X-AMQ-Write-Token")) != 1 ||
 		subtle.ConstantTimeCompare([]byte(r.Header.Get("X-AMQ-Write-Token")), []byte(l.WriteToken)) != 1 {
 		writeFolderBrowserError(w, http.StatusForbidden, "write token required")
 		return
@@ -69,8 +78,11 @@ func (l *Live) handleFolderBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = root.Close() }()
-	view := l.currentView()
-	repositories := folderRecentRepositories(root, view.model.Config.TeamRoots, view.model.Dir)
+	repositories := []folderRepository{}
+	if prefix == "" {
+		view := l.currentView()
+		repositories = folderRecentRepositories(root, view.model.Config.TeamRoots, view.model.Dir)
+	}
 	requested := query.Get("path")
 	if requested == "" {
 		requested = "~"
@@ -136,7 +148,20 @@ func folderBrowserRelative(home, input string) (string, error) {
 	if rel == "" {
 		rel = "."
 	}
-	return filepath.ToSlash(rel), nil
+	rel = filepath.ToSlash(rel)
+	if folderBrowserHiddenPath(rel) {
+		return "", errors.New("hidden folder")
+	}
+	return rel, nil
+}
+
+func folderBrowserHiddenPath(rel string) bool {
+	for index, component := range strings.Split(rel, "/") {
+		if component != "." && strings.HasPrefix(component, ".") || index == 0 && component == "Library" {
+			return true
+		}
+	}
+	return false
 }
 
 func openFolderBrowserDirectory(root *os.Root, input string) (string, *os.File, error) {
@@ -159,8 +184,7 @@ func openFolderBrowserDirectory(root *os.Root, input string) (string, *os.File, 
 func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, directory *os.File, prefix string) ([]map[string]any, bool, error) {
 	folders := []map[string]any{}
 	scanned := 0
-	truncated := false
-	for scanned < folderBrowserScanLimit && len(folders) < folderBrowserResultLimit {
+	for {
 		if r.Context().Err() != nil {
 			return nil, false, r.Context().Err()
 		}
@@ -172,39 +196,35 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 			return nil, false, err
 		}
 		for _, entry := range entries {
+			if scanned >= folderBrowserScanLimit {
+				return folders, true, nil
+			}
 			scanned++
 			name := entry.Name()
-			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() || strings.HasPrefix(name, ".") || !folderBrowserPrefix(name, prefix) {
-				if scanned >= folderBrowserScanLimit {
-					break
-				}
+			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() || strings.HasPrefix(name, ".") ||
+				rel == "." && name == "Library" || !folderBrowserPrefix(name, prefix) {
 				continue
 			}
+			if len(folders) >= folderBrowserResultLimit {
+				return folders, true, nil
+			}
 			child := path.Join(rel, name)
-			info, err := root.Stat(child)
-			if err != nil {
-				return nil, false, err
+			git := false
+			if rel != "." || !folderMacOSPrivateFolders[name] {
+				git = folderBrowserGitProbe(root, child)
 			}
-			if info.IsDir() {
-				folders = append(folders, map[string]any{
-					"name": name, "path": folderBrowserDisplayPath(child), "git": folderBrowserGit(root, child),
-				})
-			}
-			if scanned >= folderBrowserScanLimit || len(folders) >= folderBrowserResultLimit {
-				break
-			}
+			folders = append(folders, map[string]any{
+				"name": name, "path": folderBrowserDisplayPath(child), "git": git,
+			})
 		}
 		if len(entries) == 0 {
 			break
 		}
 	}
-	if scanned >= folderBrowserScanLimit || len(folders) >= folderBrowserResultLimit {
-		truncated = true
-	}
 	slices.SortFunc(folders, func(a, b map[string]any) int {
 		return strings.Compare(a["name"].(string), b["name"].(string))
 	})
-	return folders, truncated, nil
+	return folders, false, nil
 }
 
 func folderBrowserPrefix(name, prefix string) bool {
@@ -253,9 +273,9 @@ func folderRecentRepositories(root *os.Root, configured []TeamRepository, state 
 	}
 	byPath := map[string]folderRepository{}
 	for _, candidate := range candidates {
-		current, found := byPath[candidate.path]
+		current, found := byPath[candidate.key]
 		if !found || candidate.usedAt.After(current.usedAt) {
-			byPath[candidate.path] = candidate
+			byPath[candidate.key] = candidate
 		}
 	}
 	repositories := make([]folderRepository, 0, len(byPath))
@@ -266,7 +286,10 @@ func folderRecentRepositories(root *os.Root, configured []TeamRepository, state 
 		if !a.usedAt.Equal(b.usedAt) {
 			return b.usedAt.Compare(a.usedAt)
 		}
-		return strings.Compare(a.path, b.path)
+		if a.path != b.path {
+			return strings.Compare(a.path, b.path)
+		}
+		return strings.Compare(a.name, b.name)
 	})
 	return repositories
 }
@@ -287,16 +310,14 @@ func readFolderRecentTeams(state string) []folderRecentTeam {
 	}
 	store := Store{Dir: state}
 	teams := []folderRecentTeam{}
-	scanned := 0
-	for index := len(entries) - 1; index >= 0 && scanned < folderRecentScanLimit; index-- {
+	for index := len(entries) - 1; index >= 0 && len(teams) < folderRecentScanLimit; index-- {
 		entry := entries[index]
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
 		if entry.Type()&os.ModeSymlink != 0 || !ok || !validOwnerActionID(id) {
 			continue
 		}
-		scanned++
 		record, found, err := store.readOwnerAction(id)
-		if err != nil || !found || len(record.Payload) == 0 {
+		if err != nil || !found || record.State != "complete" || len(record.Payload) == 0 {
 			continue
 		}
 		team, ok := decodeFolderRecentTeam(record.Payload)
@@ -338,22 +359,57 @@ func decodeFolderRecentTeam(raw json.RawMessage) (folderRecentTeam, bool) {
 }
 
 func folderRepositoryAt(root *os.Root, projectRoot string) (folderRepository, bool) {
-	rel, directory, err := openFolderBrowserDirectory(root, projectRoot)
+	rel, err := folderBrowserRelative(root.Name(), projectRoot)
+	if err != nil {
+		if folderBrowserOutsideHome(root.Name(), projectRoot) {
+			return folderRepository{key: projectRoot, git: true}, true
+		}
+		return folderRepository{}, false
+	}
+	repository := folderRepository{key: projectRoot, path: folderBrowserDisplayPath(rel), git: true}
+	if folderMacOSPrivateFolders[strings.Split(rel, "/")[0]] {
+		return repository, true
+	}
+	directory, err := root.Open(rel)
 	if err != nil {
 		return folderRepository{}, false
 	}
+	info, err := directory.Stat()
 	_ = directory.Close()
-	if !folderBrowserGit(root, rel) {
+	if err != nil || !info.IsDir() || !folderRepositoryGit(root, rel) {
 		return folderRepository{}, false
 	}
-	return folderRepository{path: folderBrowserDisplayPath(rel), git: true}, true
+	return repository, true
+}
+
+func folderBrowserOutsideHome(home, projectRoot string) bool {
+	if !filepath.IsAbs(projectRoot) {
+		return false
+	}
+	rel, err := filepath.Rel(home, projectRoot)
+	return err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func folderRepositoryGit(root *os.Root, rel string) bool {
+	for {
+		if folderBrowserGitProbe(root, rel) {
+			return true
+		}
+		if rel == "." {
+			return false
+		}
+		rel = path.Dir(rel)
+	}
 }
 
 func folderRepositoryJSON(repositories []folderRepository) []map[string]any {
 	items := make([]map[string]any, 0, len(repositories))
 	for _, repository := range repositories {
 		item := map[string]any{
-			"name": repository.name, "path": repository.path, "why": repository.why, "git": repository.git,
+			"name": repository.name, "why": repository.why, "git": repository.git,
+		}
+		if repository.path != "" {
+			item["path"] = repository.path
 		}
 		if !repository.usedAt.IsZero() {
 			item["used_at"] = repository.usedAt.UTC().Format(time.RFC3339Nano)

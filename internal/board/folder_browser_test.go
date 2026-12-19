@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"time"
 )
 
+// Review finding: token checks could follow filesystem access or accept an empty server token.
 func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 	home := t.TempDir()
 	live := &Live{WriteToken: "write-token"}
@@ -35,15 +37,32 @@ func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 	req.Header.Add("X-AMQ-Write-Token", "write-token")
 	req.Header.Add("X-AMQ-Write-Token", "write-token")
 	response := httptest.NewRecorder()
-	live.handleFolderBrowser(response, req)
+	live.handleFolderBrowser(response, req, "example.com")
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("duplicate token status = %d", response.Code)
 	}
+	missingHome := filepath.Join(t.TempDir(), "missing")
+	status, _, _ := folderBrowserRequest(t, live, missingHome, "~", "", "wrong")
+	if status != http.StatusForbidden {
+		t.Fatalf("wrong token with missing HOME status = %d", status)
+	}
+	status, _, _ = folderBrowserRequest(t, &Live{}, home, "~", "", "")
+	if status != http.StatusForbidden {
+		t.Fatalf("empty server token status = %d", status)
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://evil.example/read/folders?path=~", nil)
+	req.Header.Set("X-AMQ-Write-Token", "write-token")
+	response = httptest.NewRecorder()
+	live.handleFolderBrowser(response, req, "localhost:1234")
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("wrong host status = %d", response.Code)
+	}
 }
 
+// Review finding: hidden and Library folders appeared in folder listings.
 func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	home := t.TempDir()
-	for _, path := range []string{"code/storefront", "code/docs-site", "code/sandbox"} {
+	for _, path := range []string{"code/storefront", "code/docs-site", "code/sandbox", "code/.hidden", "Library"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -65,8 +84,12 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	if got := folderStrings(t, payload, "folders", "name"); strings.Join(got, ",") != "docs-site,sandbox,storefront" {
 		t.Fatalf("folders = %v", got)
 	}
-	if strings.Contains(body, "secret.txt") || strings.Contains(body, "do not return") {
-		t.Fatalf("file data leaked: %s", body)
+	if strings.Contains(body, "secret.txt") || strings.Contains(body, "do not return") || strings.Contains(body, ".hidden") {
+		t.Fatalf("file or hidden data leaked: %s", body)
+	}
+	_, _, homeBody := folderBrowserRequest(t, live, home, "~", "", "write-token")
+	if strings.Contains(homeBody, "Library") {
+		t.Fatalf("Library was listed: %s", homeBody)
 	}
 	for _, item := range folderObjects(t, payload, "folders") {
 		if item["name"] == "sandbox" && item["git"] != false {
@@ -80,6 +103,18 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 		t.Fatalf("parent = %#v", payload["parent"])
 	}
 
+	configured := filepath.Join(home, "configured")
+	if err := os.MkdirAll(filepath.Join(configured, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live.model.Config.TeamRoots = []TeamRepository{{Name: "configured", ProjectRoot: configured}}
+	original := folderBrowserGitProbe
+	defer func() { folderBrowserGitProbe = original }()
+	probed := []string{}
+	folderBrowserGitProbe = func(root *os.Root, rel string) bool {
+		probed = append(probed, rel)
+		return original(root, rel)
+	}
 	status, payload, _ = folderBrowserRequest(t, live, home, "~/code", "sto", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("completion status = %d", status)
@@ -87,6 +122,77 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	items := folderObjects(t, payload, "folders")
 	if len(items) != 1 || items[0]["path"] != "~/code/storefront" {
 		t.Fatalf("prefix completion = %#v", items)
+	}
+	for _, rel := range probed {
+		if strings.Split(rel, "/")[0] == "configured" {
+			t.Fatalf("prefix request rebuilt recent repositories: %v", probed)
+		}
+	}
+}
+
+// Review finding: a default home listing probed macOS privacy-guarded folders for Git metadata.
+func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
+	home := t.TempDir()
+	for name := range folderMacOSPrivateFolders {
+		if err := os.Mkdir(filepath.Join(home, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := &Live{WriteToken: "write-token", model: Model{Config: Config{TeamRoots: []TeamRepository{{Name: "documents", ProjectRoot: filepath.Join(home, "Documents")}}}}}
+	original := folderBrowserGitProbe
+	defer func() { folderBrowserGitProbe = original }()
+	folderBrowserGitProbe = func(_ *os.Root, rel string) bool {
+		if folderMacOSPrivateFolders[strings.Split(rel, "/")[0]] {
+			t.Errorf("probed privacy-guarded path %q", rel)
+		}
+		return false
+	}
+	status, _, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
+	if status != http.StatusOK {
+		t.Fatalf("home status = %d, body = %s", status, body)
+	}
+}
+
+// Review finding: typed paths could enumerate hidden folders.
+func TestFolderBrowserRefusesHiddenTypedPaths(t *testing.T) {
+	home := t.TempDir()
+	for _, path := range []string{".ssh/keys", "Library/secret", "visible/.config/secret"} {
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := &Live{WriteToken: "write-token"}
+	for _, path := range []string{"~/.ssh", "~/Library", "~/visible/.config"} {
+		status, _, body := folderBrowserRequest(t, live, home, path, "", "write-token")
+		if status != http.StatusBadRequest || strings.Contains(body, "secret") || strings.Contains(body, "keys") {
+			t.Fatalf("hidden path %q status = %d, body = %s", path, status, body)
+		}
+	}
+}
+
+// Review finding: the result limit marked exact-fit listings as truncated.
+func TestFolderBrowserResultLimitIsExact(t *testing.T) {
+	home := t.TempDir()
+	parent := filepath.Join(home, "many")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < folderBrowserResultLimit+1; index++ {
+		if err := os.Mkdir(filepath.Join(parent, fmt.Sprintf("f%03d", index)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := &Live{WriteToken: "write-token"}
+	status, payload, _ := folderBrowserRequest(t, live, home, "~/many", "", "write-token")
+	if status != http.StatusOK || len(folderObjects(t, payload, "folders")) != folderBrowserResultLimit || payload["truncated"] != true {
+		t.Fatalf("201-folder response = %#v", payload)
+	}
+	if err := os.Remove(filepath.Join(parent, fmt.Sprintf("f%03d", folderBrowserResultLimit))); err != nil {
+		t.Fatal(err)
+	}
+	status, payload, _ = folderBrowserRequest(t, live, home, "~/many", "", "write-token")
+	if status != http.StatusOK || len(folderObjects(t, payload, "folders")) != folderBrowserResultLimit || payload["truncated"] != false {
+		t.Fatalf("exact-limit response = %#v", payload)
 	}
 }
 
@@ -105,10 +211,13 @@ func TestFolderBrowserAllowsSymlinkWithinHome(t *testing.T) {
 	}
 }
 
+// Review finding: traversal and relative-path refusals used nonexistent targets.
 func TestFolderBrowserRefusesTraversalAndOutsideHome(t *testing.T) {
 	home := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, "code"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{"code", "outside", "relative/path"} {
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	live := &Live{WriteToken: "write-token"}
 	for _, path := range []string{"~/code/../outside", filepath.Join(t.TempDir(), "outside"), "relative/path"} {
@@ -158,13 +267,15 @@ func TestFolderBrowserRefusesFilePath(t *testing.T) {
 	}
 }
 
+// Review finding: configured roots outside home and monorepo subfolders disappeared.
 func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	home := t.TempDir()
 	configured := filepath.Join(home, "configured")
 	recent := filepath.Join(home, "recent")
 	nonGit := filepath.Join(home, "not-a-repository")
+	service := filepath.Join(home, "monorepo", "service")
 	outside := t.TempDir()
-	for _, path := range []string{configured, recent, nonGit, outside} {
+	for _, path := range []string{configured, recent, nonGit, service, outside} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -178,12 +289,16 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(outside, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(home, "monorepo", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	state := t.TempDir()
 	usedAt := time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC)
 	writeFolderTeamAction(t, state, "A-00000000-000000000001", recent, usedAt)
 	live := &Live{WriteToken: "write-token", model: Model{Dir: state, Config: Config{TeamRoots: []TeamRepository{
 		{Name: "configured", ProjectRoot: configured},
 		{Name: "not-git", ProjectRoot: nonGit},
+		{Name: "service", ProjectRoot: service},
 		{Name: "outside", ProjectRoot: outside},
 	}}}}
 	status, payload, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
@@ -191,14 +306,55 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 		t.Fatalf("recent status = %d, body = %s", status, body)
 	}
 	items := folderObjects(t, payload, "repositories")
-	if len(items) != 2 {
+	if len(items) != 4 {
 		t.Fatalf("repositories = %#v", items)
 	}
 	if items[0]["path"] != "~/recent" || items[0]["used_at"] != usedAt.Format(time.RFC3339Nano) || items[0]["why"] != "Recent team" {
 		t.Fatalf("recent repository = %#v", items[0])
 	}
-	if items[1]["path"] != "~/configured" || items[1]["why"] != "Configured" || items[1]["used_at"] != nil {
-		t.Fatalf("configured repository = %#v", items[1])
+	if items[1]["name"] != "outside" || items[1]["path"] != nil || strings.Contains(body, outside) {
+		t.Fatalf("outside repository exposed a path: %#v", items[1])
+	}
+	if items[2]["path"] != "~/configured" || items[2]["why"] != "Configured" || items[2]["used_at"] != nil {
+		t.Fatalf("configured repository = %#v", items[2])
+	}
+	if items[3]["path"] != "~/monorepo/service" || items[3]["git"] != true {
+		t.Fatalf("monorepo subfolder = %#v", items[3])
+	}
+}
+
+// Review finding: refused plans appeared as recent, and unrelated actions consumed the recent-team cap.
+func TestFolderBrowserRecentTeamsRequireCompletionAndSkipOtherActions(t *testing.T) {
+	home := t.TempDir()
+	completed := filepath.Join(home, "completed")
+	refused := filepath.Join(home, "refused")
+	for _, path := range []string{completed, refused} {
+		if err := os.MkdirAll(filepath.Join(path, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := t.TempDir()
+	writeFolderTeamAction(t, state, "A-00000000-000000000001", completed, time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC))
+	writeFolderTeamActionState(t, state, "A-00000001-000000000002", refused, time.Date(2026, 12, 19, 6, 31, 0, 0, time.UTC), "refused")
+	for index := 0; index < folderRecentScanLimit; index++ {
+		id := fmt.Sprintf("A-%08x-%012x", index+2, index+3)
+		record := OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: id, Fingerprint: strings.Repeat("a", 64), State: "complete", Payload: json.RawMessage(`{}`), Terminal: true}
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ownerActionPath(state, id), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := &Live{WriteToken: "write-token", model: Model{Dir: state}}
+	status, payload, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
+	if status != http.StatusOK {
+		t.Fatalf("recent status = %d, body = %s", status, body)
+	}
+	items := folderObjects(t, payload, "repositories")
+	if len(items) != 1 || items[0]["path"] != "~/completed" {
+		t.Fatalf("completed recent teams = %#v", items)
 	}
 }
 
@@ -207,7 +363,7 @@ func TestFolderBrowserRefusesWrongMethodAndUnknownQuery(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/read/folders", nil)
 	req.Header.Set("X-AMQ-Write-Token", "write-token")
 	response := httptest.NewRecorder()
-	live.handleFolderBrowser(response, req)
+	live.handleFolderBrowser(response, req, "example.com")
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST status = %d", response.Code)
 	}
@@ -229,12 +385,12 @@ func folderBrowserRequest(t *testing.T, live *Live, home, path, prefix, token st
 func folderBrowserRequestValues(t *testing.T, live *Live, home string, values url.Values, token string) (int, map[string]any, string) {
 	t.Helper()
 	t.Setenv("HOME", home)
-	req := httptest.NewRequest(http.MethodGet, "/read/folders?"+values.Encode(), nil)
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:1234/read/folders?"+values.Encode(), nil)
 	if token != "" {
 		req.Header.Set("X-AMQ-Write-Token", token)
 	}
 	response := httptest.NewRecorder()
-	live.handleFolderBrowser(response, req)
+	live.handleFolderBrowser(response, req, "localhost:1234")
 	var payload map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("response is not JSON: %v; body = %q", err, response.Body.String())
@@ -275,6 +431,11 @@ func folderStrings(t *testing.T, payload map[string]any, key, field string) []st
 
 func writeFolderTeamAction(t *testing.T, state, id, projectRoot string, created time.Time) {
 	t.Helper()
+	writeFolderTeamActionState(t, state, id, projectRoot, created, "complete")
+}
+
+func writeFolderTeamActionState(t *testing.T, state, id, projectRoot string, created time.Time, actionState string) {
+	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"version":    2,
 		"request":    map[string]any{"name": "recent-team", "repository": "recent"},
@@ -288,7 +449,7 @@ func writeFolderTeamAction(t *testing.T, state, id, projectRoot string, created 
 	if err := os.MkdirAll(filepath.Join(state, "owner-actions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	record := OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: id, Fingerprint: strings.Repeat("a", 64), State: OwnerActionDone, Payload: payload, Terminal: true}
+	record := OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: id, Fingerprint: strings.Repeat("a", 64), State: actionState, Payload: payload, Terminal: true}
 	if err := store.writeOwnerAction(record); err != nil {
 		t.Fatal(err)
 	}
