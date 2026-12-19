@@ -338,7 +338,11 @@ func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, 
 	if err != nil {
 		return err
 	}
-	if err := printAuthorityBlock(planAuthorityLines(plan, cfg)); err != nil {
+	authority, err := launch.PlanAuthorityLines(plan)
+	if err != nil {
+		return err
+	}
+	if err := printAuthorityBlock(authority); err != nil {
 		return err
 	}
 	label := fmt.Sprintf("Launch plan (%s):", digest)

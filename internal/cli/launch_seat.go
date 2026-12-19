@@ -299,7 +299,7 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
 			authority, err := launch.PlanAuthorityLines(plan)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if wErr := printAuthorityBlock(authority); wErr != nil {
 				return false, wErr
