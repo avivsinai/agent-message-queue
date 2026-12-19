@@ -603,6 +603,19 @@ func TestLearningAnswerWireStaysCompatible(t *testing.T) {
 	}
 }
 
+func TestRememberOnly(t *testing.T) {
+	for _, kind := range []Kind{KindAllow, KindTool, KindTeach, kindRememberNew} {
+		if !RememberOnly(kind) {
+			t.Errorf("%q is remember-only", kind)
+		}
+	}
+	for _, kind := range []Kind{KindWrite, KindBlock, Kind("future")} {
+		if RememberOnly(kind) {
+			t.Errorf("%q is not remember-only", kind)
+		}
+	}
+}
+
 func TestPublishButtonsAndHardClasses(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "buttons")

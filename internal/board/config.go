@@ -82,9 +82,7 @@ func DefaultFileConfig() FileConfig {
 type rawConfig struct {
 	Pages       *[]string `json:"pages"`
 	LandingView *string   `json:"landing_view"`
-	NavLayout   *string   `json:"nav_layout"`
 	Title       *string   `json:"title"`
-	Appearance  *string   `json:"appearance"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -246,14 +244,6 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.Board.DisplayTitle = title
 		}
 	}
-	if raw.Appearance != nil {
-		switch *raw.Appearance {
-		case "light", "dark", "system":
-			cfg.Board.Appearance = *raw.Appearance
-		default:
-			warn("%s: key %q: %q is not \"light\", \"dark\", or \"system\"; this key ignored", path, "appearance", *raw.Appearance)
-		}
-	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
@@ -372,9 +362,6 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 	if raw.Title != nil {
 		warn("%s: title may be set only in the user file; ignored", path)
 	}
-	if raw.Appearance != nil {
-		warn("%s: appearance may be set only in the user file; ignored", path)
-	}
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)
 	}
@@ -443,15 +430,6 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
 		} else {
 			cfg.Board.LandingView = *raw.LandingView
-		}
-	}
-	if raw.NavLayout != nil {
-		cfg.Deprecations = append(cfg.Deprecations, path+": nav_layout is deprecated; the sidebar is always used")
-		switch *raw.NavLayout {
-		case "top", "sidebar":
-			// Accepted for compatibility; no stored setting remains.
-		default:
-			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
 		}
 	}
 	setDuration := func(name string, v *string, dst *time.Duration) {

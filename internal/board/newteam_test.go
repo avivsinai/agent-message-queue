@@ -85,7 +85,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	start, end := strings.Index(html, `id="view-newteam"`), strings.Index(html, `id="view-requests"`)
+	start, end := strings.Index(html, `id="new-team"`), strings.Index(html, `id="inbox"`)
 	if start < 0 || end <= start {
 		t.Fatal("New team view is missing from the registered page")
 	}
@@ -96,14 +96,14 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		}
 	}
 	at := -1
-	for _, want := range []string{"New team", ">Name<", ">Mission, in your words<", ">Repository<", "<legend>Coders</legend>", "Add a coder", "Start team", "<button type=\"button\" class=\"newteam-cancel\"", ">Cancel</button>"} {
+	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
 		next := strings.Index(section, want)
 		if next <= at {
 			t.Fatalf("New team section order is wrong near %q", want)
 		}
 		at = next
 	}
-	for _, want := range []string{"Your words go to the team lead. Start launches the team lead and its coders.", "It names the team and its coders.", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
+	for _, want := range []string{"Your words go to the lead as its first message.", "data-folder-browser", "data-folder-recent", "data-folder-root-command", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
 		if !strings.Contains(section+pageJS, want) {
 			t.Errorf("New team is missing %q", want)
 		}
@@ -137,9 +137,9 @@ func TestNewTeamLeadsPrimaryNavigationWithoutChangingLanding(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	newTeamLink := strings.Index(html, `data-view-link="newteam"`)
+	newTeamLink := strings.Index(html, `data-view-link="new-team"`)
 	inboxLink := strings.Index(html, `data-view-link="inbox"`)
-	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="newteam"`) != 1 {
+	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="new-team"`) != 1 {
 		t.Fatal("New team is not the first and only primary navigation link")
 	}
 	if !strings.Contains(html, `data-default-view="inbox"`) {

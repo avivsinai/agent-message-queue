@@ -10,36 +10,33 @@ import (
 
 // x36b.24 / daily page audit: the timer selects the one server-drawn stale
 // view through the root class instead of separately repairing the Floor.
-func TestFloorStaleSwitchIsServerDrawn(t *testing.T) {
+func TestStaleSwitchIsServerDrawn(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	m := healthFixture(now)
-	m.Stations[0].Says = "a current agent note"
 	fresh := renderClarityPage(t, m)
 	for _, want := range []string{
 		`<html lang="en">`,
 		`<p class="snapshot-stale is-stale" role="alert" hidden>`,
-		`<span id="page-age" class="current-only"></span>`,
-		`<p class="floor-counts current-only">`,
-		`<ul class="floor-problems current-only">`,
-		`<p class="floor-problems-note stale-only">Problems are not known. See the staleness notice above.</p>`,
+		`id="live-time"`,
+		`<ul class="floor-problems status-problems"`,
 	} {
 		if !strings.Contains(fresh, want) {
 			t.Errorf("fresh template lacks the fact %q for the timer switch", want)
 		}
 	}
-	if strings.Contains(pageHTML, `<body class="{{if .Stale}}`) || !strings.Contains(fresh, `as of `+m.PublishedAt.Local().Format("Jan 2, 15:04 MST")+`</span>`) {
-		t.Error("the root stays fresh and plate time remains the publication clock, not an elapsed age")
+	if strings.Contains(pageHTML, `<body class="{{if .Stale}}`) {
+		t.Error("the root starts fresh; the publication clock owns later stale state")
 	}
 	if !strings.Contains(pageJS, `document.documentElement.classList.toggle("is-stale-snapshot", old)`) {
 		t.Error("the only stale toggle is on documentElement")
 	}
 	for _, forbidden := range []string{`floor.querySelectorAll(`, `querySelectorAll(".station.is-stale")`, `.textContent = "as of "`, `health.hidden = old`, `snapshot.classList.toggle(`} {
 		if strings.Contains(pageJS, forbidden) {
-			t.Errorf("the timer patches a Floor element or secondary root: %q", forbidden)
+			t.Errorf("the timer patches a seat element or secondary root: %q", forbidden)
 		}
 	}
-	if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-only, .is-stale-snapshot .fleet-health`) {
-		t.Error("the root selects plate tone and current alarm visibility together")
+	if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-facts {`) {
+		t.Error("the root selects last-known seat tone and current facts together")
 	}
 
 	m.PublishedAt, m.Stale = m.PublishedAt.Add(-2*time.Hour), true
@@ -47,23 +44,14 @@ func TestFloorStaleSwitchIsServerDrawn(t *testing.T) {
 	for _, want := range []string{
 		`<html lang="en" class="is-stale-snapshot">`,
 		`<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`,
-		`<p class="view-description stale-facts">Last-known seats, by session.</p>`,
-		`<label class="search">Search Floor`,
-		`<p class="floor-problems-note">Problems are not known. See the staleness notice above.</p>`,
+		`Problems are not known. See the staleness notice above.`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("static stale drawing lacks %q", want)
 		}
 	}
-	if !strings.Contains(html, `<section class="floor-session" aria-labelledby="floor-s1">`) || strings.Contains(html, `s1 <span class="stage-count">1 seat</span></div>`) {
-		t.Error("stale floor sessions must not become heading text")
-	}
-	if strings.Contains(html, `<p class="floor-counts current-only">`) || strings.Contains(html, `<ul class="floor-problems current-only">`) || strings.Count(html, `<p class="floor-problems-note"`) != 1 {
-		t.Error("a static stale page does not render the retired alarm drawing")
-	}
-	wantAge := "as of " + m.PublishedAt.Local().Format("Jan 2, 15:04 MST")
-	if strings.Count(html, `<span class="station-stale-age stale-only">`+wantAge+`</span>`) != 2 {
-		t.Error("the plate and its open sheet have the same fixed time, with no stray age grid cell")
+	if strings.Contains(html, `<ul class="floor-problems status-problems"`) {
+		t.Error("a static stale page must not render an alarm list")
 	}
 }
 
@@ -105,10 +93,10 @@ func TestConfiguredCutoffAndCostLimitOwnership(t *testing.T) {
 	}
 }
 
-// x36b.25 / page-pass-2: the Floor HTML view caps visible problems at five in
-// Check's severity order, keeps text and check uncapped, folds failed-source
-// command/timestamps into Details, and prints the Not measured setup note once.
-func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
+// Health caps visible problems at five in
+// Check's severity order, keeps machine text and check uncapped, folds failed-source
+// command/timestamps into Details; machine Floor retains measurement reasons.
+func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 
 	t.Run("CapsAtFiveInCheckSeverityOrderAndLeavesTextUncapped", func(t *testing.T) {
@@ -179,16 +167,16 @@ func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
 			}
 		}
 
-		// HTML Floor caps the top list at 5 and puts the rest in one closed disclosure.
+		// Health caps the top list at 5 and puts the rest in one closed disclosure.
 		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]
-		topStart := before(floor, `<ul class="floor-problems current-only">`)
+		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
+		topStart := before(floor, `<ul class="floor-problems status-problems"`)
 		topEnd := topStart + before(floor[topStart:], `</ul>`)
 		topList := floor[topStart:topEnd]
 		if got := strings.Count(topList, `<li class="problem `); got != 5 {
-			t.Fatalf("top Floor problem list has %d rows, want 5:\n%s", got, topList)
+			t.Fatalf("top Health problem list has %d rows, want 5:\n%s", got, topList)
 		}
-		moreStart := before(floor, `<details class="floor-problems-more current-only">`)
+		moreStart := before(floor, `<details class="floor-problems-more">`)
 		if moreStart < 0 {
 			t.Fatalf("missing closed more-problems disclosure:\n%s", floor)
 		}
@@ -245,7 +233,7 @@ func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
 			}},
 		}
 		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]
+		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
 		rowStart := before(floor, `<li class="problem problem-source_failed">`)
 		if rowStart < 0 {
 			t.Fatalf("missing source_failed problem row")
@@ -269,7 +257,7 @@ func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
 		}
 	})
 
-	t.Run("NotMeasuredSetupNotePrintsOnceAbovePlates", func(t *testing.T) {
+	t.Run("MachineFloorRetainsMeasurementReasons", func(t *testing.T) {
 		codexWhy := "No session of this seat was found in the folders the board reads. Add the folder under usage.homes.codex in the user board file. Read mail 1 d ago."
 		piWhy := "The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes.pi in the user board file. Started 2 h ago, no work seen yet."
 		offWhyText := "Usage reading is off. Read mail 10 min ago."
@@ -280,46 +268,15 @@ func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
 			Stations: []Station{
 				{Session: "s1", Handle: "codex", Harness: "codex", State: StationNotMeasured, StateWhy: codexWhy},
 				{Session: "s1", Handle: "builder2", Harness: "pi", State: StationNotMeasured, StateWhy: piWhy},
-				{Session: "s1", Handle: "builder5", Harness: "pi", State: StationNotMeasured, StateWhy: piWhy},
 				{Session: "s1", Handle: "offseat", Harness: "claude", State: StationNotMeasured, StateWhy: offWhyText},
 			},
 		}
-		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]
-		noteAt := before(floor, `<p class="floor-setup-note" id="floor-not-measured-note">`)
-		sessionsAt := before(floor, `<div class="floor-sessions">`)
-		if noteAt < 0 || sessionsAt < 0 || noteAt > sessionsAt {
-			t.Fatalf("setup note must appear once above .floor-sessions (noteAt=%d sessionsAt=%d)", noteAt, sessionsAt)
-		}
-		if strings.Count(floor, `id="floor-not-measured-note"`) != 1 {
-			t.Fatalf("setup note must appear exactly once")
-		}
-		note := floor[noteAt:sessionsAt]
-		if !strings.Contains(note, "usage.homes.codex") || !strings.Contains(note, "usage.homes.pi") {
-			t.Fatalf("setup note missing provider config keys: %s", note)
-		}
-		if got := strings.Count(floor, `<a href="#floor-not-measured-note">Setup note</a>`); got != 3 {
-			t.Fatalf("got %d plate links to setup note, want 3", got)
-		}
-		// Plate faces do not repeat the setup paragraph; side sheets retain it,
-		// and a Not measured seat with another reason keeps its own short line.
-		for _, handle := range []string{"codex", "builder2", "builder5"} {
-			id := stationPlateID("s1", handle)
-			start := before(floor, `id="`+id+`"`)
-			summaryEnd := start + before(floor[start:], `</summary>`)
-			face := floor[start:summaryEnd]
-			if strings.Contains(face, "usage.homes.") {
-				t.Errorf("plate %s repeated setup paragraph on its face: %s", handle, face)
+		var text strings.Builder
+		writeFloor(&text, m, now, false)
+		for _, want := range []string{"usage.homes.codex", "usage.homes.pi", offWhyText} {
+			if !strings.Contains(text.String(), want) {
+				t.Errorf("machine Floor lost measurement reason %q", want)
 			}
-			if !strings.Contains(face, `<a href="#floor-not-measured-note">Setup note</a>`) {
-				t.Errorf("plate %s missing link to setup note: %s", handle, face)
-			}
-		}
-		offID := stationPlateID("s1", "offseat")
-		offStart := before(floor, `id="`+offID+`"`)
-		offFace := floor[offStart : offStart+before(floor[offStart:], `</summary>`)]
-		if !strings.Contains(offFace, offWhyText) || strings.Contains(offFace, "#floor-not-measured-note") {
-			t.Errorf("non-setup Not measured seat should keep its own reason: %s", offFace)
 		}
 	})
 }

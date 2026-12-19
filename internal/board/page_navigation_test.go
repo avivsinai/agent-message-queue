@@ -29,32 +29,9 @@ func TestPageAlwaysUsesSidebarWithoutSavedChoice(t *testing.T) {
 	if err := WriteHTML(&out, Model{Config: cfg.Board}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `data-navigation="sidebar"`) || strings.Contains(out.String(), `id="navigation"`) {
+	if !strings.Contains(out.String(), `<aside class="sidebar" id="sidebar"`) || strings.Contains(out.String(), `id="navigation"`) {
 		t.Fatal("page does not force the sidebar without a Navigation control")
 	}
-}
-
-func TestPageScriptAppearanceDefault(t *testing.T) {
-	block := pageScriptBlock(t, `  var theme = document.body.dataset.appearance || "system";`, "\n  function manualCopy")
-	harness := `
-const vm = require("vm");
-function run(configured, saved) {
-  const appearance = {value:""};
-  const root = {attributes:{}, setAttribute(name,value){this.attributes[name]=value;}, removeAttribute(name){delete this.attributes[name];}};
-  const context = {
-    root,
-    document:{body:{dataset:{appearance:configured}}, getElementById(){return appearance;}, addEventListener(){}},
-    window:{localStorage:{getItem(){return saved;}}}
-  };
-  vm.createContext(context);
-  vm.runInContext(SOURCE, context);
-  return (root.attributes["data-theme"] || "system") + ":" + appearance.value;
-}
-if (run("light", null) !== "light:light") throw new Error("configured light default was not applied");
-if (run("light", "dark") !== "dark:dark") throw new Error("saved appearance choice did not win");
-if (run("", null) !== "system:system") throw new Error("empty configuration did not preserve system appearance");
-`
-	runPageScript(t, harness, block)
 }
 
 // Page-selection review: a view saved before it left the page set must fall
@@ -63,19 +40,19 @@ func TestPageScriptHiddenSavedViewUsesLanding(t *testing.T) {
 	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
-const decisions = {dataset:{view:"decisions"}, hidden:false, querySelector(){return null;}};
-const home = {dataset:{view:"home"}, hidden:false, querySelector(){return null;}};
+const work = {dataset:{view:"work"}, hidden:false, querySelector(){return null;}};
+const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(){return null;}};
 const root = {attributes:{}, setAttribute(name, value){this.attributes[name]=value;}};
 const context = {
-  views:[decisions, home], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
-  document:{body:{dataset:{defaultView:"home"}}, getElementById(){return null;}},
-  window:{location:{hash:""}, sessionStorage:{getItem(){return JSON.stringify({view:"flow"});}, setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
-  saved:{view:"flow"}, hashTarget(){return null;}, filter(){}, placeSecondary(){}, save(){}, say(){}
+  views:[work, inbox], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
+  document:{body:{dataset:{defaultView:"inbox"}}, getElementById(){return null;}},
+  window:{location:{hash:""}, sessionStorage:{getItem(){return JSON.stringify({view:"decisions"});}, setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
+  saved:{view:"decisions"}, hashTarget(){return null;}, syncInboxTabs(){}, filter(){}, save(){}, say(){}
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
 context.selectView(false);
-if (context.current !== "home" || root.attributes["data-view"] !== "home" || home.hidden || !decisions.hidden) {
+if (context.current !== "inbox" || root.attributes["data-view"] !== "inbox" || inbox.hidden || !work.hidden) {
   throw new Error("hidden saved view did not select configured landing: " + context.current);
 }
 `
@@ -87,23 +64,23 @@ func TestPageScriptTeamRouteSelectsTheViewAndScrollsItsTitle(t *testing.T) {
 	harness := `
 const vm = require("vm");
 function run(hash, hasArticle, panelFocused) {
-  const team = {dataset:{view:"team"}, hidden:false, matches(){return false;}, closest(){return null;}, querySelector(){return null;}, scrollCount:0, scrollIntoView(){this.scrollCount++;}, focus(){}};
-  const flow = {dataset:{view:"flow"}, hidden:false};
+  const team = {dataset:{view:"teams"}, hidden:false, matches(){return false;}, closest(){return null;}, querySelector(){return null;}, scrollCount:0, scrollIntoView(){this.scrollCount++;}, focus(){}};
+  const work = {dataset:{view:"work"}, hidden:false};
   const article = {matches(s){return s === ".team-session";}, closest(s){if (s === ".view") return team; return null;}, querySelector(){return null;}};
   const root = {attributes:{}, setAttribute(name, value){this.attributes[name]=value;}};
   let restored = null, scrolls = 0;
   const target = hasArticle ? article : null;
   const context = {
-    views:[flow, team], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
-    document:{body:{dataset:{defaultView:"flow"}}, activeElement:panelFocused ? {closest(s){return s === "[data-team-detail]" ? {hidden:false} : null;}} : null, getElementById(){return null;}},
+    views:[work, team], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
+    document:{body:{dataset:{defaultView:"work"}}, activeElement:panelFocused ? {closest(s){return s === "[data-team-detail]" ? {hidden:false} : null;}} : null, getElementById(){return null;}},
     window:{location:{hash:hash}, amqRestoreTeamChat(view){restored=view;}, scrollTo(){scrolls++;}, setTimeout(fn){fn();}},
-    saved:{view:"flow"}, target, hashTarget(){return target;}, filter(){}, placeSecondary(){}, save(){}, say(){}
+    saved:{view:"work"}, target, hashTarget(){return target;}, filter(){}, save(){}, say(){}
   };
   vm.createContext(context);
   vm.runInContext(SOURCE, context);
   context.selectView(false);
-  if (context.current !== "team" || restored.dataset.view !== "team" || team.hidden || !flow.hidden) {
-    throw new Error(hash + " did not select the Team view and restore its session: " + JSON.stringify({current:context.current, restored:restored && restored.dataset.view, teamHidden:team.hidden, flowHidden:flow.hidden}));
+  if (context.current !== "teams" || restored.dataset.view !== "teams" || team.hidden || !work.hidden) {
+    throw new Error(hash + " did not select the Teams view and restore its session: " + JSON.stringify({current:context.current, restored:restored && restored.dataset.view, teamHidden:team.hidden, workHidden:work.hidden}));
   }
   if (!panelFocused && hasArticle && (team.scrollCount !== 2 || article.tabIndex !== undefined)) {
     throw new Error(hash + " scrolled to the article instead of the shared team title");
@@ -138,10 +115,10 @@ const title = {textContent:"alpha"};
 const empty = {hidden:true, textContent:""};
 const chartSelections = [];
 function node(href) {return {href, attrs:{}, getAttribute(){return this.href;}, setAttribute(k,v){this.attrs[k]=v;if(k === "href")this.href=v;}, removeAttribute(k){delete this.attrs[k];}};}
-const links = [node("#team%2falpha"), node("#team/beta"), node("#view-team")];
+const links = [node("#team%2falpha"), node("#team/beta"), node("#teams")];
 const byID = {"team/alpha":alpha, "team/beta":beta};
 const context = {
-  document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){if(s === '[data-primary-team]')return links[2];return s === 'section[data-view="team"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="team"]' ? links : [];}},
+  document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){if(s === '[data-primary-team]')return links[2];return s === 'section[data-view="teams"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="teams"]' ? links : [];}},
   window:{location:{hash:"#team/beta"}, amqRenderTeamOrg(view, selectedID){chartSelections.push(selectedID);}}
 };
 vm.createContext(context);
@@ -186,11 +163,9 @@ assert.strictEqual(unseen.scrollTop, 1000, "a never-shown chat opened at its old
 	runPageScript(t, harness, string(data))
 }
 
-// A narrow configured page keeps the navigation's separator at this boundary.
-func TestConfiguredNarrowOwnerUsesOnlyNavigationRule(t *testing.T) {
-	const rule = "@media (max-width: 959px) {\n  body:has(.sidebar-brand) .sidebar-owner { border-top: 0; }\n"
-	if !strings.Contains(pageCSS, rule) {
-		t.Error("configured narrow Owner footer adds a second rule beside the navigation border")
+func TestNarrowLayoutHasNoOwnerFooterRule(t *testing.T) {
+	if strings.Contains(pageCSS, ".sidebar-owner") {
+		t.Error("the removed Owner footer still has a navigation rule")
 	}
 }
 

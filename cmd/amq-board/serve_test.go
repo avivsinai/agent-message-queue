@@ -63,7 +63,7 @@ func TestServeRefusedEditKeepsUsageSettings(t *testing.T) {
 	env := board.Env{Dir: dir, Now: time.Now, Run: noGit{}}
 	l := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfigFiles(dir, home) },
-		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			return withUsage(ctx, board.Model{}, env, cfg.Usage, nil, nil)
 		},
 		Now:  time.Now,
@@ -80,12 +80,12 @@ func TestServeRefusedEditKeepsUsageSettings(t *testing.T) {
 		return m.Usage != nil
 	}
 	write(`{"usage": {"enabled": false}}`)
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if usageOn() {
 		t.Fatal("usage read while disabled")
 	}
 	write(`{"liveness_window": "soon", "usage": {"enabled": true}}`)
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if usageOn() {
 		t.Fatal("a refused edit turned usage on")
 	}

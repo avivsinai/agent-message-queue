@@ -27,7 +27,7 @@ func TestOwnerFastPathTitleAndNoticeProjection(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), "<title>(2) demo · AMQ</title>") {
+	if !strings.Contains(page.String(), "<title>(2) demo · AMQ board</title>") {
 		t.Fatal("title does not include the visible Inbox count")
 	}
 	if !strings.Contains(page.String(), `id="inbox-drGMQImzTZ_wQWj9"`) {
@@ -38,7 +38,7 @@ func TestOwnerFastPathTitleAndNoticeProjection(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), "<title>demo · AMQ</title>") {
+	if !strings.Contains(page.String(), "<title>demo · AMQ board</title>") {
 		t.Fatal("title retains its count after the Inbox becomes empty")
 	}
 	m.Inbox.Items = make([]OwnerItem, 26)

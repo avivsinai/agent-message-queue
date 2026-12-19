@@ -23,8 +23,6 @@ var (
 	viewTemplates embed.FS
 	//go:embed web/page.css
 	basePageCSS string
-	//go:embed web/coders.css
-	codersCSS string
 	//go:embed web/page.js
 	basePageJS string
 	//go:embed web/signoff.js
@@ -32,7 +30,7 @@ var (
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS + "\n" + inboxCSS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + inboxCSS
 	pageJS  = signoffJS + "\n" + basePageJS + "\n" + teamJS + "\n" + teamOrgJS + "\n" + inboxJS
 )
 
@@ -127,47 +125,44 @@ func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 }
 
 type pageData struct {
-	WriteToken               string
-	AnswerLimit              string
-	AnswerNotice             string
-	AnswerHoldMS             int64
-	OwnerSendMaxBytes        int
-	Model                    pageModel
-	Stale                    bool
-	StaleText                string
-	FreshnessWindow          int64
-	CSS                      template.CSS
-	JS                       template.JS
-	CSP                      string
-	Project                  string
-	Health                   string
-	PasskeyText              string
-	Generated                string
-	Confirmed                string
-	Clock                    string
-	Sessions                 string
-	Fleet                    string
-	Sources                  []pageSource
-	Limits                   []pageLimit
-	Waiting                  pageBay
-	Bays                     []pageBay
-	Roster                   []pageSession
-	RosterNote               string
-	Regenerate               string
-	Version                  string
-	Dir                      string
-	Live                     bool
-	TaskChoices              []pageTaskChoice
-	DefaultView              string
-	BrandView                string
-	Navigation               string
-	Appearance               string
-	PageSet                  bool
-	NewTeamHook, TeamsHook   bool
-	PrimaryNav, SecondaryNav []viewLink
-	views                    map[string]bool
-	Inbox                    pageInbox
-	live                     map[[2]string]string
+	WriteToken        string
+	AnswerLimit       string
+	AnswerNotice      string
+	AnswerHoldMS      int64
+	OwnerSendMaxBytes int
+	Model             pageModel
+	Stale             bool
+	StaleText         string
+	FreshnessWindow   int64
+	CSS               template.CSS
+	JS                template.JS
+	CSP               string
+	Project           string
+	Health            string
+	PasskeyText       string
+	Generated         string
+	Confirmed         string
+	Clock             string
+	Sessions          string
+	Fleet             string
+	Sources           []pageSource
+	Limits            []pageLimit
+	Waiting           pageBay
+	Bays              []pageBay
+	Roster            []pageSession
+	RosterNote        string
+	Regenerate        string
+	Version           string
+	Dir               string
+	Live              bool
+	TaskChoices       []pageTaskChoice
+	DefaultView       string
+	BrandView         string
+	PrimaryNav        []viewLink
+	views             map[string]bool
+	Inbox             pageInbox
+	live              map[[2]string]string
+	healthStatus      *StatusView
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under
@@ -484,7 +479,6 @@ func buildPage(m Model, regenerate string) pageData {
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
 		Dir:             project,
-		Appearance:      m.Config.Appearance,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.

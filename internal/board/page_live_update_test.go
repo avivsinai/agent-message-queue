@@ -16,7 +16,7 @@ func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let stored = "", activeElement, modelElement, currentTime;
-let reloads = 0, poll, holdPending = false, holdEnd, refreshClick, paneGate;
+let reloads = 0, poll, holdPending = false, holdEnd, retryClick, paneGate;
 const scrolls = [], statuses = [], fetches = [];
 const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
 function element(properties = {}) {
@@ -114,7 +114,7 @@ newView.send.dataset.handle = "different-reviewer";
 const row = inboxRow();
 function inboxView(rows) {
   let node;
-  node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
+  node = element({id:"inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
     querySelectorAll(s){if (s === "[data-question]") return rows.filter(row => row.dataset.question); return s.includes("[data-question]") ? rows : [];},
     replaceWith(next){if (activeElement && activeElement.closest && activeElement.closest(".view") === node) activeElement = document.body; currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
@@ -135,9 +135,9 @@ const nextModel = {generation:2, overlay_revision:"overlay-1", answerHoldMs:2000
 const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
-  querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
+  querySelector(s){return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
-  getElementById(id){if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
+  getElementById(id){if (id === "live-time") return nextTime; if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
   title:"demo · AMQ",
@@ -146,7 +146,7 @@ const document = {
   querySelector(s){
     if (s === ".view:not([hidden]) .view-search") return currentViews[0].search;
     if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
-    if (s === ".mast-gen time") return currentTime;
+    if (s === "[data-owner-instructions]") return ownerSection;
     if (s === "[data-write-token]") return currentViews[0];
     if (s === "#refresh" || s === "#sidebar-refresh") return refresh;
     if (["#publication-warning", ".board-identity", ".header-freshness", "#site-nav", "#page-tools", ".sidebar-meta time"].includes(s)) return element({replaceWith(){}});
@@ -154,8 +154,8 @@ const document = {
   },
   querySelectorAll(s){
     if (s === ".view" || s === "main#content > section.view") return currentViews;
-    if (s === "#view-inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
-    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]") return currentViews[1].rows;
+    if (s === "#inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
+    if (s === "#inbox [data-question], #inbox [data-overrule]" || s === "#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval]" || s === "#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]") return currentViews[1].rows;
     if (s === ".view-search") return [currentViews[0].search];
     if (s === "#refresh, #sidebar-refresh") return [refresh];
     if (s === "#live-state, #sidebar-live-state") return [liveState];
@@ -167,10 +167,16 @@ const document = {
     return [];
   },
   getElementById(id){
-    if (id === "view-instructions") return ownerSection;
+    if (id === "live-time") return currentTime;
+    if (id === "live") return liveNode;
+    if (id === "live-text") return liveState;
+    if (id === "live-fail") return liveFail;
+    if (id === "live-fail-text") return liveFailText;
+    if (id === "live-fail-age") return liveFailAge;
+    if (id === "menu-btn") return menuButton;
     if (id === "content") return currentContent;
     if (id === "view-flow") return currentViews[0];
-    if (id === "view-inbox") return currentViews[1];
+    if (id === "inbox") return currentViews[1];
     if (id === "flow-search" || id === "search-flow") return currentViews[0].search;
     if (id === "card-action") return currentViews[0].button;
     if (id === "record-details") return currentViews[0].details;
@@ -179,15 +185,15 @@ const document = {
     if (["model", "freshness-window", "board-tasks"].includes(id)) return modelElement;
     return (currentViews[1] && currentViews[1].rows || []).find(r => r.id === id) || null;
   },
-  addEventListener(){}
+  addEventListener(name, fn){if (name === "click" && fn.toString().includes("[data-retry]")) retryClick = fn;}
 };
-const refresh = element({addEventListener(type, fn){if (type === "click") { poll = fn; refreshClick = fn; }}});
+const liveNode = element(), liveFail = element(), liveFailAge = element(), liveFailText = element(), menuButton = element();
 const liveState = element();
 Object.defineProperty(liveState, "textContent", {get(){return statuses[statuses.length - 1] || "";}, set(value){statuses.push(value);}});
 currentTime = element({dateTime:"2026-12-11T12:00:00Z", dataset:{confirmed:"2026-12-11T12:00:00Z"}, replaceWith(next){currentTime = next;}});
 modelElement = element({replaceWith(next){modelElement = next;}});
 const window = {
-  location:{hash:"#view-flow", reload(){reloads++;}},
+  location:{hash:"#work", reload(){reloads++;}},
   sessionStorage:deniedStorage, localStorage:deniedStorage,
   scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
   scrollTo(x, y){scrolls.push([x, y]); this.scrollX = x; this.scrollY = y;},
@@ -206,7 +212,6 @@ const context = {
   navigator:{onLine:true, clipboard:null},
   DOMParser:function(){this.parseFromString = function(){return nextDocument;};},
   fetch(url){
-    if (url === "refresh") {return Promise.resolve({ok:true, json(){return Promise.resolve({ok:true});}});}
     fetches.push(url);
     if (url === "pane.json") {
       const respond = () => ({ok:true, json(){return Promise.resolve({generation:nextModel.generation, overlay_revision:nextModel.overlay_revision, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, answer_hold_ms:nextModel.answerHoldMs, sources:nextModel.sources || []});}});
@@ -227,9 +232,10 @@ vm.runInContext(SOURCE, context);
   row.dataset.armedOption = "2";
   activeElement = oldView.button;
   assert.strictEqual(typeof poll, "function", "live poll was not registered");
-  await refreshClick();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card");
+  assert.deepStrictEqual(fetches.slice(0, 2), ["pane.json", ""], "normal poll did not read pane.json and its page");
+  assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card: " + liveFailText.textContent);
   assert.strictEqual(document.title, "(2) demo · AMQ", "live title did not gain the Inbox count");
   assert.strictEqual(newView.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
@@ -240,7 +246,7 @@ vm.runInContext(SOURCE, context);
   newView.details.open = true;
   activeElement = newView.details.summary;
   nextModel.generation = 3;
-  await refreshClick();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(newView.details.open, true, "dispatch disclosure closed before replacement");
   assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
@@ -254,7 +260,7 @@ vm.runInContext(SOURCE, context);
   newView.details.open = false;
   currentViews[currentViews.indexOf(thirdView)] = newView;
   nextModel.generation = 4;
-  await refreshClick();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.notStrictEqual(activeElement, thirdView.details.summary, "missing dispatch key focused an unrelated item");
   assert.strictEqual(window.scrollY, 240, "pre-swap scroll was overwritten by selectView");
@@ -274,24 +280,24 @@ vm.runInContext(SOURCE, context);
   assert.deepStrictEqual(fetches, ["pane.json", "", "pane.json", "", "pane.json", ""], "the updates did not fetch the rendered generations");
   let before = fetches.length;
   nextModel.overlay_revision = "overlay-2";
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "an overlay-only change did not refresh the open tab");
   before = fetches.length;
   nextModel.overlay_revision = "overlay-degraded";
   nextModel.sources = [{name:"board-state", status:"degraded", detail:"owner state unavailable"}];
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "a degraded overlay did not replace the old rows");
-  assert.strictEqual(liveState.textContent, "owner state unavailable", "the degraded reason was not restored");
+  assert.strictEqual(liveFailText.textContent, "owner state unavailable", "the degraded reason was not restored");
   before = fetches.length;
   nextModel.overlay_revision = "overlay-1";
   nextModel.sources = [];
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "overlay recovery did not refresh the open tab");
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 1, "an identical overlay refetched the full page");
   ownerSection.innerHTML = "private owner words";
@@ -310,48 +316,48 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(fetches.length, before + 2, "failed HTML was not attempted");
   before = fetches.length;
   ownerSection.innerHTML = "private owner words";
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "failed HTML revision was accepted prematurely");
   assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "retry retained private DOM");
   failPage = false;
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "HTML recovery did not refresh");
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 1, "recovered revision was not retained");
   ownerSection.innerHTML = "private owner words";
   nextModel.overlay_revision = "overlay-mismatch";
   pageOverlayOverride = "wrong-overlay";
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "mismatched HTML was not attempted");
   assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "mismatched HTML retained private DOM");
   before = fetches.length;
   ownerSection.innerHTML = "private owner words";
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "mismatched HTML revision was accepted prematurely");
   pageOverlayOverride = "";
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "matched HTML recovery did not refresh");
   ownerSection.innerHTML = "private owner words";
   nextModel.overlay_revision = "overlay-transient";
   pageOverlayOverride = "wrong-overlay";
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "transient overlay mismatch was not attempted");
   nextModel.overlay_revision = "overlay-mismatch";
   pageOverlayOverride = "";
   before = fetches.length;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "return to the accepted revision did not restore the cleared overlay");
   const tick0 = () => new Promise(function(resolve){setTimeout(resolve, 0);}); let p0;
@@ -374,26 +380,27 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(fetches.length - p0, 4, "skipped overlay refresh was not retried after the hold");
   assert.strictEqual(ownerSection.innerHTML.includes("stale words"), false, "overlay retry did not clear again");
   p0 = fetches.length;
-  await poll(); await tick0();
+  await retryClick({target:{closest(){return {};}}}); await tick0();
   assert.strictEqual(fetches.length - p0, 1, "retried overlay revision was not accepted");
   let deliveryBase = fetches.length;
   holdPending = true;
   ownerSection.innerHTML = "private owner words";
   nextModel.overlay_revision = "overlay-during-hold";
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   assert.strictEqual(fetches.length, deliveryBase + 1, "a pending answer hold skipped the overlay poll");
   assert.strictEqual(currentViews[1], thirdInbox, "a pending answer hold replaced its card");
   assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "a pending answer hold kept invalidated private DOM");
   deliveryBase += 1;
-  await refreshClick();
-  assert.strictEqual(fetches.length, deliveryBase, "refresh ran during a pending answer hold");
-  assert.strictEqual(statuses[statuses.length - 1], "Refresh waits for the pending answer", "refresh silence hid the pending answer");
+  await retryClick({target:{closest(){return {};}}});
+  assert.strictEqual(fetches.length, deliveryBase + 1, "Try again did not run its normal check during a pending answer hold");
+  assert.strictEqual(statuses[statuses.length - 1], "Live, the next update waits while you work", "the pending update state was not visible");
+  deliveryBase += 1;
   holdPending = false;
   await holdEnd();
   deliveryBase += 1;
   assert.strictEqual(fetches.length, deliveryBase + 1, "the last hold end did not resume polling");
   nextModel.answerHoldMs = 25000;
-  await poll();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(document.body.dataset.answerHoldMs, "25000", "a config-only hold change did not reach the page");
   assert.strictEqual(fetches.length, deliveryBase + 3, "same-generation hold change did not refresh");
@@ -413,7 +420,7 @@ vm.runInContext(SOURCE, context);
   thirdInbox.rows[2].dataset.armedOption = "2";
   activeElement = thirdInbox.rows[1];
   nextModel.generation = 6;
-  await refreshClick();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(currentViews[1], fourthInbox, "the settled card was not removed");
   assert.strictEqual(activeElement, fourthInbox.rows[1], "focus stayed on the removed answered card");
@@ -421,7 +428,7 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(fourthInbox.rows[1].dataset.armedOption, undefined, "focus reselection kept an armed answer");
   assert.strictEqual(fetches.length, deliveryBase + 7, "the settled-card update did not finish");
   nextModel.generation = 7;
-  await refreshClick();
+  await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
   assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, undefined, "a later update re-armed the reselected card");
@@ -440,7 +447,7 @@ vm.runInContext(SOURCE, context);
       check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
     }
     nextModel.generation = 8 + index;
-    await refreshClick();
+    await retryClick({target:{closest(){return {};}}});
     await new Promise(function(resolve){setTimeout(resolve, 0);});
     assert.strictEqual(currentViews[1], deliveryInboxes[index], state + " replacement failed: " + statuses[statuses.length - 1]);
     const restored = deliveryInboxes[index].rows[1];
@@ -477,7 +484,7 @@ const assert = require("assert");
   const inbox = {querySelectorAll(){return [next];}};
   const context = {
     saved:{focus:"leaving"}, rows(){return [];}, restoreAwayControls(){},
-    document:{getElementById(id){return id === "view-inbox" ? inbox : null;}},
+    document:{getElementById(id){return id === "inbox" ? inbox : null;}},
     window:{amqInboxKeys:{requireReselect(row){
       reselected++; delete row.dataset.armedOption; row.dataset.reselectRequired = "true";
     }}}
@@ -511,29 +518,29 @@ const nextView = {dataset:{view:"flow"}, cloneNode(){return this;}, querySelecto
 const time = {dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}};
 const nextDocument = {
   body:{dataset:{defaultView:"flow"}},
-  querySelector(selector){return selector === ".mast-gen time" ? time : null;},
-  getElementById(id){return id === "content" ? {querySelector(){return null;}} : {replaceWith(){}};}
+  querySelector(){return null;},
+  getElementById(id){if (id === "live-time") return time; return id === "content" ? {querySelector(){return null;}} : {replaceWith(){}};}
 };
 const currentContent = {querySelector(){return null;}};
 const context = {
   document:{
     body:{dataset:{}},
-    querySelector(selector){return selector === ".mast-gen time" ? time : selector === "[data-write-token]" ? null : null;},
+    querySelector(selector){return selector === "[data-write-token]" ? null : null;},
     querySelectorAll(selector){
       if (selector === "main#content > section.view") return [oldView];
       if (selector === "[data-dispatch-form]") return [oldForm];
       return [];
     },
-    getElementById(id){return id === "content" ? currentContent : {replaceWith(){}};}
+    getElementById(id){if (id === "live-time") return time; return id === "content" ? currentContent : {replaceWith(){}};}
   },
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}, localStorage:{getItem(){return null;}, setItem(){}}, setTimeout(fn){fn();}},
-  applyTheme(){},
+  menuButton:null,
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test", serverViews:{},
   captureSnapshotScrollAnchor(){return {x:12,y:240,id:""};}, restoreSnapshotScrollAnchor(){},
   save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
-  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
+  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, menuButton:null
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
@@ -560,7 +567,7 @@ let hidden = false, selection = {isCollapsed:true}, now = 10000;
 function row(dataset, audit) {return {dataset, querySelector(){return audit || null;}};}
 const control = {closest(selector){return selector === "main#content, nav.navigation" || selector.includes("input") ? this : null;}};
 const focusedButton = {id:"", closest(selector){return selector === "main#content, nav.navigation" ? this : null;}};
-const refreshControl = {closest(selector){return selector === "#refresh, #sidebar-refresh" || selector === "main#content, nav.navigation" ? this : null;}};
+const retryControl = {closest(){return null;}};
 const document = {
   get hidden(){return hidden;}, activeElement:null,
   querySelector(selector){
@@ -621,8 +628,6 @@ assert.strictEqual(context.snapshotPointerActive, true);
 context.noteSnapshotInteraction({type:"pointerup"});
 assert.strictEqual(context.snapshotPointerActive, false, "pointer release left a gesture active");
 idle();
-fields = [{id:"appearance", tagName:"SELECT", options:[{selected:true, defaultSelected:false}]}];
-assert.strictEqual(context.snapshotUpdateBlocked(), false, "a saved appearance choice looked like a draft");
 fields = [{readOnly:true, value:"generated command", defaultValue:""}];
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "a readonly copy command looked like a draft");
 fields = [{tagName:"SELECT", selectedIndex:0, options:[{selected:true, defaultSelected:false}]}];
@@ -643,14 +648,14 @@ idle();
 document.activeElement = focusedButton;
 assert.strictEqual(context.snapshotUpdateBlocked(), true, "a focused button without an id lost keyboard focus");
 idle();
-document.activeElement = refreshControl;
-assert.strictEqual(context.snapshotUpdateBlocked(), false, "the refresh button blocked its own update");
+document.activeElement = retryControl;
+assert.strictEqual(context.snapshotUpdateBlocked(), false, "Try again blocked its own update");
 `
 	runPageScript(t, harness, block)
 }
 
 func TestPageScriptDeferredSnapshotWaitsForIdle(t *testing.T) {
-	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  refreshButtons.forEach(function (button) { button.addEventListener")
+	block := pageScriptBlock(t, "  var ownerOverlayCleared = false;", "  [\"pointerdown\", \"pointermove\"")
 	harness := `
 const vm = require("vm");
 const assert = require("assert");
@@ -659,7 +664,6 @@ let now = 10000, publicationSources = [];
 function row(dataset) {return {dataset, querySelector(){return null;}};}
 const focusedControl = {closest(selector){return selector === "main#content, nav.navigation" || selector.includes("input") ? this : null;}};
 const applied = [], fetches = [], announcements = [];
-const refresh = {textContent:"Refresh"};
 const ownerSection = {textContent:""};
 function model(n) {
   return {generation:n, generated_at:"2026-12-17T08:00:0" + n + "Z", published_at:"2026-12-17T08:00:0" + n + "Z", confirmed_at:null,
@@ -667,19 +671,19 @@ function model(n) {
 }
 const document = {
   get hidden(){return hidden;}, title:"demo", activeElement:null, body:{dataset:{answerHoldMs:"15000"}},
-  querySelector(){return null;},
+  querySelector(selector){return selector === "[data-owner-instructions]" ? ownerSection : null;},
   querySelectorAll(selector){
     if (selector.includes("[data-question]")) return rows;
     if (selector === "input, textarea, select") return fields;
     return [];
   },
-  getElementById(id){return id === "view-instructions" ? ownerSection : null;}
+  getElementById(){return null;}, addEventListener(){}
 };
 const context = {
   document,
   window:{amqInboxKeys:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
   Date:{now(){return now;}}, Promise, JSON, Number, Error,
-  snapshot:model(0), refreshButtons:[refresh], stateError(){}, stateText(){},
+  snapshot:model(0), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
   snapshotVisibleContentChanged(){return true;}, say(text){announcements.push(text);},
   fetch(url){
     assert.strictEqual(url, "pane.json"); fetches.push(url);
@@ -701,13 +705,13 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   await context.check(true);
   assert.deepStrictEqual(applied, [], "a hidden tab applied a snapshot");
   assert.deepStrictEqual(fetches, ["pane.json"], "a deferred update fetched the HTML page");
-  assert.strictEqual(refresh.textContent, "Update");
+  assert.strictEqual(context.liveWaiting, true);
   generation = 3;
   await context.check(true);
   hidden = false;
   await context.resumeSnapshotUpdate();
   assert.deepStrictEqual(applied, [3], "visibility did not apply only the newest snapshot");
-  assert.strictEqual(refresh.textContent, "Refresh");
+  assert.strictEqual(context.liveWaiting, false);
 
   generation = 4;
   fields = [{type:"text", value:"typed draft", defaultValue:""}];
@@ -766,12 +770,12 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   generation = 13;
   fields = [{type:"text", value:"typed draft", defaultValue:""}];
   await context.check(true);
-  assert.strictEqual(refresh.textContent, "Update");
+  assert.strictEqual(context.liveWaiting, true);
   fields = [];
   generation = 14;
   publicationSources = [{name:"board-state", status:"degraded", detail:"owner state unavailable"}];
   await context.resumeSnapshotUpdate();
-  assert.strictEqual(refresh.textContent, "Refresh", "a degraded publication kept the deferred label");
+  assert.strictEqual(context.liveWaiting, false, "a degraded publication kept the deferred label");
   const degradedReads = fetches.length;
   for (let i = 0; i < 5; i++) {await context.resumeSnapshotUpdate();}
   assert.strictEqual(fetches.length, degradedReads, "a cleared deferral kept re-reading the publication");
@@ -828,72 +832,6 @@ const changedVisible = {dataset:{view:"inbox"}, value:"new"};
 const hiddenChanged = {dataset:{view:"cost"}, value:"new hidden content"};
 assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[sameVisible, hiddenChanged]}), false, "a hidden-only change would announce");
 assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[changedVisible]}), true, "a visible change would not announce");
-`
-	runPageScript(t, harness, block)
-}
-
-// #2643: a hot-reloaded display title and default appearance must reach an
-// already-open page. A saved browser Appearance choice still wins.
-func TestPageScriptReplacementAppliesDisplayConfiguration(t *testing.T) {
-	block := pageScriptBlock(t, "  function applyFreshPage(page) {", "  function captureSnapshotScrollAnchor()")
-	harness := `
-const vm = require("vm");
-const assert = require("assert");
-let savedAppearance = null;
-const themes = [];
-const currentProjects = [{textContent:"Old board"}, {textContent:"Old board"}];
-const nextProjects = [{textContent:"New board"}, {textContent:"New board"}];
-const appearance = {value:"light"};
-const currentContent = {querySelector(){return null;}};
-const nextContent = {querySelector(){return null;}};
-const currentView = {replaceWith(){}};
-const nextView = {dataset:{view:"flow"}, cloneNode(){return this;}, querySelectorAll(){return [];}};
-const time = {dateTime:"2026-12-17T10:01:00Z", dataset:{}, replaceWith(){}};
-const nextDocument = {
-  body:{dataset:{defaultView:"flow", appearance:"dark"}},
-  querySelector(selector){
-    if (selector === ".mast-gen time") return time;
-    return null;
-  },
-  querySelectorAll(selector){return selector === ".project" ? nextProjects.slice() : [];},
-  getElementById(id){return id === "content" ? nextContent : {replaceWith(){}};}
-};
-const context = {
-  document:{
-    body:{dataset:{appearance:"light"}},
-    querySelector(){return null;},
-    querySelectorAll(selector){
-      if (selector === "main#content > section.view") return [currentView];
-      if (selector === ".project") return currentProjects.slice();
-      return [];
-    },
-    getElementById(id){if (id === "appearance") return appearance; if (id === "content") return currentContent; return {replaceWith(){}};}
-  },
-  window:{localStorage:{getItem(){return savedAppearance;}, setItem(){}}, setTimeout(fn){fn();}},
-  applyTheme(value){themes.push(value); appearance.value = value;},
-  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", serverViews:{},
-  captureSnapshotScrollAnchor(){return {x:0,y:0,id:""};}, restoreSnapshotScrollAnchor(){},
-  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
-  attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
-  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
-};
-vm.createContext(context);
-vm.runInContext(SOURCE, context);
-function refresh() {
-  context.applyFreshPage({document:nextDocument, model:{generation:2, catalogue:[]}, views:[nextView]});
-}
-refresh();
-assert.strictEqual(context.document.body.dataset.appearance, "dark", "the new default did not reach the open page");
-assert.deepStrictEqual(themes, ["dark"], "the configured appearance was not applied");
-assert.strictEqual(appearance.value, "dark", "the Appearance control kept the old default");
-assert.deepStrictEqual(currentProjects.map(function(project){return project.textContent;}), ["New board", "New board"], "the visible project title did not reload");
-savedAppearance = "light";
-refresh();
-assert.deepStrictEqual(themes, ["dark"], "a saved browser choice did not win after config reload");
-assert.strictEqual(appearance.value, "dark", "the Appearance control still shows the saved choice");
-delete nextDocument.querySelectorAll;
-refresh();
-assert.strictEqual(context.document.body.dataset.appearance, "dark", "a minimal replacement document lost the default appearance");
 `
 	runPageScript(t, harness, block)
 }

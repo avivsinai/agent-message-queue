@@ -48,9 +48,7 @@ type Config struct {
 	// LandingView is the initial HTML view. Empty selects the first primary view.
 	LandingView string
 	// DisplayTitle changes only the visible page name, not project identity.
-	DisplayTitle string `json:"-"`
-	// Appearance is light, dark, or system. Empty selects system.
-	Appearance   string            `json:"-"`
+	DisplayTitle string            `json:"-"`
 	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string
@@ -188,12 +186,19 @@ type Model struct {
 	// and attributed opinions, outside task and work counts.
 	Orders   []StandingOrder `json:"orders"`
 	Requests RequestView     `json:"requests"`
+	// Retro is the stored schedule result. It is loaded without running the
+	// scheduler and never changes machine-readable views.
+	Retro           *RetroScheduleData `json:"-"`
+	RetroRunEnabled bool               `json:"-"`
 	// Projects is optional companion data attached by a bound store after
 	// the pure snapshot projection. It is never inferred from queue messages.
 	Projects *ProjectSet `json:"projects,omitempty"`
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
+	// ToolPermissions is decided permission-learning data from the queue roots
+	// already admitted by board membership. Pending records stay in the Inbox.
+	ToolPermissions *ToolPermissions `json:"tool_permissions,omitempty"`
 	// Passkey is the sanitized macOS Keychain credential state. Fingerprints
 	// and registration times are public, non-secret identifiers.
 	Passkey     *passkey.Status `json:"passkey,omitempty"`

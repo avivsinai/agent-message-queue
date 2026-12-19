@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-26T23:47:32Z",
+  "generatedAt": "2026-12-19T00:00:00Z",
   "title": "Design System: AMQ Work Navigator",
   "extensions": {
     "colorMeta": {
@@ -171,174 +171,6 @@
           "oklch(84% 0.1821 29.51)",
           "oklch(95% 0.1821 29.51)"
         ]
-      },
-      "page-dark": {
-        "role": "neutral",
-        "displayName": "Page Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0110 260.67)",
-          "oklch(26% 0.0110 260.67)",
-          "oklch(38% 0.0110 260.67)",
-          "oklch(49% 0.0110 260.67)",
-          "oklch(61% 0.0110 260.67)",
-          "oklch(72% 0.0110 260.67)",
-          "oklch(84% 0.0110 260.67)",
-          "oklch(95% 0.0110 260.67)"
-        ]
-      },
-      "surface-dark": {
-        "role": "neutral",
-        "displayName": "Surface Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0169 259.77)",
-          "oklch(26% 0.0169 259.77)",
-          "oklch(38% 0.0169 259.77)",
-          "oklch(49% 0.0169 259.77)",
-          "oklch(61% 0.0169 259.77)",
-          "oklch(72% 0.0169 259.77)",
-          "oklch(84% 0.0169 259.77)",
-          "oklch(95% 0.0169 259.77)"
-        ]
-      },
-      "subtle-dark": {
-        "role": "neutral",
-        "displayName": "Subtle Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0223 259.37)",
-          "oklch(26% 0.0223 259.37)",
-          "oklch(38% 0.0223 259.37)",
-          "oklch(49% 0.0223 259.37)",
-          "oklch(61% 0.0223 259.37)",
-          "oklch(72% 0.0223 259.37)",
-          "oklch(84% 0.0223 259.37)",
-          "oklch(95% 0.0223 259.37)"
-        ]
-      },
-      "ink-dark": {
-        "role": "neutral",
-        "displayName": "Ink Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0062 255.48)",
-          "oklch(26% 0.0062 255.48)",
-          "oklch(38% 0.0062 255.48)",
-          "oklch(49% 0.0062 255.48)",
-          "oklch(61% 0.0062 255.48)",
-          "oklch(72% 0.0062 255.48)",
-          "oklch(84% 0.0062 255.48)",
-          "oklch(95% 0.0062 255.48)"
-        ]
-      },
-      "muted-dark": {
-        "role": "neutral",
-        "displayName": "Muted Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0233 254.42)",
-          "oklch(26% 0.0233 254.42)",
-          "oklch(38% 0.0233 254.42)",
-          "oklch(49% 0.0233 254.42)",
-          "oklch(61% 0.0233 254.42)",
-          "oklch(72% 0.0233 254.42)",
-          "oklch(84% 0.0233 254.42)",
-          "oklch(95% 0.0233 254.42)"
-        ]
-      },
-      "divider-dark": {
-        "role": "neutral",
-        "displayName": "Divider Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0269 259.16)",
-          "oklch(26% 0.0269 259.16)",
-          "oklch(38% 0.0269 259.16)",
-          "oklch(49% 0.0269 259.16)",
-          "oklch(61% 0.0269 259.16)",
-          "oklch(72% 0.0269 259.16)",
-          "oklch(84% 0.0269 259.16)",
-          "oklch(95% 0.0269 259.16)"
-        ]
-      },
-      "control-dark": {
-        "role": "neutral",
-        "displayName": "Control Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0342 257.26)",
-          "oklch(26% 0.0342 257.26)",
-          "oklch(38% 0.0342 257.26)",
-          "oklch(49% 0.0342 257.26)",
-          "oklch(61% 0.0342 257.26)",
-          "oklch(72% 0.0342 257.26)",
-          "oklch(84% 0.0342 257.26)",
-          "oklch(95% 0.0342 257.26)"
-        ]
-      },
-      "accent-dark": {
-        "role": "primary",
-        "displayName": "Accent Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0933 268.18)",
-          "oklch(26% 0.0933 268.18)",
-          "oklch(38% 0.0933 268.18)",
-          "oklch(49% 0.0933 268.18)",
-          "oklch(61% 0.0933 268.18)",
-          "oklch(72% 0.0933 268.18)",
-          "oklch(84% 0.0933 268.18)",
-          "oklch(95% 0.0933 268.18)"
-        ]
-      },
-      "selected-dark": {
-        "role": "primary",
-        "displayName": "Selected Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0556 262.81)",
-          "oklch(26% 0.0556 262.81)",
-          "oklch(38% 0.0556 262.81)",
-          "oklch(49% 0.0556 262.81)",
-          "oklch(61% 0.0556 262.81)",
-          "oklch(72% 0.0556 262.81)",
-          "oklch(84% 0.0556 262.81)",
-          "oklch(95% 0.0556 262.81)"
-        ]
-      },
-      "warning-dark": {
-        "role": "secondary",
-        "displayName": "Warning Dark",
-        "tonalRamp": [
-          "oklch(15% 0.1148 81.43)",
-          "oklch(26% 0.1148 81.43)",
-          "oklch(38% 0.1148 81.43)",
-          "oklch(49% 0.1148 81.43)",
-          "oklch(61% 0.1148 81.43)",
-          "oklch(72% 0.1148 81.43)",
-          "oklch(84% 0.1148 81.43)",
-          "oklch(95% 0.1148 81.43)"
-        ]
-      },
-      "warning-bg-dark": {
-        "role": "secondary",
-        "displayName": "Warning Bg Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0375 82.66)",
-          "oklch(26% 0.0375 82.66)",
-          "oklch(38% 0.0375 82.66)",
-          "oklch(49% 0.0375 82.66)",
-          "oklch(61% 0.0375 82.66)",
-          "oklch(72% 0.0375 82.66)",
-          "oklch(84% 0.0375 82.66)",
-          "oklch(95% 0.0375 82.66)"
-        ]
-      },
-      "error-dark": {
-        "role": "secondary",
-        "displayName": "Error Dark",
-        "tonalRamp": [
-          "oklch(15% 0.0889 25.92)",
-          "oklch(26% 0.0889 25.92)",
-          "oklch(38% 0.0889 25.92)",
-          "oklch(49% 0.0889 25.92)",
-          "oklch(61% 0.0889 25.92)",
-          "oklch(72% 0.0889 25.92)",
-          "oklch(84% 0.0889 25.92)",
-          "oklch(95% 0.0889 25.92)"
-        ]
       }
     },
     "typographyMeta": {
@@ -348,7 +180,7 @@
       },
       "headline-compact": {
         "displayName": "Headline Compact",
-        "purpose": "View names at 959px and below."
+        "purpose": "View names at 860px and below."
       },
       "title": {
         "displayName": "Title",
@@ -382,7 +214,7 @@
     "breakpoints": [
       {
         "name": "navigation-stacked",
-        "value": "959px"
+        "value": "860px"
       },
       {
         "name": "rows-stacked",
@@ -446,11 +278,11 @@
   ],
   "narrative": {
     "northStar": "The Work Navigator",
-    "overview": "The Work Navigator uses a cool neutral canvas, a clear list surface, and restrained cobalt selection. A system sans supports reading; monospace identifies commands and references. Fine dividers and generous rows keep separate records easy to scan.\n\nInline disclosures reveal context in place. Details exposes provenance and available terminal commands. Color supports written state: warnings explain missing coverage, and errors identify failed operations. Local font stacks and CSS carry the system without external assets.",
+    "overview": "The Work Navigator uses a fog canvas, white records, a pine sidebar, and restrained teal actions. System UI and local serif stacks support reading; monospace identifies commands. Amber marks blocking work and seats that need a look. Inline disclosures reveal context, and local assets carry the system without external dependencies.",
     "keyCharacteristics": [
-      "One navigation bar with Inbox, Flow, Floor and Cost; secondary destinations sit under More.",
+      "Seven routes with New team, grouped Inbox, Teams, Work, Rules, Health, and Usage navigation; a sidebar at 861 px and a menu below it.",
       "Readable titles, body text, and metadata at distinct sizes.",
-      "Flat surfaces, fine dividers, and restrained cobalt selection.",
+      "Flat surfaces, fine dividers, pine navigation, and restrained teal selection.",
       "Native inline disclosures and visible keyboard focus."
     ],
     "rules": [
