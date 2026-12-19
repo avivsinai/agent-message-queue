@@ -66,11 +66,16 @@ func workDoneFinished(card Card) (string, time.Time) {
 		return "Cancelled", time.Time{}
 	case card.HistoryStatus == "not reported":
 		return "No longer tracked", time.Time{}
-	case card.HistoryStatus == "completed" && len(card.Items) > 0:
-		stage, finishedAt, ok := flowStage(card.Items[0], card.Items[1:], time.Time{})
-		if ok && stage == StageShipped {
-			return "Shipped", finishedAt
+	case card.HistoryStatus == "completed":
+		if len(card.Items) > 0 {
+			// Published same_work forge links join a card only inside Flow's shipped
+			// window, so an older card can miss an open PR and still read Shipped.
+			stage, finishedAt, ok := flowStage(card.Items[0], card.Items[1:], time.Time{})
+			if ok && stage == StageShipped {
+				return "Shipped", finishedAt
+			}
 		}
+		return "Done", time.Time{}
 	}
 	return card.HistoryStatus, time.Time{}
 }

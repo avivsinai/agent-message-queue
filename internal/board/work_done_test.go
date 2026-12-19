@@ -29,11 +29,15 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 		// Review finding: hidden historical cards keep their recorded state label.
 		{name: "recorded state", card: Card{ID: "bead:demo-recorded", HistoryStatus: "recorded active", UpdatedAt: at},
 			wantState: "recorded active", wantFinished: "recorded active"},
+		// Review finding: completed work without a close time is Done, not Shipped.
+		{name: "completion time unknown", card: Card{ID: "bead:demo-no-close-time", HistoryStatus: "completed", UpdatedAt: at,
+			Items: []Item{{Ref: Ref{Kind: RefBead, ID: "demo-no-close-time"}, State: StateDone}}},
+			wantState: "completed", wantFinished: "Done"},
 		// Review finding: a merge into a stack branch is not default-branch delivery.
 		{name: "stack merge", card: Card{ID: "github.com/demo/project#14", HistoryStatus: "completed", UpdatedAt: at,
 			Items: []Item{{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#14"}, State: StateDone, Reason: Reason{Since: finished},
 				Evidence: []Evidence{{Field: "default_base_merge", Value: "false"}}}}},
-			wantState: "completed", wantFinished: "completed"},
+			wantState: "completed", wantFinished: "Done"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
