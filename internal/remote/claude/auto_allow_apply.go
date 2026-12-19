@@ -11,8 +11,14 @@ import (
 // File presence is verified separately from the classifier.
 func ApplyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	application, err := permlearn.AutoAllowForQuestion(root, questionID)
-	if err != nil || application.Rule == "" || application.Verified || application.Forgotten {
+	if err != nil {
 		return err
+	}
+	if application.Forgotten {
+		return fmt.Errorf("%w", permlearn.ErrAutoAllowForgotten)
+	}
+	if application.Rule == "" || application.Verified {
+		return nil
 	}
 	registry, err := permlearn.OpenSettingsRuleRegistry(application.SettingsPath)
 	if err != nil {
