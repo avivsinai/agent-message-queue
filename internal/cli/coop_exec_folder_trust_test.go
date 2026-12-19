@@ -560,12 +560,12 @@ func fakeCodexFolderTrustBinary(t *testing.T, version, trustRoot, requests strin
 	bin := filepath.Join(t.TempDir(), "codex")
 	write := ""
 	if trustRoot != "" {
-		write = `printf '[projects.\"` + trustRoot + `\"]\ntrust_level=\"trusted\"\n' >> "$CODEX_HOME/config.toml"`
+		write = `printf '[projects."` + trustRoot + `"]\ntrust_level="trusted"\n' >> "$CODEX_HOME/config.toml"`
 	}
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then
   if [ -n "$AMQ_TEST_CODEX_DENIAL_ON_VERSION" ]; then
-    printf '[projects.\"` + trustRoot + `\"]\ntrust_level=\"untrusted\"\n' >> "$CODEX_HOME/config.toml"
+    printf '[projects."` + trustRoot + `"]\ntrust_level="untrusted"\n' >> "$CODEX_HOME/config.toml"
   fi
   echo "codex-cli ` + version + `"
   exit 0
