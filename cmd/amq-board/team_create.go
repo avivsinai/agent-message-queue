@@ -963,7 +963,7 @@ func teamChoice(action launchapi.RequiredActionV1) board.TeamCreateChoice {
 	for _, choice := range action.AllowedDecisions {
 		allowed = append(allowed, string(choice))
 	}
-	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, AllowedDecisions: allowed}
+	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, Authority: slices.Clone(action.Authority), AllowedDecisions: allowed}
 }
 
 func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest) ([]launchapi.DecisionV1, bool, error) {
@@ -972,6 +972,9 @@ func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest) ([
 		if action.Kind == launchapi.RequiredActionTrustConfirmation {
 			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
 				return nil, false, errors.New("exact-subject trust is unavailable")
+			}
+			if q.Item != action.ActionID || q.Option != string(launchapi.DecisionTrustExactSubject) {
+				return nil, false, errors.New("exact-subject trust requires an explicit choice")
 			}
 			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
 			continue
@@ -1017,8 +1020,6 @@ func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.Team
 			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
 				return nil, nil, errors.New("exact-subject trust is unavailable")
 			}
-			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
-			continue
 		}
 		choices = append(choices, teamChoice(action))
 	}
@@ -1089,11 +1090,6 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return result
 		}
 		decisions = decisions[:0]
-		for _, action := range prepared.RequiredActions {
-			if action.Kind == launchapi.RequiredActionTrustConfirmation {
-				decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
-			}
-		}
 	}
 	if len(choices) == 0 && (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && (q.Item != "" || q.Option != "") {
 		result.Reason = "the saved launch action does not accept a choice"

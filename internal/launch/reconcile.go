@@ -181,6 +181,7 @@ type ReconcileResult struct {
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
 	Plan           *Plan                  `json:"plan"`
+	Authority      []string               `json:"authority,omitempty"`
 	Placement      PlacementPreview       `json:"placement"`
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
@@ -483,6 +484,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	result.Authority = AuthorityLines(plan)
 	if request.DryRun {
 		request.ConfirmTrust = nil
 		request.ConfirmRebind = nil
@@ -2031,6 +2033,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		if claude, ok := adapter.(*ClaudeAdapter); ok && seatStatusPinned {
 			agentPlan.SeatStatusWarning = claude.warnLiveSeatStatusVersion(base, agentPlan.SeatStatusWarning, capabilities.ProviderVersion)
 		}
+		agentPlan.Provider = adapter.Name()
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)

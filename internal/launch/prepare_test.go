@@ -59,6 +59,28 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	if got := first.Participants[0].Command.Argv[len(first.Participants[0].Command.Argv)-1]; got != "${launch_nonce}" {
 		t.Fatalf("static command placeholder = %q", got)
 	}
+	fixture.request.Participants[0].BypassArgs = []string{"--dangerously-skip-permissions"}
+	if err := os.Remove(ConversationPath(fixture.sessionRoot, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	dependencies := fixture.dependencies(&prepareTestBackend{})
+	dependencies.AdapterFor = func(provider, executable string) HarnessAdapter { return NewClaudeAdapter(executable) }
+	trust, err := Prepare(context.Background(), fixture.request, dependencies)
+	if err != nil || trust.Authority == nil || len(trust.RequiredActions) != 1 || trust.RequiredActions[0].Kind != ActionTrustConfirmation {
+		t.Fatalf("trust Prepare = %#v, %v", trust, err)
+	}
+	want := []string{"claude: --dangerously-skip-permissions grants Claude Code permission-prompt bypass"}
+	if !slices.Equal(trust.RequiredActions[0].Authority, want) || !slices.Equal(trust.Authority, want) {
+		t.Fatalf("trust authority = action %q, reconcile %q, want %q", trust.RequiredActions[0].Authority, trust.Authority, want)
+	}
+
+	fixture.request.Participants[0].BypassArgs = nil
+	fixture.request.Participants[0].Wrapper = &Wrapper{Executable: "/usr/bin/env", Args: []string{"MODE=team"}}
+	wrapped, err := Prepare(context.Background(), fixture.request, fixture.dependencies(&prepareTestBackend{}))
+	if err != nil || len(wrapped.RequiredActions) != 1 || !slices.Equal(wrapped.RequiredActions[0].Authority,
+		[]string{"claude: wrapper /usr/bin/env MODE=team runs before the provider and its arguments"}) {
+		t.Fatalf("wrapper trust authority = %#v, %v", wrapped.RequiredActions, err)
+	}
 }
 
 func TestPrepareForeignBindingRestrictsRebindDecision(t *testing.T) {

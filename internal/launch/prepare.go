@@ -327,6 +327,7 @@ type PrepareDependencies struct {
 
 type PrepareRequiredAction struct {
 	Detail           string             `json:"detail,omitempty"`
+	Authority        []string           `json:"-"`
 	ActionID         string             `json:"action_id"`
 	Kind             RequiredActionKind `json:"kind"`
 	Handles          []string           `json:"handles,omitempty"`
@@ -386,6 +387,7 @@ type PrepareResult struct {
 	SubjectDigest       string
 	PlanDigest          string
 	TrustDigest         string
+	Authority           []string
 	BaseAuthorityDigest string
 	PlannedWrites       []PlannedWrite
 	Target              PrepareTarget
@@ -708,6 +710,9 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		if participantErr != nil {
 			return PrepareResult{}, participantErr
 		}
+		if agentPlan != nil {
+			result.Authority = append(result.Authority, AuthorityLines(Plan{Agents: []AgentPlan{*agentPlan}})...)
+		}
 		if placementUnsupported && prepared.Runnable {
 			prepared.PlannedOutcome = "unsupported"
 		}
@@ -764,6 +769,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			action := PrepareRequiredAction{
 				Kind: ActionTrustConfirmation, Handles: handles, Resources: []string{result.TrustDigest},
 				AllowedDecisions: []string{"trust_exact_subject", "deny"}, ReasonCode: "untrusted_config_digest",
+				Authority: slices.Clone(result.Authority),
 			}
 			action.ActionID, err = prepareActionID(action)
 			if err != nil {
@@ -1341,6 +1347,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	if err != nil {
 		return prepared, observation, nil, actions, fmt.Errorf("wrapper for %s: %w", participant.Handle, err)
 	}
+	plan.Provider = participant.Provider
 	plan.Execution = clonePrepareExecutionOptions(&execution)
 	plan.Worktree = cloneWorktreePlan(worktree)
 	observation.Warning = plan.SeatStatusWarning

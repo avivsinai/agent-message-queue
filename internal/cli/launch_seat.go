@@ -297,6 +297,9 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			if wErr := writeLaunchAuthority(launch.AuthorityLines(plan)); wErr != nil {
+				return false, wErr
+			}
 			data, mErr := json.MarshalIndent(plan, "", "  ")
 			if mErr != nil {
 				return false, mErr

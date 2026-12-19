@@ -612,6 +612,11 @@
           var item = document.createElement("li");
           item.textContent = kind(choice) + ": " + reason(choice);
           notes.appendChild(item);
+          (choice.authority || []).forEach(function (line) {
+            var authority = document.createElement("li");
+            authority.textContent = "Authority: " + line;
+            notes.appendChild(authority);
+          });
         });
       }
       if (!pendingChoice) { return; }
@@ -640,6 +645,7 @@
         return choice && typeof choice.action_id === "string" && choice.action_id !== "" &&
           typeof choice.kind === "string" && choice.kind !== "" && typeof choice.reason_code === "string" && choice.reason_code !== "" &&
           Array.isArray(choice.allowed_decisions) && choice.allowed_decisions.length > 0 &&
+          (choice.authority === undefined || Array.isArray(choice.authority) && choice.authority.every(function (line) { return typeof line === "string"; })) &&
           choice.allowed_decisions.every(function (decision) { return typeof decision === "string" && decision !== ""; });
       })) { return false; }
       pendingChoice = {value:value, id:id, choices:choices};

@@ -464,6 +464,27 @@ func TestSetupPreviewDigestBindsApplyWithoutWrites(t *testing.T) {
 	assertCompleteSetup(t, project, "claude", "codex")
 }
 
+func TestSetupPreviewNamesGrantedProviderAuthority(t *testing.T) {
+	project := setupProjectFixture(t, "claude")
+	fleet := `{"schema":1,"agents":[{"handle":"claude","adapter":"claude","command":["claude","--dangerously-skip-permissions"],"resume_policy":"resume"}]}`
+	writeSetupFile(t, filepath.Join(project, "fleet.json"), fleet)
+	before := setupTreeDigest(t, project)
+	output, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"--fleet", "fleet.json", "--launcher-preference", "commands", "--preview", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("preview: %v\n%s", err, output)
+	}
+	var result setupResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"claude: --dangerously-skip-permissions grants Claude Code permission-prompt bypass"}
+	if !slices.Equal(result.Preview.Authority, want) || before != setupTreeDigest(t, project) {
+		t.Fatalf("authority=%q, changed=%t", result.Preview.Authority, before != setupTreeDigest(t, project))
+	}
+}
+
 func TestSetupLayoutPreview(t *testing.T) {
 	for _, layout := range []string{launch.LayoutColumns, launch.LayoutMain} {
 		t.Run(layout, func(t *testing.T) {

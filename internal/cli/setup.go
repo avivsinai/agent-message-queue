@@ -41,6 +41,7 @@ type setupPreview struct {
 	QueueRoot          string                      `json:"queue_root"`
 	DefaultSession     string                      `json:"default_session"`
 	Agents             []launch.ProjectAgentConfig `json:"agents"`
+	Authority          []string                    `json:"authority,omitempty"`
 	External           []string                    `json:"external,omitempty"`
 	Roles              []launch.RoleSource         `json:"roles,omitempty"`
 	Layout             launch.LayoutIntent         `json:"layout"`
@@ -561,6 +562,7 @@ func (state setupState) preview() (setupPreview, error) {
 		Explanations:       append([]string(nil), state.explanations...),
 		Changes:            append(make([]setupChange, 0, len(state.changes)), state.changes...),
 	}
+	preview.Authority = setupAuthorityLines(preview.Agents)
 	digest, err := setupPreviewDigest(preview)
 	if err != nil {
 		return setupPreview{}, err
@@ -620,6 +622,9 @@ func printSetupPreview(preview setupPreview) error {
 			return err
 		}
 	}
+	if err := writeLaunchAuthority(preview.Authority); err != nil {
+		return err
+	}
 	if len(preview.External) > 0 {
 		if err := writeStdout("External mailboxes (no launch): %s\n", strings.Join(preview.External, ", ")); err != nil {
 			return err
@@ -670,6 +675,30 @@ func printSetupPreview(preview setupPreview) error {
 		}
 	}
 	return writeStdout("\nApproval digest: %s\n", preview.Digest)
+}
+
+func setupAuthorityLines(agents []launch.ProjectAgentConfig) []string {
+	plan := launch.Plan{Version: launch.PlanVersion, Agents: make([]launch.AgentPlan, 0, len(agents))}
+	for _, agent := range agents {
+		if len(agent.Command) == 0 {
+			continue
+		}
+		provider := agent.Adapter
+		if provider == "" {
+			provider, _ = launch.ManagedProvider(agent.Command[0])
+		}
+		if provider == launch.ACPProvider {
+			plan.Agents = append(plan.Agents, launch.AgentPlan{Handle: agent.Handle, Argv: slices.Clone(agent.Command), Wrapper: agent.Wrapper})
+			continue
+		}
+		_, bypass, err := launch.PartitionStaticProviderArgs(provider, agent.Command[1:])
+		if err != nil {
+			continue
+		}
+		argv := append([]string{agent.Command[0]}, bypass...)
+		plan.Agents = append(plan.Agents, launch.AgentPlan{Handle: agent.Handle, Provider: provider, Argv: argv, Wrapper: agent.Wrapper})
+	}
+	return launch.AuthorityLines(plan)
 }
 
 // setupSeatFields describes a seat with every field the JSON preview holds
