@@ -223,7 +223,7 @@ func startupEvidenceFallbackEligible(marker wakeDialogMarker) bool {
 	case launch.CodexProvider:
 		return marker.RolloutEvidence
 	case launch.PiProvider:
-		return marker.SignalNonce != ""
+		return startupSignalNonce(marker) != ""
 	default:
 		return false
 	}

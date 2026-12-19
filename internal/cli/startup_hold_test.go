@@ -391,6 +391,17 @@ func TestHandStartedCodexBypassExecsOnPTY(t *testing.T) {
 	}
 }
 
+func TestStartupBypassMayShowScreenUsesAdapterArgs(t *testing.T) {
+	for _, args := range [][]string{
+		{"--dangerously-bypass-approvals-and-sandbox"},
+		{"--yolo"},
+	} {
+		if !startupBypassMayShowScreen("/usr/local/bin/codex", args) {
+			t.Errorf("Codex args %q did not select a bypass hold", args)
+		}
+	}
+}
+
 func TestManagedUnclearStartupExecsWithHold(t *testing.T) {
 	h, _, real, marker := newCodexTrustDialogHarness(t)
 	if err := os.Remove(filepath.Join(real, ".git")); err != nil {

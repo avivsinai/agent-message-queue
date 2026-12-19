@@ -388,25 +388,8 @@ func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []st
 // doorbell waits.
 func startupBypassMayShowScreen(binaryPath string, args []string) bool {
 	provider := launch.ProviderForExecutable(binaryPath)
-	for _, arg := range args {
-		switch provider {
-		case launch.ClaudeProvider, launch.AgyProvider:
-			if arg == "--dangerously-skip-permissions" {
-				return true
-			}
-		case launch.CodexProvider:
-			if arg == "--dangerously-bypass-approvals-and-sandbox" {
-				return true
-			}
-		case launch.PiProvider:
-			// Pi 1.8.0 has no bypass flag; startupTrustDialog covers trust.
-		case launch.CursorProvider:
-			if arg == "--force" || arg == "--yolo" {
-				return true
-			}
-		}
-	}
-	return false
+	_, bypass, err := launch.PartitionStaticProviderArgs(provider, args)
+	return err == nil && len(bypass) > 0
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness
