@@ -424,6 +424,7 @@ func teamRepository(roots []board.TeamRepository, name string) (board.TeamReposi
 func teamCreateAdmissionPlan(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
 	request board.TeamCreateRequest, repository board.TeamRepository, browser bool,
 	resolve func(context.Context, board.Env, boardSelection) (board.Store, board.Env, error)) (teamCreatePlan, board.Env, error) {
+	// Defense in depth: the gated callers also refuse consultant creation before this boundary.
 	if err := teamCreateWriterRequired(request); err != nil {
 		return teamCreatePlan{}, env, err
 	}
@@ -740,6 +741,7 @@ func teamChildEnvironment(ctx context.Context, store board.Store, env board.Env,
 
 func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	// Defense in depth: the gated callers also refuse consultant creation before this boundary.
 	if err := teamCreateWriterRequired(plan.Request); err != nil {
 		result.Reason = err.Error()
 		return result
@@ -1308,7 +1310,7 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule
 }
 
-func committedTeamRecord(plan teamCreatePlan) team.Record {
+func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
 	root := plan.Repository.ProjectRoot
 	lead := plan.Fleet.Agents[0]
 	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
@@ -1319,11 +1321,11 @@ func committedTeamRecord(plan teamCreatePlan) team.Record {
 			record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
 				Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
 		}
-		return record
+		return record, nil
 	}
 	allocations, err := allocateTeamCreateSeats(plan.Request)
 	if err != nil {
-		return team.Record{}
+		return team.Record{}, err
 	}
 	for _, allocation := range allocations[1:] {
 		agent := plan.Fleet.Agents[allocation.FleetIndex]
@@ -1335,7 +1337,7 @@ func committedTeamRecord(plan teamCreatePlan) team.Record {
 		}
 		record.Coders = append(record.Coders, seat)
 	}
-	return record
+	return record, nil
 }
 
 func runTeamMission(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
@@ -1399,7 +1401,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
 	}
-	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
+	teamRecord, err := committedTeamRecord(plan)
+	if err == nil {
+		err = team.EnsureRecord(store.BaseRoot, teamRecord)
+	}
+	if err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)
 	}
 	plan.Mission.Outcome = "done"

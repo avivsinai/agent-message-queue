@@ -182,7 +182,10 @@ func TestTeamConsultantTrustAndRecordUseRequestOrder(t *testing.T) {
 		t.Fatalf("preview request order: types=%v handles=%v", gotTypes, gotHandles)
 	}
 	plan.SubjectDigest = "sha256:" + strings.Repeat("a", 64)
-	record := committedTeamRecord(plan)
+	record, err := committedTeamRecord(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(record.Coders) != 3 || record.Coders[0].Handle != "alpha-1" || record.Coders[1].Handle != "alpha-consultant-1" ||
 		record.Coders[1].Role != "consultant" || record.Coders[1].Worktree != record.Repo || record.Coders[2].Handle != "alpha-2" {
 		t.Fatalf("mixed Team record = %+v", record)
@@ -194,5 +197,9 @@ func TestTeamConsultantTrustAndRecordUseRequestOrder(t *testing.T) {
 	if err != nil || len(stored) != 1 || stored[0].Coders[1].Role != "consultant" ||
 		stored[0].Coders[2].Worktree != filepath.Join(record.Repo, ".worktrees", "alpha-coder-2") {
 		t.Fatalf("stored Team record = %+v, %v", stored, err)
+	}
+	plan.Request.Seats[0].Type = "coder"
+	if _, err := committedTeamRecord(plan); err == nil {
+		t.Fatal("invalid allocation returned no error")
 	}
 }
