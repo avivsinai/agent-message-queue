@@ -347,6 +347,39 @@ func TestPermlearnBoardRetryRefusesForgottenWrite(t *testing.T) {
 	}
 }
 
+// Review finding: a forget after the board snapshot must fail the fresh apply and keep the question open.
+func TestPermlearnBoardRetryRefusesForgetBeforeApply(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
+	application := recordPermlearnWriteMidApply(t, f, "buzz")
+	learningStore, err := openBoardLearningStore(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := learningStore.ShowDeliveredQuestion(f.opener)
+	if err != nil || snapshot.Decision == nil || snapshot.Decision.AutoAllowForgotten {
+		t.Fatalf("board snapshot = %+v, %v", snapshot.Decision, err)
+	}
+	if err := os.WriteFile(application.SettingsPath, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := learningStore.ForgetAutoAllow(application.Key, application.Rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := claude.ApplyLearningAutoAllow(learningStore.DeliveryRoot(), f.opener); err == nil || !strings.Contains(err.Error(), "forgotten") {
+		t.Fatalf("forgotten apply = %v", err)
+	}
+	if err := learningStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result := submitPermlearnWriteForTest(t, f)
+	if result.OK || !strings.Contains(result.Reason, "forgotten") {
+		t.Fatalf("forgotten-write retry = %+v", result)
+	}
+	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 0 {
+		t.Fatalf("forgotten-write retry closed the question: %d", closed)
+	}
+}
+
 func permlearnCloseMarkers(t *testing.T, rootDir, questionID string) int {
 	t.Helper()
 	closed := 0
