@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,6 +115,7 @@ import ("fmt"; "os"; "time")
 var version string
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" { fmt.Println(version); return }
+	fmt.Println("ready")
 	time.Sleep(time.Minute)
 }`
 	if err := os.WriteFile(source, []byte(program), 0o600); err != nil {
@@ -137,6 +139,10 @@ func startVersionedImage(t *testing.T, path, version string) int {
 	t.Helper()
 	buildVersionedImage(t, path, version)
 	cmd := exec.Command(path)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +150,13 @@ func startVersionedImage(t *testing.T, path, version string) int {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 	})
+	ready, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read versioned candidate readiness: %v", err)
+	}
+	if ready != "ready\n" {
+		t.Fatalf("versioned candidate readiness = %q", ready)
+	}
 	return cmd.Process.Pid
 }
 

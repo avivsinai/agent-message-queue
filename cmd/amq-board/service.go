@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -680,6 +681,7 @@ func runningImageRemedy(u loginservice.Unit, installedExe, processKey string, no
 		return "", "", true
 	}
 	if probeErr != nil {
+		log.Printf("amq-board: running image probe for %s: %v", processKey, probeErr)
 		return "running binary unknown", "amq-board service restart", false
 	}
 	runningVersion, err := u.RunningImageVersion()
