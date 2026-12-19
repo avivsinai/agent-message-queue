@@ -63,7 +63,7 @@ func TestReconcilePreflightRunsUnderLeaseBeforeCreation(t *testing.T) {
 }
 
 func TestApplyPreflightRunsBeforeSessionPublication(t *testing.T) {
-	request, dependencies, backend := committedRunnableApplyFixture(t)
+	request, dependencies, backend, _ := committedRunnableApplyFixture(t)
 	refusal := errors.New("apply preflight refused")
 	calls := 0
 	dependencies.Preflight = func() error {
@@ -82,9 +82,12 @@ func TestApplyPreflightRunsBeforeSessionPublication(t *testing.T) {
 }
 
 func TestApplyPreflightRunsUnderExistingSessionLease(t *testing.T) {
-	request, dependencies, backend := committedRunnableApplyFixture(t)
+	request, dependencies, backend, done := committedRunnableApplyFixture(t)
 	if _, err := Apply(t.Context(), request, dependencies); err != nil {
 		t.Fatalf("initial Apply = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 	created := backend.creates
 	root := preflightRoot(t, request.Prepare.Target.SessionRoot)
