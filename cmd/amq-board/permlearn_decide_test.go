@@ -136,7 +136,7 @@ func withRealPermlearnWriteQuestion(f *answerFixture) {
 	writeRealPermlearnRule(f, "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action.")
 }
 
-func submitPermlearnWriteForTest(t *testing.T, f *answerFixture) board.AnswerResult {
+func submitPermlearnWriteForTest(t *testing.T, f *answerFixture, apply func(*fsq.DeliveryRoot, string) error) board.AnswerResult {
 	t.Helper()
 	item := f.key
 	for _, candidate := range f.model.Inbox.Items {
@@ -154,7 +154,7 @@ func submitPermlearnWriteForTest(t *testing.T, f *answerFixture) board.AnswerRes
 			return
 		}
 		q.SetSignoffProof(digest, "test-credential")
-		result = submitPermlearnDecision(t.Context(), f.store, f.env, state, q, func(context.Context) bool { return true })
+		result = submitPermlearnDecision(t.Context(), f.store, f.env, state, q, apply, func(context.Context) bool { return true })
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func submitPermlearnWriteForTest(t *testing.T, f *answerFixture) board.AnswerRes
 // Review finding: the enabled board path must write only the exact rule shown to the owner.
 func TestPermlearnBoardWriteExactRule(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnWriteQuestion)
-	result := submitPermlearnWriteForTest(t, f)
+	result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow)
 	if !result.OK {
 		t.Fatalf("board write = %+v", result)
 	}
@@ -281,7 +281,7 @@ func TestPermlearnBoardBlockRefusesMidApplyWrite(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), application.Rule) {
 		t.Fatalf("mid-apply settings = %s, %v", data, err)
 	}
-	if result := submitPermlearnWriteForTest(t, f); !result.OK {
+	if result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow); !result.OK {
 		t.Fatalf("mid-apply passkey retry = %+v", result)
 	}
 	if closed := permlearnCloseMarkers(t, f.rootDir, f.opener); closed != 1 {
@@ -297,7 +297,7 @@ func TestPermlearnBoardRetryCompletesPhoneWrite(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "passkey") {
 		t.Fatalf("block after phone write = %d %s", response.Code, response.Body.String())
 	}
-	if result := submitPermlearnWriteForTest(t, f); !result.OK {
+	if result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow); !result.OK {
 		t.Fatalf("board retry of phone write = %+v", result)
 	}
 	check, err := openBoardLearningStore(f.rootDir)
@@ -335,7 +335,7 @@ func TestPermlearnBoardRetryRefusesForgottenWrite(t *testing.T) {
 	if err := learningStore.Close(); err != nil {
 		t.Fatal(err)
 	}
-	result := submitPermlearnWriteForTest(t, f)
+	result := submitPermlearnWriteForTest(t, f, claude.ApplyLearningAutoAllow)
 	if result.OK || !strings.Contains(result.Reason, "forgotten") {
 		t.Fatalf("forgotten-write retry = %+v", result)
 	}
@@ -366,16 +366,14 @@ func TestPermlearnBoardRetryRefusesForgetBeforeApply(t *testing.T) {
 	if err := os.WriteFile(application.SettingsPath, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apply := applyLearningAutoAllow
-	applyLearningAutoAllow = func(root *fsq.DeliveryRoot, questionID string) error {
+	apply := func(root *fsq.DeliveryRoot, questionID string) error {
 		store := permlearn.StoreFromRoot(root)
 		if err := store.ForgetAutoAllow(application.Key, application.Rule); err != nil {
 			return err
 		}
-		return apply(root, questionID)
+		return claude.ApplyLearningAutoAllow(root, questionID)
 	}
-	t.Cleanup(func() { applyLearningAutoAllow = apply })
-	result := submitPermlearnWriteForTest(t, f)
+	result := submitPermlearnWriteForTest(t, f, apply)
 	if result.OK || result.Reason != permlearn.AutoAllowForgottenMessage {
 		t.Fatalf("forgotten-write retry = %+v", result)
 	}

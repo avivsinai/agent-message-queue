@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -247,7 +248,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 	}
 	if q.Action == board.ActionPermlearnBlock || q.Action == board.ActionPermlearnWrite {
-		return submitPermlearnDecision(ctx, store, env, state, q, versionMatches)
+		return submitPermlearnDecision(ctx, store, env, state, q, claude.ApplyLearningAutoAllow, versionMatches)
 	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {

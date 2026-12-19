@@ -19,8 +19,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-var applyLearningAutoAllow = claude.ApplyLearningAutoAllow
-
 type permlearnDigestDocument struct {
 	Domain         string
 	Item           string
@@ -103,7 +101,8 @@ func permlearnAlreadyDecidedReason(decision *permlearn.Decision) string {
 	return fmt.Sprintf("permission-learning question was already decided: recorded kind %s", kind)
 }
 
-func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+func submitPermlearnDecision(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest,
+	apply func(*fsq.DeliveryRoot, string) error, versionMatches func(context.Context) bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	message, record, learningStore, err := boardLearningRecord(state, q.Item)
 	if err != nil {
@@ -184,7 +183,7 @@ func submitPermlearnDecision(ctx context.Context, store board.Store, env board.E
 		}
 	}
 	if decision.Kind == permlearn.KindWrite {
-		if err := applyLearningAutoAllow(learningStore.DeliveryRoot(), record.Question.ID); err != nil {
+		if err := apply(learningStore.DeliveryRoot(), record.Question.ID); err != nil {
 			log.Printf("amq-board: permission write %s: apply auto-mode rule: %v", record.Question.ID, err)
 			if errors.Is(err, permlearn.ErrAutoAllowForgotten) {
 				return refuse(permlearn.AutoAllowForgottenMessage)
