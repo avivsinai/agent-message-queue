@@ -485,6 +485,28 @@ func TestSetupPreviewNamesGrantedProviderAuthority(t *testing.T) {
 	}
 }
 
+func TestSetupPreviewRefusesUnknownAuthorityProviderWithoutWrites(t *testing.T) {
+	project := setupProjectFixture(t, "custom")
+	setupHarnessAdapters = func() []launch.HarnessAdapter {
+		return []launch.HarnessAdapter{setupValidatingFixtureAdapter{
+			setupFixtureAdapter: setupFixtureAdapter{name: "custom"},
+			validator:           launch.NewACPAdapter("amq"),
+		}}
+	}
+	before := setupTreeDigest(t, project)
+	steps := 0
+	setupCommitStepHook = func(string) error { steps++; return nil }
+	output, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"--agents", "custom", "--default-session", "collab", "--launcher-preference", "commands", "--preview", "--json"})
+	})
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), `authority for custom: unknown provider "custom"`) {
+		t.Fatalf("preview error=%v output=%q", err, output)
+	}
+	if steps != 0 || before != setupTreeDigest(t, project) {
+		t.Fatalf("refusal steps=%d changed=%t", steps, before != setupTreeDigest(t, project))
+	}
+}
+
 func TestSetupLayoutPreview(t *testing.T) {
 	for _, layout := range []string{launch.LayoutColumns, launch.LayoutMain} {
 		t.Run(layout, func(t *testing.T) {
