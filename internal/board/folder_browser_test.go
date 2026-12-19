@@ -1,7 +1,9 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +70,7 @@ func TestFolderBrowserRequiresWriteToken(t *testing.T) {
 // Review finding: hidden and Library folders appeared in folder listings.
 func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	home := t.TempDir()
-	for _, path := range []string{"code/storefront", "code/docs-site", "code/sandbox", "code/.hidden", "Library"} {
+	for _, path := range []string{"code/storefront", "code/docs-site", "code/sandbox", "code/.hidden", "Library", "library", "LIBRARY"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -94,8 +96,8 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 		t.Fatalf("file or hidden data leaked: %s", body)
 	}
 	_, _, homeBody := folderBrowserRequest(t, live, home, "~", "", "write-token")
-	if strings.Contains(homeBody, "Library") {
-		t.Fatalf("Library was listed: %s", homeBody)
+	if strings.Contains(homeBody, "Library") || strings.Contains(homeBody, "library") {
+		t.Fatalf("case-insensitive Library was listed: %s", homeBody)
 	}
 	for _, item := range folderObjects(t, payload, "folders") {
 		if item["name"] == "sandbox" && item["git"] != false {
@@ -166,13 +168,13 @@ func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 // Review finding: typed paths could enumerate hidden folders.
 func TestFolderBrowserRefusesHiddenTypedPaths(t *testing.T) {
 	home := t.TempDir()
-	for _, path := range []string{".ssh/keys", "Library/secret", "visible/.config/secret"} {
+	for _, path := range []string{".ssh/keys", "Library/secret", "library/secret", "LIBRARY/secret", "visible/.config/secret"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	live := &Live{WriteToken: "write-token"}
-	for _, path := range []string{"~/.ssh", "~/Library", "~/visible/.config"} {
+	for _, path := range []string{"~/.ssh", "~/Library", "~/library", "~/LIBRARY", "~/visible/.config"} {
 		status, _, body := folderBrowserRequest(t, live, home, path, "", "write-token")
 		if status != http.StatusBadRequest || strings.Contains(body, "secret") || strings.Contains(body, "keys") {
 			t.Fatalf("hidden path %q status = %d, body = %s", path, status, body)
@@ -287,8 +289,9 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	recent := filepath.Join(home, "recent")
 	nonGit := filepath.Join(home, "not-a-repository")
 	service := filepath.Join(home, "monorepo", "service")
+	evil := filepath.Join(home, "evil")
 	outside := t.TempDir()
-	for _, path := range []string{configured, recent, nonGit, service, outside} {
+	for _, path := range []string{configured, recent, nonGit, service, evil, outside} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -302,13 +305,18 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(outside, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(evil, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(home, "monorepo", ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
 	usedAt := time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC)
 	writeFolderTeamAction(t, state, "A-00000000-000000000001", recent, usedAt)
-	live := &Live{WriteToken: "write-token", model: Model{Dir: state, Config: Config{TeamRoots: []TeamRepository{
+	writeFolderTeamAction(t, state, "A-00000000-000000000002", evil, usedAt.Add(time.Hour))
+	live := &Live{WriteToken: "write-token", StoreDir: state, model: Model{Config: Config{TeamRoots: []TeamRepository{
+		{Name: "recent", ProjectRoot: recent},
 		{Name: "configured", ProjectRoot: configured},
 		{Name: "not-git", ProjectRoot: nonGit},
 		{Name: "service", ProjectRoot: service},
@@ -321,6 +329,12 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	items := folderObjects(t, payload, "repositories")
 	if len(items) != 4 {
 		t.Fatalf("repositories = %#v", items)
+	}
+	// Review finding: a configured alias does not validate a different recent path.
+	for _, item := range items {
+		if item["path"] == "~/evil" {
+			t.Fatalf("forged recent path was accepted for a configured alias: %#v", item)
+		}
 	}
 	if items[0]["path"] != "~/recent" || items[0]["used_at"] != usedAt.Format(time.RFC3339Nano) || items[0]["why"] != "Recent team" {
 		t.Fatalf("recent repository = %#v", items[0])
@@ -354,8 +368,8 @@ func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	}
 }
 
-// Review finding: refused plans appeared as recent, and unrelated actions consumed the recent-team cap.
-func TestFolderBrowserRecentTeamsRequireCompletionAndSkipOtherActions(t *testing.T) {
+// Review finding: the recent scan cap counts files read, including unrelated actions.
+func TestFolderBrowserRecentFileCapCountsReads(t *testing.T) {
 	home := t.TempDir()
 	completed := filepath.Join(home, "completed")
 	refused := filepath.Join(home, "refused")
@@ -378,14 +392,40 @@ func TestFolderBrowserRecentTeamsRequireCompletionAndSkipOtherActions(t *testing
 			t.Fatal(err)
 		}
 	}
-	live := &Live{WriteToken: "write-token", model: Model{Dir: state}}
+	live := &Live{WriteToken: "write-token", StoreDir: state, model: Model{Config: Config{TeamRoots: []TeamRepository{{Name: "recent", ProjectRoot: completed}}}}}
 	status, payload, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("recent status = %d, body = %s", status, body)
 	}
 	items := folderObjects(t, payload, "repositories")
-	if len(items) != 1 || items[0]["path"] != "~/completed" {
-		t.Fatalf("completed recent teams = %#v", items)
+	if len(items) != 1 || items[0]["path"] != "~/completed" || items[0]["why"] != "Configured" {
+		t.Fatalf("file cap did not bound reads before the older real record: %#v", items)
+	}
+}
+
+type folderCancelContext struct {
+	context.Context
+	remaining int
+}
+
+func (c *folderCancelContext) Err() error {
+	if c.remaining <= 0 {
+		return context.Canceled
+	}
+	c.remaining--
+	return nil
+}
+
+func TestFolderBrowserRecentScanStopsOnCancellation(t *testing.T) {
+	// Review finding: cancellation stops owner-action reads during the scan.
+	state := t.TempDir()
+	for index := 0; index < 8; index++ {
+		writeFolderTeamAction(t, state, fmt.Sprintf("A-%08x-%012x", index+1, index+1), filepath.Join("/home", "recent"), time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC))
+	}
+	ctx := &folderCancelContext{Context: context.Background(), remaining: 3}
+	teams, err := readFolderRecentTeams(ctx, state)
+	if !errors.Is(err, context.Canceled) || len(teams) >= 8 {
+		t.Fatalf("cancelled scan returned %d teams, %v", len(teams), err)
 	}
 }
 

@@ -58,7 +58,9 @@ func (v liveView) copy() liveView {
 }
 
 type Live struct {
-	WriteToken   string
+	WriteToken string
+	// StoreDir is the server-owned board state directory used for trusted recents.
+	StoreDir     string
 	AnswerNotice string
 	Submit       SubmitAnswer
 	// Gate handles only strict tool-approval decisions through the server's

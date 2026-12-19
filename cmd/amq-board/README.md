@@ -234,7 +234,11 @@ permission, or saved-default controls. **Recent and detected** uses the
 authenticated `GET /<token>/folders` endpoint. A configured folder selects its
 repository by name. An unconfigured folder shows the existing `amq-board team
 roots add <path> ...` guidance and never adds a root. Browser paths are
-presentation-only and never enter the launch payload.
+presentation-only and never enter the launch payload. Its JSON response has
+`path`, optional `parent`, `repositories`, `folders`, and `truncated`.
+Repository entries have `name`, `why`, optional `path`, `git`, and `used_at`.
+Folder entries have `name`, `path`, and `git`. Refused or unprobed roots omit
+`path` and `git` rather than exposing a path or claiming Git status.
 
 The endpoint requires the separate write token, lists folders only, and does
 not scan the disk for repositories. Typed paths stay under the owner home;

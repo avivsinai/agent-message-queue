@@ -111,7 +111,8 @@ func runServe(args []string) int {
 	host, signoffReason := "", ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
-		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
+		StoreDir: store.Dir,
+		Load:     func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			model := build(ctx, cfg)
 			status := passkeyStatus

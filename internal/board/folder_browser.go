@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -81,7 +82,11 @@ func (l *Live) handleFolderBrowser(w http.ResponseWriter, r *http.Request, host 
 	repositories := []folderRepository{}
 	if prefix == "" {
 		view := l.currentView()
-		repositories = folderRecentRepositories(root, view.model.Config.TeamRoots, view.model.Dir)
+		repositories, err = folderRecentRepositories(r.Context(), root, view.model.Config.TeamRoots, l.StoreDir)
+		if err != nil {
+			writeFolderBrowserError(w, http.StatusRequestTimeout, "folder read cancelled")
+			return
+		}
 	}
 	requested := query.Get("path")
 	if requested == "" {
@@ -157,7 +162,7 @@ func folderBrowserRelative(home, input string) (string, error) {
 
 func folderBrowserHiddenPath(rel string) bool {
 	for index, component := range strings.Split(rel, "/") {
-		if component != "." && strings.HasPrefix(component, ".") || index == 0 && component == "Library" {
+		if component != "." && strings.HasPrefix(component, ".") || index == 0 && strings.EqualFold(component, "Library") {
 			return true
 		}
 	}
@@ -203,7 +208,7 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 			scanned++
 			name := entry.Name()
 			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() || strings.HasPrefix(name, ".") ||
-				rel == "." && name == "Library" || !folderBrowserPrefix(name, prefix) {
+				rel == "." && strings.EqualFold(name, "Library") || !folderBrowserPrefix(name, prefix) {
 				continue
 			}
 			if len(folders) >= folderBrowserResultLimit {
@@ -260,11 +265,23 @@ func folderBrowserParent(rel string) string {
 	return folderBrowserDisplayPath(parent)
 }
 
-func folderRecentRepositories(root *os.Root, configured []TeamRepository, state string) []folderRepository {
+func folderRecentRepositories(ctx context.Context, root *os.Root, configured []TeamRepository, state string) ([]folderRepository, error) {
 	candidates := make([]folderRepository, 0, len(configured))
-	for _, recent := range readFolderRecentTeams(state) {
-		if repository, ok := folderRepositoryAt(root, recent.projectRoot); ok {
-			repository.name = recent.name
+	matched := map[string]TeamRepository{}
+	for _, repository := range configured {
+		matched[repository.Name+"\x00"+filepath.Clean(repository.ProjectRoot)] = repository
+	}
+	recents, err := readFolderRecentTeams(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	for _, recent := range recents {
+		configured, ok := matched[recent.name+"\x00"+filepath.Clean(recent.projectRoot)]
+		if !ok {
+			continue
+		}
+		if repository, ok := folderRepositoryAt(root, configured.ProjectRoot); ok {
+			repository.name = configured.Name
 			repository.why = "Recent team"
 			repository.usedAt = recent.created
 			candidates = append(candidates, repository)
@@ -297,7 +314,7 @@ func folderRecentRepositories(root *os.Root, configured []TeamRepository, state 
 		}
 		return strings.Compare(a.name, b.name)
 	})
-	return repositories
+	return repositories, nil
 }
 
 type folderRecentTeam struct {
@@ -306,22 +323,26 @@ type folderRecentTeam struct {
 	created     time.Time
 }
 
-func readFolderRecentTeams(state string) []folderRecentTeam {
+func readFolderRecentTeams(ctx context.Context, state string) ([]folderRecentTeam, error) {
 	if state == "" {
-		return nil
+		return nil, nil
 	}
 	entries, err := os.ReadDir(filepath.Join(state, "owner-actions"))
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	store := Store{Dir: state}
 	teams := []folderRecentTeam{}
-	for index := len(entries) - 1; index >= 0 && len(teams) < folderRecentScanLimit; index-- {
+	for index, read := len(entries)-1, 0; index >= 0 && read < folderRecentScanLimit; index-- {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entry := entries[index]
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
 		if entry.Type()&os.ModeSymlink != 0 || !ok || !validOwnerActionID(id) {
 			continue
 		}
+		read++
 		record, found, err := store.readOwnerAction(id)
 		if err != nil || !found || record.State != "complete" || len(record.Payload) == 0 {
 			continue
@@ -331,7 +352,7 @@ func readFolderRecentTeams(state string) []folderRecentTeam {
 			teams = append(teams, team)
 		}
 	}
-	return teams
+	return teams, nil
 }
 
 func decodeFolderRecentTeam(raw json.RawMessage) (folderRecentTeam, bool) {
