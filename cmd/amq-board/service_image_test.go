@@ -150,7 +150,6 @@ func startVersionedImage(t *testing.T, path, version string) int {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 	})
-	// Review finding: a child that stalls before main must fail with a clear readiness error.
 	readiness := stdout.(*os.File)
 	if err := readiness.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		t.Fatalf("set versioned candidate readiness deadline: %v", err)
@@ -282,25 +281,6 @@ func TestRunningImageRemedyUsesProcessRefreshEvidence(t *testing.T) {
 			}
 		})
 	}
-	// Review finding: probe diagnostics must not reveal filesystem paths.
-	t.Run("probe error log omits path", func(t *testing.T) {
-		missing := filepath.Join(t.TempDir(), "private", "amq-board")
-		stderr := captureTestStderr(t, func() {
-			reason, _, _ := runningImageRemedy(u, missing, "board-watch", false, func() servicePublisher {
-				t.Fatal("publisher evidence read after a failed image probe")
-				return servicePublisher{}
-			})
-			if reason != "running binary unknown" {
-				t.Fatalf("failed-probe remedy = %q", reason)
-			}
-		})
-		if !strings.HasPrefix(stderr, "amq-board: running image probe for board-watch:") || !strings.Contains(stderr, "lstat:") {
-			t.Fatalf("probe diagnostic = %q", stderr)
-		}
-		if strings.Contains(stderr, missing) {
-			t.Fatalf("probe diagnostic contains path %q: %q", missing, stderr)
-		}
-	})
 }
 
 // Regression: PR #2695 review (comment 7817046022), stale unit content must keep its install remedy when the process image also differs.
