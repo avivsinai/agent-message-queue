@@ -221,6 +221,26 @@ that New team uses. It preserves existing values and other roots, refuses
 invalid JSON and duplicate names or roots, and atomically updates only the
 user file. With no roots, New team prints this command form.
 
+`amq team new` and `amq team defaults` are not supported on Windows because
+native Windows terminal supervision is not a contract; see
+[#891](https://github.com/avivsinai/agent-message-queue/issues/891).
+
+`amq team defaults` saves owner-only lead, coder, and launcher defaults in
+`~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
+worktree, prints one schema-2 launch preview, and asks for Enter once before
+creation. `--dry-run` stops without writes and `--plan` prints the preview as
+JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`. The token
+covers the versioned trust question, plan, executable, wrapper, reviewer, and
+terminal-only trust facts. The question binds the session, project, and
+required-action choices, not the internal subject digest whose session identity
+exists only after session create. `--mission -` requires that form because interactive confirmation owns
+stdin. After confirmation, Ctrl-C and SIGHUP stay active until launch commit. After commit,
+they are ignored until the stated deadline while Mission delivery finishes.
+`--action-id` resumes a saved action and `--choice ITEM=OPTION` answers a launch
+choice. Resume fills the default mission; a custom mission must be given again
+with `--mission` before any write. Both commands use the matching `amq-board`
+sibling and owner proof.
+
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
 Each root entry has `name`, absolute `project_root`, optional `base`,
@@ -228,9 +248,9 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `default_coders`, optional `harness_models`, and `launcher_preference`.
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
-dropping the root. Agy roots are available only to schema-2 planning, whose
-writer is gated off this release; the legacy roots helper and schema-1 browser
-creation refuse agy, and schema-1 New team views omit those roots. Saved-action
+dropping the root. Agy roots are available to schema-2 planning and creation.
+The legacy roots helper and schema-1 browser creation refuse agy, and schema-1
+New team views omit those roots. Saved-action
 recovery reads its own plan, not the current
 roots. A schema-2 launcher choice must already be in the root's
 `launcher_preference`; the choice moves first and the remaining configured
@@ -251,7 +271,9 @@ Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
 session root before any lookup, reservation, or write. A marked agent session
 or conflicting root pin gets HTTP 403 before mutation.
 
-One Start confirms setup and the exact initial launch trust subject. Before
+One Start confirms setup and the exact initial launch trust subject. The
+browser creates only schema-1 teams. A schema-2 action without the CLI's exact
+preview trust refuses before reservation. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action

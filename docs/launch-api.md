@@ -939,6 +939,12 @@ other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
 `unsupported` with reason `session_declared` for the same reservation, with or
 without the child, before provider execution or filesystem mutation.
 
+`launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
+facts derived from the same internal result. The board's owner terminal compares
+executable, wrapper, approvals-reviewer, and terminal-only facts before trust
+and Apply. These detailed fields are excluded from subject JSON and do not change the
+launchapi contract or its version.
+
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes
 nothing. Each provider probes with its own arguments: Codex runs `--version`,

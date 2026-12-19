@@ -1,0 +1,539 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+func TestTeamNewRepositorySelectsCanonicalGitTopLevel(t *testing.T) {
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	subdir := filepath.Join(project, "one", "two")
+	if err := os.MkdirAll(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: project}
+	selected, err := teamNewRepository(subdir, "", []board.TeamRepository{repository})
+	if err != nil || selected.ProjectRoot != project {
+		t.Fatalf("selected = %+v, err=%v", selected, err)
+	}
+	byName, err := teamNewRepository(t.TempDir(), "demo", []board.TeamRepository{repository})
+	if err != nil || byName.Name != "demo" {
+		t.Fatalf("named selection = %+v, err=%v", byName, err)
+	}
+}
+
+func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
+	defaults := teamDefaults{Launcher: "ghostty", Seats: []board.TeamCreateSeat{
+		{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
+		{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+	}}
+	repository := board.TeamRepository{Name: "demo", Harness: "claude"}
+	request, err := teamNewRequest(teamNewOptions{coders: -1}, defaults, true, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Name != "demo" || request.Launcher != "ghostty" || request.Mission != teamNewDefaultMission || len(request.Seats) != 3 {
+		t.Fatalf("request = %+v", request)
+	}
+	request, err = teamNewRequest(teamNewOptions{name: "mixed", coders: 1, harness: "codex", coderModel: "gpt-5.5", launcher: "tmux"}, defaults, true, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Name != "mixed" || len(request.Seats) != 2 || request.Seats[1].Harness != "codex" || request.Seats[1].Model != "gpt-5.5" || request.Launcher != "tmux" {
+		t.Fatalf("override request = %+v", request)
+	}
+	request, err = teamNewRequest(teamNewOptions{coders: 0}, defaults, true, repository)
+	if err != nil || len(request.Seats) != 1 {
+		t.Fatalf("lead-only request = %+v, err=%v", request, err)
+	}
+	mixed := teamDefaults{Launcher: "tmux", Seats: []board.TeamCreateSeat{
+		{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
+		{Type: "coder", Harness: "codex", Model: "gpt-5.5"},
+		{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		{Type: "coder", Harness: "agy", Model: "gemini-3-pro"},
+	}}
+	request, err = teamNewRequest(teamNewOptions{coders: 3}, mixed, true, repository)
+	if err != nil || !slices.Equal(request.Seats, mixed.Seats) {
+		t.Fatalf("mixed defaults changed at the same count: request=%+v err=%v", request, err)
+	}
+	if _, err := teamNewRequest(teamNewOptions{coders: 2}, mixed, true, repository); err == nil || !strings.Contains(err.Error(), "mixed coder defaults") {
+		t.Fatalf("mixed resize error = %v", err)
+	}
+	request, err = teamNewRequest(teamNewOptions{coders: 2, harness: "codex", coderModel: "gpt-5.5"}, mixed, true, repository)
+	if err != nil || len(request.Seats) != 3 || request.Seats[1].Harness != "codex" || request.Seats[2].Harness != "codex" {
+		t.Fatalf("mixed explicit resize = %+v, err=%v", request, err)
+	}
+}
+
+// Review finding: --lead without saved defaults sliced an empty defaults list.
+func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
+	request, err := teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands", "tmux", "ghostty"}})
+	if err != nil || len(request.Seats) != 1 || request.Seats[0].Harness != "claude" || request.Launcher != "tmux" {
+		t.Fatalf("request = %+v, err=%v", request, err)
+	}
+	_, err = teamNewRequest(teamNewOptions{name: "demo", lead: "claude:claude-opus-5-5", coders: -1}, teamDefaults{}, false,
+		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands"}})
+	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "no managed launcher") {
+		t.Fatalf("no managed launcher error = %v", err)
+	}
+}
+
+func fakeTeamNewPrepare(project string) teamNewDetailedPrepareFunc {
+	return func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		participants := make([]launchapi.ParticipantPreviewV1, 0, len(request.Intent.Participants))
+		detailed := launchapi.PrepareDetails{Participants: make([]launchapi.PrepareParticipantDetails, 0, len(request.Intent.Participants))}
+		for _, participant := range request.Intent.Participants {
+			argv := append([]string{filepath.Join("/fake", participant.Executable)}, participant.Args...)
+			preview := launchapi.ParticipantPreviewV1{Handle: participant.Handle, Provider: filepath.Base(participant.Executable), Runnable: true,
+				Command: &launchapi.CommandV1{Argv: argv, Cwd: project, EnvOverlay: map[string]string{"TOKEN": "do-not-print"}}}
+			if participant.Worktree != nil {
+				preview.Worktree = &launchapi.WorktreePreviewV1{Path: participant.Worktree.Path}
+			}
+			participants = append(participants, preview)
+			detailed.Participants = append(detailed.Participants, launchapi.PrepareParticipantDetails{Handle: participant.Handle,
+				Executable: &launchapi.PrepareExecutableIdentity{Consulted: preview.Command.Argv[0], Identity: json.RawMessage(`"identity-` + participant.Handle + `"`)}})
+		}
+		return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			Outcome: launchapi.PrepareOutcomeReady, SubjectDigest: "sha256:" + strings.Repeat("4", 64), PlanDigest: "sha256:" + strings.Repeat("a", 64),
+			Preview: launchapi.PreviewV1{Target: request.Target, Backend: request.Launcher, Participants: participants}}, detailed, nil
+	}
+}
+
+func teamNewTestTree(t *testing.T, root string) string {
+	t.Helper()
+	lines := []string{}
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			lines = append(lines, fmt.Sprintf("dir %s %04o", relative, info.Mode().Perm()))
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, fmt.Sprintf("link %s %s", relative, target))
+		default:
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, fmt.Sprintf("file %s %04o %x", relative, info.Mode().Perm(), sha256.Sum256(data)))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func writeTeamNewHostID(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
+	if err := os.WriteFile(path, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func installTeamNewFakeProviders(t *testing.T) {
+	t.Helper()
+	fakeBin := t.TempDir()
+	scripts := map[string]string{
+		"claude": "#!/bin/sh\necho '2.1.233 (Claude Code)'\n",
+		"codex":  "#!/bin/sh\ncase \"$1\" in\n  --version) echo 'codex-cli 0.163.0' ;;\n  --help) echo 'resume' ;;\n  resume) echo '[SESSION_ID]' ;;\nesac\n",
+		"pi":     "#!/bin/sh\ncase \"$1\" in\n  --version) echo '1.2.0' ;;\n  --help) echo '--session-id' ;;\nesac\n",
+		"agy":    "#!/bin/sh\ncase \"$1\" in\n  --version) echo '1.5.20' ;;\n  --help) echo '--conversation --input-format --output-format' ;;\nesac\n",
+		"tmux":   "#!/bin/sh\nif [ \"$1\" = -V ]; then echo 'tmux 3.5a'; exit 0; fi\nexit 1\n",
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+}
+
+func TestTeamNewHostIDReadOnlyRefusesMissingWithoutWrites(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := boardHostIDReadOnly(t.Context()); exitcode.GetExitCode(err) != 6 {
+		t.Fatalf("missing host identity error = %v", err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("read-only host identity wrote HOME: entries=%v err=%v", entries, err)
+	}
+}
+
+// Observed in this change's pre-PR end-to-end run: fake Prepare hid
+// base_root_unauthorized and dry-run sync published freshness.json.
+func TestTeamNewDryRunCommandUsesDefaultsAndWritesNothing(t *testing.T) {
+	models := map[string]string{"claude": "claude-opus-5-5", "codex": "gpt-5.5", "pi": "openai/gpt-5.5:high", "agy": "gemini-3-pro"}
+	for _, test := range []struct {
+		name      string
+		harnesses [2]string
+	}{
+		{name: "claude lead codex coder", harnesses: [2]string{"claude", "codex"}},
+		{name: "pi lead agy coder", harnesses: [2]string{"pi", "agy"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			installTeamNewFakeProviders(t)
+			fixture := newTeamCreateTestEnvWithMode(t, "")
+			writeTeamNewHostID(t)
+			for _, args := range [][]string{{"init", "-q", fixture.project}, {"-C", fixture.project, "-c", "user.email=a@b", "-c", "user.name=a", "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "init"}} {
+				if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, output)
+				}
+			}
+			repository := board.TeamRepository{Name: "alpha", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
+				Models: map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
+				HarnessModels: map[string]map[string]string{
+					"claude": {"opus": "claude-opus-5-5"}, "codex": {"gpt": "gpt-5.5"},
+					"pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"},
+				}, LauncherPreference: []string{"tmux", "commands"}}
+			rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), rawConfig, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var defaultsOutput bytes.Buffer
+			if err := runTeamDefaults([]string{"--lead", test.harnesses[0] + ":" + models[test.harnesses[0]], "--coders", "1:" + test.harnesses[1] + ":" + models[test.harnesses[1]], "--launcher", "tmux"}, &defaultsOutput); err != nil {
+				t.Fatal(err)
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sibling := filepath.Join(filepath.Dir(self), "amq")
+			script := "#!/bin/sh\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
+			if err := os.WriteFile(sibling, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(sibling) })
+			previousVersion := version
+			version = "test-version"
+			t.Cleanup(func() { version = previousVersion })
+			resolve := func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error) {
+				return fixture.store, fixture.env, fixture.state, nil
+			}
+			before := []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
+			var stdout bytes.Buffer
+			if err := runTeamNewPreview(teamNewOptions{dryRun: true, plan: true, coders: -1, repo: fixture.project}, strings.NewReader(""), &stdout, resolve); err != nil {
+				t.Fatal(err)
+			}
+			after := []string{teamNewTestTree(t, fixture.store.Dir), teamNewTestTree(t, fixture.project), teamNewTestTree(t, os.Getenv("HOME"))}
+			if !slices.Equal(before, after) {
+				t.Fatalf("dry run wrote files\nbefore=%v\nafter=%v", before, after)
+			}
+			var preview teamNewPreview
+			if err := json.Unmarshal(stdout.Bytes(), &preview); err != nil {
+				t.Fatalf("preview JSON: %v: %s", err, stdout.String())
+			}
+			if preview.Outcome != launchapi.PrepareOutcomeReady && preview.Outcome != launchapi.PrepareOutcomeActionRequired ||
+				!strings.HasPrefix(preview.PlanDigest, "sha256:") || len(preview.Seats) != 2 {
+				t.Fatalf("preview = %+v", preview)
+			}
+			for i, seat := range preview.Seats {
+				if seat.Harness != test.harnesses[i] || !filepath.IsAbs(seat.Executable) || seat.ExecutableIdentity == "" {
+					t.Fatalf("seat = %+v", seat)
+				}
+			}
+			if bytes.Contains(stdout.Bytes(), []byte("fleet_data")) {
+				t.Fatalf("preview exposed private data: %s", stdout.String())
+			}
+			var human bytes.Buffer
+			if err := printTeamNewPreview(&human, preview); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(human.String(), "Outcome: "+preview.Outcome) {
+				t.Fatalf("human preview = %q", human.String())
+			}
+		})
+	}
+}
+
+func teamNewPreviewFixture(t *testing.T) (teamCreateTestEnv, board.TeamRepository, board.TeamCreateRequest) {
+	t.Helper()
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	writeTeamNewHostID(t)
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
+		Models: map[string]string{"lead": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}}
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}}
+	return fixture, repository, request
+}
+
+// Observed in this change's pre-PR end-to-end run without tmux: Prepare
+// returned launcher_not_available but the preview printed a successful digest.
+func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
+	t.Run("launcher", func(t *testing.T) {
+		fixture, repository, request := teamNewPreviewFixture(t)
+		cfg, _ := loadConfig(fixture.project)
+		prepare := fakeTeamNewPrepare(fixture.project)
+		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+			result, _, err := prepare(ctx, request)
+			result.Outcome, result.Reason = launchapi.PrepareOutcomeUnsupported, "launcher_not_available"
+			return result, launchapi.PrepareDetails{}, err
+		}
+		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
+		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), "launcher_not_available") {
+			t.Fatalf("unsupported Prepare error = %v", err)
+		}
+	})
+	// Observed in this change's pre-PR end-to-end run with codex-cli 0.1.0:
+	// the unsupported seat had no command while the overall plan needed trust.
+	t.Run("participant", func(t *testing.T) {
+		fixture, repository, request := teamNewPreviewFixture(t)
+		request.Seats[0].Harness = "codex"
+		request.Seats[0].Model = "gpt-5.5"
+		repository.HarnessModels = map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}}
+		cfg, _ := loadConfig(fixture.project)
+		prepare := fakeTeamNewPrepare(fixture.project)
+		unsupported := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+			result, detailed, err := prepare(ctx, request)
+			result.Outcome = launchapi.PrepareOutcomeActionRequired
+			result.Preview.Participants[0].PlannedOutcome = launchapi.PrepareOutcomeUnsupported
+			result.Preview.Participants[0].Command = nil
+			return result, detailed, err
+		}
+		_, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, unsupported)
+		if exitcode.GetExitCode(err) != 6 || !strings.Contains(err.Error(), request.Name+"-lead (codex)") || !strings.Contains(err.Error(), "installed harness") {
+			t.Fatalf("unsupported participant error = %v", err)
+		}
+	})
+}
+
+func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, fakeTeamNewPrepare(fixture.project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := preview.Plan
+	plan.Fleet.Agents[0].Wrapper = &launch.Wrapper{Executable: "/opt/team-wrapper", Args: []string{"--profile", "lead"}}
+	prepareRequest, err := teamPrepareRequest(plan, fixture.store, fixture.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(t.Context(), prepareRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"wrapper-id"`)}
+	detailed.Participants[0].ApprovalReviewer = "reviewer"
+	detailed.Participants[0].TerminalOnlyReason = "daemon seat"
+	prepared.Preview.Participants[0].Command.Argv = append(prepared.Preview.Participants[0].Command.Argv, "--dangerously-skip-permissions")
+	expected, seats, err := teamNewTrustFacts(plan, request, prepared, detailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.Expected, preview.Seats = expected, seats
+	token, err := teamNewTrustToken(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*teamNewExpectedTrust)
+	}{
+		{name: "launcher", change: func(facts *teamNewExpectedTrust) { facts.Launcher = "commands" }},
+		{name: "trust requirement", change: func(facts *teamNewExpectedTrust) { facts.TrustRequired = true }},
+		{name: "trust session", change: func(facts *teamNewExpectedTrust) { facts.TrustSession = "changed" }},
+		{name: "trust project", change: func(facts *teamNewExpectedTrust) { facts.TrustProjectRoot = "changed" }},
+		{name: "trust action kind", change: func(facts *teamNewExpectedTrust) {
+			facts.TrustActions = append(facts.TrustActions, teamNewTrustAction{Kind: "changed", AllowedDecisions: []string{"deny"}})
+		}},
+		{name: "executable identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].ExecutableIdentity = "changed" }},
+		{name: "wrapper", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].Wrapper = "changed" }},
+		{name: "wrapper identity", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].WrapperIdentity = "changed" }},
+		{name: "approvals reviewer", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].ApprovalReviewer = "changed" }},
+		{name: "terminal only", change: func(facts *teamNewExpectedTrust) { facts.Seats[0].TerminalOnlyReason = "changed" }},
+	} {
+		t.Run("token covers "+test.name, func(t *testing.T) {
+			changed := expected
+			changed.Seats = append([]teamNewSeatTrust(nil), expected.Seats...)
+			test.change(&changed)
+			changedToken, err := teamNewTrustToken(changed)
+			if err != nil || changedToken == token {
+				t.Fatalf("%s did not change trust token: %q", test.name, changedToken)
+			}
+		})
+	}
+	var output bytes.Buffer
+	if err := printTeamNewPreview(&output, preview); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"/opt/team-wrapper --profile lead", "wrapper-id", "approvals reviewer: reviewer", "terminal only: daemon seat", "--dangerously-skip-permissions"} {
+		if !strings.Contains(output.String(), text) {
+			t.Fatalf("preview omitted %q: %s", text, output.String())
+		}
+	}
+}
+
+func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
+	for _, test := range []struct {
+		name, fact          string
+		withoutInitialTrust bool
+		mutate              func(*launchapi.PrepareResultV1, *launchapi.PrepareParticipantDetails)
+	}{
+		{name: "trust requirement removed", fact: "trust requirement", mutate: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareParticipantDetails) {
+			prepared.RequiredActions = nil
+		}},
+		{name: "trust requirement added", fact: "trust requirement", withoutInitialTrust: true,
+			mutate: func(_ *launchapi.PrepareResultV1, _ *launchapi.PrepareParticipantDetails) {}},
+		{name: "trust question", fact: "trust question", mutate: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareParticipantDetails) {
+			prepared.RequiredActions[0].AllowedDecisions = []launchapi.DecisionChoiceV1{launchapi.DecisionDeny}
+		}},
+		{name: "executable identity", fact: "executable identity", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
+			participant.Executable.Identity = json.RawMessage(`"changed"`)
+		}},
+		{name: "wrapper identity", fact: "wrapper identity", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
+			participant.Wrapper.Identity = json.RawMessage(`"changed"`)
+		}},
+		{name: "approvals reviewer", fact: "approvals reviewer", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
+			participant.ApprovalReviewer = "changed"
+		}},
+		{name: "terminal only reason", fact: "terminal-only reason", mutate: func(_ *launchapi.PrepareResultV1, participant *launchapi.PrepareParticipantDetails) {
+			participant.TerminalOnlyReason = "changed"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, repository, request := teamNewPreviewFixture(t)
+			cfg, _ := loadConfig(fixture.project)
+			prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+				if !test.withoutInitialTrust {
+					prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+						Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+				}
+				return prepared, detailed, err
+			}
+			preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.name == "wrapper identity" {
+				preview.Plan.Fleet.Agents[0].Wrapper = &launch.Wrapper{Executable: "/opt/team-wrapper"}
+				prepareRequest := launchapi.PrepareRequestV1{Launcher: preview.Plan.Launcher, Intent: launchapi.LaunchIntentV1{
+					Participants: []launchapi.ParticipantV1{{Handle: preview.Seats[0].Handle, Runnable: true,
+						Executable: "claude", Args: []string{"--model", "claude-opus-5-5"}}},
+				}}
+				prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(t.Context(), prepareRequest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"original"`)}
+				if !test.withoutInitialTrust {
+					prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+						Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+				}
+				preview.Expected, _, err = teamNewTrustFacts(preview.Plan, request, prepared, detailed)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			payload, err := json.Marshal(preview.Request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload)}
+			if _, found, err := fixture.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
+				t.Fatalf("reserve found=%t err=%v", found, err)
+			}
+			if err := teamSaveProgress(fixture.store, q, board.OwnerActionPending, teamSetupApplied, board.AnswerResult{ActionID: q.ActionID}, preview.Plan); err != nil {
+				t.Fatal(err)
+			}
+			applyCalls := 0
+			operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
+			operations.expectedTrust = &preview.Expected
+			operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+				prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+					Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
+				if test.name == "wrapper identity" {
+					detailed.Participants[0].Wrapper = &launchapi.PrepareExecutableIdentity{Identity: json.RawMessage(`"original"`)}
+				}
+				test.mutate(&prepared, &detailed.Participants[0])
+				return prepared, detailed, err
+			}
+			result := runTeamLaunch(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: teamSetupApplied}, q, preview.Plan, operations)
+			if !strings.Contains(result.Reason, test.fact) || !strings.Contains(result.Reason, q.ActionID) || applyCalls != 0 {
+				t.Fatalf("drift result = %+v, apply calls = %d", result, applyCalls)
+			}
+		})
+	}
+}
+
+func TestTeamNewOwnerProofBeforeAnyFileAccess(t *testing.T) {
+	for _, command := range []string{"new", "defaults"} {
+		t.Run(command, func(t *testing.T) {
+			clearTeamOwnerEnvironment(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("AM_ME", "coder")
+			var err error
+			if command == "new" {
+				var stdout bytes.Buffer
+				code := runTeamNew([]string{"--dry-run"}, strings.NewReader(""), &stdout)
+				if code != 5 {
+					t.Fatalf("team new exit = %d", code)
+				}
+			} else {
+				err = runTeamDefaults([]string{"--reset"}, &bytes.Buffer{})
+				if exitcode.GetExitCode(err) != 5 {
+					t.Fatalf("team defaults error = %v", err)
+				}
+			}
+			entries, readErr := os.ReadDir(home)
+			if readErr != nil || len(entries) != 0 {
+				t.Fatalf("agent call accessed HOME: entries=%v err=%v", entries, readErr)
+			}
+		})
+	}
+}
+
+// #2690: schema-2 catalogs must not fall back to another harness.
+func TestTeamNewAbsentHarnessCatalogMeansNoCatalog(t *testing.T) {
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "mixed", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+		Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "codex", Model: "gpt-5.5"}}}
+	repository := board.TeamRepository{Name: "demo", Harness: "claude", Models: map[string]string{"lead": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}}
+	if _, _, err := teamFleet(request, teamActionRepository(request, repository)); err == nil {
+		t.Fatal("codex seat resolved without a codex catalog")
+	}
+}

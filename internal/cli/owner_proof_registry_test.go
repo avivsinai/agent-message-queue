@@ -46,6 +46,8 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"send",
 			"team close",
 			"team declare",
+			"team defaults",
+			"team new",
 			"team open",
 			"thread settle",
 		}},
