@@ -137,8 +137,6 @@ func projectToolPermission(root *fsq.DeliveryRoot, scope toolPermissionRoot, rec
 	decision := *record.Decision
 	var answer ToolPermissionAnswer
 	switch decision.Kind {
-	case permlearn.KindAllow, permlearn.KindTool, permlearn.KindTeach, permlearn.Kind("remember"):
-		answer = ToolPermissionRemembered
 	case permlearn.KindBlock:
 		answer = ToolPermissionBlocked
 	case permlearn.KindWrite:
@@ -147,7 +145,10 @@ func projectToolPermission(root *fsq.DeliveryRoot, scope toolPermissionRoot, rec
 			answer = ToolPermissionRuleWritten
 		}
 	default:
-		return ToolPermission{}, false
+		if !permlearn.RememberOnly(decision.Kind) {
+			return ToolPermission{}, false
+		}
+		answer = ToolPermissionRemembered
 	}
 	item := ToolPermission{ID: permlearn.SettingsRuleReference(root, record.Key), Pattern: permissionPattern(record.Event),
 		Project: scope.label, Risk: string(permlearn.Class(record.Event)),

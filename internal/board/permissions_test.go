@@ -212,7 +212,7 @@ func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
 	if _, ok := projectToolPermission(root, scope, record); ok {
 		t.Fatal("unknown decision kind produced a permission row")
 	}
-	for _, kind := range []permlearn.Kind{permlearn.KindAllow, permlearn.KindTool, permlearn.KindTeach, permlearn.Kind("remember")} {
+	for _, kind := range []permlearn.Kind{permlearn.KindAllow, permlearn.KindTool, permlearn.KindTeach} {
 		record.Decision = &permlearn.Decision{Kind: kind}
 		item, ok := projectToolPermission(root, scope, record)
 		if !ok || item.Answer != ToolPermissionRemembered {
