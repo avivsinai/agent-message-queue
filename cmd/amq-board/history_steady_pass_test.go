@@ -47,7 +47,7 @@ func (s *steadyCountingStore) OpenHistoryView() (io.ReadCloser, error) {
 	return nil, errors.New("open view unsupported")
 }
 
-// TestHistoryPublicationSteadyPassesAvoidFullMerge: bead 2677 slice A. Steady passes over a
+// TestHistoryPublicationSteadyPassesAvoidFullMerge: steady passes over a
 // large store — one transcript that grows, and a subagent transcript that
 // repeats a parent row — must arm the incremental merge and load a bounded
 // number of records, not rescan the store.
