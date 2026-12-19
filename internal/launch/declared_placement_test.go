@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -153,6 +154,57 @@ func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *te
 	result, err := Reconcile(req)
 	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Backend != LauncherTMux || result.Close != nil || rexLaunchedTabs(fake) != 1 {
 		t.Fatalf("rebind = %+v, %v, tabs = %d", result, err, rexLaunchedTabs(fake))
+	}
+}
+
+// rebindProfileBackend represents a changed launcher generation. It keeps the
+// concrete backend's create, inspect, close and launcher-pane implementations.
+type rebindProfileBackend struct{ Backend }
+
+func (b rebindProfileBackend) launcherPane() (string, error) {
+	return b.Backend.(launcherPaneFinder).launcherPane()
+}
+
+func (b rebindProfileBackend) Detect() DetectResult {
+	detect := b.Backend.Detect()
+	detect.Profile.Version++
+	return detect
+}
+
+// Review of PR #2752: a rebind discarded the launcher pane admitted before
+// close, then failed to resolve it after closing the layout that contained it.
+func TestRexRebindRefusesBeforeClosingTheLaunchersLayout(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	tab := fake.sessions[0].Windows[0]
+	req := rexReconcileRequest(t, b)
+	req.Placement = declaredCurrentWindow()
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("launch = %+v, %v", result, err)
+	}
+	before, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := tab.Panes[len(tab.Panes)-1].ID
+	for i := range tab.Panes {
+		if tab.Panes[i].ID == launcher {
+			tab.Panes[0], tab.Panes[i] = tab.Panes[i], tab.Panes[0]
+			break
+		}
+	}
+	req.Backends[LauncherRex] = rebindProfileBackend{Backend: b}
+	req.Rebind = true
+	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil {
+		t.Fatalf("rebind = %+v, %v", result, err)
+	}
+	if !strings.Contains(result.Detail, "outside the team") || rexLaunchedTabs(fake) != 0 {
+		t.Fatalf("remedy = %q, tabs = %d", result.Detail, rexLaunchedTabs(fake))
+	}
+	after, err := LoadBinding(req.Root)
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("binding after refusal = %+v, want %+v, %v", after, before, err)
 	}
 }
 
