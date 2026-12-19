@@ -4,9 +4,12 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
@@ -45,7 +48,7 @@ func prepareTeamLaunchRace(t *testing.T) (string, string, team.Record) {
 	t.Helper()
 	project, _ := launchCLIFixture(t, "collab")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -101,9 +104,45 @@ func TestDeclareAndLaunchAreSerializedByTheSessionLease(t *testing.T) {
 			declareErr = team.EnsureRecord(base, declaration)
 		}}
 		launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
-		_, _, err := captureEnvOutput(t, func() error {
+		amq, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var children sync.WaitGroup
+		childCtx, cancelChild := context.WithCancel(t.Context())
+		inner.afterCreate = func(created launch.CreateRequest) {
+			children.Add(1)
+			go func() {
+				defer children.Done()
+				agent := created.Plan.Agents[0]
+				ticket, loadErr := launch.LoadExecutionTicket(created.Root, agent.Handle)
+				if loadErr != nil {
+					t.Errorf("load launch ticket: %v", loadErr)
+					return
+				}
+				args := []string{"__launch-exec", "--root", created.Root.Base(), "--handle", agent.Handle, "--nonce", ticket.LaunchNonce, "--target", ticket.ProviderExecutable}
+				if ticket.Execution != nil {
+					encoded, encErr := encodeManagedExecutionOptions(*ticket.Execution)
+					if encErr != nil {
+						t.Errorf("encode execution: %v", encErr)
+						return
+					}
+					args = append(args, "--"+managedExecutionOptionsFlag, encoded)
+				}
+				args = append(append(args, "--"), ticket.TargetArgv...)
+				provider := exec.CommandContext(childCtx, amq, args...)
+				provider.Dir = ticket.Cwd
+				provider.Env = append(os.Environ(), cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1")
+				if _, runErr := provider.CombinedOutput(); runErr != nil && childCtx.Err() == nil {
+					t.Errorf("run launch child: %v", runErr)
+				}
+			}()
+		}
+		_, _, err = captureEnvOutput(t, func() error {
 			return runLaunch([]string{"--session", "collab", "--launcher", "tmux"})
 		})
+		cancelChild()
+		children.Wait()
 		if err != nil {
 			t.Fatalf("launch before declaration: %v", err)
 		}
