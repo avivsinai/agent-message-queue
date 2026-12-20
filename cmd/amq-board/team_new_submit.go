@@ -313,7 +313,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 			result.MarkOwnerIdentityRefusal()
 			return
 		}
-		if preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired {
+		if preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired && q.Item == "" {
 			signedDigest, credential := q.SignoffProof()
 			expected := board.TeamCreateSignoffDigest(credential, q.ActionID, preview.browserConfirmationDigest)
 			if credential == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(signedDigest)) != 1 {
@@ -324,6 +324,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 				result = board.AnswerResult{ActionID: q.ActionID, Reason: err.Error(), PasskeyRequired: true}
 				return
 			}
+			operations.confirmedTrust = true
 		}
 		result = submitTeamCreate(ctx, store, env, state, q, operations, versionMatches)
 	})
