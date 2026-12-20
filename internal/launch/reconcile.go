@@ -2358,9 +2358,6 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		// Resolve the launcher once, before close. In particular, do not probe a
 		// current_window launcher again after its old layout has closed.
 		placement, placementErr := admitCreatePlacement(*request, selected, backend)
-		if placementErr == nil && placement != nil {
-			placementErr = rebindCloseLauncherRefusal(*placement, binding)
-		}
 		if placementErr != nil {
 			markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
 			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
@@ -2377,6 +2374,14 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
+			if placement != nil {
+				if err := rebindCloseLauncherRefusal(*placement, binding, selected); err != nil {
+					markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
+					result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
+					result.Backend, result.Detail = selected, err.Error()
+					return selected, backend, detect, false, nil
+				}
+			}
 			*outcomeReported = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			result.Close = &closed
