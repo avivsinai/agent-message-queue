@@ -52,9 +52,9 @@ func testExecutable(t *testing.T, name string) (string, string) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	target := "/usr/bin/true"
+	target := "/usr/bin/sleep"
 	if _, err := os.Stat(target); err != nil {
-		target = "/bin/true"
+		target = "/bin/sleep"
 	}
 	executable := filepath.Join(bin, name)
 	if err := os.Symlink(target, executable); err != nil {

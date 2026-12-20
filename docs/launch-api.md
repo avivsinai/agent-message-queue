@@ -510,7 +510,7 @@ Each provider owns its conversation identity:
 
 ### Native conversation adoption core
 
-A Claude or pi seat may add an optional exact native UUID,
+A Claude, pi, or agy seat may add an optional exact native UUID,
 `adopt_conversation: "11111111-1111-4111-8111-111111111111"`, in committed
 `.amq/launch.json`. It is part of the participant's ordinary trust subject. A directly declared
 seat or a role-based seat can carry it. A shared role file
@@ -523,8 +523,11 @@ write to a source harness, and it must not emit transcript text. Live,
 ambiguous, unreadable, mismatched, or incomplete sources refuse with exit 6.
 An unverified provider, or a provider without a registered inspector, refuses
 before tickets, launch state, or backends are created. The CLI registers the
-Claude and pi inspectors. A launch API caller without a registered inspector
-fails closed. Provider-specific proof types use this interface.
+Claude, pi, and agy inspectors. A launch API caller without a registered
+inspector fails closed. Provider-specific proof types use this interface.
+Codex native adoption is a temporary missing-inspector limit and refuses
+`adoption_provider_unsupported` until the Codex resume-proof work adds an
+inspector.
 
 A successful proof uses the adapter's ordinary `PlanResume`, then the existing
 ticket, journal, lease, and acknowledgement lifecycle. The exact native UUID is
@@ -583,6 +586,37 @@ not supported because the native all-projects selector can change a process's
 active conversation without changing its argv or cwd. On Linux the inspector
 also requires the initial PID namespace, an unrestricted procfs, and the
 capabilities needed to establish that visibility; otherwise adoption refuses.
+
+### agy native source proof
+
+agy adoption requires installed agy 1.5.32 or newer so AMQ can require the
+verified metadata layout. This minimum installed-version floor does not prove
+which agy version wrote an existing conversation. The inspector reads the
+declared `ANTIGRAVITY_APP_DATA_DIR`,
+the launcher process environment's value when the seat does not declare one,
+or `~/.gemini/antigravity-cli`. It requires the per-conversation SQLite DB and
+transcript to predate the current OS boot. It also requires full host process
+visibility and zero agy processes, then repeats the file and process checks
+before the claim commits. SQLite opens only a private DB/WAL copy read-write,
+including a WAL-mode DB whose clean exit left no sidecars. The DB and WAL each
+have a 256 MiB copy limit. The inspector never opens the provider DB in place
+or creates provider sidecars. `sqlite3` must be available on `PATH`; a missing
+tool refuses with `adoption_source_unreadable`.
+
+The exact cwd comes from the `trajectory_metadata_blob` row `id=main`, not the
+summary display name. All workspace URIs must name the same declared
+directory and stable directory identity. Only protobuf fields 5 and 6 prove
+parent or root links; field 3 is opaque. The transcript must end with a
+completed `MODEL / PLANNER_RESPONSE / DONE` or `MODEL / GENERIC / DONE` turn.
+Missing or corrupt metadata,
+legacy transcripts without the per-conversation DB, multiple workspaces,
+subagent or parent-linked conversations, incomplete turns, rollback journals,
+and live or same-boot sources refuse with a typed adoption reason.
+
+Cwd proof binds a path and its current directory identity, not the directory's
+creation history. Removing and recreating a worktree at the same path is the
+same limit as pi. Conversations continued from another device or through agy
+remote control are outside this local proof.
 
 ### Claude native source proof
 
@@ -846,7 +880,9 @@ fleet file or from the declaration it rewrites.
   closes a running layout for `--rebind`. A trust confirmation is recorded
   first. The backend does not use another target in its place. With
   `layout.type` `main`, only cmux places `current_window`, in its ordinary
-  columns layout.
+  columns layout. A `--rebind` that closes a Rex layout also refuses before
+  close when the launching pane belongs to that layout; launch again from a
+  pane outside the team.
 - `--dry-run` reports the same refusal, except over a running layout that
   another launcher or profile opened: a preview does not carry out a rebind,
   so with or without `--rebind` it refuses `present_binding_incompatible`.
