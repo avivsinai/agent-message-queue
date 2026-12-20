@@ -550,7 +550,7 @@ func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 }
 
 // Use real descriptors and process identity for rollout evidence.
-// Review finding: CI run 50652180748 found that the shared go-test parent is not a dedicated launch root.
+// The dedicated launch root keeps the descendant scan within this fixture's own children.
 func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		if _, err := exec.LookPath("lsof"); err != nil {
@@ -595,7 +595,48 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	testCodexEmbeddedDescendant(t, path, marker, false)
+	func() {
+		fixture := t.TempDir()
+		pidFile := filepath.Join(fixture, "child.pid")
+		readyFile := filepath.Join(fixture, "ready")
+		root := exec.Command("/bin/sh", "-c", `trap 'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null' TERM INT EXIT
+			/bin/sh -c 'exec 3<"$1"; echo ready > "$2"; exec sleep 30 <&3' sh "$1" "$2" &
+			child=$!
+			echo "$child" > "$3"
+			wait "$child"`, "sh", path, readyFile, pidFile)
+		var rootStderr bytes.Buffer
+		root.Stderr = &rootStderr
+		if err := root.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = root.Process.Signal(syscall.SIGTERM)
+			_, _ = root.Process.Wait()
+		}()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			rawPID, _ := os.ReadFile(pidFile)
+			ready, _ := os.ReadFile(readyFile)
+			childPID, pidErr := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+			if pidErr == nil && childPID > 0 && string(ready) == "ready\n" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("descendant fixture was not ready: pid=%q ready=%q stderr=%q", rawPID, ready, rootStderr.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		parentHolder, err := launch.HolderOf(root.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		descendant := marker
+		descendant.Launch = &parentHolder
+		if !codexEmbeddedStartupReady(descendant) {
+			locatedPath, identity, locateErr := codexEmbeddedRollout(descendant)
+			t.Fatalf("a rollout held by the launch PID's descendant did not release Startup: locate=%s %#v %v state=%+v", locatedPath, identity, locateErr, codexTurnScanForMarker(descendant))
+		}
+	}()
 	file, err = os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -615,96 +656,6 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	marker.Launch = nil
 	if codexEmbeddedStartupReady(marker) {
 		t.Fatal("shared-client evidence released without a launch")
-	}
-}
-
-// Review finding: CI run 50652180748 led to a scan review that found one unreadable tool process aborts the whole Codex descendant scan.
-func TestCodexEmbeddedStartupIgnoresUnreadableDescendant(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("non-dumpable process descriptor permissions require Linux /proc")
-	}
-	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
-	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
-	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
-	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1"}}}`
-	if err := os.WriteFile(path, []byte(meta+"\n"+turn+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CodexProvider,
-		SessionID: startupSignalTestSession, OpenedAt: openedAt.Format(time.RFC3339Nano), RolloutEvidence: true}
-	testCodexEmbeddedDescendant(t, path, marker, true)
-}
-
-func testCodexEmbeddedDescendant(t *testing.T, path string, marker wakeDialogMarker, nonDumpable bool) {
-	t.Helper()
-	fixture := t.TempDir()
-	pidFile := filepath.Join(fixture, "child.pid")
-	readyFile := filepath.Join(fixture, "ready")
-	helperReady := filepath.Join(fixture, "helper-ready")
-	helperStderr := filepath.Join(fixture, "helper-stderr")
-	blockedPIDFile := filepath.Join(fixture, "blocked.pid")
-	script := `trap 'kill "$rolloutChild" "$blockedChild" 2>/dev/null; wait "$rolloutChild" "$blockedChild" 2>/dev/null' TERM INT EXIT
-		/bin/sh -c 'exec 3<"$1"; echo ready > "$2"; exec sleep 30 <&3' sh "$1" "$2" &
-		rolloutChild=$!
-		echo "$rolloutChild" > "$3"
-`
-	if nonDumpable {
-		script += `AMQ_TEST_CODEX_NONDUMPABLE=1 "$4" -test.run='^TestCodexNonDumpableStartupHelper$' > "$5" 2> "$6" &
-		blockedChild=$!
-		echo "$blockedChild" > "$7"
-`
-	}
-	script += `wait "$rolloutChild"`
-	root := exec.Command("/bin/sh", "-c", script, "sh", path, readyFile, pidFile, os.Args[0], helperReady, helperStderr, blockedPIDFile)
-	var rootStderr bytes.Buffer
-	root.Stderr = &rootStderr
-	if err := root.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = root.Process.Signal(syscall.SIGTERM)
-		_, _ = root.Process.Wait()
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		rawPID, _ := os.ReadFile(pidFile)
-		ready, _ := os.ReadFile(readyFile)
-		blockedReady, _ := os.ReadFile(helperReady)
-		childPID, pidErr := strconv.Atoi(strings.TrimSpace(string(rawPID)))
-		if pidErr == nil && childPID > 0 && string(ready) == "ready\n" && (!nonDumpable || string(blockedReady) == "ready\n") {
-			break
-		}
-		if time.Now().After(deadline) {
-			helperError, _ := os.ReadFile(helperStderr)
-			t.Fatalf("descendant fixture was not ready: pid=%q ready=%q helper-ready=%q stderr=%q helper-stderr=%q", rawPID, ready, blockedReady, rootStderr.String(), helperError)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if nonDumpable {
-		if os.Geteuid() == 0 {
-			t.Skip("root can read a non-dumpable child's descriptors, so permission denial is unavailable")
-		}
-		rawPID, err := os.ReadFile(blockedPIDFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		blockedPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
-		if err != nil || blockedPID <= 0 {
-			t.Fatalf("non-dumpable helper pid = %q, %v", rawPID, err)
-		}
-		if _, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(blockedPID), "fd")); !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("non-dumpable helper descriptor error = %v, want permission denied", err)
-		}
-	}
-	parentHolder, err := launch.HolderOf(root.Process.Pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	descendant := marker
-	descendant.Launch = &parentHolder
-	if !codexEmbeddedStartupReady(descendant) {
-		locatedPath, identity, locateErr := codexEmbeddedRollout(descendant)
-		t.Fatalf("a rollout held by the launch PID's descendant did not release Startup: locate=%s %#v %v state=%+v", locatedPath, identity, locateErr, codexTurnScanForMarker(descendant))
 	}
 }
 

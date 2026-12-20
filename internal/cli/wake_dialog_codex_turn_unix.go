@@ -119,7 +119,7 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 		return "", codexFileIdentity{}, err
 	}
 	providerPIDs := codexDescendantPIDs(marker.Launch.PID, parents)
-	path, identity, err := codexExactOpenRollout(ctx, providerPIDs, marker.Launch.PID, marker.SessionID)
+	path, identity, err := codexExactOpenRollout(ctx, providerPIDs, marker.SessionID)
 	if err != nil || path == "" {
 		return "", codexFileIdentity{}, err
 	}
@@ -203,17 +203,12 @@ func codexDarwinOtherRolloutHolder(ctx context.Context, path string, owned map[i
 	return false, nil
 }
 
-func codexExactOpenRollout(ctx context.Context, pids []int, rootPID int, sessionID string) (string, codexFileIdentity, error) {
+func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (string, codexFileIdentity, error) {
 	var path string
 	var identity codexFileIdentity
 	for _, pid := range pids {
 		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
 		if err != nil {
-			// An unreadable tool child does not erase the provider's rollout
-			// evidence. The launch root remains mandatory.
-			if pid != rootPID && errors.Is(err, os.ErrPermission) {
-				continue
-			}
 			return "", identity, err
 		}
 		for _, rollout := range rollouts {
