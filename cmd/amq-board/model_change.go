@@ -296,10 +296,19 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		}
 	}
 	reason := replaced.Reason
-	if reason == "stop_preconditions_unproven" {
+	switch reason {
+	case "stop_preconditions_unproven":
 		reason = "This live seat cannot change model yet. Exit the seat, then retry."
-	} else if replaced.Remedy != nil && strings.TrimSpace(*replaced.Remedy) != "" {
-		reason = strings.TrimSpace(*replaced.Remedy)
+	case "wake_retire_unsupported":
+		reason = "This seat's wake is run by another program. Stop that wake, then retry."
+	case "stop_unsupported_provider":
+		reason = "This seat's program cannot be stopped from the board. Exit the seat, then retry."
+	case "seat_live_or_unverified":
+		reason = "This seat is still running. Exit the seat, then retry."
+	default:
+		if replaced.Remedy != nil && strings.TrimSpace(*replaced.Remedy) != "" {
+			reason = strings.TrimSpace(*replaced.Remedy)
+		}
 	}
 	if reason == "" && cmdErr != nil {
 		reason = cmdErr.Error()

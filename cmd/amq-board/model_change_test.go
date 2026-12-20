@@ -80,9 +80,9 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 // Review finding: the board model-change gap sent a lead question instead of
 // running the existing replacement command once.
 func TestOwnerModelReplacementRunsAtMostOnce(t *testing.T) {
-	wakeRemedy := "Retire the external wake, then retry."
-	providerRemedy := "This provider has no native stop. Exit the seat, then retry."
-	liveRemedy := "Exit the live seat, then retry."
+	wakeRemedy := "model replacement for source-1 requires a bridge-owned wake; retire the external inject-via wake, then retry"
+	providerRemedy := "live acp seat source-1 has no native conditional stop seam yet (holder valid); exit it gracefully, then retry"
+	liveRemedy := "exit seat source-1 gracefully before running amq launch seat replace"
 	tests := []struct {
 		name       string
 		result     launch.SeatReplaceResult
@@ -113,13 +113,13 @@ func TestOwnerModelReplacementRunsAtMostOnce(t *testing.T) {
 			wantReason: "The seat stopped, but the model declaration needs manual repair. Inspect the launch declaration and seat before retrying.", wantModel: "opus"},
 		{name: "external wake refusal shows remedy", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
 			Outcome: "refused", ExitCode: 6, Reason: "wake_retire_unsupported", Remedy: &wakeRemedy, Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 6"),
-			wantState: board.OwnerActionRefused, wantReason: wakeRemedy, wantModel: "opus"},
+			wantState: board.OwnerActionRefused, wantReason: "This seat's wake is run by another program. Stop that wake, then retry.", wantModel: "opus"},
 		{name: "unsupported provider refusal shows remedy", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
 			Outcome: "refused", ExitCode: 6, Reason: "stop_unsupported_provider", Remedy: &providerRemedy, Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 6"),
-			wantState: board.OwnerActionRefused, wantReason: providerRemedy, wantModel: "opus"},
+			wantState: board.OwnerActionRefused, wantReason: "This seat's program cannot be stopped from the board. Exit the seat, then retry.", wantModel: "opus"},
 		{name: "unverified live refusal shows remedy", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
 			Outcome: "refused", ExitCode: 6, Reason: "seat_live_or_unverified", Remedy: &liveRemedy, Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 6"),
-			wantState: board.OwnerActionRefused, wantReason: liveRemedy, wantModel: "opus"},
+			wantState: board.OwnerActionRefused, wantReason: "This seat is still running. Exit the seat, then retry.", wantModel: "opus"},
 		{name: "team update failure stays pending", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
 			Outcome: "replaced", Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "sg-2", DeclarationReplaced: true,
 			Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}, removeTeam: true,

@@ -624,6 +624,17 @@ func TestReplaceSeatExitedStopKeepsNoneSeam(t *testing.T) {
 	}
 }
 
+// Review finding: ordinary exited replacement must keep seat_state_changed;
+// only a proven native stop may rewrite that outcome.
+func TestReplaceSeatOrdinaryStateChangeKeepsReason(t *testing.T) {
+	fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	fixture.onRespawn = func(string, string) string { return "refused" }
+	result := ReplaceSeat(fixture.req)
+	if result.ExitCode != 6 || result.Reason != "seat_state_changed" {
+		t.Fatalf("ordinary pane state change = %+v", result)
+	}
+}
+
 // Review finding: live Pi model replacement had no native conditional-stop
 // path even though the existing close command already proved that path.
 func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {

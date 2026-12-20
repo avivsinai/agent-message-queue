@@ -910,6 +910,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	r.SeatGeneration = seatNonce
 	// Dispatch atomic server-side respawnRetained. Later failures may belong to
 	// the new generation, so they must keep their specific outcome and remedy.
+	nativeStopCompleted := r.nativeStopCompleted
 	r.nativeStopCompleted = false
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
 	if err := tmuxBackend.respawnRetained(req.Context, view, seatNonce, cmd); err != nil {
@@ -919,7 +920,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				r.refuse("seat_rollback_conflict", rbErr.Error())
 				return r
 			}
-			r.refuse(SeatStoppedNotReplacedReason, stateChanged.Error())
+			r.nativeStopCompleted = nativeStopCompleted
+			r.refuse("seat_state_changed", stateChanged.Error())
 			return r
 		}
 		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm respawn of pane %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", paneID, err, req.Session, req.Handle))
