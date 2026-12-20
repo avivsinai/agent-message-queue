@@ -1026,6 +1026,9 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 
 	curBinding, hasBinding, bErr := loadOptionalBinding(req.Root)
 	if bErr != nil {
@@ -1424,7 +1427,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 		r.refuse("seat_replace_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, req.AbandonFailed); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1781,8 +1784,8 @@ func applyRexSettlingAbsentSteps(req SeatReplaceRequest, rexBackend *RexBackend,
 		return r
 	}
 	if hasTicket {
-		if curTicket.LaunchNonce == op.SeatNonce && curTicket.State == ExecutionPending {
-			if err := unlinkUnprogressedSeatTicket(req.Root, lease, op.Handle, op.SeatNonce); err != nil {
+		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && failedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+			if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
 			}

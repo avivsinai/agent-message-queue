@@ -82,9 +82,12 @@ func runLaunchExec(args []string) error {
 			return nil, nil
 		},
 	}
-	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
+	prepared, _, err := launch.PrepareResolvedExecution(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {
 		if launch.IsArgvResolutionError(err) {
+			if failed, loadErr := launch.LoadExecutionTicket(root, *handleFlag); loadErr != nil || (!launch.FailedSeatTicketAbandonable(failed, *nonceFlag) && !launch.ArgvResolutionFailed(failed, *nonceFlag)) {
+				return ActionRequiredError("recover managed launch spawn failure: %v", errors.Join(err, loadErr))
+			}
 			return WithExitCode(ExitError, err)
 		}
 		return ActionRequiredError("refusing managed launch execution: %v", err)
@@ -119,6 +122,7 @@ func runLaunchExec(args []string) error {
 		startupHeld = false
 	}
 	var signalPaths []string
+	startupSlotsDropped := false
 	defer func() { removeStartupSignalFiles(signalPaths) }()
 	startupSignalErr := markerErr
 	if startupHeld && startupSignalErr == nil && prepared.ConversationID != "" {
@@ -136,20 +140,24 @@ func runLaunchExec(args []string) error {
 			}
 			startupHeld = false
 		}
-		prepared = dropStartupSignalSlots(prepared)
+		startupSlotsDropped = true
 	}
 	if !startupHeld {
-		prepared = dropStartupSignalSlots(prepared)
+		startupSlotsDropped = true
 	}
-	resolvedArgv := prepared.ResolvedArgv
-	if len(resolvedArgv) != len(prepared.TargetArgv) {
-		// Startup fallback removed an optional signal slot after preparation.
-		// Re-resolve that changed argv before the provider exec.
-		var err error
+	// Pre-ack preparation skips optional startup slots. Resolve them now that
+	// their launch-local files exist, then drop unavailable signal arguments.
+	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
+	if err != nil {
+		failureErr := launch.FailExecutionArgv(root, *handleFlag, *nonceFlag, err)
+		return errors.Join(WithExitCode(ExitError, fmt.Errorf("spawn_failed: %w", err)), failureErr)
+	}
+	if startupSlotsDropped {
+		prepared = dropStartupSignalSlots(prepared)
 		resolvedArgv, err = launch.ResolveExecutionArgv(prepared, environment)
 		if err != nil {
-			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-			return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
+			failureErr := launch.FailExecutionArgv(root, *handleFlag, *nonceFlag, err)
+			return errors.Join(WithExitCode(ExitError, fmt.Errorf("spawn_failed: %w", err)), failureErr)
 		}
 	}
 	if startupHold != nil {

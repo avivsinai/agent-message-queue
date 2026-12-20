@@ -722,7 +722,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 
 func rollbackGhosttyPreDispatch(root *fsq.DeliveryRoot, lease *Lease, journal LaunchJournal) error {
 	op := journal.SeatOp
-	if err := restoreAttemptSnapshots(root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		return err
 	}
 	return ClearJournal(root, lease, journal)
@@ -980,6 +980,9 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 
 	curBinding, hasBinding, bErr := loadOptionalBinding(req.Root)
 	if bErr != nil {
@@ -1473,7 +1476,7 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 				shellQuote(req.Root.Base())))
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, req.AbandonFailed); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1855,8 +1858,8 @@ func applyGhosttySettlingAbsentSteps(req SeatReplaceRequest, ghosttyBackend *Gho
 		return r
 	}
 	if hasTicket {
-		if curTicket.LaunchNonce == op.SeatNonce && curTicket.State == ExecutionPending {
-			if err := unlinkUnprogressedSeatTicket(req.Root, lease, op.Handle, op.SeatNonce); err != nil {
+		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && failedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+			if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
 			}

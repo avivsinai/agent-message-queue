@@ -68,6 +68,10 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	if plain.ExitCode != 6 || plain.Remedy == nil || !strings.Contains(*plain.Remedy, "--abandon-failed") {
 		t.Fatalf("plain rerun does not name the recovery: %+v", plain)
 	}
+	retained, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil || retained.LaunchNonce != nonce || !FailedSeatTicketAbandonable(retained, nonce) {
+		t.Fatalf("plain rerun discarded failed evidence: %+v, %v", retained, err)
+	}
 	abandon := f.req
 	abandon.AbandonFailed = true
 	abandon.DryRun = true

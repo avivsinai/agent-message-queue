@@ -13,8 +13,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// Regression (post-merge audit of #2782): argv resolution precedes durable
-// acknowledgement, so a bad slot cannot become execution_unconfirmed.
+// Regression (#2796 review): an unresolved slot must settle as spawn_failed
+// before provider exec, rather than leaving an unconfirmed execution.
 func TestLaunchExecUnresolvedArgvFailsBeforeAcknowledgement(t *testing.T) {
 	project := secureTempDirForTest(t)
 	t.Chdir(project)

@@ -685,7 +685,7 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("vanished_unprogressed_replacement_settles_absent_and_abandon_failed", func(t *testing.T) {
+	t.Run("vanished_pending_replacement_settles_absent_and_failed_replacement_can_be_abandoned", func(t *testing.T) {
 		for _, abandoned := range []bool{false, true} {
 			name := "default-settle-absent"
 			if abandoned {
@@ -719,7 +719,7 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 					t.Fatalf("replacement ticket = %+v, want pending before provider exec", ticket)
 				}
 				if abandoned {
-					// Regression (post-merge audit of #2782): a retained dead pane
+					// Regression (#2796 review): a retained dead pane
 					// reaches shared Path B settlement after a real acknowledge/revert.
 					lease, err := AcquireLease(f.req.Root, ticket.LaunchNonce)
 					if err != nil {
