@@ -4,8 +4,8 @@ import "slices"
 
 var baseOwnsDirNames = []string{"agents", "bridge", "extensions", "meta", "threads"}
 
-// BaseOwnsDirNames returns the directory names a base queue reserves for its
-// own state. The sorted copy is safe for views to publish as their name rule.
+// BaseOwnsDirNames returns a copy of the directory names reserved for base
+// queue state.
 func BaseOwnsDirNames() []string {
 	return slices.Clone(baseOwnsDirNames)
 }

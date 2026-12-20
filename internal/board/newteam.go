@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -20,18 +21,21 @@ const (
 )
 
 var (
-	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
-	newTeamNamePattern  = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
+	newTeamAliasPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	newTeamModelPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamNamePattern    = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9\-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
+	newTeamNameExpression = regexp.MustCompile(newTeamNamePattern)
 )
 
-func newTeamReservedNames() []string {
-	return append([]string{"collab"}, fsq.BaseOwnsDirNames()...)
+func newTeamReservedNames() map[string]string {
+	names := make(map[string]string, len(fsq.BaseOwnsDirNames())+1)
+	for _, name := range append(fsq.BaseOwnsDirNames(), "collab") {
+		names[name] = newTeamReservedNameError(name)
+	}
+	return names
 }
 
-// NewTeamReservedNameError is the one reserved-name message shared by the
-// server and the browser's early validation.
-func NewTeamReservedNameError(name string) string {
+func newTeamReservedNameError(name string) string {
 	return fmt.Sprintf("team name %q is reserved", name)
 }
 
@@ -68,17 +72,11 @@ func NormalizeTeamName(repositoryName string) (string, error) {
 
 // ValidateTeamName checks a normalized team name and identifies reserved aliases.
 func ValidateTeamName(name string) error {
-	if len(name) == 0 || len(name) > newTeamNameMaxBytes {
+	if !newTeamNameExpression.MatchString(name) {
 		return fmt.Errorf("invalid team name %q", name)
 	}
-	for i, r := range name {
-		valid := teamNameRune(r) && (r != '-' || i > 0 && i < len(name)-1)
-		if !valid {
-			return fmt.Errorf("invalid team name %q", name)
-		}
-	}
-	if slices.Contains(newTeamReservedNames(), name) {
-		return fmt.Errorf("%s", NewTeamReservedNameError(name))
+	if name == "collab" || fsq.BaseOwnsDirName(name) {
+		return errors.New(newTeamReservedNameError(name))
 	}
 	return nil
 }
@@ -170,7 +168,7 @@ type NewTeamView struct {
 	MissionCharacters int                 `json:"mission_max_characters"`
 	NameBytes         int                 `json:"name_max_bytes"`
 	NamePattern       string              `json:"name_pattern"`
-	ReservedNames     []string            `json:"reserved_names"`
+	ReservedNames     map[string]string   `json:"reserved_names"`
 	Repositories      []newTeamRepository `json:"repositories"`
 }
 

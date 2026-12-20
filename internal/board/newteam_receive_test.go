@@ -37,7 +37,7 @@ func TestNewTeamDraftPreservesMissionVerbatim(t *testing.T) {
 var nameField={value:"example-team"},repoField={value:"example"},missionField={value:"    preserve indentation\n"};
 function aliases() { return []; }
 var config=` + string(config) + `;
-config.reserved_name_error=function(name) { return "team name "+JSON.stringify(name)+" is reserved"; };
+var namePattern=new RegExp(config.name_pattern);
 function repository() { return {models:[]}; }
 ` + newTeamJSFunction(t, pageJS, "draft", "    function signature") +
 		newTeamJSFunction(t, pageJS, "signature", "    function issue") +
@@ -58,8 +58,12 @@ if (issue(Object.assign({},value,{mission:" \n\t"}),3) === "") throw new Error("
 }
 
 func TestNewTeamNameRuleUsesServerProjection(t *testing.T) {
-	// Regression for agent-message-queue-9xe4: the browser repeated the length
-	// rule and recognized only collab, not every name the Go validator reserves.
+	// Regression for agent-message-queue-9xe4 and PR #2802 review: the browser
+	// repeated the length rule, omitted reserved names, and changed error text.
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("Node.js is required to exercise the New team name rule")
+	}
 	cfg := DefaultConfig()
 	cfg.TeamRoots = newTeamTestRepositories()
 	model := Model{Config: cfg}
@@ -67,47 +71,34 @@ func TestNewTeamNameRuleUsesServerProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var projection map[string]any
-	if err := json.Unmarshal(rawConfig, &projection); err != nil {
-		t.Fatal(err)
-	}
 	type nameCase struct {
 		Name string `json:"name"`
 		Want string `json:"want"`
 	}
-	cases := []nameCase{{Name: "example-team"}, {Name: strings.Repeat("a", newTeamNameMaxBytes)}}
-	for _, name := range []string{"collab", "agents", "bridge", "extensions", "meta", "threads"} {
+	invalidName := "Name must use 1–" + strconv.Itoa(newTeamNameMaxBytes) + " lowercase letters, digits, or internal hyphens."
+	cases := []nameCase{
+		{Name: "example-team"}, {Name: "constructor"},
+		{Name: strings.Repeat("a", newTeamNameMaxBytes)},
+		{Name: strings.Repeat("a", newTeamNameMaxBytes+1), Want: invalidName},
+		{Name: "invalid-", Want: invalidName},
+	}
+	for name, message := range newTeamReservedNames() {
 		err := ValidateTeamName(name)
 		if err == nil {
 			t.Fatalf("Go validator accepted reserved name %q", name)
 		}
-		cases = append(cases, nameCase{Name: name, Want: err.Error()})
+		if err.Error() != message {
+			t.Fatalf("reserved-name messages differ for %q: validator %q, projection %q", name, err, message)
+		}
+		cases = append(cases, nameCase{Name: name, Want: message})
 	}
-	cases = append(cases, nameCase{
-		Name: strings.Repeat("a", newTeamNameMaxBytes+1),
-		Want: "Name must use 1–" + strconv.Itoa(newTeamNameMaxBytes) + " lowercase letters, digits, or internal hyphens.",
-	})
 	rawCases, err := json.Marshal(cases)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var page strings.Builder
-	if err := writeLiveHTML(&page, model, "test-authority", ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	messageMarker := `data-reserved-name-error="`
-	messageAt := strings.Index(html, messageMarker)
-	if messageAt < 0 {
-		t.Fatal("server reserved-name message is missing from the HTML")
-	}
-	message := html[messageAt+len(messageMarker):]
-	message = message[:strings.Index(message, `"`)]
-	message = strings.ReplaceAll(message, "&#34;", "")
 	program := `
 var config=` + string(rawConfig) + `;
-var reservedNameError=` + strconv.Quote(message) + `;
-config.reserved_name_error=function(name) { return reservedNameError.replace("__NAME__",JSON.stringify(name)); };
+var namePattern=new RegExp(config.name_pattern);
 function repository(name) { return config.repositories.find(function(repo) { return repo.name === name; }); }
 ` + newTeamJSFunction(t, pageJS, "issue", "    function attempt") + `
 var cases=` + string(rawCases) + `;
@@ -115,26 +106,20 @@ cases.forEach(function(test) {
   var got=issue({name:test.name,repository:"example",mission:"Ship it",coders:[]},7);
   if (got !== test.want) throw new Error(JSON.stringify(test.name)+": got "+JSON.stringify(got)+", want "+JSON.stringify(test.want));
 });
+try { new RegExp("^(?:"+config.name_pattern+")$", "v"); }
+catch (error) { throw new Error("HTML pattern is invalid under the browser v flag: "+error.message); }
 `
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal("Node.js is required to exercise the New team name rule")
-	}
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader("const vm=require('vm');const context={console};vm.createContext(context);vm.runInContext(" + strconv.Quote(program) + ",context);")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("New team browser and Go name rules disagree: %v\n%s", err, output)
 	}
-	pattern, ok := projection["name_pattern"].(string)
-	if !ok || pattern == "" {
-		t.Fatalf("server name pattern is missing from the page model: %s", rawConfig)
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "test-authority", ""); err != nil {
+		t.Fatal(err)
 	}
-	reserved, ok := projection["reserved_names"].([]any)
-	if !ok || len(reserved) != 6 {
-		t.Fatalf("server reserved names are missing from the page model: %s", rawConfig)
-	}
-	if !strings.Contains(html, `pattern="`+pattern+`"`) {
-		t.Fatalf("HTML did not use the server name pattern %q", pattern)
+	if !strings.Contains(page.String(), `pattern="`+newTeamNamePattern+`"`) {
+		t.Fatalf("HTML did not use the server name pattern %q", newTeamNamePattern)
 	}
 }
 
