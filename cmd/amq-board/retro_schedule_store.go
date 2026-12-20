@@ -60,8 +60,8 @@ type retroScheduleClaim struct {
 }
 
 type retroScheduleStore struct {
-	dir           string
-	beforeAcquire func()
+	dir                  string
+	beforeAcquireForTest func()
 }
 
 func newRetroScheduleStore(dir string) retroScheduleStore {
@@ -89,8 +89,8 @@ func (s retroScheduleStore) Load() (retroScheduleState, error) {
 }
 
 func (s retroScheduleStore) acquire(now time.Time) (retroScheduleClaim, bool, error) {
-	if s.beforeAcquire != nil {
-		s.beforeAcquire()
+	if s.beforeAcquireForTest != nil {
+		s.beforeAcquireForTest()
 	}
 	var claim retroScheduleClaim
 	acquired := false

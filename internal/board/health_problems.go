@@ -14,11 +14,7 @@ type HealthProblem struct {
 // buildHealthProblems keeps the existing Status problem order by severity,
 // then name, kind and detail for a deterministic split. Partial sources stay
 // in the Sources table; they are not problems for a lead to fix.
-func buildHealthProblems(m Model) (visible, hidden []HealthProblem) {
-	return healthProblemsForStatus(statusForModel(m))
-}
-
-func healthProblemsForStatus(status StatusView) (visible, hidden []HealthProblem) {
+func buildHealthProblems(status StatusView) (visible, hidden []HealthProblem) {
 	rows := make([]HealthProblem, 0, len(status.Problems))
 	for _, problem := range status.Problems {
 		rows = append(rows, HealthProblem{Name: healthProblemName(problem), State: string(problem.Kind), Detail: problem.Text})

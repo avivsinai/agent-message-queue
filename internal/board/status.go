@@ -290,7 +290,7 @@ func statusViewPage(page *pageData, m Model) any {
 	for _, problem := range v.Problems {
 		byRow[healthProblemName(problem)+"\x00"+string(problem.Kind)+"\x00"+problem.Text] = buildFloorProblem(m, problem, m.GeneratedAt)
 	}
-	visible, hidden := healthProblemsForStatus(v)
+	visible, hidden := buildHealthProblems(v)
 	p.ProblemCount = len(visible) + len(hidden)
 	for _, rows := range []struct {
 		items []HealthProblem

@@ -270,7 +270,7 @@ func TestRetroSchedulerRunNowLeavesAnchorAndSendsNoMail(t *testing.T) {
 		return retroDocument{}, errors.New("manual compute failed")
 	}
 	state, attempted, err = scheduler.RunNow(context.Background(), now.Add(time.Hour), time.UTC)
-	if !attempted || err == nil || state.Result == nil || state.Result.View == nil || state.Result.View.Requests != 1 || state.Result.Error != "manual compute failed" {
+	if !attempted || err == nil || state.Result == nil || state.Result.View == nil || state.Result.View.Requests != 1 || !state.Result.RanAt.Equal(now) || state.Result.Error != "manual compute failed" {
 		t.Fatalf("failed RunNow lost the last good view: %+v, attempted %t, err %v", state.Result, attempted, err)
 	}
 }
@@ -346,7 +346,7 @@ func TestRetroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
 
 			enteredAcquire := make(chan struct{})
 			continueAcquire := make(chan struct{})
-			scheduler.store.beforeAcquire = func() {
+			scheduler.store.beforeAcquireForTest = func() {
 				close(enteredAcquire)
 				<-continueAcquire
 			}

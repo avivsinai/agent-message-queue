@@ -111,6 +111,11 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 		t.Fatalf("parent = %#v", payload["parent"])
 	}
 
+	configured := filepath.Join(home, "configured")
+	if err := os.MkdirAll(filepath.Join(configured, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live.model.Config.TeamRoots = []TeamRepository{{Name: "configured", ProjectRoot: configured}}
 	status, payload, _ = folderBrowserRequest(t, live, home, "~/code", "sto", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("completion status = %d", status)
@@ -118,6 +123,9 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	items := folderObjects(t, payload, "folders")
 	if len(items) != 1 || items[0]["path"] != "~/code/storefront" {
 		t.Fatalf("prefix completion = %#v", items)
+	}
+	if repositories := folderObjects(t, payload, "repositories"); len(repositories) != 0 {
+		t.Fatalf("prefix request rebuilt recent repositories: %#v", repositories)
 	}
 }
 

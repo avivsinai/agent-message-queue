@@ -110,8 +110,9 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 			state.LastFailure = &failure
 		}
 		result.Error = runErr.Error()
-		if result.View == nil && state.Result != nil {
+		if result.View == nil && state.Result != nil && state.Result.View != nil {
 			result.View = state.Result.View
+			result.RanAt = state.Result.RanAt
 		}
 		state.Result = &result
 		if completeErr := s.store.complete(claim, state, nil); completeErr != nil {

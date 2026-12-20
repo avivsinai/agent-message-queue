@@ -28,7 +28,7 @@ func TestBuildHealthProblems(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			model := healthProblemsFixture(row.sources, nil)
-			visible, hidden := buildHealthProblems(model)
+			visible, hidden := buildHealthProblems(statusForModel(model))
 			if len(visible) != row.wantVisible || len(hidden) != row.wantHidden {
 				t.Fatalf("visible/hidden = %d/%d, want %d/%d: %#v %#v", len(visible), len(hidden), row.wantVisible, row.wantHidden, visible, hidden)
 			}
@@ -45,7 +45,7 @@ func TestBuildHealthProblemsOrdersEqualSeverityByName(t *testing.T) {
 		{Session: "zeta", Handle: "worker", State: StationModelError, StateWhy: "model stopped"},
 		{Session: "alpha", Handle: "worker", State: StationLimit, Now: []string{"card-1"}},
 	})
-	visible, hidden := buildHealthProblems(model)
+	visible, hidden := buildHealthProblems(statusForModel(model))
 	if len(visible) != 2 || len(hidden) != 0 {
 		t.Fatalf("equal-severity rows = %#v %#v", visible, hidden)
 	}
