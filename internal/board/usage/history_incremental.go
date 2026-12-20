@@ -84,12 +84,6 @@ func historyFileFacts(file edge.HistoryFile) historyRetainedFile {
 	return historyRetainedFile{fingerprint: file.Fingerprint, missing: file.Missing}
 }
 
-// historyVersionFacts returns the identity sampled with the read. An identity
-// captured while unsettled is retained, but the next pass must read it again.
-func historyVersionFacts(version edge.HistoryRecordVersion) (edge.HistoryRecordVersion, bool) {
-	return version, true
-}
-
 func historySameVersion(a, b edge.HistoryRecordVersion) bool {
 	a.Versioned, b.Versioned = false, false
 	return a == b

@@ -763,7 +763,7 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 		pass2Sigs[fileIndex].noteRecord(path, record)
 		if retained != nil {
 			facts := retained.files[entry.path]
-			facts.version, facts.versionCaptured = historyVersionFacts(pass2Versions[fileIndex])
+			facts.version, facts.versionCaptured = pass2Versions[fileIndex], true
 			retained.files[entry.path] = facts
 		}
 		for _, row := range record.Rows {
