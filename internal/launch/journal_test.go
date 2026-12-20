@@ -1,7 +1,6 @@
 package launch
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -9,17 +8,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestLaunchJournalOmitsCLIPhoneLink(t *testing.T) {
-	record := LaunchJournal{Agents: []AgentReconcileResult{{Handle: "claude", PhoneLink: &PhoneLinkResult{State: "linked", Name: "claude-project-collab"}}}}
-	data, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "phone_link") {
-		t.Fatalf("journal contains CLI-only phone state: %s", data)
-	}
-}
 
 func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}

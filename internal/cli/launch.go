@@ -273,7 +273,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		admission = nil
 	}
 	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
-	linkLaunchPhone(&result, deliveryRoot, cfg)
+	phoneLinks := linkLaunchPhone(&result, deliveryRoot, cfg)
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
@@ -283,7 +283,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			return err
 		}
 	}
-	if err := outputLaunchResult(common.JSON, result); err != nil {
+	if err := outputLaunchResult(common.JSON, result, phoneLinks); err != nil {
 		return err
 	}
 	if result.AggregateCode == ExitSuccess {
@@ -443,14 +443,31 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 	return adapters, nil
 }
 
-func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
+type launchAgentOutput struct {
+	launch.AgentReconcileResult
+	PhoneLink *phoneLinkResult `json:"phone_link,omitempty"`
+}
+
+type launchResultOutput struct {
+	launch.ReconcileResult
+	Agents []launchAgentOutput `json:"agents"`
+}
+
+func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLinks map[string]*phoneLinkResult) error {
 	for i := range result.Agents {
 		if result.Agents[i].PiBridgeNotice != "" {
 			result.Agents[i].PiBridgeNotice += launch.PiBridgeRemedy(cliVersion)
 		}
 	}
 	if jsonOutput {
-		return writeJSON(os.Stdout, result)
+		out := launchResultOutput{ReconcileResult: result}
+		if result.Agents != nil {
+			out.Agents = make([]launchAgentOutput, len(result.Agents))
+			for i, agent := range result.Agents {
+				out.Agents[i] = launchAgentOutput{AgentReconcileResult: agent, PhoneLink: phoneLinks[agent.Handle]}
+			}
+		}
+		return writeJSON(os.Stdout, out)
 	}
 	if len(result.External) > 0 {
 		if err := writeStdout("Skipped external mailboxes: %s\n", strings.Join(result.External, ", ")); err != nil {
@@ -506,12 +523,12 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 				return err
 			}
 		}
-		if agent.PhoneLink != nil {
-			line := "phone: " + agent.PhoneLink.State
-			if agent.PhoneLink.State == phoneLinkLinked && agent.PhoneLink.Name != "" {
-				line = "phone: " + agent.PhoneLink.Name
-			} else if agent.PhoneLink.Reason != "" {
-				line += " (" + sanitizeForTTY(agent.PhoneLink.Reason) + ")"
+		if phoneLink := phoneLinks[agent.Handle]; phoneLink != nil {
+			line := "phone: " + phoneLink.State
+			if phoneLink.State == phoneLinkLinked && phoneLink.Name != "" {
+				line = "phone: " + phoneLink.Name
+			} else if phoneLink.Reason != "" {
+				line += " (" + sanitizeForTTY(phoneLink.Reason) + ")"
 			}
 			if err := writeStdout("  %s: %s\n", agent.Handle, line); err != nil {
 				return err

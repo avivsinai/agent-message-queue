@@ -21,12 +21,14 @@ type resumeRow struct {
 	launch.RebootState
 	Seats []resumeSeatRow `json:"seats,omitempty"`
 
-	targets []resumeSeatTarget
+	targets    []resumeSeatTarget
+	phoneLinks map[string]*phoneLinkResult
 }
 
 type registeredResume struct {
-	state   launch.RebootState
-	targets []resumeSeatTarget
+	state      launch.RebootState
+	targets    []resumeSeatTarget
+	phoneLinks map[string]*phoneLinkResult
 }
 
 func runLaunchResumeAll(args []string) error {
@@ -109,6 +111,7 @@ func runLaunchResumeAll(args []string) error {
 		}
 		row.RebootState = state
 		row.targets = resumed.targets
+		row.phoneLinks = resumed.phoneLinks
 		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
 	}
@@ -123,7 +126,9 @@ func runLaunchResumeAll(args []string) error {
 		if len(targets) > 0 && !*dry {
 			seatRows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(20*time.Second), seatWakeReadyContext)
 			for i, target := range targets {
-				rows[target.Session].Seats = append(rows[target.Session].Seats, seatRows[i])
+				row := &rows[target.Session]
+				row.Seats = append(row.Seats, seatRows[i])
+				row.Seats[len(row.Seats)-1].PhoneLink = row.phoneLinks[target.Handle]
 			}
 		}
 		mergeResumeSeatRows(rows)
@@ -418,7 +423,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	result, reconcileErr := reconcile(req)
 	if reconcileErr == nil && !dry {
-		linkLaunchPhone(&result, root, cfg)
+		out.phoneLinks = linkLaunchPhone(&result, root, cfg)
 	}
 	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
 	if reconcileErr != nil {

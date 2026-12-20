@@ -835,9 +835,10 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool
 		for _, o := range bound {
 			held[o.Name] = o
 			if o.Same(b) {
-				if refuseDetached {
-					// Automatic launch writers are add-only. An explicit attach
-					// may carry live harness evidence the launcher cannot rebuild.
+				// Preserve attach evidence only for the same conversation. A
+				// fresh conversation replaces the old conversation's evidence.
+				sameConversation := o.RecordedSession() == "" || b.HarnessSession == "" || o.RecordedSession() == b.HarnessSession
+				if refuseDetached && sameConversation {
 					name, reused = o.Name, true
 					return nil
 				}

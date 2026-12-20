@@ -8,11 +8,18 @@ import (
 
 const phoneLinkLinked = mailboxsetup.StateLinked
 
+// phoneLinkResult is CLI reporting, never launch journal state.
+type phoneLinkResult struct {
+	State  string `json:"state"`
+	Name   string `json:"name,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // linkLaunchPhone shares live seats through an already configured machine
 // agent. Linking is reporting only: a failure never changes Reconcile's exit.
-func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg launch.ProjectConfig) {
+func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg launch.ProjectConfig) map[string]*phoneLinkResult {
 	if result == nil || root == nil || result.Plan == nil || !phoneLaunchOutcome(result.Outcome) {
-		return
+		return nil
 	}
 	plans := make(map[string]launch.AgentPlan, len(result.Plan.Agents))
 	for _, plan := range result.Plan.Agents {
@@ -22,9 +29,8 @@ func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg
 	for _, agent := range cfg.Agents {
 		adapters[agent.Handle] = agent.Adapter
 	}
-	var eligible []int
 	seats := make([]mailboxsetup.Seat, 0, len(result.Agents))
-	for i, agent := range result.Agents {
+	for _, agent := range result.Agents {
 		if !phoneLiveAgent(agent) {
 			continue
 		}
@@ -32,17 +38,21 @@ func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg
 		if !ok {
 			continue
 		}
-		eligible = append(eligible, i)
 		seats = append(seats, mailboxsetup.NewSeat(agent.Handle, adapters[agent.Handle], plan.ConversationID, plan.Cwd, plan.EnvOverlay))
 	}
-	links := mailboxsetup.Link(root, seats)
-	for _, i := range eligible {
-		link, ok := links[result.Agents[i].Handle]
+	linked := mailboxsetup.Link(root, seats)
+	var out map[string]*phoneLinkResult
+	for _, seat := range seats {
+		link, ok := linked[seat.Handle]
 		if !ok {
 			continue
 		}
-		result.Agents[i].PhoneLink = &launch.PhoneLinkResult{State: link.State, Name: link.Name, Reason: sanitizeForTTY(link.Reason)}
+		if out == nil {
+			out = make(map[string]*phoneLinkResult)
+		}
+		out[seat.Handle] = &phoneLinkResult{State: link.State, Name: link.Name, Reason: sanitizeForTTY(link.Reason)}
 	}
+	return out
 }
 
 func phoneLaunchOutcome(outcome launch.Outcome) bool {

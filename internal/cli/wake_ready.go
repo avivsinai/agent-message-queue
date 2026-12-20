@@ -12,10 +12,10 @@ import (
 const wakeReadyPoll = 100 * time.Millisecond
 
 type resumeSeatRow struct {
-	Handle    string                  `json:"handle"`
-	Status    string                  `json:"status"`
-	Reason    string                  `json:"reason,omitempty"`
-	PhoneLink *launch.PhoneLinkResult `json:"phone_link,omitempty"`
+	Handle    string           `json:"handle"`
+	Status    string           `json:"status"`
+	Reason    string           `json:"reason,omitempty"`
+	PhoneLink *phoneLinkResult `json:"phone_link,omitempty"`
 }
 
 type resumeSeatTarget struct {
@@ -80,7 +80,7 @@ func waitResumeWakeBatch(ctx context.Context, targets []resumeSeatTarget, deadli
 	baseReasons := make([]string, len(targets))
 	pending := make([]int, 0, len(targets))
 	for i, target := range targets {
-		rows[i] = resumeSeatRow{Handle: target.Handle, Reason: target.Result.Reason, PhoneLink: target.Result.PhoneLink}
+		rows[i] = resumeSeatRow{Handle: target.Handle, Reason: target.Result.Reason}
 		baseReasons[i] = target.Result.Reason
 		switch {
 		case target.Result.ConversationDisposition == launch.DispositionNotAttempted:

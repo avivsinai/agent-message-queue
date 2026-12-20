@@ -209,7 +209,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			cliVersion = tt.version
 			defer func() { cliVersion = previousVersion }()
 			// agent-message-queue-y8bh: the renderer exposed this inspection only through JSON.
-			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result) })
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result, nil) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,7 +218,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			}
 			if tt.checkJSON {
 				tt.result.Agents[0].PiBridgeNotice = launch.PiBridgeNotice("/missing", "pi")
-				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result) })
+				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result, nil) })
 				if err != nil {
 					t.Fatal(err)
 				}

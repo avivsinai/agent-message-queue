@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
@@ -131,13 +132,15 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 	}
 }
 
+// An automatic launch preserves an explicit attach of the same conversation.
 func TestLaunchPreservesAttachBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
+	conversationID := phoneConversationID(t, root)
 	attached := binding.Binding{
 		Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached",
-		Holder:     launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"},
-		Transcript: "/tmp/attach-transcript.jsonl", BoundAt: "2026-01-02T03:04:05Z",
+		Holder:         launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"},
+		HarnessSession: conversationID, Transcript: "/tmp/" + conversationID + ".jsonl", BoundAt: "2026-01-02T03:04:05Z",
 		AppServer: binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"},
 	}
 	if err := binding.WriteNamed(attached); err != nil {
@@ -155,6 +158,55 @@ func TestLaunchPreservesAttachBinding(t *testing.T) {
 	if !reflect.DeepEqual(got, attached) {
 		t.Fatalf("launch replaced attach evidence\nbefore %+v\nafter  %+v", attached, got)
 	}
+}
+
+// A fresh conversation replaces the ended conversation's attach evidence.
+func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
+	_, root, _ := prepareAttachedPhoneLaunch(t)
+	enrollFakeMachineAgent(t)
+	attached := binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached", HarnessSession: "conversation-a"}
+	if err := binding.WriteNamed(attached); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	result := launch.ReconcileResult{Outcome: launch.OutcomeCreated,
+		Plan:   &launch.Plan{Agents: []launch.AgentPlan{{Handle: "claude", ConversationID: "conversation-b", Cwd: root}}},
+		Agents: []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionFresh}}}
+	links := linkLaunchPhone(&result, deliveryRoot, cfg)
+	got, err := binding.ReadNamed(attached.Name)
+	if err != nil || got.HarnessSession != "conversation-b" || links["claude"] == nil {
+		t.Fatalf("fresh binding = %+v, links = %+v, %v", got, links, err)
+	}
+}
+
+func phoneConversationID(t *testing.T, root string) string {
+	t.Helper()
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	record, err := launch.LoadConversation(deliveryRoot, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record.Identity.ID
 }
 
 func TestLaunchWithoutPhoneSetupWritesNothing(t *testing.T) {
@@ -241,12 +293,13 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 }
 
 func TestOutputLaunchPhoneLink(t *testing.T) {
-	result := launch.ReconcileResult{Agents: []launch.AgentReconcileResult{
-		{Handle: "one", PhoneLink: &launch.PhoneLinkResult{State: "linked", Name: "one-project-collab"}},
-		{Handle: "two", PhoneLink: &launch.PhoneLinkResult{State: "off", Name: "two-project-collab"}},
-		{Handle: "three", PhoneLink: &launch.PhoneLinkResult{State: "unavailable", Reason: "binding refused"}},
-	}}
-	stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result) })
+	result := launch.ReconcileResult{Agents: []launch.AgentReconcileResult{{Handle: "one"}, {Handle: "two"}, {Handle: "three"}}}
+	links := map[string]*phoneLinkResult{
+		"one":   {State: "linked", Name: "one-project-collab"},
+		"two":   {State: "off", Name: "two-project-collab"},
+		"three": {State: "unavailable", Reason: "binding refused"},
+	}
+	stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, links) })
 	want := "  one: \n  two: \n  three: \n  one: phone: one-project-collab\n  two: phone: off\n  three: phone: unavailable (binding refused)\n"
 	if err != nil || stdout != want {
 		t.Fatalf("output = %q, %v; want %q", stdout, err, want)
