@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -88,6 +89,58 @@ func TestProviderExecConfirmed(t *testing.T) {
 	}
 }
 
+// o5vq: spawn_attempted precedes execve, so the same AMQ process cannot prove success.
+func TestReportExecutionOutcomesCaptureSpawnAttemptedAMQImage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix process proof")
+	}
+	dir, root := openTestRoot(t)
+	lease, err := AcquireLease(root, "11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("codex"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "codex", LaunchNonce: lease.LaunchNonce(), Mode: AdapterModeCapture, Provider: CodexProvider,
+		ProjectRoot: dir, SessionRoot: dir, Cwd: dir, ProviderExecutable: "/bin/sh", AMQExecutable: "/bin/sh",
+		TargetArgv: []string{"/bin/sh"}, State: ExecutionSpawnAttempted, Reason: "spawn_attempted",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ProviderProcess = &holder
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	oldInspect, oldExecutable := inspectProcess, readProcessExecutable
+	t.Cleanup(func() { inspectProcess, readProcessExecutable = oldInspect, oldExecutable })
+	inspectProcess = func(pid int) processInfo {
+		return processInfo{PID: pid, Running: true, StartToken: holder.ProcessStart, BootID: holder.BootID}
+	}
+	readProcessExecutable = func(int) (string, error) { return ticket.AMQExecutable, nil }
+	result := ReconcileResult{
+		Outcome: OutcomeCreated, Backend: LauncherTMux,
+		Agents:          []AgentReconcileResult{{Handle: "codex", ConversationDisposition: DispositionFresh}},
+		ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "codex", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%31"}}},
+	}
+	ReportExecutionOutcomes(context.Background(), root, &result, 50*time.Millisecond)
+	if result.AggregateCode != 6 || result.Agents[0].Code != 6 || result.Agents[0].Reason != "execution_unconfirmed" {
+		t.Fatalf("pre-exec AMQ image was accepted as provider execution: %+v aggregate=%d", result.Agents[0], result.AggregateCode)
+	}
+	if current, err := LoadExecutionTicket(root, "codex"); err != nil || current.ProviderProcess == nil {
+		t.Fatalf("capture process proof changed: %+v, %v", current, err)
+	}
+}
+
 func TestReportExecutionOutcomesRereadsEachSeatWithinOneDeadline(t *testing.T) {
 	dir, root := openTestRoot(t)
 	lease, err := AcquireLease(root, "11111111-1111-4111-8111-111111111111")
@@ -146,7 +199,7 @@ func TestReportExecutionOutcomes(t *testing.T) {
 		wantReason  string
 	}{
 		{name: "acknowledged without exec proof is unconfirmed", state: ExecutionAcknowledged, mode: AdapterModeMint, ticketNonce: nonce, wantCode: 6, wantReason: "execution_unconfirmed"},
-		{name: "capture spawn attempted executes", state: ExecutionSpawnAttempted, mode: AdapterModeCapture, ticketNonce: nonce},
+		{name: "capture spawn attempted is unconfirmed", state: ExecutionSpawnAttempted, mode: AdapterModeCapture, ticketNonce: nonce, wantCode: 6, wantReason: "execution_unconfirmed"},
 		{name: "spawn failed", state: ExecutionPending, mode: AdapterModeMint, reason: "spawn_failed", ticketNonce: nonce, wantCode: 1, wantReason: "spawn_failed"},
 		{name: "pending is unconfirmed", state: ExecutionPending, mode: AdapterModeMint, ticketNonce: nonce, wantCode: 6, wantReason: "execution_unconfirmed"},
 		{name: "unreadable is unconfirmed", unreadable: true, mode: AdapterModeMint, ticketNonce: nonce, wantCode: 6, wantReason: "execution_unconfirmed"},

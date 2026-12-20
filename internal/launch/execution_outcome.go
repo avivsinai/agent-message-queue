@@ -27,7 +27,8 @@ type ExecutionReport struct {
 
 // ReportExecutionOutcomes reads the outcomes persisted by newly opened pane
 // children. Reconcile has released its lease before this runs; reporting never
-// changes a ticket, binding, journal, or pane.
+// changes a ticket, binding, journal, or pane. Recovered tmux panes already
+// wait for acknowledgement in their recovery path and omit ExecutionReport.
 func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result *ReconcileResult, deadline time.Duration) {
 	if result == nil || result.Outcome != OutcomeCreated || result.ExecutionReport == nil || root == nil {
 		return
@@ -106,9 +107,18 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 			// A terminal process mismatch or an old ticket cannot become proof by
 			// waiting. Reread the ticket once before settling indeterminate.
 			return executionProofCannotSettle(ticket)
+		case ticket.State == ExecutionSpawnAttempted && ticket.Mode == AdapterModeMint:
+			seat.settled = providerExecConfirmed(ticket)
+			if seat.settled {
+				return true
+			}
+			return executionProofCannotSettle(ticket)
 		case ticket.State == ExecutionSpawnAttempted && ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire:
-			seat.settled = true
-			return true
+			seat.settled = captureProviderExecConfirmed(ticket)
+			if seat.settled {
+				return true
+			}
+			return captureExecutionProofCannotSettle(ticket)
 		case ticket.State == ExecutionPending && ticket.Reason == "spawn_failed":
 			agent.Code, agent.Reason, agent.ConversationDisposition = 1, "spawn_failed", DispositionDegraded
 			seat.settled = true
@@ -122,12 +132,27 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 
 var readProcessExecutable = ProcessExecutable
 
+func captureExecutionProofCannotSettle(ticket ExecutionTicket) bool {
+	return ticket.ProviderProcess == nil || holderCannotSettle(*ticket.ProviderProcess)
+}
+
+func holderCannotSettle(holder HolderIdentity) bool {
+	state, _ := InspectHolder(holder)
+	return state != LeaseValid
+}
+
+func captureProviderExecConfirmed(ticket ExecutionTicket) bool {
+	if ticket.ProviderProcess == nil {
+		return false
+	}
+	return processLeftAMQImage(*ticket.ProviderProcess, ticket.AMQExecutable, ticket.AMQExecutableIdentity, "")
+}
+
 func executionProofCannotSettle(ticket ExecutionTicket) bool {
 	if executionProofIncomplete(ticket) {
 		return true
 	}
-	state, _ := InspectHolder(*ticket.ExecutionProcess)
-	return state != LeaseValid
+	return holderCannotSettle(*ticket.ExecutionProcess)
 }
 
 func executionProofIncomplete(ticket ExecutionTicket) bool {
@@ -136,17 +161,18 @@ func executionProofIncomplete(ticket ExecutionTicket) bool {
 		(ticket.Wrapper != nil && ticket.WrapperExecutableIdentity == "")
 }
 
-// providerExecConfirmed distinguishes a pre-exec acknowledgement from the
-// image that replaced it in the same kernel process incarnation. Unix does
-// not retain earlier exec images, so provider or argv matching cannot prove a
-// script chain. Envelope validation binds the acknowledged launch target; an
-// exec failure keeps this process on the launcher image.
+// The wrapper can exec only its validated target. Any other image in the
+// same PID/start token therefore proves AMQ execed the pinned target; later
+// target execs are the target's own behavior.
 func providerExecConfirmed(ticket ExecutionTicket) bool {
 	if executionProofIncomplete(ticket) {
 		return false
 	}
-	holder := ticket.ExecutionProcess
-	state, _ := InspectHolder(*holder)
+	return processLeftAMQImage(*ticket.ExecutionProcess, ticket.AMQExecutable, ticket.AMQExecutableIdentity, ticket.LauncherExecutableIdentity)
+}
+
+func processLeftAMQImage(holder HolderIdentity, amqPath, amqIdentity, launcherIdentity string) bool {
+	state, _ := InspectHolder(holder)
 	if state != LeaseValid {
 		return false
 	}
@@ -155,15 +181,15 @@ func providerExecConfirmed(ticket ExecutionTicket) bool {
 		return false
 	}
 	identity, err := probeExecutableIdentityJSON(path)
-	if err != nil || identity == ticket.LauncherExecutableIdentity {
+	if err != nil || identity == launcherIdentity {
 		return false
 	}
 	canonPath, canonID, err := canonicalFile(path)
 	if err != nil {
 		return false
 	}
-	return (ticket.AMQExecutable == "" || canonPath != ticket.AMQExecutable) &&
-		(ticket.AMQExecutableIdentity == "" || canonID != ticket.AMQExecutableIdentity)
+	return (amqPath == "" || canonPath != amqPath) &&
+		(amqIdentity == "" || canonID != amqIdentity)
 }
 
 func executionTicketMatchesBinding(ticket ExecutionTicket, backend string, seat ExecutionSeat) bool {

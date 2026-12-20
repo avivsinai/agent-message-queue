@@ -415,6 +415,8 @@ func currentHolder() (HolderIdentity, error) {
 	return HolderIdentity{PID: proc.PID, ProcessStart: proc.StartToken, BootID: proc.BootID}, nil
 }
 
+var executionProcessHolder = HolderOf
+
 // HolderOf is the identity of the running process pid, with the pid
 // namespace it was read in, for a caller that records another process (a
 // harness session) as a holder and checks it with InspectHolder.

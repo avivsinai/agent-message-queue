@@ -947,6 +947,9 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	validTransition = validTransition || expected == ExecutionIdentityAcquired && next == ExecutionSpawnAttempted
 	validTransition = validTransition || expected == ExecutionSpawnAttempted && next == ExecutionAcknowledged
 	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionPending
+	// A mint provider can fail exec after acknowledging its spawn. Keep its
+	// attempt and original launcher proof so the reporter cannot call it created.
+	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionSpawnAttempted
 	validTransition = validTransition || expected == ExecutionSpawnAttempted && next == ExecutionPending
 	validTransition = validTransition || expected == ExecutionSpawnAttempted && next == ExecutionIdentityAcquired
 	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionIdentityAcquired
@@ -1217,7 +1220,7 @@ type launcherExecutionProof struct {
 }
 
 func currentLauncherExecutionProof() (launcherExecutionProof, error) {
-	holder, err := HolderOf(os.Getpid())
+	holder, err := executionProcessHolder(os.Getpid())
 	if err != nil {
 		return launcherExecutionProof{}, fmt.Errorf("identify acknowledging launcher: %w", err)
 	}
@@ -1735,8 +1738,9 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 				return err
 			}
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
-			ticket.ProviderProcess, ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = nil, nil, ""
+		process, identity := ticket.ExecutionProcess, ticket.LauncherExecutableIdentity
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
+			ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = process, identity
 		})
 		return err
 	}
