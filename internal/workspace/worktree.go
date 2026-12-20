@@ -85,7 +85,7 @@ func (worktree *WorktreePlan) Validate(cwd string) error {
 	return nil
 }
 
-const worktreeGitOutputOverflow = "worktree_git_output_overflow"
+var errWorktreeGitOutputOverflow = errors.New("git output exceeds 1 MiB")
 
 // WorktreeError carries a stable reason. Its detail is diagnostic only.
 type WorktreeError struct {
@@ -314,7 +314,7 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 		return nil, fmt.Errorf("git %s: %w", gitCommandName(argv), ctx.Err())
 	}
 	if stdout.overflow || stderr.overflow {
-		return nil, worktreeError(worktreeGitOutputOverflow, "git output exceeds 1 MiB")
+		return nil, &WorktreeError{Code: "worktree_identity_unreadable", Detail: "git output exceeds 1 MiB", Cause: errWorktreeGitOutputOverflow}
 	}
 	if err != nil {
 		return nil, &worktreeGitCommandError{err: err, stderr: strings.TrimSpace(stderr.data.String())}

@@ -33,7 +33,7 @@ type DeliveryCommit struct {
 
 func runDeliveryEvidenceGit(ctx context.Context, repo string, args ...string) ([]byte, error) {
 	out, err := runWorktreeGitWithOverrides(ctx, repo, gitWorkspaceConfig, false, nil, args...)
-	if ErrorCode(err) == worktreeGitOutputOverflow {
+	if errors.Is(err, errWorktreeGitOutputOverflow) {
 		return nil, &WorktreeError{Code: DeliveryOutputLimit, Detail: "delivery Git output exceeds 1 MiB", Cause: err}
 	}
 	return out, err
