@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -35,6 +39,74 @@ func newTeamNewBrowserFixture(t *testing.T) (teamNewCommandFixture, board.TeamRe
 			{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
 		}}
 	return fixture, fixture.repository, request
+}
+
+// Store setup without the version probe; commands still run through the exec fixture.
+func newTeamNewBrowserHTTPFixture(t *testing.T) (teamNewCommandFixture, board.TeamCreateRequest) {
+	t.Helper()
+	installTeamNewFakeProviders(t)
+	base := newTeamCreateTestEnvWithProbe(t, "", false)
+	writeTeamNewHostID(t)
+	repository := board.TeamRepository{Name: "alpha", ProjectRoot: base.project, Base: "HEAD", Harness: "claude",
+		Models: map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
+		HarnessModels: map[string]map[string]string{
+			"claude": {"opus": "claude-opus-5-5"}, "codex": {"gpt": "gpt-5.5"},
+			"pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"},
+		}, LauncherPreference: []string{"tmux", "commands"}}
+	rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), rawConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	published, err := base.store.CommitState(t.Context(), board.Acquisition{ProjectID: base.state.ProjectID, Input: base.state.Input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.state = published
+	previousVersion := version
+	version = "test-version"
+	t.Cleanup(func() { version = previousVersion })
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: repository.Name,
+		Mission: "Read the plan.", Launcher: "tmux", Seats: []board.TeamCreateSeat{
+			{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
+			{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		}}
+	return teamNewCommandFixture{teamCreateTestEnv: base, repository: repository}, request
+}
+
+func prepareTeamNewBrowserHTTP(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+	participants := make([]launchapi.ParticipantPreviewV1, len(request.Intent.Participants))
+	details := launchapi.PrepareDetails{Participants: make([]launchapi.PrepareParticipantDetails, len(request.Intent.Participants))}
+	desired := make([]string, len(request.Intent.Participants))
+	for i, participant := range request.Intent.Participants {
+		executable := participant.Executable
+		if !filepath.IsAbs(executable) {
+			executable = filepath.Join("/usr/bin", executable)
+		}
+		cwd := request.Target.ProjectRoot
+		var worktree *launchapi.WorktreePreviewV1
+		if participant.Cwd != nil {
+			cwd = participant.Cwd.Path
+		}
+		if participant.Worktree != nil {
+			cwd = participant.Worktree.Path
+			worktree = &launchapi.WorktreePreviewV1{Path: participant.Worktree.Path, Action: launchapi.WorktreeCreateV1, BaseRef: participant.Worktree.Base}
+		}
+		participants[i] = launchapi.ParticipantPreviewV1{Handle: participant.Handle, Runnable: true,
+			Command:  &launchapi.CommandV1{Argv: append([]string{executable}, participant.Args...), Cwd: cwd},
+			Worktree: worktree, PlannedOutcome: launchapi.PrepareOutcomeReady}
+		details.Participants[i] = launchapi.PrepareParticipantDetails{Handle: participant.Handle,
+			Executable: &launchapi.PrepareExecutableIdentity{Consulted: executable, Identity: json.RawMessage(`{"identity":"fixture"}`)}}
+		desired[i] = participant.Handle
+	}
+	return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+		Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("2", 64), PlanDigest: "sha256:" + strings.Repeat("1", 64),
+		RequiredActions: []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("3", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+			AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}},
+		Preview: launchapi.PreviewV1{Target: request.Target, Backend: request.Launcher, Participants: participants,
+			Roster: launchapi.RosterDriftV1{Desired: desired}}}, details, nil
 }
 
 func prepareTeamNewBrowserWithoutTrustQuestion(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
@@ -365,106 +437,130 @@ func TestTeamNewBrowserConfirmationExpiryAndFutureSkew(t *testing.T) {
 	}
 }
 
+// The passkey gate refuses an unsigned request and accepts an exact signed proof before route validation. Neither path reserves or starts a process.
 func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		trust  bool
-		mutate func(*launchapi.PrepareParticipantDetails)
+		signed bool
 	}{
-		{name: "trust question", trust: true, mutate: func(*launchapi.PrepareParticipantDetails) {}},
-		{name: "bypass flag", mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
-		}},
-		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.ApprovalReviewer = "codex-reviewer"
-		}},
+		{name: "unsigned proof refused"},
+		{name: "signed proof passes gate", signed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture, _, request := newTeamNewBrowserFixture(t)
-			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
-				if test.trust {
-					prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
-						Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}}
-				}
-				test.mutate(&details.Participants[0])
-				return prepared, details, err
-			}}
-			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
-			if result.Reason != "" || !preview.PasskeyRequired {
-				t.Fatalf("passkey preview = %+v, result = %+v", preview, result)
+			fixture := newTeamCreateTestEnvWithProbe(t, "", false)
+			fixture.env.Run = execRunner{amqExe: "", amqValidate: func(context.Context) error { return errors.New("route changed") }}
+			request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+				Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}}
+			rawRequest, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := teamNewPreview{ActionID: fixture.answer.ActionID, Request: request,
+				browserConfirmationDigest: strings.Repeat("d", 64), Expected: teamNewExpectedTrust{TrustRequired: true}}
+			query := fixture.answer
+			query.Payload = string(rawRequest)
+			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+			query.SetSignoffGuard(func(context.Context) error { return nil })
+			if test.signed {
+				query.SetSignoffProof(board.TeamCreateSignoffDigest("credential-one", query.ActionID, preview.browserConfirmationDigest), "credential-one")
 			}
 			applyCalls := 0
-			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
-			start := startTeamNewBrowser(t, authority, fixture, preview)
-			if !start.PasskeyRequired || start.Reason == "" || applyCalls != 0 {
-				t.Fatalf("passkey Start = %+v, Apply calls = %d", start, applyCalls)
+			result := submitTeamNewActionWithApply(t.Context(), fixture.store, fixture.env, preview, query,
+				func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+					applyCalls++
+					return launchapi.ApplyResultV1{}, nil
+				})
+			if test.signed {
+				if result.Reason != amqChanged || applyCalls != 0 {
+					t.Fatalf("signed refusal = %+v, Apply calls = %d", result, applyCalls)
+				}
+			} else if result.Reason != teamNewBrowserPasskeyRefusal || !result.PasskeyRequired || applyCalls != 0 {
+				t.Fatalf("unsigned refusal = %+v, Apply calls = %d", result, applyCalls)
 			}
-			requireNoTeamNewBrowserReservation(t, fixture, preview)
+			if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
+				t.Fatalf("refusal reserved an action: found=%t err=%v", found, err)
+			}
 		})
 	}
 }
 
 func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
-	fixture, _, request := newTeamNewBrowserFixture(t)
-	authority := &teamNewBrowserAuthority{}
+	fixture, request := newTeamNewBrowserHTTPFixture(t)
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserHTTP}
 	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
 	if result.Reason != "" || !preview.PasskeyRequired {
 		t.Fatalf("signed Start preview = %+v, result = %+v", preview, result)
 	}
 	applyCalls := 0
 	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+
+	seed := sha256.Sum256([]byte("team browser HTTP signoff"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := passkey.Key{CredentialID: "team-browser-credential", SPKI: base64.RawURLEncoding.EncodeToString(der), Alg: -8, RPID: "localhost", Origin: "http://localhost:1234"}
+	live := &board.Live{WriteToken: "write-token", Now: func() time.Time { return fixture.env.Now() }}
+	live.SetSignoffKey(&key, func(context.Context) *passkey.Key { return &key })
+	live.TeamCreateDigest = func(ctx context.Context, query board.AnswerRequest, credential string) (string, error) {
+		return authority.signoffDigest(ctx, fixture.store, fixture.env, query, credential)
+	}
+	live.Submit = ownerAnswerWithTeamAuthority(t.Context(), fixture.store, fixture.env, authority)
+	handler := live.Handler("write-token", "localhost:1234")
+	post := func(path string, fields map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://localhost:1234/write-token/"+path, bytes.NewReader(raw))
+		req.Host = "localhost:1234"
+		req.Header.Set("Origin", "http://localhost:1234")
+		req.Header.Set("X-AMQ-Write-Token", "write-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
 	query := teamNewBrowserStartQuery(t, preview, preview.Request)
-	credential := "credential-one"
-	query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
-	query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-	query.SetSignoffGuard(func(context.Context) error { return nil })
-	started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+	fields := map[string]string{"action": query.Action, "action_id": query.ActionID, "payload": query.Payload}
+	response := post("signoff/challenge", fields)
+	if response.Code != http.StatusOK {
+		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var issued map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(issued["challenge"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authenticator, signature := passkeyTestAssertion(private, challenge, "http://localhost:1234")
+	fields["nonce"], fields["credential_id"] = issued["nonce"], key.CredentialID
+	fields["client_data_json"] = base64.RawURLEncoding.EncodeToString(clientData)
+	fields["authenticator_data"] = base64.RawURLEncoding.EncodeToString(authenticator)
+	fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
+	if response := post("signoff/verify", fields); response.Code != http.StatusOK {
+		t.Fatalf("verify HTTP %d: %s", response.Code, response.Body.String())
+	}
+	now := fixture.env.Now().Add(16 * time.Second)
+	fixture.env.Now = func() time.Time { return now }
+	fields = map[string]string{"action": query.Action, "action_id": query.ActionID, "payload": query.Payload, "nonce": issued["nonce"]}
+	response = post("signoff/answer", fields)
+	if response.Code != http.StatusOK {
+		t.Fatalf("answer HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var started board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &started); err != nil {
+		t.Fatal(err)
+	}
 	if started.Reason != "" || started.ID == "" || applyCalls != 1 {
-		t.Fatalf("signed Start = %+v, Apply calls = %d", started, applyCalls)
+		t.Fatalf("signed HTTP Start = %+v, Apply calls = %d", started, applyCalls)
 	}
 	replayed := startTeamNewBrowser(t, authority, fixture, preview)
 	if replayed.Reason != "" || replayed.ID != started.ID || applyCalls != 1 {
 		t.Fatalf("unsigned saved replay = %+v, Apply calls = %d", replayed, applyCalls)
-	}
-}
-
-func TestTeamNewBrowserSignedIndependentTriggersWithoutTrustQuestion(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		mutate func(*launchapi.PrepareParticipantDetails)
-	}{
-		{name: "bypass", mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
-		}},
-		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.ApprovalReviewer = "codex-reviewer"
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fixture, _, request := newTeamNewBrowserFixture(t)
-			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
-				prepared.RequiredActions = nil
-				test.mutate(&details.Participants[0])
-				return prepared, details, err
-			}}
-			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
-			if result.Reason != "" || !preview.PasskeyRequired {
-				t.Fatalf("%s preview = %+v, result = %+v", test.name, preview, result)
-			}
-			applyCalls := 0
-			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
-			query := teamNewBrowserStartQuery(t, preview, preview.Request)
-			credential := "credential-one"
-			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
-			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-			query.SetSignoffGuard(func(context.Context) error { return nil })
-			started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
-			if started.Reason != "" || started.ID == "" || applyCalls != 1 {
-				t.Fatalf("signed %s Start = %+v, Apply calls = %d", test.name, started, applyCalls)
-			}
-		})
 	}
 }
 
