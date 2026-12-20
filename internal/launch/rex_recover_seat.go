@@ -775,6 +775,9 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			return refuse("wake and runtime identity inspection unavailable", nil)
 		}
 		if _, err := r.CheckSeatRuntime(t, SeatExited); err != nil {
+			if t.Provider == CodexProvider {
+				result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+			}
 			return refuse(err.Error(), nil)
 		}
 		return nil

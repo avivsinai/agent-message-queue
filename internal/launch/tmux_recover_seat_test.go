@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Recovery review 5g3f: a retained job could be focused after exit, while a
@@ -486,7 +487,7 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 }
 
 func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
-	for _, provider := range []string{CodexProvider, GrokProvider, AgyProvider, CursorProvider} {
+	for _, provider := range []string{GrokProvider, AgyProvider, CursorProvider} {
 		t.Run(provider, func(t *testing.T) {
 			f := newRetainedFleet(t, []string{"first"}, "", provider)
 			before, err := LoadExecutionTicket(f.req.Root, "first")
@@ -507,6 +508,93 @@ func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
 			ticket, err := LoadExecutionTicket(f.req.Root, "first")
 			if err != nil || ticket.RecoveryAttempt != nil || !reflect.DeepEqual(ticket, before) {
 				t.Fatalf("refusal changed the execution ticket: before=%+v after=%+v, %v", before, ticket, err)
+			}
+		})
+	}
+}
+
+// Review finding: The managed Codex recovery design requires proof before an attempt ticket or tmux respawn can mutate the seat.
+func TestRecoveryCodexProofRunsBeforeRespawn(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	called := false
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			called = true
+			return "", errors.New("Codex proof refused")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	before, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || !called {
+		t.Fatalf("proceed=%v called=%t error=%v", proceed, called, err)
+	}
+	if len(f.dispatches) != 0 {
+		t.Fatalf("proof failure respawned panes %v", f.dispatches)
+	}
+	if want := seatReplaceRecoveryRemedy(f.req.Session, "first"); f.result.Remedy != want {
+		t.Fatalf("proof refusal remedy = %q, want %q", f.result.Remedy, want)
+	}
+	after, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("proof failure changed the ticket: %v", err)
+	}
+}
+
+// Review finding: The managed Codex recovery design requires post-dispatch proof failures to preserve the attempt evidence and inspection remedy.
+func TestCodexReplacementProofFailureRetainsAttempt(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	var cancel context.CancelFunc
+	f.req.Context, cancel = context.WithTimeout(f.req.Context, 500*time.Millisecond)
+	defer cancel()
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		switch state {
+		case SeatExited:
+			return "", nil
+		case SeatReplacement:
+			if ticket.RecoveryAttempt == nil {
+				t.Fatal("replacement ticket lost its attempt binding")
+			}
+			return "", errors.New("writer lock released during confirmation")
+		default:
+			return "wake/" + ticket.LaunchNonce, nil
+		}
+	}
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Reconcile(f.req)
+	if err != nil || len(f.dispatches) != 1 {
+		t.Fatalf("dispatches=%v error=%v", f.dispatches, err)
+	}
+	wantRemedy := unconfirmedSeatRemedy(f.binding, f.req.Session)
+	if got.Outcome != OutcomeActionRequired || !strings.Contains(got.Reason, wantRemedy) {
+		t.Fatalf("replacement failure result = %+v, want remedy %q", got, wantRemedy)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || ticket.RecoveryAttempt == nil || ticket.RecoveryAttempt.PreviousGeneration != f.binding.LaunchNonce || ticket.LaunchNonce == f.binding.LaunchNonce {
+		t.Fatalf("replacement attempt was not retained: %+v, %v", ticket.RecoveryAttempt, err)
+	}
+}
+
+// Review finding: The managed Codex recovery design admits embedded capture but keeps daemon and wrapped execution refused.
+func TestResumeProofSupportedCodexShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ticket ExecutionTicket
+		want   bool
+	}{
+		{"embedded fresh", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, State: ExecutionAcknowledged}, true},
+		{"embedded resumed", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, ConversationID: testConversationID}, true},
+		{"daemon", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, PreSpawnAcquire: true}, false},
+		{"wrapped", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, Wrapper: &Wrapper{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResumeProofSupported(tc.ticket); got != tc.want {
+				t.Fatalf("ResumeProofSupported = %t, want %t", got, tc.want)
 			}
 		})
 	}

@@ -29,6 +29,14 @@ func TestProcLocksSeesFlockWithoutAcquiring(t *testing.T) {
 		dump, _ := os.ReadFile("/proc/locks")
 		t.Fatalf("/proc/locks did not see a FLOCK ADVISORY WRITE on the temp file; /proc/locks=\n%s", dump)
 	}
+	byOwner, err := HeldBy(t.Context(), path, os.Getpid())
+	if err != nil || !byOwner {
+		t.Fatalf("HeldBy(current PID) = %t, %v", byOwner, err)
+	}
+	byOther, err := HeldBy(t.Context(), path, os.Getpid()+1)
+	if err != nil || byOther {
+		t.Fatalf("HeldBy(other PID) = %t, %v", byOther, err)
+	}
 	idle := t.TempDir() + "/idle.lock"
 	if err := os.WriteFile(idle, nil, 0o600); err != nil {
 		t.Fatal(err)

@@ -19,9 +19,17 @@ type SeatRuntimeState int
 
 // ResumeProven reports whether a running provider confirms which saved
 // conversation it resumed. Seat recovery replaces a seat only with that proof.
-// Temporary limit: Codex and agy lack that proof today; a later change adds it.
+// Codex uses rollout and writer-lock proof through ResumeProofSupported.
+// agy has no exited-seat conversation proof.
 func ResumeProven(provider string) bool {
 	return provider == ClaudeProvider || provider == PiProvider
+}
+
+// ResumeProofSupported admits a ticket to backend-specific runtime proof.
+// Embedded Codex uses rollout and lock proof; daemon capture remains refused.
+func ResumeProofSupported(ticket ExecutionTicket) bool {
+	return ResumeProven(ticket.Provider) || ticket.Provider == CodexProvider && ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire && ticket.Wrapper == nil &&
+		(ticket.ConversationID != "" || ticket.State == ExecutionAcknowledged)
 }
 
 func seatReplaceRecoveryRemedy(session, handle string) string {
@@ -37,7 +45,7 @@ func seatReplaceRecoveryRemedies(session string, handles []string) string {
 }
 
 func refuseUnprovenSeatRecovery(ticket ExecutionTicket, session string) error {
-	if ResumeProven(ticket.Provider) {
+	if ResumeProofSupported(ticket) {
 		return nil
 	}
 	detail := fmt.Sprintf("runtime conversation evidence unavailable for %s", ticket.Provider)
@@ -206,7 +214,8 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	if t.ConversationID != "" {
 		return t.ConversationID == r.Identity.ID
 	}
-	if t.Mode != AdapterModeCapture || t.PreSpawnAcquire || t.State != ExecutionSpawnAttempted ||
+	captureState := t.State == ExecutionSpawnAttempted || t.Provider == CodexProvider && t.State == ExecutionAcknowledged
+	if t.Mode != AdapterModeCapture || t.PreSpawnAcquire || !captureState ||
 		t.LaunchNonce != r.LaunchNonce || t.ProviderProcess == nil {
 		return false
 	}
@@ -220,6 +229,9 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	}
 	if (t.Backend == "" || t.Backend == LauncherRex) && t.RexSeat != nil && t.RexSeat.Holder != nil {
 		return sameProcessHolder(*t.RexSeat.Holder, *t.ProviderProcess)
+	}
+	if (t.Backend == "" || t.Backend == LauncherGhostty) && t.GhosttySeat != nil && t.GhosttySeat.Holder != nil {
+		return sameProcessHolder(*t.GhosttySeat.Holder, *t.ProviderProcess)
 	}
 	return false
 }
@@ -487,7 +499,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		}
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && !ResumeProven(seat.ticket.Provider) {
+			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && (seat.ticket.Provider == CodexProvider || !ResumeProofSupported(seat.ticket)) {
 				result.Remedy = seatReplaceRecoveryRemedy(r.Session, seat.ticket.Handle)
 			}
 			if seat.ticket.RecoveryAttempt != nil {

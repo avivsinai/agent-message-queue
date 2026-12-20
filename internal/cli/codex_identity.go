@@ -22,6 +22,11 @@ import (
 // identity. Presence of any one, even empty, is an explicit context.
 var identityEnvKeys = launch.IdentityEnvKeys
 
+// codexWriterLockPath is the lock Codex holds while thread is loaded.
+func codexWriterLockPath(codexHome, thread string) string {
+	return filepath.Join(codexHome, "thread-writer-locks", thread+".lock")
+}
+
 // adoptCodexThreadIdentity gives an amq command run inside a Codex thread the
 // identity amq coop exec recorded for that thread. On Codex 0.160 tool
 // commands run in the shared daemon's environment and see

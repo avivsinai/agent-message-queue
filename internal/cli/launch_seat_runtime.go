@@ -16,6 +16,11 @@ import (
 // checkManagedSeatRuntime joins the wake and provider's independent reports
 // to the exact exec for managed launch resume and neighbor checks.
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+	if state == launch.SeatExited && ticket.Provider == launch.CodexProvider && launch.ResumeProofSupported(ticket) {
+		if err := proveCodexExited(ticket); err != nil {
+			return "", fmt.Errorf("runtime conversation evidence unavailable for codex: %v", err)
+		}
+	}
 	// Only the exited target needs a prior report. The bridge creates its
 	// directory before writing the first heartbeat, so it can be empty.
 	if state == launch.SeatExited && ticket.Provider == launch.PiProvider &&
@@ -40,7 +45,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
 	resumingReplacement := verifyResumedConversation && state == launch.SeatReplacement
 	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
-	if resumingReplacement && !defaultTmux && !launch.ResumeProven(ticket.Provider) {
+	if resumingReplacement && !defaultTmux && !launch.ResumeProofSupported(ticket) {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
@@ -99,7 +104,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	// A neighbor or fresh seat replacement verifies holder and wake evidence.
 	// Only a resumed replacement must establish that it resumed the requested ID;
 	// fresh replacements have no prior conversation ID to resume.
-	if !resumingReplacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProven(ticket.Provider))) {
+	if !resumingReplacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProofSupported(ticket))) {
 		return wake, nil
 	}
 	var id string
@@ -116,6 +121,11 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		start, err := launch.ProcessStartUnix(exec)
 		if err == nil {
 			id = (conversationSources{claudeDir: claudeConfigDir()}).claudeSessionID(execidentity.Record{Holder: exec, StartUnix: start})
+		}
+	case launch.CodexProvider:
+		confirmed, err := proveCodexReplacement(ticket)
+		if err == nil {
+			id = confirmed
 		}
 	}
 	if id == "" || id != ticket.ConversationID {

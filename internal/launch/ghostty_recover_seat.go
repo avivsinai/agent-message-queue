@@ -383,7 +383,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errGhosttyHolderUnavailable
 	}
 	inPane := slices.Contains(live, old)
-	unsupported := !ResumeProven(t.Provider)
+	unsupported := !ResumeProofSupported(t)
 	if !inPane && unsupported {
 		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		return refuseUnprovenSeatRecovery(t, r.Session)
@@ -431,6 +431,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errors.New("provider runtime evidence unavailable")
 	}
 	if _, err := r.CheckSeatRuntime(t, SeatExited); err != nil {
+		if t.Provider == CodexProvider {
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		}
 		return err
 	}
 	replacement, err := plannedExecutionTicket(r, target, r.AMQPath, LauncherGhostty, base.Profile)
@@ -456,6 +459,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errors.New("exited process identity changed before Ghostty recovery")
 	}
 	if _, err = r.CheckSeatRuntime(t, SeatExited); err != nil {
+		if t.Provider == CodexProvider {
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		}
 		return err
 	}
 	if err = r.Context.Err(); err != nil {

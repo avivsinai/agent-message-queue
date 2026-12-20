@@ -288,7 +288,13 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 	r.Root = tmuxTestRoot(t, handles...)
 	r.HostIdentity = b.Detect().HostIdentity
 	r.Config.RecoverExitedSeats = true
-	r.Adapters[ClaudeProvider] = ghosttyTestClaude{reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
+	provider := ClaudeProvider
+	if len(handles) == 1 && handles[0] == "codex" {
+		provider = CodexProvider
+		r.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+	} else {
+		r.Adapters[ClaudeProvider] = ghosttyTestClaude{reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
+	}
 	r.Config.Agents = nil
 	r.AMQPath = writeGhosttySleepAMQ(t)
 	for _, h := range handles {
@@ -296,7 +302,7 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 			r.Config.Consultants = append(r.Config.Consultants, ProjectConsultantConfig{N: n, Program: ClaudeProvider, Model: "test-model"})
 			continue
 		}
-		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
+		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, Command: []string{provider}, ResumePolicy: ResumeEnabled})
 	}
 	if len(r.Config.Consultants) > 0 {
 		r.Config.Layout = LayoutIntent{Type: LayoutMain}
@@ -413,7 +419,57 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 	}
 }
 
-// slm2: a bound Codex terminal remained after its process exited and launch reported it resumed.
+// Review finding: The managed Codex recovery design requires Ghostty proof before a split or terminal input.
+func TestGhosttyEmbeddedCodexProofRunsBeforeInput(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "codex")
+	r := f.request
+	home := t.TempDir()
+	writeCodexRollout(t, home, testConversationID, r.ProjectRoot)
+	if _, err := RecordCodexNotify(r.Root, "codex", r.AMQPath, home, codexNotifyTestPayload(testConversationID, r.ProjectRoot)); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(r.Root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(r.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CompareAndSwapExecutionTicket(r.Root, lease, "codex", ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.markSeatProcessExited(t, "codex")
+	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
+	called := false
+	r.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			called = true
+			return "", errors.New("Codex proof refused")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	beforeOps := len(f.fake.ops())
+	got, err := Reconcile(r)
+	if err != nil || got.AggregateCode != 6 || !called {
+		t.Fatalf("proof result = %+v called=%t error=%v", got, called, err)
+	}
+	if want := seatReplaceRecoveryRemedy(r.Session, "codex"); got.Remedy != want {
+		t.Fatalf("proof refusal remedy = %q, want %q", got.Remedy, want)
+	}
+	for _, op := range f.fake.ops()[beforeOps:] {
+		if op[0] == "input-text" || op[0] == "send-key-enter" || op[0] == "new-terminal" {
+			t.Fatalf("proof failure sent terminal input: %v", op)
+		}
+	}
+}
+
 func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 	backend, fake := newFakeGhosttyBackend(t)
 	r := reconcileFixture(t, backend)
@@ -778,6 +834,9 @@ func (f *ghosttyRecoveryFixture) markSeatProcessExited(t *testing.T, handle stri
 	}
 	// A reused PID with a different process start proves the previous holder exited.
 	ticket.GhosttySeat.Holder.ProcessStart = "previous process start"
+	if ticket.ProviderProcess != nil {
+		ticket.ProviderProcess.ProcessStart = "previous process start"
+	}
 	if err = WriteExecutionTicket(f.request.Root, l, ticket); err != nil {
 		t.Fatal(err)
 	}

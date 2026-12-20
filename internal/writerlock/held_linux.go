@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -23,7 +24,16 @@ func Held(_ context.Context, path string) (bool, error) {
 	return procLocksHeld(path)
 }
 
+// HeldBy reports whether pid holds the exclusive flock on path.
+func HeldBy(_ context.Context, path string, pid int) (bool, error) {
+	return procLocksHeldBy(path, pid)
+}
+
 func procLocksHeld(path string) (bool, error) {
+	return procLocksHeldBy(path, 0)
+}
+
+func procLocksHeldBy(path string, pid int) (bool, error) {
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -49,7 +59,14 @@ func procLocksHeld(path string) (bool, error) {
 		if fields[1] != "FLOCK" || fields[2] != "ADVISORY" || fields[3] != "WRITE" {
 			continue
 		}
-		if fields[5] == want {
+		if fields[5] != want {
+			continue
+		}
+		holder, err := strconv.Atoi(fields[4])
+		if err != nil {
+			return false, err
+		}
+		if pid == 0 || holder == pid {
 			return true, nil
 		}
 	}

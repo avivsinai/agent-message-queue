@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -78,6 +79,10 @@ func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
 	syncFirstGenerationCodexRexHolder(t, fixture)
+	fixture.request.CheckSeatRuntime = func(ExecutionTicket, SeatRuntimeState) (string, error) {
+		t.Fatal("unsupported Codex ticket reached runtime proof")
+		return "", nil
+	}
 	got, err := Reconcile(fixture.request)
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +91,41 @@ func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	wantRemedy := "amq launch seat replace --session collab --handle codex-worker"
 	if got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired || got.Reason != wantReason || got.Remedy != wantRemedy || len(fixture.replaced) != 0 {
 		t.Fatalf("result=%+v replaced=%v, want exact refusal %q and remedy %q", got, fixture.replaced, wantReason, wantRemedy)
+	}
+}
+
+// Review finding: The managed Codex recovery design requires Rex to finish proof before replacing the old pane.
+func TestRexEmbeddedCodexProofRunsBeforeReplacement(t *testing.T) {
+	fixture := newFirstGenerationCodexRexFixture(t)
+	fixture.exit(t, "codex-worker")
+	syncFirstGenerationCodexRexHolder(t, fixture)
+	fixture.editTicket(t, "codex-worker", func(ticket *ExecutionTicket) {
+		ticket.ConversationID = testConversationID
+		_, executable := testExecutable(t, CodexProvider)
+		plan, err := NewCodexAdapter(executable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{
+			Handle: ticket.Handle, AMQExecutable: ticket.AMQExecutable, SessionRoot: ticket.SessionRoot,
+			ProjectRoot: ticket.ProjectRoot, Cwd: ticket.Cwd, LaunchNonce: ticket.LaunchNonce, ResumePolicy: ResumeEnabled},
+			Conversation: ConversationIdentity{Provider: CodexProvider, ID: testConversationID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.TargetArgv, ticket.DynamicArgv = plan.Argv, plan.DynamicArgv
+		ticket.State, ticket.Reason = ExecutionAcknowledged, "acknowledged"
+	})
+	called := false
+	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			called = true
+			return "", errors.New("Codex proof refused")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	got, err := Reconcile(fixture.request)
+	if !called || len(fixture.replaced) != 0 {
+		t.Fatalf("result=%+v called=%t replaced=%v error=%v", got, called, fixture.replaced, err)
+	}
+	if want := seatReplaceRecoveryRemedy(fixture.request.Session, "codex-worker"); got.Remedy != want {
+		t.Fatalf("proof refusal remedy = %q, want %q", got.Remedy, want)
 	}
 }
 
