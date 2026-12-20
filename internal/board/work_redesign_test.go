@@ -73,7 +73,7 @@ func TestWorkDoneKeepsHistoryLimit(t *testing.T) {
 	}
 }
 
-func retroRunScriptPostsAndReports(t *testing.T) {
+func TestRetroRunScriptPostsAndReports(t *testing.T) {
 	block := pageScriptBlock(t, "  async function runRetro", "\n  document.addEventListener(\"click\"")
 	harness := `
 const vm = require("vm");
@@ -92,19 +92,7 @@ const vm = require("vm");
 	runPageScript(t, harness, block)
 }
 
-func TestWorkOwnerScripts(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "Work and permissions", run: workAndPermissionScripts},
-		{name: "Retro Run now", run: retroRunScriptPostsAndReports},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func workAndPermissionScripts(t *testing.T) {
+func TestWorkAndPermissionScripts(t *testing.T) {
 	block := pageScriptBlock(t, "  function syncWorkTabs", "\n  // A fragment names a view")
 	harness := `
 const vm = require("vm");

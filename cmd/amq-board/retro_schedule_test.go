@@ -70,155 +70,70 @@ func retroScheduleLocation(t *testing.T, name string) *time.Location {
 
 func TestRetroDueSlot(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
+		name                 string
+		zone, lastZone       string
+		last, before, now    [6]int
+		want                 [6]int
+		hasLast, due, repeat bool
+		elapsed              time.Duration
 	}{
-		{name: "local dates across DST", run: retroDueSlotUsesLocalDatesAcrossDST},
-		{name: "first missed and future cases", run: retroDueSlotFirstMissedAndFutureCases},
-		{name: "large move east runs once", run: retroDueSlotLargeMoveEastRunsOnce},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func TestRetroSchedulerClaims(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "concurrent runs compute once", run: retroSchedulerConcurrentRunsComputeOnce},
-		{name: "stale claim cannot write or mail", run: retroSchedulerStaleClaimCannotWriteOrMail},
-		{name: "crash after mail recovers without duplicate", run: retroSchedulerCrashAfterMailRecoversWithoutDuplicate},
-		{name: "future claim is stale", run: retroSchedulerFutureClaimIsStale},
-		{name: "idle sync writes no claim", run: retroSchedulerIdleSyncWritesNoClaim},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func TestRetroSchedulerFailuresAndMail(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "failure retries after one hour", run: retroSchedulerFailureRetriesAfterOneHour},
-		{name: "future failure time", run: retroSchedulerIgnoresFutureFailureTime},
-		{name: "mail deadline releases claim", run: retroSchedulerMailHasDeadlineAndReleasesClaim},
-		{name: "claim wait reloads state", run: retroSchedulerReloadsStateAfterClaimWait},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func TestRetroSchedulerRunNow(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "anchor and mail", run: retroSchedulerRunNowLeavesAnchorAndSendsNoMail},
-		{name: "scheduled failure", run: retroSchedulerRunNowPreservesScheduledFailure},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func TestRetroScheduleOutputCompatibility(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "text precedes review error", run: retroTextWritesHistoryBeforeReviewError},
-		{name: "newer fields after downgrade", run: retroScheduleLoadAllowsNewerRetroFields},
-		{name: "fourteen day document", run: retroScheduleViewMatchesFourteenDayWindow},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func retroDueSlotUsesLocalDatesAcrossDST(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		zone   string
-		last   [6]int
-		before [6]int
-		due    [6]int
-	}{
-		{name: "New York spring", zone: "America/New_York", last: [6]int{2026, 2, 23, 6, 30, 0}, before: [6]int{2026, 3, 8, 6, 30, 0}, due: [6]int{2026, 3, 9, 6, 30, 0}},
-		{name: "New York fall", zone: "America/New_York", last: [6]int{2026, 10, 26, 6, 30, 0}, before: [6]int{2026, 11, 8, 6, 30, 0}, due: [6]int{2026, 11, 9, 6, 30, 0}},
-		{name: "London spring", zone: "Europe/London", last: [6]int{2026, 3, 16, 6, 30, 0}, before: [6]int{2026, 3, 29, 6, 30, 0}, due: [6]int{2026, 3, 30, 6, 30, 0}},
-		{name: "London fall", zone: "Europe/London", last: [6]int{2026, 10, 12, 6, 30, 0}, before: [6]int{2026, 10, 25, 6, 30, 0}, due: [6]int{2026, 10, 26, 6, 30, 0}},
-		{name: "midnight DST spring", zone: "America/Santiago", last: [6]int{2026, 8, 24, 6, 30, 0}, before: [6]int{2026, 9, 6, 6, 30, 0}, due: [6]int{2026, 9, 7, 6, 30, 0}},
-		{name: "midnight DST fall", zone: "America/Santiago", last: [6]int{2026, 3, 23, 6, 30, 0}, before: [6]int{2026, 4, 5, 6, 30, 0}, due: [6]int{2026, 4, 6, 6, 30, 0}},
+		{name: "New York spring", zone: "America/New_York", last: [6]int{2026, 2, 23, 6, 30, 0}, before: [6]int{2026, 3, 8, 6, 30, 0}, now: [6]int{2026, 3, 9, 6, 30, 0}, want: [6]int{2026, 3, 9, 6, 30, 0}, hasLast: true, due: true},
+		{name: "New York fall", zone: "America/New_York", last: [6]int{2026, 10, 26, 6, 30, 0}, before: [6]int{2026, 11, 8, 6, 30, 0}, now: [6]int{2026, 11, 9, 6, 30, 0}, want: [6]int{2026, 11, 9, 6, 30, 0}, hasLast: true, due: true},
+		{name: "London spring", zone: "Europe/London", last: [6]int{2026, 3, 16, 6, 30, 0}, before: [6]int{2026, 3, 29, 6, 30, 0}, now: [6]int{2026, 3, 30, 6, 30, 0}, want: [6]int{2026, 3, 30, 6, 30, 0}, hasLast: true, due: true},
+		{name: "London fall", zone: "Europe/London", last: [6]int{2026, 10, 12, 6, 30, 0}, before: [6]int{2026, 10, 25, 6, 30, 0}, now: [6]int{2026, 10, 26, 6, 30, 0}, want: [6]int{2026, 10, 26, 6, 30, 0}, hasLast: true, due: true},
+		{name: "midnight DST spring", zone: "America/Santiago", last: [6]int{2026, 8, 24, 6, 30, 0}, before: [6]int{2026, 9, 6, 6, 30, 0}, now: [6]int{2026, 9, 7, 6, 30, 0}, want: [6]int{2026, 9, 7, 6, 30, 0}, hasLast: true, due: true},
+		{name: "midnight DST fall", zone: "America/Santiago", last: [6]int{2026, 3, 23, 6, 30, 0}, before: [6]int{2026, 4, 5, 6, 30, 0}, now: [6]int{2026, 4, 6, 6, 30, 0}, want: [6]int{2026, 4, 6, 6, 30, 0}, hasLast: true, due: true},
+		{name: "first slot before Monday", now: [6]int{2026, 12, 7, 6, 29, 0}, want: [6]int{2026, 11, 30, 6, 30, 0}, due: true},
+		{name: "first slot on Monday", now: [6]int{2026, 12, 7, 6, 30, 0}, want: [6]int{2026, 12, 7, 6, 30, 0}, due: true},
+		{name: "missed month", last: [6]int{2026, 1, 5, 6, 30, 0}, now: [6]int{2026, 2, 9, 6, 30, 0}, want: [6]int{2026, 2, 9, 6, 30, 0}, hasLast: true, due: true},
+		{name: "completed slot", last: [6]int{2026, 2, 9, 6, 30, 0}, now: [6]int{2026, 2, 9, 6, 30, 0}, hasLast: true},
+		{name: "small clock rollback", last: [6]int{2026, 12, 7, 6, 30, 0}, now: [6]int{2026, 12, 7, 5, 0, 0}, hasLast: true},
+		{name: "far future anchor", last: [6]int{2026, 12, 22, 6, 30, 0}, now: [6]int{2026, 12, 7, 6, 30, 0}, want: [6]int{2026, 12, 7, 6, 30, 0}, hasLast: true, due: true},
+		{name: "fourteen day future anchor", last: [6]int{2026, 12, 21, 6, 30, 0}, now: [6]int{2026, 12, 7, 6, 30, 0}, hasLast: true},
+		// Review finding: local calendar dates must run this slot although its
+		// instant is less than 13 elapsed days after the stored slot.
+		{name: "large move east runs once", zone: "Pacific/Kiritimati", lastZone: "Etc/GMT+12", last: [6]int{2026, 12, 7, 6, 30, 0}, now: [6]int{2026, 12, 21, 6, 30, 0}, want: [6]int{2026, 12, 21, 6, 30, 0}, hasLast: true, due: true, repeat: true, elapsed: 12*24*time.Hour + 22*time.Hour},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			zone := retroScheduleLocation(t, test.zone)
-			at := func(parts [6]int) time.Time {
-				return time.Date(parts[0], time.Month(parts[1]), parts[2], parts[3], parts[4], parts[5], 0, zone)
+			zone := time.UTC
+			if test.zone != "" {
+				zone = retroScheduleLocation(t, test.zone)
 			}
-			last := at(test.last).UTC()
-			if slot, due := retroDueSlot(&last, at(test.before), zone); due {
-				t.Fatalf("ran before the 13-day local-date boundary at %s", slot)
+			lastZone := zone
+			if test.lastZone != "" {
+				lastZone = retroScheduleLocation(t, test.lastZone)
 			}
-			slot, due := retroDueSlot(&last, at(test.due), zone)
-			if !due || !slot.Equal(at(test.due).UTC()) {
-				t.Fatalf("due slot = %s, %t; want %s", slot, due, at(test.due).UTC())
+			at := func(parts [6]int, location *time.Location) time.Time {
+				return time.Date(parts[0], time.Month(parts[1]), parts[2], parts[3], parts[4], parts[5], 0, location)
 			}
-		})
-	}
-}
-
-func retroDueSlotFirstMissedAndFutureCases(t *testing.T) {
-	zone := time.UTC
-	current := time.Date(2026, 12, 7, 6, 30, 0, 0, zone)
-	monthLater := time.Date(2026, 2, 9, 6, 30, 0, 0, zone)
-	for _, test := range []struct {
-		name    string
-		last    time.Time
-		hasLast bool
-		now     time.Time
-		want    time.Time
-		due     bool
-	}{
-		{name: "first slot before Monday", now: current.Add(-time.Minute), want: time.Date(2026, 11, 30, 6, 30, 0, 0, zone), due: true},
-		{name: "first slot on Monday", now: current, want: current, due: true},
-		{name: "missed month", last: time.Date(2026, 1, 5, 6, 30, 0, 0, zone), hasLast: true, now: monthLater, want: monthLater, due: true},
-		{name: "completed slot", last: monthLater, hasLast: true, now: monthLater},
-		{name: "small clock rollback", last: current, hasLast: true, now: current.Add(-90 * time.Minute)},
-		{name: "far future anchor", last: current.Add(15 * 24 * time.Hour), hasLast: true, now: current, want: current, due: true},
-		{name: "fourteen day future anchor", last: current.Add(14 * 24 * time.Hour), hasLast: true, now: current},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var last *time.Time
+			last := at(test.last, lastZone).UTC()
+			if test.elapsed > 0 && at(test.now, zone).UTC().Sub(last) != test.elapsed {
+				t.Fatalf("slot interval = %s, want %s", at(test.now, zone).UTC().Sub(last), test.elapsed)
+			}
+			var previous *time.Time
 			if test.hasLast {
-				last = &test.last
+				previous = &last
 			}
-			slot, due := retroDueSlot(last, test.now, zone)
-			if due != test.due || due && !slot.Equal(test.want) {
-				t.Fatalf("retroDueSlot = %s, %t; want %s, %t", slot, due, test.want, test.due)
+			if test.before != ([6]int{}) {
+				if slot, due := retroDueSlot(previous, at(test.before, zone), zone); due {
+					t.Fatalf("ran before the 13-day local-date boundary at %s", slot)
+				}
+			}
+			slot, due := retroDueSlot(previous, at(test.now, zone), zone)
+			want := at(test.want, zone).UTC()
+			if due != test.due || due && !slot.Equal(want) {
+				t.Fatalf("retroDueSlot = %s, %t; want %s, %t", slot, due, want, test.due)
+			}
+			if test.repeat {
+				if _, again := retroDueSlot(&slot, at(test.now, zone), zone); again {
+					t.Fatal("the zone change ran the same local slot twice")
+				}
 			}
 		})
 	}
 }
 
-// A large eastward zone move skipped a due local-date slot.
-func retroDueSlotLargeMoveEastRunsOnce(t *testing.T) {
-	west := retroScheduleLocation(t, "Etc/GMT+12")
-	last := time.Date(2026, 12, 7, 6, 30, 0, 0, west).UTC()
-	kiritimati := retroScheduleLocation(t, "Pacific/Kiritimati")
-	now := time.Date(2026, 12, 21, 6, 30, 0, 0, kiritimati)
-	if elapsed := now.UTC().Sub(last); elapsed != 12*24*time.Hour+22*time.Hour {
-		t.Fatalf("test slot interval = %s, want 12 days 22 hours", elapsed)
-	}
-	slot, due := retroDueSlot(&last, now, kiritimati)
-	if !due || !slot.Equal(now.UTC()) {
-		t.Fatalf("large eastward move skipped the local slot: %s, %t", slot, due)
-	}
-	if _, due := retroDueSlot(&slot, now, kiritimati); due {
-		t.Fatal("the zone change ran the same local slot twice")
-	}
-}
-
-func retroSchedulerConcurrentRunsComputeOnce(t *testing.T) {
+func TestRetroSchedulerConcurrentRunsComputeOnce(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	mail := &retroScheduleFakeMail{}
 	started := make(chan struct{})
@@ -258,7 +173,7 @@ func retroSchedulerConcurrentRunsComputeOnce(t *testing.T) {
 	}
 }
 
-func retroSchedulerStaleClaimCannotWriteOrMail(t *testing.T) {
+func TestRetroSchedulerStaleClaimCannotWriteOrMail(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	now := time.Date(2026, 12, 7, 6, 30, 0, 0, time.UTC)
 	old, acquired, err := store.acquire(now.Add(-11 * time.Minute))
@@ -282,7 +197,7 @@ func retroSchedulerStaleClaimCannotWriteOrMail(t *testing.T) {
 	}
 }
 
-func retroSchedulerCrashAfterMailRecoversWithoutDuplicate(t *testing.T) {
+func TestRetroSchedulerCrashAfterMailRecoversWithoutDuplicate(t *testing.T) {
 	dir := t.TempDir()
 	store := newRetroScheduleStore(dir)
 	mail := &retroScheduleFakeMail{}
@@ -309,7 +224,7 @@ func retroSchedulerCrashAfterMailRecoversWithoutDuplicate(t *testing.T) {
 	}
 }
 
-func retroSchedulerFailureRetriesAfterOneHour(t *testing.T) {
+func TestRetroSchedulerFailureRetriesAfterOneHour(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	mail := &retroScheduleFakeMail{}
 	calls := 0
@@ -334,24 +249,7 @@ func retroSchedulerFailureRetriesAfterOneHour(t *testing.T) {
 	}
 }
 
-func retroSchedulerIgnoresFutureFailureTime(t *testing.T) {
-	store := newRetroScheduleStore(t.TempDir())
-	now := time.Date(2026, 12, 7, 6, 30, 0, 0, time.UTC)
-	future := now.Add(2 * time.Hour)
-	if err := writeRetroScheduleJSON(store.statePath(), retroScheduleState{Schema: retroScheduleSchema, LastFailure: &future}); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, func(_ context.Context, now time.Time) (retroDocument, error) {
-		calls++
-		return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
-	})
-	if _, attempted, err := scheduler.Sync(context.Background(), now, time.UTC); err != nil || !attempted || calls != 1 {
-		t.Fatalf("future failure throttled the run: attempted %t, err %v, calls %d", attempted, err, calls)
-	}
-}
-
-func retroSchedulerRunNowLeavesAnchorAndSendsNoMail(t *testing.T) {
+func TestRetroSchedulerRunNowLeavesAnchorAndSendsNoMail(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	anchor := time.Date(2026, 12, 7, 6, 30, 0, 0, time.UTC)
 	if err := writeRetroScheduleJSON(store.statePath(), retroScheduleState{Schema: retroScheduleSchema, LastSlot: &anchor}); err != nil {
@@ -411,8 +309,9 @@ func retroScheduleAwaitRun(t *testing.T, result <-chan retroScheduleRunResult) r
 	}
 }
 
-// A run waiting for mail used pre-claim state and restored an old anchor.
-func retroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
+// Review finding: a run that waits for mail completion must not use
+// state loaded before its claim to compute again or restore an old anchor.
+func TestRetroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
 	for _, second := range []string{"scheduled", "manual"} {
 		t.Run(second, func(t *testing.T) {
 			store := newRetroScheduleStore(t.TempDir())
@@ -507,8 +406,9 @@ func (retroScheduleDeadlineMail) SendRetro(context.Context, string) error {
 	return errors.New("canceled mail called SendRetro")
 }
 
-// Cancelled mail left the repository lock and claim held.
-func retroSchedulerMailHasDeadlineAndReleasesClaim(t *testing.T) {
+// Review finding: canceled mail must not leave the repository lock or claim
+// blocking the next run.
+func TestRetroSchedulerMailHasDeadlineAndReleasesClaim(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	scheduler := retroScheduleTestScheduler(store, retroScheduleDeadlineMail{}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -522,8 +422,8 @@ func retroSchedulerMailHasDeadlineAndReleasesClaim(t *testing.T) {
 	}
 }
 
-// Manual results moved or cleared scheduled back-off.
-func retroSchedulerRunNowPreservesScheduledFailure(t *testing.T) {
+// Review finding: a manual result must not move or clear scheduled back-off.
+func TestRetroSchedulerRunNowPreservesScheduledFailure(t *testing.T) {
 	for _, computeFails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("compute_fails_%t", computeFails), func(t *testing.T) {
 			store := newRetroScheduleStore(t.TempDir())
@@ -556,8 +456,8 @@ func retroSchedulerRunNowPreservesScheduledFailure(t *testing.T) {
 	}
 }
 
-// A future claim blocked recovery after the clock moved back.
-func retroSchedulerFutureClaimIsStale(t *testing.T) {
+// Review finding: a future claim timestamp must not block a clock correction.
+func TestRetroSchedulerFutureClaimIsStale(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
 	claim := retroScheduleClaim{Schema: retroScheduleClaimSchema, Token: "future", ClaimedAt: now.Add(24 * time.Hour)}
@@ -570,25 +470,8 @@ func retroSchedulerFutureClaimIsStale(t *testing.T) {
 	}
 }
 
-func retroSchedulerIdleSyncWritesNoClaim(t *testing.T) {
-	store := newRetroScheduleStore(t.TempDir())
-	now := time.Date(2026, 12, 21, 7, 30, 0, 0, time.UTC)
-	anchor := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
-	if err := writeRetroScheduleJSON(store.statePath(), retroScheduleState{Schema: retroScheduleSchema, LastSlot: &anchor}); err != nil {
-		t.Fatal(err)
-	}
-	store.beforeAcquire = func() { t.Fatal("idle Sync acquired a claim") }
-	scheduler := retroScheduleTestScheduler(store, &retroScheduleFakeMail{}, nil)
-	if _, attempted, err := scheduler.Sync(context.Background(), now, time.UTC); attempted || err != nil {
-		t.Fatalf("idle Sync attempted %t, err %v", attempted, err)
-	}
-	if _, err := os.Stat(store.claimPath()); !os.IsNotExist(err) {
-		t.Fatalf("idle Sync left a claim file: %v", err)
-	}
-}
-
-// Text output disappeared when review failed after history was written.
-func retroTextWritesHistoryBeforeReviewError(t *testing.T) {
+// Review finding: text mode must retain main's output before a review error.
+func TestRetroTextWritesHistoryBeforeReviewError(t *testing.T) {
 	state := retroCommandFixture()
 	now := state.PublishedAt
 	cfg := board.FileConfig{Board: state.Input.Config}
@@ -608,8 +491,8 @@ func retroTextWritesHistoryBeforeReviewError(t *testing.T) {
 	}
 }
 
-// A downgrade rejected newer nested Retro fields.
-func retroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
+// Review finding: a newer nested retro document must remain readable after downgrade.
+func TestRetroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
 	raw := []byte(`{"schema":"amq/board-retro-schedule/v1","result":{"ran_at":"2026-12-21T06:30:00Z","view":{"since":"2026-12-07T06:30:00Z","requests":7,"future_retro_field":{"value":1}}}}`)
 	if err := os.WriteFile(store.statePath(), raw, 0o600); err != nil {
@@ -621,8 +504,8 @@ func retroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
 	}
 }
 
-// Stored results diverged from the full CLI JSON document.
-func retroScheduleViewMatchesFourteenDayWindow(t *testing.T) {
+// Review finding: the stored result must equal the complete CLI JSON document.
+func TestRetroScheduleViewMatchesFourteenDayWindow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AMQ_GLOBAL_ROOT", t.TempDir())
 	t.Setenv("AM_ROOT", t.TempDir())

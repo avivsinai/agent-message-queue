@@ -225,7 +225,7 @@ const window = {
   dispatchEvent(event){dispatched.push(event.type);},
   addEventListener(name, fn){if (name === "pagehide") pagehide = fn;}};
 makeRow("");
-// j/k navigation focused rows hidden by the type filter.
+// Review finding: j/k navigation must skip rows hidden by the type filter.
 const filteredRow = {hidden:true, dataset:{question:"filtered"}, focus(){throw new Error("filtered row received focus");}, closest(){return this;}, querySelector(selector){if (selector === ".answer-controls") return controls; if (selector === ".answer-result") return result; if (selector === ".answer-note") return note; return null;}, querySelectorAll(){return [];}};
 inbox.rows.push(filteredRow);
 const context = {document, window, Map, WeakMap, Number, console, Event:function(type){this.type = type;}, writeToken:"token",

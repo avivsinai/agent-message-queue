@@ -394,6 +394,7 @@ func TestCoopExecSeatExitRefreshesLiveSeatSet(t *testing.T) {
 	if len(l.model.TeamPage.Sessions) != 1 || len(l.model.TeamPage.Sessions[0].Agents) != 2 || !l.teamRecordsReady() {
 		t.Fatalf("two live coop seats were not admitted: %+v", l.model.TeamPage.Sessions)
 	}
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
 	start := builds
 	second.stop(t)
 	if l.teamRecordsReady() {
@@ -433,6 +434,7 @@ func TestCoopExecProcessExitInvalidatesLiveTeam(t *testing.T) {
 	if len(l.model.TeamPage.Sessions) != 1 || !l.teamRecordsReady() {
 		t.Fatalf("live coop team was not admitted and cache-ready: %+v", l.model.TeamPage.Sessions)
 	}
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
 	start := builds
 	process.stop(t)
 	if l.teamRecordsReady() {

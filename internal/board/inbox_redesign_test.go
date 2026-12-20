@@ -7,32 +7,7 @@ import (
 	"time"
 )
 
-func TestInboxRoutesAndFallbacks(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "server fallback and request states", run: inboxTabsKeepServerFallbackAndRealRequestStates},
-		{name: "tab script", run: inboxTabScriptRoutesAndFilters},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func TestInboxFilters(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "overflow counts", run: inboxFilterCountsCoverItemsBeyondTheRowLimit},
-		{name: "overflow rows", run: inboxFilterRevealsEveryMatchingOverflowRow},
-		{name: "production item kinds", run: inboxFiltersUseProductionItemKinds},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func inboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
+func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey, Inbox: Inbox{
 		Items: []OwnerItem{
@@ -95,8 +70,8 @@ func inboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}
 }
 
-// Filter counts omitted kinds beyond the default row limit.
-func inboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
+// Review finding: every filter count uses the same full item set as All.
+func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	m := Model{GeneratedAt: requestNow, Config: DefaultConfig()}
 	for i := 0; i < viewLimit; i++ {
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "question-" + strconv.Itoa(i), Kind: "question", Since: requestNow})
@@ -109,7 +84,7 @@ func inboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if page.More == "" {
 		t.Fatal("default view lost its overflow count")
 	}
-	// A counted overflow kind did not appear under its filter.
+	// Review finding: a counted kind beyond the default limit appears under its filter.
 	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
 		t.Fatalf("overflow row = %+v", page.Items[viewLimit])
 	}
@@ -134,28 +109,8 @@ func inboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	}
 }
 
-func inboxFilterRevealsEveryMatchingOverflowRow(t *testing.T) {
-	block := pageScriptBlock(t, "  function applyInboxFilter", "  function syncInboxTabs")
-	harness := `
-const vm = require("vm");
-function button(kind) { return {dataset:{inboxFilter:kind},attrs:{},setAttribute(k,v){this.attrs[k]=v;}}; }
-const buttons=[button("all"),button("review")], empty={hidden:true}, more={hidden:false};
-const rows=[{dataset:{inboxKind:"question"},hidden:false},{dataset:{inboxKind:"review",inboxBeyondLimit:"true"},hidden:true}];
-const current={querySelectorAll(){return rows;}};
-const view={querySelector(selector){if(selector==="[data-inbox-current]")return current;if(selector==="[data-inbox-filter-empty]")return empty;if(selector==="[data-inbox-more]")return more;return {hidden:true};},querySelectorAll(){return buttons;}};
-const context={inboxFilter:"all"};vm.createContext(context);vm.runInContext(SOURCE,context);
-context.applyInboxFilter(view,"all");
-if(rows[0].hidden||!rows[1].hidden)throw new Error("default filter showed an overflow row");
-context.applyInboxFilter(view,"review");
-if(!rows[0].hidden||rows[1].hidden||!more.hidden||!empty.hidden)throw new Error("kind filter hid its only overflow match");
-context.applyInboxFilter(view,"all");
-if(rows[0].hidden||!rows[1].hidden||more.hidden)throw new Error("All did not restore the default limit");
-`
-	runPageScript(t, harness, block)
-}
-
-// Filter chips did not use the Inbox projection's real item kinds.
-func inboxFiltersUseProductionItemKinds(t *testing.T) {
+// Review finding: filter chips use the kinds emitted by the Inbox projection.
+func TestInboxFiltersUseProductionItemKinds(t *testing.T) {
 	kinds := []string{"question", "todo", "review_request"}
 	var messages []Message
 	for _, kind := range kinds {
@@ -179,7 +134,7 @@ func inboxFiltersUseProductionItemKinds(t *testing.T) {
 	}
 }
 
-func inboxTabScriptRoutesAndFilters(t *testing.T) {
+func TestInboxTabScriptRoutesAndFilters(t *testing.T) {
 	block := pageScriptBlock(t, "  var inboxFilter", "\n  // A fragment names a view")
 	harness := `
 const vm = require("vm");

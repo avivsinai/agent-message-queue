@@ -20,7 +20,7 @@ func renderClarityPage(t *testing.T, m Model) string {
 
 func before(haystack, needle string) int { return strings.Index(haystack, needle) }
 
-// The source count replaced the exact task-list identity and home instead of keeping them in Read details.
+// Defect 10: the primary card names the count, while Read details retains the exact task-list identity and home.
 func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
 	t.Setenv("HOME", "/tmp/amq-owner-home")
 	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)

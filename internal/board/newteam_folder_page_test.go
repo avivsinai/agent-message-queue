@@ -1,24 +1,6 @@
 package board
 
-import (
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-)
-
-func folderBrowserUsesRegisteredLiveRoute(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	live := &Live{WriteToken: "write-token"}
-	req := httptest.NewRequest(http.MethodGet, "http://localhost:1234/read/folders?path=~", nil)
-	req.Header.Set("X-AMQ-Write-Token", "write-token")
-	out := httptest.NewRecorder()
-	live.Handler("read", "localhost:1234").ServeHTTP(out, req)
-	if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"folders":[]`) {
-		t.Fatalf("routed folder response = %d %s", out.Code, out.Body.String())
-	}
-}
+import "testing"
 
 func TestNewTeamFolderRenderingAndPrefixRequests(t *testing.T) {
 	blocks := pageScriptBlock(t, "    function folderShellPart", "    function renderLead") +

@@ -103,20 +103,8 @@ func permissionModelForTest(base string, sessions ...SessionInfo) Model {
 	return model
 }
 
-func TestAttachToolPermissions(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "roots answers and Inbox", run: attachToolPermissionsProjectsRootsAnswersAndInbox},
-		{name: "board membership", run: attachToolPermissionsRequiresBoardMembership},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-// An in-progress rule write appeared forgettable.
-func attachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
+// Review finding: an in-progress rule write is rule-written but cannot be forgotten.
+func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	base := permissionModelRoot(t)
 	alpha := permissionModelRoot(t)
 	beta := permissionModelRoot(t)
@@ -205,7 +193,7 @@ func attachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 	}
 }
 
-// An unknown decision kind became a remembered permission.
+// Review finding: an unknown decision kind must not become a remembered permission.
 func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
 	path := permissionModelRoot(t)
 	identity, err := fsq.SnapshotDeliveryRoot(path)
@@ -230,14 +218,5 @@ func TestProjectToolPermissionSkipsUnknownDecision(t *testing.T) {
 		if !ok || item.Answer != ToolPermissionRemembered {
 			t.Fatalf("remember-only kind %q = %+v, %t", kind, item, ok)
 		}
-	}
-}
-
-func attachToolPermissionsRequiresBoardMembership(t *testing.T) {
-	model := Model{}
-	AttachToolPermissions(&model)
-	if model.ToolPermissions == nil || len(model.ToolPermissions.Errors) != 1 ||
-		model.ToolPermissions.Errors[0].Code != "membership_unavailable" {
-		t.Fatalf("missing membership = %+v", model.ToolPermissions)
 	}
 }

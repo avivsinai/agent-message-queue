@@ -8,53 +8,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
-// x36b.24 / daily page audit: the timer selects the one server-drawn stale
-// view through the root class instead of separately repairing the Floor.
-func staleSwitchIsServerDrawn(t *testing.T) {
-	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	m := healthFixture(now)
-	fresh := renderClarityPage(t, m)
-	for _, want := range []string{
-		`<html lang="en">`,
-		`<p class="snapshot-stale is-stale" role="alert" hidden>`,
-		`id="live-time"`,
-		`<ul class="floor-problems status-problems"`,
-	} {
-		if !strings.Contains(fresh, want) {
-			t.Errorf("fresh template lacks the fact %q for the timer switch", want)
-		}
-	}
-	if strings.Contains(pageHTML, `<body class="{{if .Stale}}`) {
-		t.Error("the root starts fresh; the publication clock owns later stale state")
-	}
-	if !strings.Contains(pageJS, `document.documentElement.classList.toggle("is-stale-snapshot", old)`) {
-		t.Error("the only stale toggle is on documentElement")
-	}
-	for _, forbidden := range []string{`floor.querySelectorAll(`, `querySelectorAll(".station.is-stale")`, `.textContent = "as of "`, `health.hidden = old`, `snapshot.classList.toggle(`} {
-		if strings.Contains(pageJS, forbidden) {
-			t.Errorf("the timer patches a seat element or secondary root: %q", forbidden)
-		}
-	}
-	if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-facts {`) {
-		t.Error("the root selects last-known seat tone and current facts together")
-	}
-
-	m.PublishedAt, m.Stale = m.PublishedAt.Add(-2*time.Hour), true
-	html := renderClarityPage(t, m)
-	for _, want := range []string{
-		`<html lang="en" class="is-stale-snapshot">`,
-		`<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`,
-		`Problems are not known. See the staleness notice above.`,
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("static stale drawing lacks %q", want)
-		}
-	}
-	if strings.Contains(html, `<ul class="floor-problems status-problems"`) {
-		t.Error("a static stale page must not render an alarm list")
-	}
-}
-
 // x36b.24: configured time is not a rounded elapsed age; Cost Limits owns one
 // limit, while other-session coverage stays under the fleet disclosure.
 func TestConfiguredCutoffAndCostLimitOwnership(t *testing.T) {

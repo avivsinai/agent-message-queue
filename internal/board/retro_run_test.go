@@ -9,19 +9,8 @@ import (
 	"testing"
 )
 
-func TestRetroRun(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "authority and progress", run: retroRunRequiresAuthorityAndReportsProgress},
-		{name: "seat pin hides button", run: retroRunButtonHiddenForSeatPinnedBoard},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func retroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
+// A seat-pinned board accepted retro/run with HTTP 200 instead of 403.
+func TestRetroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
 	const token, host = "fixture-token", "127.0.0.1:8080"
 	attempted := false
 	calls := 0
@@ -82,7 +71,8 @@ func retroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
 	}
 }
 
-func retroRunButtonHiddenForSeatPinnedBoard(t *testing.T) {
+// Run now appeared on a seat-pinned board.
+func TestRetroRunButtonHiddenForSeatPinnedBoard(t *testing.T) {
 	model := Model{Config: DefaultConfig(), RetroRunEnabled: true, Retro: &RetroScheduleData{View: &RetroView{}}}
 	var page strings.Builder
 	if err := writeLiveHTML(&page, model, "write-token", "board pinned to seat coder"); err != nil {

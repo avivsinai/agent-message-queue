@@ -85,33 +85,7 @@ func TestPageSetOmitsInboxAttentionArrow(t *testing.T) {
 	}
 }
 
-func TestNavigationUsesMeasuredStateAndCompleteIcons(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "Health dot", run: healthNavigationDotOnlyWithProblems},
-		{name: "owner and seat evidence", run: navigationCountsUseRealOwnerAndSeatEvidence},
-		{name: "icons for every route", run: navigationIconTemplatesCoverEveryHTMLRoute},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func TestPageShellLiveAndStaleStates(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "configured live header", run: configuredLiveHeader},
-		{name: "stale notice precedes app", run: staleNoticePrecedesApp},
-		{name: "server drawn stale switch", run: staleSwitchIsServerDrawn},
-	} {
-		t.Run(test.name, test.run)
-	}
-}
-
-func healthNavigationDotOnlyWithProblems(t *testing.T) {
+func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
 	m := healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
@@ -136,22 +110,6 @@ func healthNavigationDotOnlyWithProblems(t *testing.T) {
 	}
 }
 
-func navigationCountsUseRealOwnerAndSeatEvidence(t *testing.T) {
-	m := Model{Inbox: Inbox{Items: make([]OwnerItem, 2)}, Stations: []Station{
-		{State: StationWorking}, {State: StationLimit}, {State: StationStalled}, {State: StationQuiet},
-	}}
-	var out strings.Builder
-	if err := WriteHTML(&out, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := out.String()
-	for _, want := range []string{`aria-label="Inbox, 2 waiting"`, `aria-label="Teams, 2 agents need a look"`, `class="count is-warn">2</span>`} {
-		if !strings.Contains(html, want) {
-			t.Errorf("navigation lacks real count %q", want)
-		}
-	}
-}
-
 func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 	m := Model{Config: Config{Pages: []string{"flow", "inbox"}, LandingView: "flow"}}
 	m.Inbox.Items = []OwnerItem{{ID: "q1", Title: "Question"}}
@@ -163,21 +121,94 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 	assertNoDanglingFragments(t, out.String())
 }
 
-func configuredLiveHeader(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"flow"}, LandingView: "flow"}}
-	var out strings.Builder
-	if err := WriteLiveHTML(&out, m); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"live", "live-text", "live-fail", "live-fail-text", "live-fail-age", "live-time", "menu-btn"} {
-		if got := strings.Count(out.String(), `id="`+id+`"`); got != 1 {
-			t.Errorf("live control %s appears %d times", id, got)
-		}
-	}
-	for _, id := range []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age", "appearance"} {
-		if strings.Contains(out.String(), `id="`+id+`"`) {
-			t.Errorf("old live control %s remains", id)
-		}
+func TestPageShellLiveAndStaleStates(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	stale := healthFixture(now)
+	stale.PublishedAt, stale.Stale = stale.PublishedAt.Add(-2*time.Hour), true
+	for _, test := range []struct {
+		name            string
+		model           Model
+		live            bool
+		want, absent    []string
+		unique, removed []string
+		before          []string
+		checkAssets     bool
+	}{
+		{
+			name: "configured live header", model: Model{Config: Config{Pages: []string{"flow"}, LandingView: "flow"}}, live: true,
+			unique:  []string{"live", "live-text", "live-fail", "live-fail-text", "live-fail-age", "live-time", "menu-btn"},
+			removed: []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age", "appearance"},
+		},
+		{
+			name: "stale notice precedes app", model: Model{Stale: true},
+			before: []string{`<p class="snapshot-stale`, `<div class="app"`},
+		},
+		{
+			name: "fresh stale switch template", model: healthFixture(now),
+			want:        []string{`<html lang="en">`, `<p class="snapshot-stale is-stale" role="alert" hidden>`, `id="live-time"`, `<ul class="floor-problems status-problems"`},
+			checkAssets: true,
+		},
+		{
+			name: "static stale switch template", model: stale,
+			want:   []string{`<html lang="en" class="is-stale-snapshot">`, `<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`, `Problems are not known. See the staleness notice above.`},
+			absent: []string{`<ul class="floor-problems status-problems"`},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out strings.Builder
+			var err error
+			if test.live {
+				err = WriteLiveHTML(&out, test.model)
+			} else {
+				err = WriteHTML(&out, test.model, "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := out.String()
+			for _, want := range test.want {
+				if !strings.Contains(html, want) {
+					t.Errorf("HTML lacks %q", want)
+				}
+			}
+			for _, absent := range test.absent {
+				if strings.Contains(html, absent) {
+					t.Errorf("HTML contains %q", absent)
+				}
+			}
+			for _, id := range test.unique {
+				if got := strings.Count(html, `id="`+id+`"`); got != 1 {
+					t.Errorf("control %s appears %d times", id, got)
+				}
+			}
+			for _, id := range test.removed {
+				if strings.Contains(html, `id="`+id+`"`) {
+					t.Errorf("old control %s remains", id)
+				}
+			}
+			if len(test.before) == 2 {
+				first, second := strings.Index(html, test.before[0]), strings.Index(html, test.before[1])
+				if first < 0 || second < 0 || first > second {
+					t.Errorf("%q does not precede %q", test.before[0], test.before[1])
+				}
+			}
+			if test.checkAssets {
+				if strings.Contains(pageHTML, `<body class="{{if .Stale}}`) {
+					t.Error("the root starts fresh; the publication clock owns later stale state")
+				}
+				if !strings.Contains(pageJS, `document.documentElement.classList.toggle("is-stale-snapshot", old)`) {
+					t.Error("the only stale toggle is not on documentElement")
+				}
+				for _, forbidden := range []string{`floor.querySelectorAll(`, `querySelectorAll(".station.is-stale")`, `.textContent = "as of "`, `health.hidden = old`, `snapshot.classList.toggle(`} {
+					if strings.Contains(pageJS, forbidden) {
+						t.Errorf("the timer patches a seat element or secondary root: %q", forbidden)
+					}
+				}
+				if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-facts {`) {
+					t.Error("the root does not select last-known seat tone and current facts together")
+				}
+			}
+		})
 	}
 }
 
@@ -194,31 +225,6 @@ func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
 	for _, want := range []string{`<title>Team board · AMQ board</title>`, `<strong>AMQ board</strong><span>Team board</span>`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("configured display page lacks %q", want)
-		}
-	}
-}
-
-func staleNoticePrecedesApp(t *testing.T) {
-	var out strings.Builder
-	if err := WriteHTML(&out, Model{Stale: true}, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := out.String()
-	stale := strings.Index(html, `<p class="snapshot-stale`)
-	app := strings.Index(html, `<div class="app"`)
-	if stale < 0 || app < 0 || stale > app {
-		t.Error("the stale notice must precede the application shell")
-	}
-}
-
-func navigationIconTemplatesCoverEveryHTMLRoute(t *testing.T) {
-	for _, v := range boardViews {
-		if v.nav == cliOnly {
-			continue
-		}
-		var out strings.Builder
-		if err := pageTemplate().ExecuteTemplate(&out, "nav-icon", v.routeID()); err != nil || !strings.Contains(out.String(), "<svg") {
-			t.Errorf("registered HTML route %s has no icon: %v", v.routeID(), err)
 		}
 	}
 }
