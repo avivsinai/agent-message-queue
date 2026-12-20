@@ -76,7 +76,9 @@ type Live struct {
 	GateApprovals func(context.Context, *Model, time.Time) error
 	// Dialogs attaches fleet-filtered ordinary agent dialogs to every fresh
 	// read face. Dialog resolves writes through the same fresh projection.
-	Dialogs       func(context.Context, *Model, time.Time) error
+	Dialogs func(context.Context, *Model, time.Time) error
+	// SignoffReason withholds signed page answers after every read overlay.
+	SignoffReason string
 	Dialog        SubmitDialogAnswer
 	DialogSignoff DialogSignoffBinder
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
@@ -407,6 +409,9 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 		if err := l.Dialogs(ctx, &m, l.Now()); err != nil {
 			l.Logf("dialog read failed: %v", err)
 		}
+	}
+	if l.SignoffReason != "" {
+		SetSignoffUnavailable(&m, l.SignoffReason)
 	}
 	paneData, err := PaneJSON(m)
 	if err != nil {
