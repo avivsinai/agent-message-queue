@@ -1479,6 +1479,25 @@ test("a run start past the size cap keeps the run before it, in seq order", asyn
 	await h.done();
 });
 
+// Review of the bridge main-thread change: a stalled activity write held pi's
+// session_shutdown, and so pi's exit, without bound.
+test("a stalled activity write holds session shutdown at most one second", { timeout: 5000 }, async () => {
+	const h = harness();
+	await h.start();
+	const stalled = mock.method(nodeFs.promises, "open", () => new Promise<never>(() => {}));
+	try {
+		await h.emit("agent_start");
+		await h.emit("message_end", userMessage("hello"));
+		const began = Date.now();
+		await h.emit("session_shutdown", { reason: "quit" });
+		const waited = Date.now() - began;
+		assert.ok(waited >= 900 && waited < 2000, `session_shutdown waited ${waited} ms`);
+	} finally {
+		stalled.mock.restore();
+	}
+	await h.done();
+});
+
 test("session activity is recorded to activity/<session_id>.jsonl", async () => {
 	const h = harness();
 	await h.start();

@@ -79,6 +79,9 @@ const HEARTBEAT_MS = 2000;
 // than the adapter's 5-second staleness, so a stalled owner keeps its
 // mailbox and its running request.
 const OWNER_STALE_MS = 60_000;
+// SHUTDOWN_FLUSH_MS bounds how long session_shutdown waits for queued
+// activity records.
+const SHUTDOWN_FLUSH_MS = 1000;
 const POLL_MS = 200; // the adapter waits 2 s for a receipt after it publishes a request
 // A poll lists requests/ only when the directory changed, and in any case
 // every RECONCILE_MS. A listing within COARSE_MTIME_MS of the directory's
@@ -1070,11 +1073,21 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			}
 		}
 		// pi awaits the returned promise, so queued activity records reach
-		// the file before pi exits.
+		// the file before pi exits. The wait is bounded: a stalled filesystem
+		// cannot hold pi's exit or session switch for more than
+		// SHUTDOWN_FLUSH_MS; records still queued then are lost if pi exits.
 		const flushed = bridge?.activity.flushed;
 		bridge = null;
 		session = null;
-		return flushed;
+		if (!flushed) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			flushed,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, SHUTDOWN_FLUSH_MS);
+				timer.unref();
+			}),
+		]).finally(() => clearTimeout(timer));
 	});
 
 	// active is the in-flight request whose outcome is still open and that
@@ -2353,8 +2366,14 @@ function readProcessStart(): Promise<void> {
 }
 
 // writeLiveness replaces bridge.liveness atomically. The record is not
-// fsynced: after a crash a stale or missing record already reads as not live.
-// The rename stays synchronous, so no earlier write can land after the last.
+// fsynced, so after power loss the rename can leave an empty or torn record.
+// The wake reads such a record as unreadable with no pid and holds the
+// mailbox's typed doorbells (branch=bridge_unreadable, shown by amq wake
+// check as a bridge_uncertain hold). A restarted pi bridge takes
+// the record over once its mtime is older than OWNER_STALE_MS, within about
+// two heartbeats; a seat that restarts as another harness keeps the hold
+// until the operator removes the file. The rename stays synchronous, so no
+// earlier write can land after the last.
 function writeLiveness(b: Bridge, live: boolean): void {
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
