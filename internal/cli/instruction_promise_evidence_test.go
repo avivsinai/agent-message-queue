@@ -64,7 +64,7 @@ func commitDeliveryEvidence(t *testing.T, repo, subject, trailer string) string 
 	if trailer != "" {
 		message += "\n\nDelivers: " + trailer + "\n"
 	}
-	runDeliveryEvidenceGit(t, repo, "commit", "--quiet", "-m", message)
+	runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "commit", "--quiet", "-m", message)
 	return runDeliveryEvidenceGit(t, repo, "rev-parse", "HEAD")
 }
 
@@ -169,13 +169,26 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 		}
 	})
 
-	for _, kind := range []string{"stale expected ID", "wrong promise", "multiple promises", "unreachable", "merge", "revert", "wrong trailer"} {
+	t.Setenv("AM_ME", "")
+	root, id, current := seedInstructionPromiseCLI(t)
+	repo := newDeliveryEvidenceRepo(t)
+	valid := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
+	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "unreachable")
+	unreachable := commitDeliveryEvidence(t, repo, "feat: unreachable delivery", id)
+	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
+	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "merge-side")
+	commitDeliveryEvidence(t, repo, "side change", "")
+	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
+	commitDeliveryEvidence(t, repo, "main change", "")
+	runDeliveryEvidenceGit(t, repo, "merge", "--quiet", "--no-ff", "merge-side", "-m", "merge delivery\n\nDelivers: "+id)
+	merge := runDeliveryEvidenceGit(t, repo, "rev-parse", "HEAD")
+	revert := commitDeliveryEvidence(t, repo, "Revert \"feat: exact delivery\"", id)
+	wrongTrailer := commitDeliveryEvidence(t, repo, "feat: wrong delivery", "not-"+id)
+	commits := map[string]string{"unreachable": unreachable, "merge": merge, "revert": revert, "wrong trailer": wrongTrailer}
+
+	for _, kind := range []string{"stale expected ID", "wrong promise", "unreachable", "merge", "revert", "wrong trailer", "multiple promises"} {
 		t.Run(kind, func(t *testing.T) {
-			t.Setenv("AM_ME", "")
-			root, id, current := seedInstructionPromiseCLI(t)
-			repo := newDeliveryEvidenceRepo(t)
-			sha := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
-			expected, number := current, "1"
+			expected, number, sha := current, "1", valid
 			switch kind {
 			case "stale expected ID":
 				expected = "stale-id"
@@ -188,20 +201,8 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-			case "unreachable":
-				runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "unreachable")
-				sha = commitDeliveryEvidence(t, repo, "feat: unreachable delivery", id)
-			case "merge":
-				runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "merge-side")
-				commitDeliveryEvidence(t, repo, "side change", "")
-				runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
-				commitDeliveryEvidence(t, repo, "main change", "")
-				runDeliveryEvidenceGit(t, repo, "merge", "--quiet", "--no-ff", "merge-side", "-m", "merge delivery\n\nDelivers: "+id)
-				sha = runDeliveryEvidenceGit(t, repo, "rev-parse", "HEAD")
-			case "revert":
-				sha = commitDeliveryEvidence(t, repo, "Revert \"feat: exact delivery\"", id)
-			case "wrong trailer":
-				sha = commitDeliveryEvidence(t, repo, "feat: wrong delivery", "not-"+id)
+			default:
+				sha = commits[kind]
 			}
 			_, before, projectErr := instruction.Project(openInstructionTestRoot(t, root), "", id)
 			if projectErr != nil {

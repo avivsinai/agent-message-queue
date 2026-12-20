@@ -24,8 +24,6 @@ const (
 	defaultDeliveryEvidenceDays        = 14
 	defaultDeliveryEvidenceCommitLimit = 1000
 	maxDeliveryEvidenceCommitLimit     = 10000
-	maxDeliveryEvidenceLogBytes        = 16 << 20
-	maxDeliveryEvidenceCommitBytes     = 1 << 20
 	deliveryGitTimeout                 = 30 * time.Second
 )
 
@@ -52,38 +50,14 @@ type instructionPromiseEvidenceEntry struct {
 	Reason        string `json:"reason,omitempty"`
 }
 
-type deliveryOutputBuffer struct {
-	bytes.Buffer
-	limit int
-}
-
-func (b *deliveryOutputBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
-		return 0, fmt.Errorf("delivery Git output exceeds %d bytes", b.limit)
-	}
-	return b.Buffer.Write(p)
-}
-
-func runDeliveryGit(repo string, outputLimit int, args ...string) ([]byte, error) {
+func runDeliveryGit(repo string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), deliveryGitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	cmd.Env = workspace.StableGitEnvironment(os.Environ())
-	stdout := &deliveryOutputBuffer{limit: outputLimit}
-	stderr := &deliveryOutputBuffer{limit: 64 << 10}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("delivery Git command exceeded %s", deliveryGitTimeout)
-	}
+	out, err := workspace.ReadDeliveryEvidenceGit(ctx, repo, args...)
 	if err != nil {
-		message := strings.TrimSpace(stderr.String())
-		if message != "" {
-			return nil, fmt.Errorf("git %s: %w: %s", args[0], err, message)
-		}
 		return nil, fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return stdout.Bytes(), nil
+	return out, nil
 }
 
 func deliveryBaseSHA(repo, base string) (string, error) {
@@ -100,10 +74,10 @@ func deliveryBaseSHA(repo, base string) (string, error) {
 	if strings.TrimSpace(base) == "" {
 		return "", UsageError("--base must not be empty")
 	}
-	if _, err := runDeliveryGit(repo, 4096, "rev-parse", "--git-dir"); err != nil {
+	if _, err := runDeliveryGit(repo, "rev-parse", "--git-dir"); err != nil {
 		return "", NotFoundError("delivery repository %q is not a Git repository", repo)
 	}
-	out, err := runDeliveryGit(repo, 4096, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}")
+	out, err := runDeliveryGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}")
 	if err != nil {
 		return "", NotFoundError("delivery base %q was not found", base)
 	}
@@ -150,12 +124,12 @@ func deliveryCommitBySHA(repo, value string) (deliveryCommit, error) {
 	if _, err := hex.DecodeString(value); err != nil {
 		return deliveryCommit{}, UsageError("--delivers must be a full 40-character commit SHA")
 	}
-	resolved, err := runDeliveryGit(repo, 4096, "rev-parse", "--verify", "--quiet", "--end-of-options", value+"^{commit}")
+	resolved, err := runDeliveryGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", value+"^{commit}")
 	if err != nil {
 		return deliveryCommit{}, NotFoundError("delivery commit %q was not found", value)
 	}
 	sha := strings.TrimSpace(string(resolved))
-	out, err := runDeliveryGit(repo, maxDeliveryEvidenceCommitBytes, "show", "--no-show-signature", "-s",
+	out, err := runDeliveryGit(repo, "show", "--no-show-signature", "-s",
 		"--format=%P%x00%s%x00%(trailers:key=Delivers,valueonly,unfold,separator=%x1e)", sha)
 	if err != nil {
 		return deliveryCommit{}, fmt.Errorf("read delivery commit: %w", err)
@@ -202,7 +176,7 @@ func verifyDeliveryClose(root *fsq.DeliveryRoot, namespace, id string, number in
 	if err != nil {
 		return "", err
 	}
-	if _, err := runDeliveryGit(delivery.Repo, 4096, "merge-base", "--is-ancestor", commit.SHA, baseSHA); err != nil {
+	if _, err := runDeliveryGit(delivery.Repo, "merge-base", "--is-ancestor", commit.SHA, baseSHA); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 			return "", UsageError("delivery commit %s is not reachable from base %q", commit.SHA, delivery.Base)
@@ -278,7 +252,7 @@ func runInstructionPromiseEvidence(args []string) error {
 	}
 	since := time.Now().Add(-time.Duration(*days) * 24 * time.Hour).UTC().Format(time.RFC3339)
 	format := "%H%x00%s%x00%(trailers:key=Delivers,valueonly,unfold,separator=%x1e)%x00"
-	out, err := runDeliveryGit(*repo, maxDeliveryEvidenceLogBytes, "log", "--no-show-signature", "--no-merges",
+	out, err := runDeliveryGit(*repo, "log", "--no-show-signature", "--no-merges",
 		"--max-count="+strconv.Itoa(*maxCommits+1), "--since="+since, "--format="+format, baseSHA, "--")
 	if err != nil {
 		return fmt.Errorf("read delivery evidence: %w", err)
