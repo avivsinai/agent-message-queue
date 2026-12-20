@@ -217,8 +217,8 @@ each refresh; a refused edit keeps the last good value.
 `retro_mail` in `~/.amq/board.json` or `.amq/board.json` controls owner mail
 for a scheduled Retro. The schedule runs every Sunday at 06:30 in the owner's
 time zone and measures the previous seven days. The default is `false`. Set it
-to `true` to send one notice after a successful scheduled run. Manual **Run now** requests never
-send mail and never move the schedule anchor. Board sync and serve reload this
+to `true` to send one notice after a successful scheduled run. Manual **Run now**
+requests never send mail and never move the schedule anchor. Board sync and serve reload this
 setting with the rest of the board configuration. A `retro_mail` value refused
 at start leaves mail off. A refused later edit keeps the last good value.
 Retro configuration warnings appear on **Work > Retro** under serve. Under

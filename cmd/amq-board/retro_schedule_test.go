@@ -104,7 +104,7 @@ func TestRetroDueSlot(t *testing.T) {
 		{name: "small clock rollback", last: [6]int{2026, 12, 6, 6, 30, 0}, now: [6]int{2026, 12, 6, 5, 0, 0}, hasLast: true},
 		{name: "far future anchor", last: [6]int{2026, 12, 20, 6, 30, 0}, now: [6]int{2026, 12, 6, 6, 30, 0}, want: [6]int{2026, 12, 6, 6, 30, 0}, hasLast: true, due: true},
 		{name: "seven day future anchor", last: [6]int{2026, 12, 13, 6, 30, 0}, now: [6]int{2026, 12, 6, 6, 30, 0}, hasLast: true},
-		// Review finding: PR #2767 review found that a zone move could repeat a local Retro slot.
+		// Review finding: PR #2767 review found that a zone move must still run this local slot once, although less than six elapsed days passed.
 		{name: "large move east runs once", zone: "Pacific/Kiritimati", lastZone: "Etc/GMT+12", last: [6]int{2026, 12, 13, 6, 30, 0}, now: [6]int{2026, 12, 20, 6, 30, 0}, want: [6]int{2026, 12, 20, 6, 30, 0}, hasLast: true, due: true, repeat: true, elapsed: 5*24*time.Hour + 22*time.Hour},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestRetroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
 				mu.Lock()
 				calls++
 				mu.Unlock()
-				return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
+				return retroDocument{RetroView: board.RetroView{Since: now.Add(-7 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
 			})
 			now := time.Date(2026, 12, 20, 6, 30, 0, 0, time.UTC)
 			firstResult := make(chan retroScheduleRunResult, 1)

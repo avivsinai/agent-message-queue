@@ -76,7 +76,8 @@ func buildRetroPage(m Model, now time.Time) pageRetro {
 	}
 	page.Next = "due now"
 	if m.Retro.LastSlot != nil {
-		local := m.Retro.LastSlot.In(time.Local).AddDate(0, 0, 7)
+		local := m.Retro.LastSlot.In(time.Local)
+		local = local.AddDate(0, 0, 7-int(local.Weekday()))
 		year, month, day := local.Date()
 		next := time.Date(year, month, day, 6, 30, 0, 0, time.Local)
 		if next.After(now) {

@@ -153,9 +153,9 @@ structured identity controls how source records are grouped.
   AMQ/dialog totals from the previous seven days. It invents no overall median,
   reply time, or earlier run. The schedule runs every Sunday at 06:30 in the
   owner's time zone, at the first production sync or board read after the slot.
-  A stored Monday slot from the former schedule stays valid. Static HTML reads
-  stored state without running it. Scheduled owner mail requires `retro_mail: true` and is
-  off by default. Run now uses the authenticated POST path, sends no mail, and
+  The first Sunday after a stored Monday slot is due. Static HTML reads stored
+  state without running it. Scheduled owner mail requires `retro_mail: true`
+  and is off by default. Run now uses the authenticated POST path, sends no mail, and
   leaves the schedule anchor unchanged. Boards without full owner-write
   authority hide it and refuse direct POSTs. A busy run reports that a retro
   run is in progress. Corrupt
