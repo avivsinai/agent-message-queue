@@ -106,8 +106,8 @@ func TestUnknownPublicationHTMLKeepsUnknownMastAndAlert(t *testing.T) {
 	if !strings.Contains(html.String(), "STALE: published at an unknown time. Every number below is from then. Run amq-board sync.") {
 		t.Fatalf("unknown publication alert is missing")
 	}
-	if !strings.Contains(html.String(), `<p class="mast-gen">Snapshot <time>unknown time</time>`) {
-		t.Fatalf("mast invents a publication timestamp")
+	if !strings.Contains(html.String(), `<time id="live-time" class="sr-only">unknown time</time>`) {
+		t.Fatalf("header invents a publication timestamp")
 	}
 	if strings.Contains(html.String(), "STALE: published 0s ago") {
 		t.Fatalf("unknown publication became a zero-second age")
@@ -125,30 +125,27 @@ let classChanges = 0;
 const alertText = ALERT;
 const staleNode = {hidden: false, textContent: alertText};
 const timeNode = {dateTime: PUBLISHED, dataset: {confirmed: CONFIRMED}};
-const ageNode = {textContent: ""};
 const freshnessNode = {textContent: "1800"};
 const root = {style: {setProperty: function () {}}};
 const document = {
   documentElement: {classList: {toggle: function () { classChanges++; }}},
   querySelector: function (selector) {
-    if (selector === ".mast-gen time") { return timeNode; }
     if (selector === ".snapshot-stale") { return staleNode; }
     return null;
   },
   getElementById: function (id) {
-    if (id === "page-age") { return ageNode; }
+    if (id === "live-time") { return timeNode; }
     if (id === "freshness-window") { return freshnessNode; }
     return null;
   }
 };
 const window = {setInterval: function (fn) { timer = fn; }};
-const context = {document, window, root};
+const context = {document, window, root, syncLiveStatus(){}};
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
 if (typeof timer !== "function") { throw new Error("tick timer was not installed"); }
 timer();
 if (staleNode.textContent !== alertText) { throw new Error("tick changed the unknown alert to: " + staleNode.textContent); }
-if (ageNode.textContent !== "") { throw new Error("tick invented an age: " + ageNode.textContent); }
 if (classChanges !== 0) { throw new Error("tick changed snapshot freshness without a publication timestamp"); }
 `
 	harness = strings.Replace(harness, "ALERT", strconv.Quote(StalenessText(model)), 1)

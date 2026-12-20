@@ -554,7 +554,7 @@ func (r *DeliveryRoot) ensureAgentDirs(agent string, mode durability) error {
 // destination holds its control lock and the transfer fence is closed.
 // Ordinary writers must use EnsureAgentDirs or EnsureAgentDirsSynced.
 func (r *DeliveryRoot) EnsureAgentDirsTransfer(session, agent string) error {
-	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session) || session == "threads") {
+	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session)) {
 		return fmt.Errorf("invalid mailbox session %q", session)
 	}
 	dirs, err := r.mailboxDirs(session, agent)

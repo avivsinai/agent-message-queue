@@ -116,7 +116,7 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
 var keydown;
 var keyboardInbox = {dataset: {writeToken: "token"}, contains(candidate) { return candidate === row; }};
 var keyboardContent = {addEventListener(name, fn) { if (name === "keydown") { keydown = fn; } }};
-document.getElementById = function (id) { if (id === "view-inbox") { return keyboardInbox; } if (id === "content") { return keyboardContent; } return null; };
+document.getElementById = function (id) { if (id === "inbox") { return keyboardInbox; } if (id === "content") { return keyboardContent; } return null; };
 global.window = {addEventListener() {}};
 row.dataset = {question: "item", door: "one-way", delivery: ""};
 row.closest = function (selector) { if (selector === "[data-write-token]") { return {dataset: {writeToken: "token"}}; } if (selector === "[data-question]") { return row; } return null; };

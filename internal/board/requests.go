@@ -777,7 +777,7 @@ func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[
 		r.read = progressReadAction(r.Message)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
-			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
+			r.EvidenceDigest = memo.digest(s, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])

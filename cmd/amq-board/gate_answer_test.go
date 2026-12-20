@@ -159,7 +159,7 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 	env := board.Env{Dir: base, Now: func() time.Time { return now }, Run: execRunner{initialActor: actor}}
 	live := &board.Live{WriteToken: "fixture-write-authority", Gate: ownerGate(t.Context(), boardStore, env, func(_ context.Context, model *board.Model, at time.Time) error { attach(model); return nil }), Now: env.Now,
 		Load: func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-		Build: func(context.Context, board.FileConfig, bool) board.Model {
+		Build: func(context.Context, board.FileConfig) board.Model {
 			state, err := boardStore.ReadContext(t.Context())
 			if err != nil {
 				t.Error(err)
@@ -169,7 +169,7 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 			return model
 		},
 		Logf: func(string, ...any) {}}
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	return gateHTTPFixture{handler: live.Handler("read", actionHost), store: store, close: func() { _ = root.Close() }, call: call, id: auth.RequestID,
 		nonce: fmt.Sprintf("A-%08x-%012x", now.Unix()/60, 1234), now: now, live: live,
 		dialogDir: dir, bindingName: bindingName, dialogID: request.ID, route: route, boardStore: boardStore, env: env}
@@ -258,7 +258,7 @@ func TestGateHTTPDenyUsesExactStoreBinding(t *testing.T) {
 	clearAgentSessionForTest(t)
 	f := newGateHTTPFixture(t)
 	defer f.close()
-	f.live.Refresh(t.Context(), false)
+	f.live.Refresh(t.Context())
 	page := f.serve(httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
 	if !strings.Contains(page.Body.String(), `data-tool-approval="`+f.id+`"`) || !strings.Contains(page.Body.String(), `data-gate-action="`+board.ActionGateDeny+`"`) || strings.Contains(page.Body.String(), "exact-tool-call") {
 		t.Fatal("pending control missing or private binding rendered")

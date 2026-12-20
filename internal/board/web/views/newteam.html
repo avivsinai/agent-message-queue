@@ -1,20 +1,41 @@
 {{with .Data}}
-<section class="view" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}}>
-  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-description">Your words go to the team lead. Start launches the team lead and its coders.</p></div></div>
+<section class="view" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}}>
+  <div class="view-heading"><div><h1 id="heading-{{$.Route}}">{{$.Title}}</h1><p class="view-description">Describe the work, pick the code, and choose a model for each coder.</p></div></div>
   {{if not .Available}}<p class="read-error">The form is off: {{.Reason}}</p>
   {{else}}{{with .Coordinator}}<p class="newteam-note" data-newteam-coordinator>Coordinator: {{.Handle}}{{if .Session}} in session {{.Session}}{{end}}. Relay qualifying direct owner messages upward.</p>{{else}}<p class="newteam-note" data-newteam-coordinator>No coordinator is published. The lead brief has no upward relay command.</p>{{end}}
-  <div class="newteam-form" role="group" aria-label="New team configuration">
-    <label class="newteam-field" for="newteam-name"><span>Name</span><input id="newteam-name" type="text" maxlength="{{.NameBytes}}" pattern="[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?" placeholder="lowercase-with-hyphens" autocomplete="off" required><small class="newteam-note">It names the team and its coders.</small></label>
-    <label class="newteam-field" for="newteam-mission"><span>Mission, in your words</span><textarea id="newteam-mission" rows="4" maxlength="{{.MissionCharacters}}" required></textarea><small class="newteam-note" data-new-team-mission-count>0 / {{.MissionCharacters}} characters</small></label>
-    <label class="newteam-field" for="newteam-repo"><span>Repository</span><select id="newteam-repo">{{range .Repositories}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select></label>
-    <fieldset class="newteam-coders"><legend>Coders</legend>
-      {{$repository := index .Repositories 0}}
+  <div class="newteam-form form-card" role="group" aria-label="New team configuration">
+    <label class="newteam-field" for="newteam-name"><span>Team name</span><small class="newteam-note">Short, lowercase, with dashes. For example: payments-web.</small><input id="newteam-name" type="text" maxlength="{{.NameBytes}}" pattern="{{.NamePattern}}" placeholder="payments-web" autocomplete="off" required></label>
+    <label class="newteam-field" for="newteam-mission"><span>What should the team do?</span><small class="newteam-note">Your words go to the lead as its first message. Say what done looks like.</small><textarea id="newteam-mission" rows="4" maxlength="{{.MissionCharacters}}" required></textarea><small class="newteam-note" data-new-team-mission-count>0 / {{.MissionCharacters}} characters</small></label>
+    {{$repository := index .Repositories 0}}
+    <select id="newteam-repo" hidden aria-hidden="true">{{range .Repositories}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
+    <div class="newteam-field"><span id="folder-label">Code folder</span><small class="newteam-note">The Git repository the team works in. Each coder gets its own worktree, a separate copy of it.</small>
+      <div class="picker">
+        <label class="picker-search"><span class="sr-only">Search folders</span><input type="search" placeholder="Search folders" autocomplete="off" data-folder-search></label>
+        <p class="picker-group" id="folder-group">Recent and detected</p>
+        <div role="radiogroup" aria-labelledby="folder-label folder-group" data-folder-recent>{{range $index, $repo := .Repositories}}<label class="folder-opt" data-folder-option><input type="radio" name="newteam-folder" value="{{.Name}}" data-new-team-repository{{if eq $index 0}} checked{{end}}><span class="folder-name">{{.Name}}</span><span class="folder-path"><span class="folder-why">Configured</span></span></label>{{end}}</div>
+        <p class="picker-none" data-folder-none hidden>No folder matches. Use “Choose another folder” to look for it.</p>
+        <button type="button" class="picker-more" data-folder-browse aria-expanded="false" aria-controls="folder-browser">Choose another folder…</button>
+      </div>
+      <div class="folder-guidance" data-folder-guidance hidden><p>This folder is not configured. Add it from your terminal, then reopen the board. The board does not add roots.</p><textarea rows="3" readonly data-folder-root-command aria-label="Command to configure this folder"></textarea></div>
+      <p class="read-error" data-folder-error role="status" hidden></p>
+    </div>
+    <section class="browser" id="folder-browser" aria-labelledby="browser-title" data-folder-browser hidden>
+      <div class="browser-head"><h2 id="browser-title" tabindex="-1">Choose a folder</h2><button type="button" class="btn small ghost" data-folder-cancel>Cancel</button></div>
+      <p class="newteam-note">The board lists folders on this Mac. It does not change them.</p>
+      <nav aria-label="Folder path"><ol class="crumbs-path" data-folder-crumbs></ol></nav>
+      <ul class="flist" aria-label="Folders" data-folder-list></ul>
+      <p class="newteam-note" data-folder-truncated hidden>More folders not shown.</p>
+      <div class="newteam-actions"><button type="button" class="btn small" data-folder-up>Up</button><button type="button" class="btn small" data-folder-open disabled>Open</button><button type="button" class="btn small newteam-start" data-folder-use>Use this folder</button></div>
+      <div class="path-go"><label class="newteam-field"><span>Or paste a path</span><small class="newteam-note">Start with ~ for your home folder. Suggestions appear as you type.</small><input type="text" autocomplete="off" spellcheck="false" data-folder-path-input></label><button type="button" class="btn small" data-folder-path-go>Go</button></div>
+    </section>
+    <fieldset class="newteam-coders"><legend>Who is on the team</legend>
+      <div class="newteam-lead"><h2>Lead</h2><p class="newteam-note">Plans the work, splits it into tasks, and checks the coders’ work.</p><p data-new-team-lead>{{$repository.Harness}} · {{$repository.LeadModel}}</p></div>
       <div class="newteam-coder-list" data-new-team-coders>{{range $coder := $repository.DefaultCoderRows}}
         <div class="newteam-coder"><span class="newteam-coder-name">Coder {{.Number}}</span><select class="newteam-coder-select" aria-label="Model of coder {{.Number}}">{{range $repository.Models}}<option value="{{.Alias}}"{{if eq .Alias $coder.Alias}} selected{{end}}>{{.Alias}} · {{.ID}}</option>{{end}}</select><button type="button" class="newteam-remove" aria-label="Remove coder {{.Number}}">×</button></div>
       {{else}}<p class="newteam-none">No coders: the team lead works alone.</p>{{end}}</div>
-      <button type="button" class="newteam-add{{if ge (len (index .Repositories 0).DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len (index .Repositories 0).DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
+      <button type="button" class="newteam-add{{if ge (len $repository.DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len $repository.DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
     </fieldset>
-    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-start>Start team</button><button type="button" class="newteam-cancel" data-view-href="#view-home" data-view-link="home">Cancel</button></div>
+    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-start>Check and start</button><button type="button" class="newteam-cancel" data-view-href="#inbox" data-view-link="inbox">Cancel</button></div>
       <section class="newteam-decisions" aria-labelledby="newteam-decisions-title" hidden>
         <h2 id="newteam-decisions-title">A launch decision is required</h2>
         <p>Review the prepared launch decision. The team settings are fixed. Choose one of the offered decisions.</p>

@@ -705,7 +705,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 		Load: func() (board.FileConfig, []string) {
 			return loadConfig(f.project)
 		},
-		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			state, err := f.store.ReadContext(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -715,12 +715,12 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 		Now:  f.env.Now,
 		Logf: func(string, ...any) {},
 	}
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	const readToken = "fixture-read-authority"
 	handler := live.Handler(readToken, actionHost)
 	page := httptest.NewRecorder()
 	handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/"+readToken+"/", nil))
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="view-newteam"`) || !strings.Contains(page.Body.String(), `data-new-team-start`) {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="new-team"`) || !strings.Contains(page.Body.String(), `data-new-team-start`) {
 		t.Fatalf("New team page status = %d, body has Start = %t", page.Code, strings.Contains(page.Body.String(), `data-new-team-start`))
 	}
 	requestBody, err := json.Marshal(map[string]string{

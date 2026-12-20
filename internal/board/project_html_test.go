@@ -57,20 +57,14 @@ func projectHTMLSection(t *testing.T, model Model) string {
 		t.Fatal(err)
 	}
 	html := out.String()
-	const marker = `<section class="view view-projects"`
+	const marker = `id="work-projects"`
 	start := strings.Index(html, marker)
 	if start < 0 {
-		t.Fatalf("Projects section is missing: %s", html)
+		t.Fatalf("Work Projects section is missing: %s", html)
 	}
-	end := strings.Index(html[start+len(marker):], `<section class="view view-roadmap"`)
+	end := strings.Index(html[start+len(marker):], `id="work-roadmap"`)
 	if end < 0 {
-		end = strings.Index(html[start+len(marker):], `id="view-history"`)
-	}
-	if end < 0 {
-		end = strings.Index(html[start+len(marker):], "</main>")
-		if end < 0 {
-			t.Fatal("Projects section has no closing boundary")
-		}
+		t.Fatal("Projects section has no Roadmap boundary")
 	}
 	return html[start : start+len(marker)+end]
 }
@@ -271,9 +265,9 @@ func TestProjectsHTMLAvailabilityStates(t *testing.T) {
 	}
 }
 
-func TestProjectsHTMLJoinsConfiguredPageChoice(t *testing.T) {
+func TestWorkIncludesProjectsWithConfiguredPageChoice(t *testing.T) {
 	model := projectHTMLFixture(t)
-	model.Config = Config{Pages: []string{"history", "projects", "sources"}, LandingView: "projects"}
+	model.Config = Config{Pages: []string{"inbox", "flow", "status"}, LandingView: "flow"}
 	if err := validatePages(model.Config.Pages); err != nil {
 		t.Fatal(err)
 	}
@@ -281,18 +275,10 @@ func TestProjectsHTMLJoinsConfiguredPageChoice(t *testing.T) {
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, nav, _ := strings.Cut(out.String(), `aria-label="Board views">`)
-	nav, _, _ = strings.Cut(nav, "</nav>")
-	at := -1
-	for _, id := range model.Config.Pages {
-		next := strings.Index(nav, `data-view-link="`+id+`"`)
-		if next <= at {
-			t.Fatalf("%s missing or out of page-choice order", id)
+	for _, wanted := range []string{`data-default-view="work"`, `data-view="work"`, `id="work-projects"`, `id="work-roadmap"`} {
+		if !strings.Contains(out.String(), wanted) {
+			t.Fatalf("configured Work lacks %q", wanted)
 		}
-		at = next
-	}
-	if !strings.Contains(out.String(), `data-view="projects"`) {
-		t.Fatal("configured Projects view was not rendered")
 	}
 }
 
@@ -309,7 +295,7 @@ func TestProjectHTMLFailureDoesNotInventZeroes(t *testing.T) {
 			t.Errorf("an unreadable record invents %q: %s", unwanted, html)
 		}
 	}
-	for _, wanted := range []string{">alpha</h2>", ">Unavailable</span>", "invalid_record", "The project record is unavailable"} {
+	for _, wanted := range []string{">alpha</h3>", ">Unavailable</span>", "invalid_record", "The project record is unavailable"} {
 		if !strings.Contains(html, wanted) {
 			t.Errorf("record failure lacks %q: %s", wanted, html)
 		}

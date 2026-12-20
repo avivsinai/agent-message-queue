@@ -165,6 +165,15 @@ function makeView() {
   const percent = element("span"); percent.setAttribute("data-team-org-percent", ""); container.append(percent);
   const frame = attr("data-team-org-frame", ""); frame.id = "team-org-canvas"; const stage = attr("data-team-org-stage", ""), edges = attr("data-team-org-edges", ""), tree = element("ul");
   tree.setAttribute("data-team-org-tree", ""); stage.append(edges, tree); frame.append(stage); container.append(frame);
+  const list = attr("data-team-list", ""); list.hidden = true;
+  const listFilters = ["all", "look"].map(kind => { const button = element("button"); button.setAttribute("data-team-list-filter", kind); list.append(button); return button; });
+  const listEmpty = attr("data-team-list-empty", ""); listEmpty.hidden = true; list.append(listEmpty);
+  const listTable = attr("data-team-list-table", ""); list.append(listTable);
+  const listRows = [["working", "lead-a"], ["look you", "coder-0"]].map(entry => {
+    const row = element("tr"); row.setAttribute("data-team-list-row", ""); row.setAttribute("data-team-list-groups", entry[0]); row.setAttribute("data-team-org-open", ""); row.setAttribute("data-team-session", "session-0"); row.setAttribute("data-team-handle", entry[1]);
+    const button = element("button"); button.setAttribute("data-team-list-open", ""); button.setAttribute("data-team-org-open", ""); button.setAttribute("data-team-session", "session-0"); button.setAttribute("data-team-handle", entry[1]); button.setAttribute("aria-expanded", "false"); row.append(button); listTable.append(row); return row;
+  });
+  container.append(list);
   const legend = attr("data-team-org-legend", ""); container.append(legend);
   const workspace = attr("data-team-workspace", ""); workspace.append(container);
   const panel = attr("data-team-detail", ""); panel.hidden = true;
@@ -179,7 +188,7 @@ function makeView() {
   const otherLeadAgent = element("div"); otherLeadAgent.className = "team-agent"; otherLeadAgent.setAttribute("data-team-agent", "lead-e"); otherArticle.append(otherLeadAgent);
   const index = element("nav"), indexLink = element("a"), otherIndexLink = element("a"); index.className = "team-index"; indexLink.setAttribute("href", "#team%2fsession-0"); otherIndexLink.setAttribute("href", "#team%2fsession-5"); index.append(indexLink, otherIndexLink);
   home.append(article, otherArticle); view.append(index, workspace, panel, coordinator, home);
-  return {view, container, frame, stage, edges, tree, percent, workspace, panel, panelBody, get close() { return panel.querySelector("[data-team-detail-close]"); }, home, article, otherArticle, otherLeadAgent, indexLink, otherIndexLink, agent, coderAgent, composer, coordinator};
+  return {view, container, frame, stage, edges, tree, percent, workspace, panel, panelBody, get close() { return panel.querySelector("[data-team-detail-close]"); }, home, article, otherArticle, otherLeadAgent, indexLink, otherIndexLink, agent, coderAgent, composer, coordinator, list, listFilters, listRows, listEmpty, listTable};
 }
 function seat(session, handle, waiting = 0) { return {session, handle, model:"fake-model", state:waiting ? "waits" : "working", state_word:waiting ? "waits for you" : "running", waiting_count:waiting}; }
 function makeModel() {
@@ -190,12 +199,12 @@ function makeModel() {
   }
   return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
 }
-let hiddenView = false, phone = false, panelWidthProbe = false, frameWidths = [];
+let hiddenView = false, phone = false, listDesktop = false, panelWidthProbe = false, frameWidths = [];
 const encoded = {textContent:""};
 const storage = {}, frames = [], windowListeners = {};
 const document = {activeElement:null, createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { if (id === "model") return encoded; if (current && current.coordinator && current.coordinator.id === id) return current.coordinator; if (current && current.article && current.article.id === id) return current.article; if (current && current.otherArticle && current.otherArticle.id === id) return current.otherArticle; return current ? current.view.querySelectorAll("[data-team-org-node]").find(node => node.id === id) || null : null; }};
 const window = {location:{hash:""}, sessionStorage:{getItem(key) { return storage[key] || null; }, setItem(key, value) { storage[key] = String(value); }},
-  getComputedStyle(node) { return {overflow:!phone && node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible"}; },
+  getComputedStyle(node) { return {overflow:!phone && node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible", display:listDesktop && node === current.list ? "block" : "none"}; },
   requestAnimationFrame(callback) { frames.push(callback); return frames.length; }, cancelAnimationFrame(id) { frames[id - 1] = null; },
   addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); }};
 const context = {window, document, console};
@@ -480,6 +489,23 @@ shortCard.dispatchEvent(event("pointerup", {pointerId:21, clientX:9000, clientY:
 current = makeView(); current.view.dataset = {teamSelected:"team/session-5"}; current.article.hidden = true; current.otherArticle.hidden = false; window.location.hash = "#view-team"; model = makeModel(); encoded.textContent = JSON.stringify(model);
 frameWidths = []; panelWidthProbe = true; render(); panelWidthProbe = false;
 assert(frameWidths.at(-1) === 600, "first fit did not measure the narrowed 600px frame: " + JSON.stringify(frameWidths));
+// Teams List review: rows open the original server panel and filters hide only nonmatching rows.
+listDesktop = true; current = makeView(); current.view.dataset = {teamSelected:"team/session-0"}; current.article.hidden = false; current.otherArticle.hidden = true; window.location.hash = "#team/session-0"; render();
+click(current.container.querySelector('[data-team-org-mode="list"]'));
+assert(current.container.classList.contains("is-list") && !current.list.hidden, "List mode did not reveal its server table");
+click(current.listRows[0]);
+assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article), "List row did not move the original article into the panel");
+click(current.listFilters[1]);
+assert(current.listRows[0].hidden && !current.listRows[1].hidden && current.listFilters[1].getAttribute("aria-pressed") === "true", "Needs a look filter did not select its rows");
+click(current.listRows[1]);
+assert(current.panelBody.children.includes(current.article) && current.coderAgent.getAttribute("aria-current") === "true", "filtered coder row did not select the original coder in the same panel");
+// Review finding: List opener state and Close focus stay on the visible List button.
+const listCoderButton = current.listRows[1].querySelector("[data-team-list-open]");
+assert(listCoderButton.getAttribute("aria-expanded") === "true", "List row left its visible button collapsed");
+click(current.close);
+assert(document.activeElement === listCoderButton, "Close returned focus to the hidden Canvas button");
+click(current.container.querySelector('[data-team-org-mode="canvas"]'));
+assert(current.list.hidden, "Canvas mode left the flat List visible");
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
 	cmd := exec.Command(node, "-")

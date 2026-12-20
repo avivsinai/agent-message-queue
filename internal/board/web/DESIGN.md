@@ -2,30 +2,18 @@
 name: AMQ Work Navigator
 description: A readable work list with inline context and safe commands.
 colors:
-  page: "#f7f6f2"
-  surface: "#fff"
-  subtle: "#eeede7"
-  ink: "#1b2531"
-  muted: "#525c67"
-  divider: "#d3d4ce"
-  control: "#7c8797"
-  accent: "#294bc9"
-  selected: "#eaf0ff"
-  warning: "#825400"
-  warning-bg: "#fff4d6"
-  error: "#b42318"
-  page-dark: "#131922"
-  surface-dark: "#1d2632"
-  subtle-dark: "#26313e"
-  ink-dark: "#f1f4f8"
-  muted-dark: "#b2bdcb"
-  divider-dark: "#394654"
-  control-dark: "#7f8da1"
-  accent-dark: "#a8c0ff"
-  selected-dark: "#253451"
-  warning-dark: "#ffd17d"
-  warning-bg-dark: "#382d18"
-  error-dark: "#ffb4ac"
+  page: "#EEF2F0"
+  surface: "#FFFFFF"
+  subtle: "#F5F8F6"
+  ink: "#15201D"
+  muted: "#4F5E59"
+  divider: "#D5DDD9"
+  control: "#7D8C87"
+  accent: "#0E6B5F"
+  selected: "#E0EFEA"
+  warning: "#7A4B00"
+  warning-bg: "#FDF1D8"
+  error: "#A32116"
 typography:
   headline:
     fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif"
@@ -64,7 +52,7 @@ typography:
     fontSize: ".875rem"
     lineHeight: 1.5
 rounded:
-  control: ".5rem"
+  control: "#7D8C87"
   list: ".75rem"
 spacing:
   tight: ".25rem"
@@ -134,31 +122,42 @@ components:
 
 **Creative North Star: "The Work Navigator"**
 
-The page uses warm paper and white records in light mode, blue-black and graphite in dark mode. An ink-colored masthead holds the queue mark and project. Each primary view opens with its name and one prominent fact. Records share an edge across the header, navigation and content.
+The page uses fog and white records in one light theme. A pine sidebar holds the queue mark and grouped destinations. Each primary view opens with its name and one prominent fact. Records share an edge across the header, navigation and content.
 
 Inline disclosures reveal context in place. Source-quote line breaks and tabs are preserved where a quote survives; other control characters appear as escapes. Color supports written state: warnings explain missing coverage, and errors identify failed operations. Local font stacks and CSS carry the system without external assets.
 
 **Key Characteristics:**
-- One navigation tree on every view: a desktop sidebar at 960 px and above, and a compact bar with More on narrower screens.
+- One grouped navigation tree on every view: a desktop sidebar at 861 px and above, and a menu on narrower screens.
 - Readable titles, body text, and metadata at distinct sizes.
-- Flat surfaces, fine dividers, and restrained cobalt selection.
+- Flat surfaces, fine dividers, and restrained teal selection.
 - Native inline disclosures and visible keyboard focus.
-- Five primary destinations, Inbox, Home, Flow, Teams, and Cost; Floor and other destinations sit under More.
-- Cobalt is reserved for what needs you, links, and navigation; stage tones stay neutral.
+- Seven HTML routes: New team, Inbox, Teams, Work, Rules, Health, and Usage.
+- New team is one form card: name, Mission, Code folder, and supported seat
+  choices. Recent folders use radio rows with optional Git markers. Choose
+  another folder opens breadcrumbs, a bounded folder list, Up/Open/Use, and a
+  typed path with prefix completion. Unconfigured roots show terminal guidance
+  instead of an enabled launch. Unsupported seat controls stay absent.
+- Work has three ordinary panels: Work, Done, and Retro. Done rows retain
+  evidence and commands inside closed disclosures. Retro places schedule and
+  Run now above measured rows; missing runs and errors remain written states.
+  Health is ordered Problems, Sources, This Mac. Rules separates standing
+  rules, owner instructions, and applied Tool permissions. Usage retains its
+  measurements without inferred totals.
+- Teal is reserved for actions, links, and navigation; amber marks blocking work and seats that need a look.
 - Stage marks that fill as work advances: an empty circle for Backlog, a quarter, half, and three quarters for Ready, In progress, and In review, a full disc for Shipped, and a square for Blocked.
 - Seat plates group by session, with a written state, evidence and activity. State glyphs accompany their labels.
-- An index inside the Teams page selects one team. Only declared team sessions appear; a declared team lead is not required. Closed teams with a managed resume stay in the index and are marked Closed. JavaScript hides unselected articles; without it, every article remains visible for its index link. Team places conversation on the left and Mission, the latest team-lead report and Agents on the right. The coordinator supplies routing, not an extra card. Every non-human role except lead and coordinator is coder-class; a missing role is Unknown. Repo comes from the shared team record, falling back to the declared project name or base-root basename. Closed teams are not listed unless their managed launch can be resumed. The existing launch preview places Close team on a vacant team and Resume team on a closed managed team. A live or unverified team can ask its declared lead to close safely. Adding a seat to an existing team is not a board action. Mission quotes the earliest direct coordinator-to-team-lead or owner-to-team-lead message, preferring its subject to the first 160 body characters; both a cut window and the sender are named. The shared record also supplies the optional creation date; a closed team omits open since. Each cut thread names its retained message count and participants. With live owner authority and exactly one declared lead, an always-open Message card below the conversation uses the existing send.handle action for that child session. It has a rounded composer and a normal To: lead pill inside the card, but no heading above it or message-kind selector. The lead classifies messages. Section labels stay small and muted. Waits for you uses a solid `--wait` chip with white text. Running keeps green and other Team state chips stay neutral. The creation date uses the reference `Jan 2, 2006` format. Static or seat-pinned boards do not show a composer. Owner questions matching a member's exact session and handle merge into the timeline by time. A latest discussion label and a waiting owner answer stay distinct. Waiting rows have a subtle warning edge and a plain Inbox link only when that view exists. Questions, messages and presence name their own source failures; absent tools and hook activity add no invented warning. Below 860 px the facts come first. Long messages retain an eight-line preview outside their disclosure. Native disclosures expand the bounded text without losing the chat reading position during view navigation. Unavailable launch facts and creation times are omitted rather than replaced with guesses.
+- An index inside the Teams page selects one team. Only declared team sessions appear; a declared team lead is not required. Closed teams with a managed resume stay in the index and are marked Closed. JavaScript hides unselected articles; without it, every article remains visible for its index link. Team places conversation on the left and Mission, the latest team-lead report and Agents on the right. The coordinator supplies routing, not an extra card. Every non-human role except lead and coordinator is coder-class; a missing role is Unknown. Repo comes from the shared team record, falling back to the declared project name or base-root basename. Closed teams are not listed unless their managed launch can be resumed. The existing launch preview places Close team on a vacant team and Resume team on a closed managed team. A live or unverified team can ask its declared lead to close safely. Adding a seat to an existing team is not a board action. Mission quotes the earliest direct coordinator-to-team-lead or owner-to-team-lead message, preferring its subject to the first 160 body characters; both a cut window and the sender are named. The shared record also supplies the optional creation date; a closed team omits open since. Each cut thread names its retained message count and participants. With live owner authority and exactly one declared lead, an always-open Message card below the conversation uses the existing send.handle action for that child session. It has a rounded composer and a normal To: lead pill inside the card, but no heading above it or message-kind selector. The lead classifies messages. Section labels stay small and muted. Waits for you uses amber ink on an amber wash. Running keeps green and other Team state chips stay neutral. The creation date uses the reference `Jan 2, 2006` format. Static or seat-pinned boards do not show a composer. Owner questions matching a member's exact session and handle merge into the timeline by time. A latest discussion label and a waiting owner answer stay distinct. Waiting rows have a subtle warning edge and a plain Inbox link only when that view exists. Questions, messages and presence name their own source failures; absent tools and hook activity add no invented warning. Below 860 px the facts come first. Long messages retain an eight-line preview outside their disclosure. Native disclosures expand the bounded text without losing the chat reading position during view navigation. Unavailable launch facts and creation times are omitted rather than replaced with guesses.
 
 ## Colors
 
 ### Primary
-Cobalt identifies actions, the selected destination underline and work awaiting the owner. A pale accent surface distinguishes the Inbox count and selected text.
+Teal identifies actions and selected destinations. Mint marks the New team action and counts. Amber identifies work awaiting the owner and seats that need a look.
 
 ### Secondary
 Warning ink and its pale background (`warning`, `warning-bg`) identify incomplete coverage and old observations. Error ink (`error`) marks failed copy and refresh states. These states also use words.
 
 ### Neutral
-White rows sit on warm paper. In dark mode, graphite rows sit on blue-black. Fine dividers separate records and the stronger control tone marks interactive boundaries.
+White rows sit on fog. Fine dividers separate records and the stronger control tone marks interactive boundaries.
 
 **The Written State Rule.** State is stated in words; color reinforces the words.
 
@@ -170,7 +169,7 @@ White rows sit on warm paper. In dark mode, graphite rows sit on blue-black. Fin
 The type is plain and readable. View headings lead; record titles support scanning; body text explains the reason; metadata supplies context. There is no display type role or condensed label face.
 
 ### Hierarchy
-- The five primary view names use 1.375rem. The lead fact scales from 2.25rem to 3.75rem, with a 1.875rem to 3.125rem scale for the longer Cost sentence.
+- The seven route names use 36px on desktop and 30px on narrow screens. The Inbox lead fact uses 26px on desktop and 22px on narrow screens.
 - Title: record titles and section headings.
 - Body: reasons and descriptions, with a repeated maximum line length of 66ch.
 - Metadata: ownership, age, source observations, and field labels.
@@ -181,11 +180,11 @@ The type is plain and readable. View headings lead; record titles support scanni
 
 ## Layout
 
-The shell aligns the masthead contents, destinations and page content. Its maximum width is 96rem with 2.5rem side gutters on wide screens.
+The shell aligns the sidebar, top bar, and page content. The reading lane is at most 1040px; Teams and Work can use 1400px.
 
-At 959px and below, gutters become 1rem, the bar stays one row down to 360px, and search fills its row. Snapshot age remains visible at compact widths. At 600px and below, work rows become one column; copy actions keep their natural width. Metadata wraps and definition lists stack. Work rows use 1.25rem by 1.5rem padding on wide screens and 1rem on small screens. Shared spacing steps are in the frontmatter.
+At 860px and below, the sidebar becomes a menu and the top bar stays compact. Snapshot age remains visible. At 600px and below, work rows become one column; copy actions keep their natural width. Metadata wraps and definition lists stack. Work rows use 1.25rem by 1.5rem padding on wide screens and 1rem on small screens. Shared spacing steps are in the frontmatter.
 
-Flow dedicates one row to each stage and lays cards in columns beside its stage name. Floor groups seat plates by session. Inbox places the mail summary beside decisions from 960px and below decisions on narrower screens.
+Flow dedicates one row to each stage and lays cards in columns beside its stage name. Floor groups seat plates by session. Inbox groups Waiting, Mail, Answered, and Between agents under its own tabs.
 
 Without script, all views remain readable in document order. With script, one destination is shown at a time. Print shows all views and removes navigation and controls.
 
@@ -208,10 +207,12 @@ Outlined surface buttons use accent text. Hover uses the selected tone, active u
 Search has a visible label, surface fill, control border, and full-size body type. Commands use a readonly, resizable monospace textarea with a minimum height of 4.5rem. Both retain visible focus.
 
 ### Navigation
-Primary destinations are Inbox (the default), Home, Flow, Teams, and Cost in one navigation tree before the content in tab order. Desktop uses a sidebar at 960 px and above; narrower screens keep the compact bar. Decisions, Floor, Models, Requests, Standing orders, History, Sources, and Appearance sit under More, in that order. A removed view leaves nothing behind: its section, its navigation link, and every in-page link to it go with it, and a saved view id that no longer exists falls back to Inbox. Inbox carries its count after the word when it is above zero, in accent ink in every state, and its accessible name says the count in words ("Inbox, 2 waiting"). The current destination uses accent ink on the selected tone. Links have a minimum height of 2.75rem. More stays open in the desktop sidebar. On narrow screens it opens with Enter or Space and closes with Esc, which returns focus to its summary, or with a click outside. Disclosure labels do not draw duplicate chevrons. Long-message controls use a bordered Show all button.
+The navigation has one primary New team action and three groups: Needs you (Inbox), Your teams (Teams, Work, Rules), and This Mac (Health, Usage). Inbox is the default. A view excluded by `pages` has no section, navigation link, or in-page link, and a route outside the active registry falls back to Inbox. Inbox and Teams carry real counts in their labels and accessible names. The current destination uses accent ink. Links have a minimum height of 2.75rem. Desktop uses the sidebar; narrow screens use the menu button and scrim. The header has one quiet live indicator, a failure reason, and Try again. There is no More menu, Appearance control, Refresh control, or session picker.
+
+Inbox has four fragment routes for Waiting, Mail, Answered, and Between agents. The server renders all four panels. Script selects one, marks its link current, and applies optional Waiting type filters only to current rows. Between agents separates open, replied, and not-assessed requests without adding them to owner counts. Existing answer, dialog, overrule, and signoff controls stay in their original server-rendered cards.
 
 ### Cards / Containers
-A shared list surface groups work records; each row holds a title, a one-sentence summary clamped to two lines when the record has one, the reason, metadata, copy action, and Details. A conventional-commit prefix (feat, fix, and the like) is a quiet monospace chip on the subtle tone before the title, and the rest of the title is sentence-cased. Secondary source and agent lists use the same surface and divider treatment. On Floor, the wake-and-presence disclosure lists sessions with a live wake or recent presence first; the other sessions fold into one closed disclosure after it, "N sessions without recent presence". Empty states remain inside the list surface; search-empty feedback sits outside it.
+A shared list surface groups work records; each row holds a title, a one-sentence summary clamped to two lines when the record has one, the reason, metadata, copy action, and Details. A conventional-commit prefix (feat, fix, and the like) is a quiet monospace chip on the subtle tone before the title, and the rest of the title is sentence-cased. Secondary source and agent lists use the same surface and divider treatment. Teams keeps seat usage in one disclosure, with live or recent sessions before quiet sessions. Empty states remain inside the list surface; search-empty feedback sits outside it.
 
 ### Flow Board
 Each lifecycle stage has a horizontal name, state mark and count. An empty stage uses one quiet line. Populated stages hold a responsive card grid. At phone widths the name sits above a single column of cards.
@@ -220,14 +221,11 @@ Flow leads with the first populated stage in lifecycle order and the other popul
 
 A card is a native disclosure: with script, its body opens as a side sheet fixed to the right edge (34rem, full height, a 1px control rule on its left, no shadow), Esc or Close returns focus to the card, and opening one sheet closes the others. The sheet slides 1.5rem in 150ms only when reduced motion is not requested. Without script, the body opens in place under the card. The summary is the bead's first "In plain words:" line when the record carries one; the owner reads "you" for the native human label, the agent's handle for an assignee, and "no owner yet" for neither. A "One-way door" flag follows Needs you in the same metadata line: a drawn 1.5px door outline (0.75rem wide by 1rem tall, with a quarter-width notch) in ink beside the written words, never colour alone. A card whose record lacks the plain line, an owner or a door says which in its side sheet ("Missing from the bead: …"); that is a note, not a floor problem.
 
-### Station Plate
-The Floor opens with its first reported state count and the other counts alongside it. Distinct warning rows precede the seat groups. A session heading spans its plates. Each plate carries its state, seat name, reason, work, inbox and activity, with its details in a side sheet.
-
 ### Inline Disclosure
-Details use the drawn chevron and keep source evidence and selectable commands in the reading flow. The detail body uses subtle fill and 1rem padding. Coverage is a compact warning disclosure above each view's content, as wide as its summary while closed: the summary is "Incomplete coverage:" and each source named with a plain status (read failed, unavailable, partly read). The body names each source again with its status (a partly read source adds its coverage gap in the source's words) and that source's owner step: a detected command in the standard command field with its Copy button, or words such as Install sqlite3. "Nothing for you to do." follows only when the board knows no step exists, then "Sources says why." Raw read errors stay in Sources.
+Details use the drawn chevron and keep source evidence and selectable commands in the reading flow. The detail body uses subtle fill and 1rem padding. Coverage is a compact warning disclosure above each view's content, as wide as its summary while closed: the summary is "Incomplete coverage:" and each source named with a plain status (read failed, unavailable, partly read). The body names each source again with its status (a partly read source adds its coverage gap in the source's words) and that source's owner step: a detected command in the standard command field with its Copy button, or words such as Install sqlite3. "Nothing for you to do." follows only when the board knows no step exists, then "Health says why." Raw read errors stay in Health.
 
 ### Header
-A cobalt tile with three white queue strokes identifies both the tab and the masthead. The tab uses an embedded SVG. On desktop, the brand and project at the left; at the right the snapshot time with its age and one button. Idle, the button reads Refresh and no status shows. When a newer snapshot waits, the button reads Update and one short status sentence sits beside the time; a failed refresh puts its sentence there in error ink. At 959px and below the header is two lines: the button sits beside the brand and the time takes the second line. There the Update label carries a waiting update and its sentence is read only by assistive technology; a failed refresh puts its sentence on a line of its own. A failed check keeps a waiting update. A view heading takes focus after a view change; it shows the focus ring only for keyboard focus, drawn around the heading's words.
+The top bar contains the AMQ board brand, one quiet live indicator, and a screen-reader-only publication time. A failed poll shows one reason line and Try again. There is no Refresh or Update button. A view heading takes focus after a view change; it shows the focus ring only for keyboard focus.
 
 ### Request Rows
 Requests is a reading lane. The headline sentence, the count of Inbox items as a link to the Inbox view, sits above the groups at title size, with the reminder that it is not a count of unfinished work and the "Include older than 14 days" checkbox under it in metadata size. One inline disclosure, "How this is counted", holds the count for requests to agents (one sentence that calls it the agents' bookkeeping), the coverage notes, and the recent and older partition. Each scoped addressee is a section heading with its count, holding one shared list surface of request rows. A row is a strip: the subject as title, then one observation per recipient as a drawn mark and words (a ring for no direct reply, in ink and medium weight; a filled disc for direct reply; a dashed ring for not assessed, both muted), with later thread messages after it, then kind, sender and recipients, and send time. The copy action is Copy thread command. A request without a direct reply has the copy action and Details: the message ID, bound tasks with their recorded states, text mentions, the attach control, and the owner commands. A replied request is a compact row with no commands. Each addressee shows five rows, replied or not, with a Show-more count of the rest that names `--json`. The reply-by time reads as "reply by 16:01 (in 11 min)" in the viewer's local time; once past, "(overdue 20 min)" follows in warning ink. The checkbox reveals one "Older than 14 days" disclosure at the end of the view: the same list surface with compact rows (subject, kind, people, and time), the view's search, and the newest 200 with a count of the rest. No row prints a namespace path outside a command.
@@ -266,7 +264,7 @@ The terminal opens with the owner’s Inbox, fleet Floor, a compact Flow, list-p
 
 ### Don't:
 - Don't use color alone to identify status.
-- Don't spend cobalt on stage tones; it marks what needs you, links, and navigation.
+- Don't spend teal on stage tones; it marks actions, links, and navigation.
 - Don't use font glyphs for flag and observation marks; draw them in CSS with one 1.5px stroke so they match the stage marks and CI shapes. Floor station glyphs are the exception.
 - Don't add flight-strip cells or condensed micro-labels. Cards appear on the owner-ratified Flow board, where each stage holds a sorted card grid, and on the Team chart, where each seat keeps its native link. Plates appear on the owner-ratified Floor and Team chart; other views stay as reading rows.
 - Don't hide the keyboard focus outline.
@@ -277,4 +275,6 @@ The chart uses one nested list on desktop, phone, print, and without script. Wit
 
 Desktop Canvas positions the same list with CSSOM inside a fixed, clipped surface frame. A single lead card contains its team name. Consultants sit beside the lead, and coders sit below in one column. Prompt text comes only from existing station marker evidence: confirmed, unconfirmed, or exactly `prompt state not reported`; missing evidence never becomes `no prompt`. One non-interactive edge layer draws 2px neutral connectors and 3px dashed wait connectors on the surface. Drag pans, and arrow keys pan only when the frame itself has focus. Control or Command with the wheel and two-touch pinch zoom between 50 and 200 percent. Plus and minus zoom and zero fits on the focused frame; card key input stays native. Initial Fit stays at or above 75 percent, while explicit Fit may reach 50 percent. The focused or nearest card is the publication anchor; Fit clears it. Stable card ids let the existing page focus restoration work after replacement. Resize clamps without refitting. Only Canvas or List mode is stored. Phone and print reset the stage transform, and their CSS keeps the ordinary nested list.
 
-Team panel behavior and fallbacks follow [PRODUCT.md](PRODUCT.md). Canvas keeps one article tree and one set of owner controls, and adds no data read.
+Desktop List renders a flat server table from the existing chart and Station facts. Its filters cover all agents, needs a look, waiting on you, working, and idle. Rows open the same original article or coordinator section as Canvas. Phone, print, and no-script retain the nested tree and all articles.
+
+Team panel behavior and fallbacks follow [PRODUCT.md](PRODUCT.md). Canvas and List keep one article tree and one set of owner controls, and add no data read.

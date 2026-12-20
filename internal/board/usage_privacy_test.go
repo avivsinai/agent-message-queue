@@ -565,16 +565,16 @@ func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
 	}
 	live := &Live{
 		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model { return model },
+		Build: func(context.Context, FileConfig) Model { return model },
 		Now:   func() time.Time { return snapshot.PublishedAt },
 		Logf:  func(string, ...any) {}, Ctx: t.Context(),
 	}
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	const token, host = "fixture-model-privacy-token", "127.0.0.1:4100"
 	handler := live.Handler(token, host)
 	for _, face := range []struct{ path, want string }{
 		{path: "model.json", want: `"schema": 1`},
-		{path: "", want: `class="view view-models"`},
+		{path: "", want: `id="usage-models"`},
 	} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+"/"+face.path, nil))

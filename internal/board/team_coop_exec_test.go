@@ -381,25 +381,26 @@ func TestCoopExecSeatExitRefreshesLiveSeatSet(t *testing.T) {
 		{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
 		{RosterEntry: RosterEntry{Session: "plain", Handle: "agy", Harness: "agy"}},
 	}}}
-	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
-		model := build(ctx, cfg, force)
+	l.Build = func(ctx context.Context, cfg FileConfig) Model {
+		model := build(ctx, cfg)
 		model.BaseRoot = base
 		model.Roster = roster
 		(Snapshot{BaseRoot: base}).fillTeam(&model)
 		return model
 	}
 	l.ReadRequests()
-	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
-	l.Refresh(context.Background(), true)
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return false }
+	l.Refresh(context.Background())
 	if len(l.model.TeamPage.Sessions) != 1 || len(l.model.TeamPage.Sessions[0].Agents) != 2 || !l.teamRecordsReady() {
 		t.Fatalf("two live coop seats were not admitted: %+v", l.model.TeamPage.Sessions)
 	}
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
 	start := builds
 	second.stop(t)
 	if l.teamRecordsReady() {
 		t.Fatal("one dead coop seat left the cached seat set current")
 	}
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if builds != start+1 || len(l.model.TeamPage.Sessions) != 1 || !l.teamRecordsReady() {
 		t.Fatalf("seat exit builds = %d, teams = %+v", builds-start, l.model.TeamPage.Sessions)
 	}
@@ -420,25 +421,26 @@ func TestCoopExecProcessExitInvalidatesLiveTeam(t *testing.T) {
 	process := startCoopExecProcess(t)
 	publishCoopExecProcess(t, base, "plain", "codex", process)
 	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}}}
-	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
-		model := build(ctx, cfg, force)
+	l.Build = func(ctx context.Context, cfg FileConfig) Model {
+		model := build(ctx, cfg)
 		model.BaseRoot = base
 		model.Roster = roster
 		(Snapshot{BaseRoot: base}).fillTeam(&model)
 		return model
 	}
 	l.ReadRequests()
-	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
-	l.Refresh(context.Background(), true)
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return false }
+	l.Refresh(context.Background())
 	if len(l.model.TeamPage.Sessions) != 1 || !l.teamRecordsReady() {
 		t.Fatalf("live coop team was not admitted and cache-ready: %+v", l.model.TeamPage.Sessions)
 	}
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
 	start := builds
 	process.stop(t)
 	if l.teamRecordsReady() {
 		t.Fatal("dead coop process left the cached team current")
 	}
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if builds != start+1 || len(l.model.TeamPage.Sessions) != 0 || !l.teamRecordsReady() {
 		t.Fatalf("process exit builds = %d, teams = %+v", builds-start, l.model.TeamPage.Sessions)
 	}
