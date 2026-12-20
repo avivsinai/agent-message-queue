@@ -23,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -1195,6 +1196,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch changed the hub roster; inspect the session before sending Mission", nil)
 	}
+	linkTeamLaunchPhone(plan, applied)
 	if operations.afterLaunchCommit != nil {
 		operations.afterLaunchCommit()
 	}
@@ -1276,6 +1278,43 @@ const teamLeadQualityBar = `- Idiomatic and best practice for the language, the 
   a real reason.
 - Docs: update the README, docs and wiki pages the change affects, in the same change.
 Quality is not optional: a change that misses one of these is not done.`
+
+// linkTeamLaunchPhone shares a committed team's live seats without changing
+// the public Apply result or making phone setup a launch dependency.
+func linkTeamLaunchPhone(plan teamCreatePlan, applied launchapi.ApplyResultV1) {
+	identity, err := fsq.SnapshotDeliveryRoot(plan.SessionRoot)
+	if err != nil {
+		log.Printf("team create: phone link session=%s reason=%q", plan.Request.Name, err)
+		return
+	}
+	root, err := fsq.OpenDeliveryRoot(plan.SessionRoot, identity)
+	if err != nil {
+		log.Printf("team create: phone link session=%s reason=%q", plan.Request.Name, err)
+		return
+	}
+	defer func() { _ = root.Close() }()
+	agents := make(map[string]internallaunch.ProjectAgentConfig, len(plan.Fleet.Agents))
+	for _, agent := range plan.Fleet.Agents {
+		agents[agent.Handle] = agent
+	}
+	seats := make([]mailboxsetup.Seat, 0, len(applied.Observations))
+	for _, observation := range applied.Observations {
+		agent, ok := agents[observation.Handle]
+		if !observation.Runnable || observation.ReasonCode != "" || !ok {
+			continue
+		}
+		seat := mailboxsetup.Seat{Handle: observation.Handle, Harness: agent.Adapter, Cwd: agent.Cwd}
+		if dir := agent.Env["CLAUDE_CONFIG_DIR"]; filepath.IsAbs(dir) {
+			seat.ConfigDir = filepath.Clean(dir)
+		}
+		seats = append(seats, seat)
+	}
+	for handle, link := range mailboxsetup.Link(root, seats) {
+		if link.State == mailboxsetup.StateUnavailable {
+			log.Printf("team create: phone link session=%s seat=%s state=unavailable reason=%q", plan.Request.Name, handle, link.Reason)
+		}
+	}
+}
 
 func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) string {
 	brief := request.Mission + "\n\n"

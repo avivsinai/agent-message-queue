@@ -503,7 +503,9 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 				return launchapi.ApplyResultV1{}, errors.New("unauthorized launch choice")
 			}
 			var roster []string
+			var observations []launchapi.ParticipantObservationV1
 			for _, participant := range request.Prepare.Intent.Participants {
+				observations = append(observations, launchapi.ParticipantObservationV1{Handle: participant.Handle, Runnable: participant.Runnable})
 				if participant.Runnable {
 					roster = append(roster, participant.Handle)
 				}
@@ -515,7 +517,7 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 			}
 			return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 				SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
-				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}}, nil
+				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}, Observations: observations}, nil
 		},
 	}
 }

@@ -36,7 +36,7 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.")
+	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.", "With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone_link results as amq launch does. Without it, phone files and output stay unchanged.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
@@ -149,6 +149,17 @@ func runLaunchResumeAll(args []string) error {
 				}
 				if err := writeStdout("  seat %s  %s  %s\n", seat.Handle, status, seat.Reason); err != nil {
 					return err
+				}
+				if seat.PhoneLink != nil {
+					phone := seat.PhoneLink.State
+					if seat.PhoneLink.State == phoneLinkLinked && seat.PhoneLink.Name != "" {
+						phone = seat.PhoneLink.Name
+					} else if seat.PhoneLink.Reason != "" {
+						phone += " (" + sanitizeForTTY(seat.PhoneLink.Reason) + ")"
+					}
+					if err := writeStdout("  seat %s  phone  %s\n", seat.Handle, phone); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -406,6 +417,9 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 		reconcile = launch.PreviewReboot
 	}
 	result, reconcileErr := reconcile(req)
+	if reconcileErr == nil && !dry {
+		linkLaunchPhone(&result, root, cfg)
+	}
 	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
 	if reconcileErr != nil {
 		return out, reconcileErr

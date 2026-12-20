@@ -888,6 +888,13 @@ answer; a `kind: status` reply is progress. No endpoint, hook, or wake is
 needed; noticing the message is the handle owner's business. A session that
 is not on AMQ is refused and pointed at `--native`.
 
+A committed-declaration `amq launch`, `amq session resume`, or reboot resume
+writes this same mailbox binding for each live successful seat when the machine already
+has an enrolled machine-agent credential. No separate attach step is needed.
+Without that credential, launch writes no binding or Buzz roster entry. An
+explicit `/amq-remote off` stays off across later launches; an explicit
+`attach --self` can attach the session again.
+
 The answer is posted once, as one signed event. When the relay does not
 confirm the post (outcome unknown), `amq-remote serve` sends the same event
 again, with the same event id, while the outcome is unknown. The machine

@@ -167,6 +167,15 @@ type AgentReconcileResult struct {
 	Warning                 string                  `json:"warning,omitempty"`
 	// Terminal is set only on a returned result, never on a journaled row.
 	Terminal *AgentTerminal `json:"terminal,omitempty"`
+	// PhoneLink is CLI reporting added after Reconcile, never a journaled row.
+	PhoneLink *PhoneLinkResult `json:"phone_link,omitempty"`
+}
+
+// PhoneLinkResult reports the owner mailbox state of one live launched seat.
+type PhoneLinkResult struct {
+	State  string `json:"state"`
+	Name   string `json:"name,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"

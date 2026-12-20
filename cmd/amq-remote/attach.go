@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -30,6 +29,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/linkio"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machineagent"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
@@ -414,16 +414,15 @@ func bindMailbox(root, handle, name string, stderr io.Writer, fromHook bool, tra
 		return b, "", false, err
 	}
 	explicit := name != ""
-	if !explicit {
-		name = mailboxBindingName(handle, root)
-	}
 	codexes := newCodexView()
 	h := detectHarness(codexes, root, handle)
-	project, session := amqPlace(root)
-	machine := binding.Machine()
-	b = binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: handle, Display: handle, Name: name,
-		Harness: h.Kind, Holder: h.holder(), Label: binding.SessionLabel(handle, strings.TrimSuffix(project+"/"+session, "/"), machine), Machine: machine,
-		AppServer: h.AppServer, Transcript: nonEmpty(transcript, h.Transcript), ConfigDir: sessionConfigDir(h.Kind), HarnessSession: h.Session}
+	b = mailboxsetup.NewBinding(root, handle)
+	if explicit {
+		b.Name = name
+	}
+	b.Harness, b.Holder = h.Kind, h.holder()
+	b.AppServer, b.Transcript = h.AppServer, nonEmpty(transcript, h.Transcript)
+	b.ConfigDir, b.HarnessSession = sessionConfigDir(h.Kind), h.Session
 	if fromHook {
 		if err := ownerDetached(b); err != nil {
 			return b, "", false, err
@@ -489,11 +488,7 @@ func listBuzzInRoster(root string) error {
 	if err := sessionguard.VerifyEnvPinOn(dr); err != nil {
 		return err
 	}
-	if _, err := dr.ReadFile("meta/config.json"); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	_, err = config.EnsureAgentOn(dr, "buzz")
-	return err
+	return mailboxsetup.EnsureBuzz(dr)
 }
 
 // nativeBindingName is the binding name for a native attach and whether the
@@ -568,8 +563,7 @@ func movedTarget(old, b binding.Binding) bool {
 // so two AMQ sessions of one project never compute the same name, else
 // <handle>-<project>.
 func mailboxBindingName(handle, root string) string {
-	project, session := amqPlace(root)
-	return binding.SanitizeName(strings.Join([]string{handle, project, session}, "-"))
+	return mailboxsetup.Name(handle, root)
 }
 
 // amqPlace is the project and AMQ session of a root

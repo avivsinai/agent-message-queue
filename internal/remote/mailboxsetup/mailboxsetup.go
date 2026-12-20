@@ -1,0 +1,154 @@
+// Package mailboxsetup contains the shared setup of an AMQ handle's owner
+// mailbox binding. The machine credential is the local fact that phone setup
+// exists; naming and base binding construction are the same for an explicit
+// attach and a managed launch.
+package mailboxsetup
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
+)
+
+// Configured reports whether this machine has the enrolled machine-agent
+// credential that serves owner channels. It only reads the credential root.
+func Configured() (bool, error) {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return false, err
+	}
+	agents, err := machinecred.Agents(home)
+	return len(agents) > 0, err
+}
+
+// Name is the default binding name of a mailbox session:
+// <handle>-<project>-<session> for an AMQ root <project>/.agent-mail/<session>.
+func Name(handle, root string) string {
+	project, session := place(root)
+	return binding.SanitizeName(strings.Join([]string{handle, project, session}, "-"))
+}
+
+// NewBinding constructs the common mailbox binding. Callers add the harness
+// evidence they own before writing it.
+func NewBinding(root, handle string) binding.Binding {
+	project, session := place(root)
+	machine := binding.Machine()
+	return binding.Binding{
+		Carrier: binding.CarrierMailbox,
+		Root:    root,
+		Handle:  handle,
+		Display: handle,
+		Name:    Name(handle, root),
+		Label:   binding.SessionLabel(handle, strings.TrimSuffix(project+"/"+session, "/"), machine),
+		Machine: machine,
+	}
+}
+
+// EnsureBuzz registers the carrier in an existing roster. A rosterless root
+// stays rosterless, matching an explicit mailbox attach.
+func EnsureBuzz(root *fsq.DeliveryRoot) error {
+	_, err := config.EnsureAgentIfConfiguredOn(root, "buzz")
+	return err
+}
+
+// Seat is the launch-owned identity of one live mailbox participant.
+type Seat struct {
+	Handle         string
+	Harness        string
+	HarnessSession string
+	Cwd            string
+	ConfigDir      string
+}
+
+// LinkResult is the outcome for one seat. State is linked, off, or unavailable.
+type LinkResult struct {
+	State  string
+	Name   string
+	Reason string
+}
+
+const (
+	StateLinked      = "linked"
+	StateOff         = "off"
+	StateUnavailable = "unavailable"
+)
+
+// Link binds seats through an already configured machine agent. A missing
+// credential returns no results and writes nothing. Failures are per-seat
+// results so the caller's successful launch remains successful.
+func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
+	if root == nil || len(seats) == 0 {
+		return nil
+	}
+	configured, err := Configured()
+	if err != nil {
+		return unavailableLinks(seats, "cannot read phone setup: "+err.Error())
+	}
+	if !configured {
+		return nil
+	}
+	tombs, err := binding.Tombstones()
+	if err != nil {
+		return unavailableLinks(seats, "cannot read phone bindings: "+err.Error())
+	}
+	out := make(map[string]LinkResult, len(seats))
+	for _, seat := range seats {
+		b := NewBinding(root.Base(), seat.Handle)
+		b.Harness, b.HarnessSession = seat.Harness, seat.HarnessSession
+		b.Cwd, b.ConfigDir = seat.Cwd, seat.ConfigDir
+		if name, off := binding.DetachedForAutomatic(b, tombs); off {
+			out[seat.Handle] = LinkResult{State: StateOff, Name: name}
+			continue
+		}
+		if err := EnsureBuzz(root); err != nil {
+			out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+			continue
+		}
+		name, _, err := binding.WriteSessionUnlessDetached(b, b.Name, binding.Binding.Liveness)
+		if errors.Is(err, binding.ErrDetached) {
+			name = b.Name
+			if current, readErr := binding.Tombstones(); readErr == nil {
+				if detached, off := binding.DetachedForAutomatic(b, current); off {
+					name = detached
+				}
+			}
+			out[seat.Handle] = LinkResult{State: StateOff, Name: name}
+			continue
+		}
+		if err == nil {
+			_, err = binding.Retire(binding.RemovedMoved, func(old binding.Binding) bool {
+				return old.Same(b) && old.Name != name
+			})
+		}
+		if err != nil {
+			out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+			continue
+		}
+		out[seat.Handle] = LinkResult{State: StateLinked, Name: name}
+	}
+	return out
+}
+
+func unavailableLinks(seats []Seat, reason string) map[string]LinkResult {
+	out := make(map[string]LinkResult, len(seats))
+	for _, seat := range seats {
+		out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: reason}
+	}
+	return out
+}
+
+func place(root string) (project, session string) {
+	for dir := filepath.Clean(root); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if filepath.Base(dir) == ".agent-mail" {
+			return filepath.Base(filepath.Dir(dir)), session
+		}
+		session = filepath.Base(dir)
+	}
+	return filepath.Base(root), ""
+}

@@ -256,6 +256,12 @@ amq session create api
 amq launch --session api
 ```
 
+With an enrolled AMQ Remote machine-agent credential, launch and resume also
+bind each live seat to its owner Buzz channel. The seat answers with
+`amq reply --id <id>`; no separate `amq-remote attach --self` step is needed.
+Without the credential, launch makes no phone changes. `/amq-remote off`
+remains authoritative.
+
 Each session has isolated inboxes and threads. Relative roots resolve separately
 in separate Git worktrees. To share a mailbox intentionally, use the same
 absolute `.amqrc` root or configure one absolute `AMQ_GLOBAL_ROOT`; remove or

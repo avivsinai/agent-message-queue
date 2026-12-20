@@ -86,7 +86,8 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	usage := usageWithFlags(fs, usageName,
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
-		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.")
+		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.",
+		"With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.")
 	if !options.resumeOnly {
 		baseUsage := usage
 		usage = func() {
@@ -272,6 +273,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		admission = nil
 	}
 	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
+	linkLaunchPhone(&result, deliveryRoot, cfg)
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
@@ -501,6 +503,17 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 		}
 		if agent.Warning != "" {
 			if err := writeStdout("  %s: %s\n", agent.Handle, sanitizeForTTY(agent.Warning)); err != nil {
+				return err
+			}
+		}
+		if agent.PhoneLink != nil {
+			line := "phone: " + agent.PhoneLink.State
+			if agent.PhoneLink.State == phoneLinkLinked && agent.PhoneLink.Name != "" {
+				line = "phone: " + agent.PhoneLink.Name
+			} else if agent.PhoneLink.Reason != "" {
+				line += " (" + sanitizeForTTY(agent.PhoneLink.Reason) + ")"
+			}
+			if err := writeStdout("  %s: %s\n", agent.Handle, line); err != nil {
 				return err
 			}
 		}

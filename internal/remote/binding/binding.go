@@ -772,6 +772,20 @@ func WriteNamedIf(b Binding, allow func(old Binding) bool) error { return writeN
 // another session's Buzz agent, and the same session always gets back its own
 // name. The choice and the write share one transaction.
 func WriteSession(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
+	return writeSession(b, base, inspect, false)
+}
+
+// ErrDetached reports that the owner turned off the session an automatic
+// writer tried to bind. An explicit attach uses WriteSession and may reattach.
+var ErrDetached = errors.New("session detached by owner")
+
+// WriteSessionUnlessDetached is WriteSession for an automatic writer. The
+// detach check and binding write share the binding transaction.
+func WriteSessionUnlessDetached(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
+	return writeSession(b, base, inspect, true)
+}
+
+func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool) (name string, reused bool, err error) {
 	if err := ValidName(base); err != nil {
 		return "", false, err
 	}
@@ -799,6 +813,11 @@ func WriteSession(b Binding, base string, inspect Inspector) (name string, reuse
 		tombs, err := scanTombstones(dir)
 		if err != nil {
 			return err
+		}
+		if refuseDetached {
+			if _, off := DetachedForAutomatic(b, tombs); off {
+				return ErrDetached
+			}
 		}
 		reusable := func(o Binding) bool {
 			if o.SessionIdentity() != id {
@@ -1103,6 +1122,20 @@ func DetachedFor(b Binding, tombs []Binding) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// DetachedForAutomatic also treats the same mailbox destination as detached.
+// Unlike the approval hook, a launch binds that destination itself rather than
+// a newly discovered harness process.
+func DetachedForAutomatic(b Binding, tombs []Binding) (string, bool) {
+	if b.Mailbox() {
+		for _, t := range tombs {
+			if t.Removed == RemovedDetached && t.Same(b) {
+				return t.Name, true
+			}
+		}
+	}
+	return DetachedFor(b, tombs)
 }
 
 // ReviveEnded writes b under the name of the tombstone tomb, as read, and
