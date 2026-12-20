@@ -207,7 +207,11 @@ func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (s
 	var path string
 	var identity codexFileIdentity
 	for _, pid := range pids {
-		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
+		before := inspectCodexNamingProcess(pid)
+		if !before.Running || before.InspectError != nil || before.StartToken == "" || before.BootID == "" {
+			continue
+		}
+		rollouts, err := codexOpenRolloutsForDiscovery(ctx, pid)
 		if err != nil {
 			return "", identity, err
 		}
@@ -220,6 +224,12 @@ func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (s
 				return "", codexFileIdentity{}, errCodexThreadNotReady
 			}
 			path, identity = rollout.Path, rollout.Identity
+		}
+		if len(rollouts) > 0 {
+			after := inspectCodexNamingProcess(pid)
+			if !after.Running || after.InspectError != nil || after.StartToken != before.StartToken || after.BootID != before.BootID {
+				return "", codexFileIdentity{}, errCodexThreadNotReady
+			}
 		}
 	}
 	return path, identity, nil

@@ -498,6 +498,34 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 	}
 }
 
+// CI run 50652180748: a changed descendant identity must not release Startup.
+func TestCodexEmbeddedRolloutRevalidatesDescendantIdentity(t *testing.T) {
+	oldRollouts, oldInspect := codexOpenRolloutsForDiscovery, inspectCodexNamingProcess
+	t.Cleanup(func() {
+		codexOpenRolloutsForDiscovery, inspectCodexNamingProcess = oldRollouts, oldInspect
+	})
+	const launchPID, providerPID = 41, 42
+	codexOpenRolloutsForDiscovery = func(context.Context, int) ([]codexOpenRollout, error) {
+		return []codexOpenRollout{{HolderPID: providerPID, Path: "/rollout.jsonl", Identity: codexFileIdentity{Device: 1, Inode: 2}}}, nil
+	}
+	inspections := 0
+	inspectCodexNamingProcess = func(pid int) wakeProcessInfo {
+		if pid != providerPID {
+			return wakeProcessInfo{}
+		}
+		inspections++
+		start := "provider"
+		if inspections > 1 {
+			start = "replacement"
+		}
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: start, BootID: "boot"}
+	}
+	path, _, err := codexExactOpenRollout(context.Background(), []int{launchPID, providerPID}, "")
+	if !errors.Is(err, errCodexThreadNotReady) || path != "" {
+		t.Fatalf("replaced rollout holder returned path %q, error %v; want no rollout", path, err)
+	}
+}
+
 func TestCodexLaterSessionMetaMustMatchLaunch(t *testing.T) {
 	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")

@@ -41,6 +41,7 @@ var (
 var (
 	codexNamedDiscoveryPoll         = time.Second
 	inspectCodexNamingProcess       = inspectWakeProcessPlatform
+	codexOpenRolloutsForDiscovery   = codexOpenRolloutsForPID
 	locateCodexProcessThreadForWait = locateCodexProcessThread
 	startCodexNamingSidecar         = startCodexSidecar
 )
