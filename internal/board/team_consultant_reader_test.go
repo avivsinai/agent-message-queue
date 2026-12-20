@@ -11,12 +11,19 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
+func TestTeamCreateSchemaTwoReadsConsultant(t *testing.T) {
+	raw := `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"consultant","harness":"pi","model":"consultant-model"}],"launcher":"tmux"}`
+	request, err := DecodeTeamCreatePayload(raw)
+	if err != nil || len(request.Seats) != 2 || request.Seats[1].Type != "consultant" {
+		t.Fatalf("consultant request = %+v, %v", request, err)
+	}
+}
+
 func TestTeamCreateSchemaTwoRejectsUnavailableSeatTypes(t *testing.T) {
 	for _, test := range []struct {
 		seatType string
 		want     string
 	}{
-		{seatType: "consultant", want: "consultant seats in a new team need the writer, which ships separately"},
 		{seatType: "reviewer", want: "invalid schema-2 seat"},
 		{seatType: "researcher", want: "invalid schema-2 seat"},
 		{seatType: "builder", want: "invalid schema-2 seat"},

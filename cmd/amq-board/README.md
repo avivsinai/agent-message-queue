@@ -241,7 +241,7 @@ user file. With no roots, New team prints this command form.
 native Windows terminal supervision is not a contract; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
-`amq team defaults` saves owner-only lead, coder, and launcher defaults in
+`amq team defaults` saves owner-only lead, coder, consultant, and launcher defaults in
 `~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
 worktree, prints one schema-2 launch preview, and asks for Enter once before
 creation. `--dry-run` stops without writes and `--plan` prints the preview as
@@ -257,10 +257,19 @@ choice. Resume fills the default mission; a custom mission must be given again
 with `--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
 
-A schema-2 `consultant` row is reserved for the consultant writer. The shared
-create-request decoder refuses it with `consultant seats in a new team need
-the writer, which ships separately`. Team-record and board readers preserve
-launched consultant seats. A consultant is never treated as a coder.
+A schema-2 `consultant` row declares an advice seat through the existing
+launch `consultants` field. `amq team new --consultant
+harness:full-model-id` adds one; repeat the flag for more. Explicit flags
+replace saved consultant rows in flag order, and `--consultant none` clears
+them. Coder flags change only coder rows. The CLI request orders lead, coders,
+then consultants, while normalized launch order puts consultants beside the
+lead. Each consultant runs in the project root without a worktree. The preview
+states `Consultant: advice only by instruction; it can still edit files in
+<root>.` The lead sends design questions over AMQ and treats answers as advice,
+not approvals. Mission goes only to the lead. Team records keep followers in
+request order with `role: "consultant"`; a consultant is never a coder.
+Schema-1 browser actions are unchanged. The New team form has no consultant
+control yet.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.

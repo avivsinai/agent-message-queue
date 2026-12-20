@@ -64,6 +64,24 @@ func parseTeamDefaultCoders(value string) ([]board.TeamCreateSeat, error) {
 	return seats, nil
 }
 
+func parseTeamConsultants(values []string) ([]board.TeamCreateSeat, error) {
+	if len(values) == 1 && values[0] == "none" {
+		return nil, nil
+	}
+	seats := make([]board.TeamCreateSeat, 0, len(values))
+	for _, value := range values {
+		if value == "none" {
+			return nil, errors.New("none cannot be combined with another consultant")
+		}
+		harness, model, err := parseTeamHarnessModel(value, "")
+		if err != nil {
+			return nil, errors.New("expected harness:full-model-id")
+		}
+		seats = append(seats, board.TeamCreateSeat{Type: "consultant", Harness: harness, Model: model})
+	}
+	return seats, nil
+}
+
 func validateTeamDefaults(defaults teamDefaults) error {
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "defaults", Repository: "defaults", Mission: "Validate defaults.",
 		Seats: defaults.Seats, Launcher: defaults.Launcher}
@@ -75,7 +93,7 @@ func validateTeamDefaults(defaults teamDefaults) error {
 	return err
 }
 
-const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER, or amq team defaults --reset"
+const teamDefaultsRepairHint = "fix with amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER, or amq team defaults --reset"
 
 func invalidTeamDefaults(field string, err error) error {
 	return fmt.Errorf("invalid team defaults %s: %w; %s", field, err, teamDefaultsRepairHint)
@@ -208,6 +226,8 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("amq-board team defaults", flag.ContinueOnError)
 	lead := flags.String("lead", "", "lead as [harness:]full-model-id")
 	coders := flags.String("coders", "", "coders as N:harness:full-model-id")
+	var consultantValues teamNewChoiceList
+	flags.Var(&consultantValues, "consultant", "consultant as harness:full-model-id; repeat or use none")
 	launcher := flags.String("launcher", "", "managed launcher")
 	reset := flags.Bool("reset", false, "remove team defaults")
 	if err := flags.Parse(args); err != nil {
@@ -224,7 +244,7 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 		return err
 	}
 	if *reset {
-		if *lead != "" || *coders != "" || *launcher != "" {
+		if *lead != "" || *coders != "" || len(consultantValues) != 0 || *launcher != "" {
 			return exitcode.UsageError("--reset cannot be combined with defaults")
 		}
 		if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
@@ -255,8 +275,13 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 	if err != nil {
 		return exitcode.UsageError("invalid --coders: %v", err)
 	}
+	consultantSeats, err := parseTeamConsultants(consultantValues)
+	if err != nil {
+		return exitcode.UsageError("invalid --consultant: %v", err)
+	}
 	defaults := teamDefaults{Launcher: *launcher, Seats: []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}}
 	defaults.Seats = append(defaults.Seats, coderSeats...)
+	defaults.Seats = append(defaults.Seats, consultantSeats...)
 	if _, err := amqhome.EnsureDir(); err != nil {
 		return err
 	}
