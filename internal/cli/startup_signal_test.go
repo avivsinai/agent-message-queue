@@ -617,7 +617,7 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	}
 }
 
-// A rollout opened by another process must not release this launch's Startup hold.
+// Review finding: a rollout held by another process could release this launch's Startup hold.
 func TestCodexEmbeddedRolloutRefusesAnotherHolder(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the other-holder check uses lsof on macOS")

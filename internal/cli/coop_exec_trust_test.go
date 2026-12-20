@@ -561,7 +561,7 @@ func TestCoopWakeTypesNothingBeforeTheStartupHoldIsReleased(t *testing.T) {
 	}
 }
 
-// Guarded Codex waits for its prompt hook; rollout advice requires rollout evidence.
+// Review finding: guarded Codex advice named rollout metadata while only its prompt hook could release the hold.
 func TestCodexStartupHoldReleaseMatchesEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name    string

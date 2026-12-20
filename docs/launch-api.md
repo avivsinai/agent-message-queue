@@ -944,7 +944,9 @@ Codex 0.178.0 maps `--yolo` directly to full-access and never-ask policies,
 without a separate bypass-onboarding step
 (`tui/src/startup_orchestration.rs:89-99`). It awaits directory trust before
 `App::run` (`tui/src/lib.rs:2043-2055,2469`) and then starts rollout
-persistence (`core/src/session/session.rs:1241`). Pi 1.8.0 resolves project
+persistence (`core/src/session/session.rs:1241`). It also awaits
+`maybe_run_startup_hooks_review` before `App::run`
+(`tui/src/lib.rs:2412-2419,2469`). Pi 1.8.0 resolves project
 trust in `createAgentSessionServices` before `bindExtensions` emits
 `_sessionStartEvent` (`dist/main.js.map` `src/main.ts:827-857`;
 `dist/core/agent-session-runtime.js.map`
