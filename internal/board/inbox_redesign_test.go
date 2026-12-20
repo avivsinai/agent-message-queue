@@ -29,6 +29,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 		return request
 	}
 	m.Requests.Recent = []Request{request("open", true, nil), request("replied", true, []string{"answer"}), request("unknown", false, nil)}
+	// Review finding: PR #2767 review found that Undated agent requests disappeared from Between agents HTML.
 	undated := request("undated-between", true, nil)
 	undated.Message.Created = ""
 	m.Requests.Undated = []Request{undated}

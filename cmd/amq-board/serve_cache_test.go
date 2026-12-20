@@ -44,7 +44,7 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Dir = private
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}
 	var logs, privateLogs bytes.Buffer
 	previousLog, previousFlags := log.Writer(), log.Flags()
 	log.SetOutput(&privateLogs)
@@ -98,7 +98,7 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf:       func(string, ...any) {},
 		Build:      serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }),
@@ -162,7 +162,7 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()
@@ -258,7 +258,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		}
 		return state
 	}
-	cache := &serveSnapshot{store: &store, now: clock}
+	cache := &serveSnapshot{store: &store, now: clock, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: clock, Ctx: t.Context(),
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, clock, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()

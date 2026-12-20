@@ -295,6 +295,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	} else if loadErr != nil {
 		page.Error = board.PublicCommandDetail("Retro schedule state could not be read", loadErr)
 	}
+	c.retro.applyConfigWarning(page)
 	model.Retro = page
 	model.RetroRunEnabled = true
 	if loadErr != nil {

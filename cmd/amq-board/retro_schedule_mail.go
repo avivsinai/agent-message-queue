@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,6 +60,39 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	return err
 }
 
+const retroMailConfigWarning = "Retro mail configuration was refused; keeping the last good retro_mail value."
+
+type retroScheduleConfigState struct {
+	projectDir string
+	retroMail  bool
+	warning    string
+}
+
+func (c *retroScheduleConfigState) load() (board.FileConfig, error) {
+	cfg, err := loadRetroScheduleConfig(c.projectDir)
+	if err != nil {
+		return cfg, err
+	}
+	if slices.Contains(cfg.RejectedKeys, "retro_mail") {
+		c.warning = retroMailConfigWarning
+	} else {
+		c.retroMail = cfg.Board.RetroMail
+		c.warning = ""
+	}
+	return cfg, nil
+}
+
+func (c *retroScheduleConfigState) mailEnabled(context.Context) (bool, error) {
+	_, err := c.load()
+	return c.retroMail, err
+}
+
+func (s *retroScheduler) applyConfigWarning(page *board.RetroScheduleData) {
+	if s.config != nil {
+		page.Warning = s.config.warning
+	}
+}
+
 func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {
 	cfg, _ := loadConfig(projectDir)
 	if cfg.ReadFailed {
@@ -66,7 +100,7 @@ func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {
 	}
 	var refused []string
 	for _, key := range cfg.RejectedKeys {
-		if key == "obligation_max_age" || key == "retro_mail" {
+		if key == "obligation_max_age" {
 			refused = append(refused, key)
 		}
 	}
@@ -77,14 +111,16 @@ func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {
 }
 
 func newProductionRetroScheduler(store board.Store, projectDir string, runner retroScheduleRunner) *retroScheduler {
+	config := &retroScheduleConfigState{projectDir: projectDir}
 	return &retroScheduler{
-		store: newRetroScheduleStore(store.Dir),
+		store:  newRetroScheduleStore(store.Dir),
+		config: config,
 		compute: func(ctx context.Context, now time.Time) (retroDocument, error) {
 			state, err := store.ReadContext(ctx)
 			if err != nil {
 				return retroDocument{}, err
 			}
-			cfg, err := loadRetroScheduleConfig(projectDir)
+			cfg, err := config.load()
 			if err != nil {
 				return retroDocument{}, err
 			}
@@ -94,10 +130,7 @@ func newProductionRetroScheduler(store board.Store, projectDir string, runner re
 			state, err := store.ReadContext(ctx)
 			return state.NotifierHandle, err
 		}},
-		mailEnabled: func(context.Context) (bool, error) {
-			cfg, err := loadRetroScheduleConfig(projectDir)
-			return cfg.Board.RetroMail, err
-		},
+		mailEnabled: config.mailEnabled,
 	}
 }
 

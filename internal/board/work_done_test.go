@@ -26,7 +26,7 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 			Owners: []Owner{{Handle: "lead", Session: "beta"}}}, wantState: "owner-cancelled", wantFinished: "Cancelled"},
 		{name: "no longer tracked", card: Card{ID: "bead:demo-untracked", Title: "Pager", HistoryStatus: "not reported", UpdatedAt: at},
 			wantState: "not reported", wantFinished: "No longer tracked"},
-		// Review finding: hidden historical cards keep their recorded state label.
+		// Review finding: hidden historical cards render the recorded state as Last recorded: active.
 		{name: "recorded state", card: Card{ID: "bead:demo-recorded", HistoryStatus: "recorded active", UpdatedAt: at},
 			wantState: "recorded active", wantFinished: "Last recorded: active"},
 		// Review finding: completed work without a close time is Done, not Shipped.

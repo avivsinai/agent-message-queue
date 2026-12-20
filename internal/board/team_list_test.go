@@ -64,6 +64,7 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 			t.Errorf("Teams List lacks %q", want)
 		}
 	}
+	// Review finding: PR #2767 review found that joined session/handle text could repeat a Team List DOM id.
 	collisionRows, _ := buildTeamListRows(Model{Stations: []Station{
 		{Session: "a-b", Handle: "c", State: StationWorking},
 		{Session: "a", Handle: "b-c", State: StationWorking},

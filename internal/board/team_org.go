@@ -43,6 +43,12 @@ type TeamOrgNode struct {
 
 func (node TeamOrgNode) TeamName() string               { return node.teamName }
 func (node TeamOrgNode) Questions() []TeamOwnerQuestion { return node.questions }
+func (node TeamOrgNode) HTMLTarget() string {
+	if node.Target == "view-inbox" {
+		return "inbox"
+	}
+	return node.Target
+}
 
 type teamOrgSeatKey struct {
 	session string

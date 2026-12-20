@@ -203,7 +203,8 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 		}
 		for _, entry := range entries {
 			if scanned >= folderBrowserScanLimit {
-				return finalizeFolderBrowserEntries(root, rel, folders), true, nil
+				folders, err := finalizeFolderBrowserEntries(r.Context(), root, rel, folders)
+				return folders, true, err
 			}
 			scanned++
 			name := entry.Name()
@@ -221,20 +222,24 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 		}
 	}
 	truncated := len(folders) > folderBrowserResultLimit
-	return finalizeFolderBrowserEntries(root, rel, folders), truncated, nil
+	folders, err := finalizeFolderBrowserEntries(r.Context(), root, rel, folders)
+	return folders, truncated, err
 }
 
-func finalizeFolderBrowserEntries(root *os.Root, rel string, folders []map[string]any) []map[string]any {
+func finalizeFolderBrowserEntries(ctx context.Context, root *os.Root, rel string, folders []map[string]any) ([]map[string]any, error) {
 	sortFolderBrowserEntries(folders)
 	folders = folders[:min(len(folders), folderBrowserResultLimit)]
 	for _, folder := range folders {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		name := folder["name"].(string)
 		if rel == "." && folderMacOSPrivateFolders[name] {
 			continue
 		}
 		folder["git"] = folderBrowserGit(root, path.Join(rel, name))
 	}
-	return folders
+	return folders, nil
 }
 
 func sortFolderBrowserEntries(folders []map[string]any) {

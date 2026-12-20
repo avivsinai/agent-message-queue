@@ -25,6 +25,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
+	// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.
 	for _, want := range []string{
 		`href="#work"`, `href="#work/done"`, `href="#work/retro"`,
 		`data-work-panel="board"`, `data-work-panel="done"`, `data-work-panel="retro"`,

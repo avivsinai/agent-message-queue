@@ -12,6 +12,7 @@ type RetroScheduleData struct {
 	RanAt        time.Time
 	Manual       bool
 	Error        string
+	Warning      string
 	View         *RetroView
 	AskRoutes    []RetroAskRouteSeat
 	AskRouteNote string
@@ -20,6 +21,7 @@ type RetroScheduleData struct {
 type pageRetro struct {
 	Zone, Schedule, LastRun, Next string
 	Error                         string
+	Warning                       string
 	HasResult                     bool
 	Requests, Open                int
 	OwnerWait                     string
@@ -82,6 +84,7 @@ func buildRetroPage(m Model, now time.Time) pageRetro {
 		}
 	}
 	page.Error = m.Retro.Error
+	page.Warning = m.Retro.Warning
 	page.AskRouteNote = m.Retro.AskRouteNote
 	if m.Retro.View == nil {
 		return page

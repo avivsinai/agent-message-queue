@@ -108,6 +108,31 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	if len(mail.sent()) != 1 {
 		t.Fatalf("opt-in Retro mail = %v, want one slot", mail.sent())
 	}
+	// Review finding: PR #2767 review found that a refused retro_mail edit blocked every run instead of keeping the last good value.
+	if err := os.WriteFile(configPath, []byte(`{"retro_mail":"yes","liveness_window":"720h"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fourth := third.AddDate(0, 0, 14)
+	if err := store.Commit(context.Background(), board.Acquisition{ProjectID: store.ProjectID}); err != nil {
+		t.Fatal(err)
+	}
+	result, attempted, err = scheduler.Sync(context.Background(), fourth, time.UTC)
+	if err != nil || !attempted || result.Result == nil || result.Result.View == nil || len(mail.sent()) != 2 || scheduler.config.warning != retroMailConfigWarning {
+		t.Fatalf("refused retro_mail edit = %+v, attempted %t, err %v, mail %v, warning %q", result.Result, attempted, err, mail.sent(), scheduler.config.warning)
+	}
+	page := retroSchedulePage(result)
+	scheduler.applyConfigWarning(page)
+	var pageHTML strings.Builder
+	if err := board.WriteHTML(&pageHTML, board.Model{Config: board.DefaultConfig(), Retro: page}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pageHTML.String(), retroMailConfigWarning) {
+		t.Fatal("refused retro_mail edit has no visible Retro warning")
+	}
+	_, attempted, err = scheduler.RunNow(context.Background(), fourth.Add(time.Hour), time.UTC)
+	if !attempted || err != nil || len(mail.sent()) != 2 {
+		t.Fatalf("manual run with refused retro_mail edit = attempted %t, err %v, mail %v", attempted, err, mail.sent())
+	}
 	runner := &retroMailRunner{}
 	production := newProductionRetroScheduler(store, project, runner)
 	if err := store.Commit(context.Background(), board.Acquisition{ProjectID: store.ProjectID, NotifierHandle: "fresh-notifier"}); err != nil {

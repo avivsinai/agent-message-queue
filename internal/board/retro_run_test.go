@@ -10,7 +10,7 @@ import (
 )
 
 // Retro Run reports success and a held claim through the existing write endpoint.
-func TestRetroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
+func TestRetroRunReportsSuccessAndHeldClaim(t *testing.T) {
 	const token, host = "fixture-token", "127.0.0.1:8080"
 	attempted := false
 	calls := 0

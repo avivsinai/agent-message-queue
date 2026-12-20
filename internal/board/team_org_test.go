@@ -555,7 +555,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	writeTeamRecordAt(t, root, "beta", "", "2026-12-01T09:00:00Z")
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	m := Model{
-		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(),
+		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey,
 		Roster: []RosterSession{
 			{Session: "base", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "base", Handle: "coord-a", Role: "coordinator", Model: "opus"}}}},
 			{Session: "alpha", Agents: []RosterAgent{
@@ -589,6 +589,13 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	org := m.TeamPage.Org
 	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "view-inbox" {
 		t.Fatalf("root question or bounded Inbox link = %+v", org)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), `href="#inbox">Open Inbox</a>`) || strings.Contains(html.String(), `href="#view-inbox"`) {
+		t.Fatal("Teams Open Inbox does not target the rendered Inbox route")
 	}
 	for _, team := range m.TeamPage.Sessions {
 		if team.Session == "beta" && team.Conversation.WaitingForOwner {

@@ -59,6 +59,10 @@ func retroScheduleTestScheduler(store retroScheduleStore, mail retroScheduleMail
 	return &retroScheduler{store: store, compute: compute, mail: mail}
 }
 
+func retroSchedulerForFixture(store board.Store) *retroScheduler {
+	return retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), &retroScheduleFakeMail{}, nil)
+}
+
 func retroScheduleLocation(t *testing.T, name string) *time.Location {
 	t.Helper()
 	zone, err := time.LoadLocation(name)

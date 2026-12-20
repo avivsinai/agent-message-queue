@@ -111,6 +111,7 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 		t.Fatalf("parent = %#v", payload["parent"])
 	}
 
+	// Review finding: PR #2767 review found that prefix completion rebuilt recent repositories.
 	configured := filepath.Join(home, "configured")
 	if err := os.MkdirAll(filepath.Join(configured, ".git"), 0o700); err != nil {
 		t.Fatal(err)

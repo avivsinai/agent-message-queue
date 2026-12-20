@@ -36,11 +36,17 @@ type retroScheduler struct {
 	compute     retroScheduleCompute
 	mail        retroScheduleMailbox
 	mailEnabled func(context.Context) (bool, error)
+	config      *retroScheduleConfigState
 }
 
 // Sync computes only the latest due scheduled slot. Views call store.Load
 // directly; this method is for the sync/serve loop only.
 func (s *retroScheduler) Sync(ctx context.Context, now time.Time, zone *time.Location) (retroScheduleState, bool, error) {
+	if s.config != nil {
+		if _, err := s.config.load(); err != nil {
+			return retroScheduleState{}, false, err
+		}
+	}
 	return s.run(ctx, now, zone, false)
 }
 
@@ -111,8 +117,12 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 		}
 		result.Error = runErr.Error()
 		if result.View == nil && state.Result != nil && state.Result.View != nil {
+			// View and its run metadata describe the last good result. Error
+			// describes this failed attempt.
 			result.View = state.Result.View
 			result.RanAt = state.Result.RanAt
+			result.Manual = state.Result.Manual
+			result.Slot = state.Result.Slot
 		}
 		state.Result = &result
 		if completeErr := s.store.complete(claim, state, nil); completeErr != nil {

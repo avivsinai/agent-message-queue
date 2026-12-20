@@ -51,6 +51,7 @@
     <div class="retro-bar"><p>Runs {{.Retro.Schedule}}. Last run: {{.Retro.LastRun}}.{{if .Retro.Next}} Next: {{.Retro.Next}}.{{end}}</p>{{if and $.WriteToken .Retro.CanRun}}<button type="button" class="btn ghost small" data-retro-run>Run now</button>{{end}}</div>
     <p class="answer-result" role="status" data-retro-result></p>
     {{if .Retro.Error}}<p class="read-error">{{.Retro.Error}}</p>{{end}}
+    {{if .Retro.Warning}}<p class="org-warn">{{.Retro.Warning}}</p>{{end}}
     {{if .Retro.HasResult}}<div class="stats">
       <div><p class="stat-n">{{.Retro.OwnerWait}}</p><p class="stat-l">Your average wait</p></div>
       <div><p class="stat-n">{{.Retro.Requests}}</p><p class="stat-l">Requests</p></div>
