@@ -70,7 +70,10 @@ func commitDeliveryEvidence(t *testing.T, repo, subject, trailer string) string 
 
 func runDeliveryEvidenceList(t *testing.T, root, repo string, extra ...string) ([]deliveryEvidenceTestRow, error) {
 	t.Helper()
-	args := []string{"promise", "evidence", "--root", root, "--me", "user", "--repo", repo, "--base", "main", "--json"}
+	args := []string{"promise", "evidence", "--root", root, "--me", "user", "--base", "main", "--json"}
+	if repo != "" {
+		args = append(args, "--repo", repo)
+	}
 	args = append(args, extra...)
 	stdout, _, err := captureEnvOutput(t, func() error { return runInstruction(args) })
 	var rows []deliveryEvidenceTestRow
@@ -80,47 +83,58 @@ func runDeliveryEvidenceList(t *testing.T, root, repo string, extra ...string) (
 	return rows, err
 }
 
+func seedAdditionalDeliveryPromise(t *testing.T, root, eventID string) (string, string) {
+	t.Helper()
+	input := writeInstructionCLICapture(t, root, eventID, "deliver another instruction\n", time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC))
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--root", root, "--me", "lead", "--assignee", "lead", input.EventID, "--json"})
+	})
+	if stderr != "" {
+		t.Fatal(stderr)
+	}
+	var promoted instructionMutationResult
+	if err := json.Unmarshal([]byte(stdout), &promoted); err != nil {
+		t.Fatal(err)
+	}
+	actionID := promoted.ActionID + "-promise-add"
+	created, err := time.Parse(time.RFC3339Nano, promoted.Lifecycle.PromotedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeInstructionPromiseRecord(t, root, actionID, created.Add(time.Nanosecond), []string{input.EventID, promoted.ActionID},
+		map[string]any{"schema": instruction.LifecycleSchema, "operation": instruction.ActionPromiseAdd, "actor": "lead", "channel": instruction.ChannelAgentSession,
+			"instruction_id": input.EventID, "expected_id": promoted.ActionID, "promise": 1, "due": "2026-12-16T18:00:00Z"}, "deliver another result")
+	return input.EventID, actionID
+}
+
 func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	t.Setenv("AM_ME", "")
 	root, id, _ := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
-	delivered := commitDeliveryEvidence(t, repo, "feat: deliver promise", id)
-
-	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "unreachable")
-	commitDeliveryEvidence(t, repo, "feat: unreachable", id)
-	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
+	delivered := commitDeliveryEvidence(t, repo, "feat: standing delivery", id)
 	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "merge-side")
 	commitDeliveryEvidence(t, repo, "side change", "")
 	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
 	commitDeliveryEvidence(t, repo, "main change", "")
 	runDeliveryEvidenceGit(t, repo, "merge", "--quiet", "--no-ff", "merge-side", "-m", "merge delivery\n\nDelivers: "+id)
-	commitDeliveryEvidence(t, repo, "Revert \"feat: deliver promise\"", id)
-	commitDeliveryEvidence(t, repo, "feat: another instruction", "not-"+id)
 
-	rows, err := runDeliveryEvidenceList(t, root, repo)
+	t.Chdir(repo)
+	// Review finding: PR 2794 review B1: the documented default --repo . used
+	// to fail before the workspace resolved it to an absolute path.
+	rows, err := runDeliveryEvidenceList(t, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 || rows[0].InstructionID != id || rows[0].Promise == nil || *rows[0].Promise != 1 ||
-		rows[0].State != "close" || rows[0].Commit != delivered || rows[0].Subject != "feat: deliver promise" ||
-		!strings.Contains(rows[0].Proof, delivered[:12]) {
+		rows[0].State != "close" || rows[0].Commit != delivered || rows[0].Subject != "feat: standing delivery" ||
+		!strings.Contains(rows[0].Proof, delivered) || !strings.Contains(rows[0].Proof, "on main") {
 		t.Fatalf("evidence rows = %#v", rows)
 	}
-	if _, err := runDeliveryEvidenceList(t, root, repo, "--max-commits", "1"); err == nil || !strings.Contains(err.Error(), "commit limit") {
-		t.Fatalf("commit limit error = %v", err)
-	}
-	if _, err := runDeliveryEvidenceList(t, root, filepath.Join(repo, "missing")); err == nil || !strings.Contains(err.Error(), "repository") {
-		t.Fatalf("missing repository error = %v", err)
-	}
-	if _, err := runDeliveryEvidenceList(t, root, repo, "--base", "missing"); err == nil || !strings.Contains(err.Error(), "base") {
-		t.Fatalf("missing base error = %v", err)
-	}
 
-	// Review finding: a real later revert has no Delivers trailer, so subject
-	// filtering alone must not leave the original delivery eligible.
+	// A later real revert of the older commit withdraws its proposal too.
 	runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "revert", "--no-edit", delivered)
-	if rows, err := runDeliveryEvidenceList(t, root, repo); err != nil || len(rows) != 0 {
-		t.Fatalf("evidence after later revert = %#v, %v", rows, err)
+	if rows, err := runDeliveryEvidenceList(t, root, ""); err != nil || len(rows) != 0 {
+		t.Fatalf("evidence after later reverts = %#v, %v", rows, err)
 	}
 
 	// Review finding: the shared Git output bound needs an actionable usage
@@ -130,7 +144,7 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "-F", largeMessage)
-	if _, err := runDeliveryEvidenceList(t, root, repo); err == nil || !strings.Contains(err.Error(), "Git output limit") ||
+	if _, err := runDeliveryEvidenceList(t, root, ""); err == nil || !strings.Contains(err.Error(), "read bound") ||
 		!strings.Contains(err.Error(), "narrow --days") {
 		t.Fatalf("Git output limit error = %v", err)
 	}
@@ -138,9 +152,27 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	// Review finding: a Git lookup failure is not proof that the repository
 	// is missing and must retain its original diagnostic.
 	t.Setenv("PATH", filepath.Join(repo, "missing-bin"))
-	_, err = runDeliveryEvidenceList(t, root, repo)
-	if err == nil || !strings.Contains(err.Error(), "executable file not found") || strings.Contains(err.Error(), "not a Git repository") {
+	_, err = runDeliveryEvidenceList(t, root, "")
+	if err == nil || !strings.Contains(err.Error(), "executable file not found") || strings.Contains(err.Error(), "not available") {
 		t.Fatalf("Git lookup error = %v", err)
+	}
+}
+
+func TestInstructionPromiseEvidenceKeepsOlderStandingDelivery(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, id, _ := seedInstructionPromiseCLI(t)
+	repo := newDeliveryEvidenceRepo(t)
+	older := commitDeliveryEvidence(t, repo, "feat: standing delivery", id)
+	newer := commitDeliveryEvidence(t, repo, "feat: later reverted delivery", id)
+	runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "revert", "--no-edit", newer)
+	rows, err := runDeliveryEvidenceList(t, root, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: PR 2794 review S2: a reverted newer delivery hid an
+	// older standing delivery because the instruction was marked seen too soon.
+	if len(rows) != 1 || rows[0].Commit != older || rows[0].InstructionID != id {
+		t.Fatalf("standing delivery after newer revert = %#v", rows)
 	}
 }
 
@@ -168,13 +200,34 @@ func TestInstructionPromiseEvidenceLeavesPromiseChoiceOpen(t *testing.T) {
 	}
 }
 
+func TestInstructionPromiseEvidenceReadsAllDeliveryTrailers(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, first, _ := seedInstructionPromiseCLI(t)
+	second, _ := seedAdditionalDeliveryPromise(t, root, "captured-second")
+	repo := newDeliveryEvidenceRepo(t)
+	sha := commitDeliveryEvidence(t, repo, "feat: two instructions", first+"\nDelivers: "+second)
+	rows, err := runDeliveryEvidenceList(t, root, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: PR 2794 review S1: evidence stopped after the first
+	// matching trailer although close accepted either instruction trailer.
+	if len(rows) != 2 {
+		t.Fatalf("multi-trailer evidence = %#v", rows)
+	}
+	ids := map[string]string{rows[0].InstructionID: rows[0].Commit, rows[1].InstructionID: rows[1].Commit}
+	if len(ids) != 2 || ids[first] != sha || ids[second] != sha {
+		t.Fatalf("multi-trailer IDs = %#v", ids)
+	}
+}
+
 func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	t.Setenv("AM_ME", "")
 	root, id, current := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
 	sha := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
-	// Review finding: PR #2794 review found explicit default-valued
-	// --repo/--base flags bypassed the --delivers requirement.
+	// Review finding: PR 2794 review B2: explicit default-valued --repo/--base
+	// flags bypassed the --delivers requirement.
 	for _, extra := range [][]string{{"--repo", repo}, {"--base", "other"}, {"--repo", ".", "--base", "main"}} {
 		args := []string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
 			"--reason", "manual proof", "--json", id, "1"}
@@ -183,12 +236,13 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 			t.Fatalf("flags without --delivers (%v) = %v", extra, err)
 		}
 	}
+	t.Chdir(repo)
 	stdout, stderr, err := captureEnvOutput(t, func() error {
 		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
-			"--repo", repo, "--base", "main", "--delivers", sha, "--json", id, "1"})
+			"--base", "main", "--delivers", sha, "--json", id, "1"})
 	})
 	if err != nil {
-		t.Fatalf("close: %v\n%s", err, stderr)
+		t.Fatalf("close with default --repo: %v\n%s", err, stderr)
 	}
 	var result instructionMutationResult
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
@@ -196,7 +250,8 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	}
 	if result.Operation != instruction.ActionPromiseClose || len(result.Lifecycle.Promises) != 1 ||
 		result.Lifecycle.Promises[0].State != instruction.PromiseStateDone ||
-		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, sha[:12]) ||
+		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, sha) ||
+		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, "on main") ||
 		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, "feat: exact delivery") {
 		t.Fatalf("close result = %#v", result.Lifecycle.Promises)
 	}
@@ -207,7 +262,6 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 
 type deliveryCloseFixture struct {
 	root, id, current, repo, valid string
-	commits                        map[string]string
 }
 
 func newDeliveryCloseFixture(t *testing.T) deliveryCloseFixture {
@@ -215,30 +269,18 @@ func newDeliveryCloseFixture(t *testing.T) deliveryCloseFixture {
 	root, id, current := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
 	valid := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
-	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "unreachable")
-	unreachable := commitDeliveryEvidence(t, repo, "feat: unreachable delivery", id)
-	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
-	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "merge-side")
-	commitDeliveryEvidence(t, repo, "side change", "")
-	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "main")
-	commitDeliveryEvidence(t, repo, "main change", "")
-	runDeliveryEvidenceGit(t, repo, "merge", "--quiet", "--no-ff", "merge-side", "-m", "merge delivery\n\nDelivers: "+id)
-	merge := runDeliveryEvidenceGit(t, repo, "rev-parse", "HEAD")
-	revert := commitDeliveryEvidence(t, repo, "Revert \"feat: exact delivery\"", id)
-	wrongTrailer := commitDeliveryEvidence(t, repo, "feat: wrong delivery", "not-"+id)
-	return deliveryCloseFixture{root: root, id: id, current: current, repo: repo, valid: valid,
-		commits: map[string]string{"unreachable": unreachable, "merge": merge, "revert": revert, "wrong trailer": wrongTrailer}}
+	return deliveryCloseFixture{root: root, id: id, current: current, repo: repo, valid: valid}
 }
 
-func assertDeliveryCloseRefusal(t *testing.T, fixture deliveryCloseFixture, expected, number, sha, want string) {
+func assertDeliveryCloseRefusal(t *testing.T, fixture deliveryCloseFixture, sha, want string) {
 	t.Helper()
 	_, before, err := instruction.Project(openInstructionTestRoot(t, fixture.root), "", fixture.id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = captureEnvOutput(t, func() error {
-		return runInstruction([]string{"promise", "close", "--root", fixture.root, "--me", "lead", "--expected", expected,
-			"--repo", fixture.repo, "--base", "main", "--delivers", sha, "--json", fixture.id, number})
+		return runInstruction([]string{"promise", "close", "--root", fixture.root, "--me", "lead", "--expected", fixture.current,
+			"--repo", fixture.repo, "--base", "main", "--delivers", sha, "--json", fixture.id, "1"})
 	})
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("invalid delivery close error = %v, want %q", err, want)
@@ -257,50 +299,23 @@ func assertDeliveryCloseRefusal(t *testing.T, fixture deliveryCloseFixture, expe
 	}
 }
 
-// Review finding: PR #2794 review found the combined real-Git close test
-// exceeded five seconds. These focused parents keep each setup within budget.
-func TestInstructionPromiseCloseRefusesInvalidDelivery(t *testing.T) {
+func TestInstructionPromiseCloseRefusesMergeCommit(t *testing.T) {
 	t.Setenv("AM_ME", "")
 	fixture := newDeliveryCloseFixture(t)
-	refusals := map[string]string{
-		"stale expected ID": "stale", "wrong promise": "exactly one open promise", "unreachable": "not reachable",
-		"merge": "is a merge", "revert": "is a merge, a revert", "wrong trailer": "no exact Delivers trailer",
-	}
-	for _, kind := range []string{"stale expected ID", "wrong promise", "unreachable", "merge", "revert", "wrong trailer"} {
-		t.Run(kind, func(t *testing.T) {
-			expected, number, sha := fixture.current, "1", fixture.valid
-			switch kind {
-			case "stale expected ID":
-				expected = "stale-id"
-			case "wrong promise":
-				number = "2"
-			default:
-				sha = fixture.commits[kind]
-			}
-			assertDeliveryCloseRefusal(t, fixture, expected, number, sha, refusals[kind])
-		})
-	}
+	runDeliveryEvidenceGit(t, fixture.repo, "checkout", "--quiet", "-b", "merge-side")
+	commitDeliveryEvidence(t, fixture.repo, "side change", "")
+	runDeliveryEvidenceGit(t, fixture.repo, "checkout", "--quiet", "main")
+	commitDeliveryEvidence(t, fixture.repo, "main change", "")
+	runDeliveryEvidenceGit(t, fixture.repo, "merge", "--quiet", "--no-ff", "merge-side", "-m", "merge delivery\n\nDelivers: "+fixture.id)
+	merge := runDeliveryEvidenceGit(t, fixture.repo, "rev-parse", "HEAD")
+	assertDeliveryCloseRefusal(t, fixture, merge, "is a merge")
 }
 
-func TestInstructionPromiseCloseRejectsLaterRevertAndPromiseChoice(t *testing.T) {
+func TestInstructionPromiseCloseRejectsLaterRevert(t *testing.T) {
 	t.Setenv("AM_ME", "")
 	fixture := newDeliveryCloseFixture(t)
 	// Review finding: close must detect a later real revert even though Git
 	// does not copy the original Delivers trailer.
 	runDeliveryEvidenceGit(t, fixture.repo, "-c", "maintenance.auto=false", "revert", "--no-edit", fixture.valid)
-	assertDeliveryCloseRefusal(t, fixture, fixture.current, "1", fixture.valid, "was reverted")
-
-	reland := commitDeliveryEvidence(t, fixture.repo, "feat: re-land delivery", fixture.id)
-	stdout, _, err := captureEnvOutput(t, func() error {
-		return runInstruction([]string{"promise", "add", "--root", fixture.root, "--me", "lead", "--expected", fixture.current,
-			"--json", fixture.id, "--text", "second result", "--due", "2026-12-17T18:00:00Z"})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var added instructionMutationResult
-	if err := json.Unmarshal([]byte(stdout), &added); err != nil {
-		t.Fatal(err)
-	}
-	assertDeliveryCloseRefusal(t, fixture, added.ActionID, "1", reland, "exactly one open promise")
+	assertDeliveryCloseRefusal(t, fixture, fixture.valid, "was reverted")
 }

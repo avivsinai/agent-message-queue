@@ -291,7 +291,7 @@ func originDefaultBranch(ctx context.Context, repoRoot string, overrides []strin
 }
 
 func resolveLocalCommit(ctx context.Context, repoRoot, ref string, overrides []string) (string, bool, error) {
-	raw, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	raw, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		if gitExitOne(err) {
 			return "", false, nil

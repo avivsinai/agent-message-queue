@@ -2060,7 +2060,7 @@ Usage:
   amq instruction promise evidence [--repo .] [--base main] [--days 14] [--max-commits 1000] --json
   amq instruction promise add <instruction-id> --expected <current-id> --text <text> --due <RFC3339> [--trigger <text>] --json
   amq instruction promise redate <instruction-id> <number> --expected <current-id> --due <RFC3339> --reason <text> [--escalation <question-id>] --json
-  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text> | --delivers <commit> --repo . --base main] --json
+  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text> | --delivers <full-sha> [--repo .] [--base main]] --json
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
 Evidence lists commit-backed close proposals and never closes a promise.
