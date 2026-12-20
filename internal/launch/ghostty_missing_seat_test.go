@@ -428,30 +428,13 @@ func TestGhosttyEmbeddedCodexProofRunsBeforeInput(t *testing.T) {
 	if _, err := RecordCodexNotify(r.Root, "codex", r.AMQPath, home, codexNotifyTestPayload(testConversationID, r.ProjectRoot)); err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := LoadExecutionTicket(r.Root, "codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := AcquireLease(r.Root, ticket.LaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.LockHandles("codex"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CompareAndSwapExecutionTicket(r.Root, lease, "codex", ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged"); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
 	f.markSeatProcessExited(t, "codex")
 	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
 	called := false
 	r.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
 			called = true
-			return "", errors.New("runtime conversation evidence unavailable for codex: proof refused")
+			return "", errors.Join(ErrResumeProofUnavailable, errors.New("proof refused"))
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
@@ -470,53 +453,30 @@ func TestGhosttyEmbeddedCodexProofRunsBeforeInput(t *testing.T) {
 	}
 }
 
-func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
-	backend, fake := newFakeGhosttyBackend(t)
-	r := reconcileFixture(t, backend)
-	r.Root = tmuxTestRoot(t, "codex")
-	r.HostIdentity = backend.Detect().HostIdentity
-	r.Config.RecoverExitedSeats = true
-	r.Config.Agents = []ProjectAgentConfig{{Handle: "codex", Adapter: CodexProvider, Command: []string{"codex"}, ResumePolicy: ResumeEnabled}}
-	r.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
-	r.AMQPath = writeGhosttySleepAMQ(t)
-	if result, err := Reconcile(r); err != nil || result.Outcome != OutcomeCreated {
-		t.Fatalf("create = %+v, %v", result, err)
-	}
-	f := ghosttyRecoveryFixture{request: r, fake: fake}
-	f.acknowledge(t, "codex")
+// Review finding: Real embedded Codex execution stays spawn_attempted; Ghostty must recover and confirm that state.
+func TestGhosttyEmbeddedCodexRecoverySucceeds(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "codex")
+	r := f.request
 	home := t.TempDir()
 	writeCodexRollout(t, home, testConversationID, r.ProjectRoot)
 	if _, err := RecordCodexNotify(r.Root, "codex", r.AMQPath, home, codexNotifyTestPayload(testConversationID, r.ProjectRoot)); err != nil {
 		t.Fatal(err)
 	}
 	f.markSeatProcessExited(t, "codex")
-	_, terminal, err := ghosttySeatIndex(f.binding(t), "codex")
-	if err != nil {
-		t.Fatal(err)
+	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
+	r.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatReplacement && !realCodexSpawnExecution(ticket) {
+			return "", errors.New("replacement execution is not proven")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
 	}
-	beforeOps := len(fake.ops())
 	got, err := Reconcile(r)
-	if err != nil || got.Outcome != OutcomeActionRequired || got.AggregateCode != 6 || got.Reason != "ghostty_seat_recovery_unsupported" {
-		t.Fatalf("exited Codex seat = %+v, %v", got, err)
+	if err != nil || got.Outcome != OutcomeRecovered || got.AggregateCode != 0 {
+		t.Fatalf("Codex recovery = %+v, %v", got, err)
 	}
-	row := got.Agents[0]
-	if row.Handle != "codex" || row.Code != 6 || row.ConversationDisposition != DispositionActionRequired || row.Reason != got.Reason {
-		t.Fatalf("seat result = %+v", row)
-	}
-	for _, part := range []string{"codex", terminal, strconv.Itoa(os.Getpid()), "exited"} {
-		if !strings.Contains(got.Evidence, part) {
-			t.Fatalf("evidence %q omits %q", got.Evidence, part)
-		}
-	}
-	wantRemedy := "amq launch seat replace --session collab --handle codex"
-	if got.Remedy != wantRemedy {
-		t.Fatalf("remedy = %q, want %q", got.Remedy, wantRemedy)
-	}
-	for _, op := range fake.ops()[beforeOps:] {
-		switch op[0] {
-		case "input-text", "send-key-enter", "send-control-c":
-			t.Fatalf("exited Codex seat received input: %v", op)
-		}
+	ticket, err := LoadExecutionTicket(r.Root, "codex")
+	if err != nil || !realCodexSpawnExecution(ticket) {
+		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
 	}
 }
 

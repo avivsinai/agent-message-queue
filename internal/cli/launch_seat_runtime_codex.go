@@ -171,13 +171,6 @@ func proveCodexExited(ticket launch.ExecutionTicket) error {
 	if held {
 		return errors.New("another Codex process holds this conversation")
 	}
-	held, err = writerlock.Held(context.Background(), proof.lock)
-	if err != nil {
-		return fmt.Errorf("recheck Codex writer lock: %w", err)
-	}
-	if held {
-		return errors.New("codex writer lock changed during closed-seat proof")
-	}
 	return nil
 }
 

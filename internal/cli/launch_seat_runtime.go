@@ -18,7 +18,7 @@ import (
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
 	if state == launch.SeatExited && ticket.Provider == launch.CodexProvider && launch.ResumeProofSupported(ticket) {
 		if err := proveCodexExited(ticket); err != nil {
-			return "", fmt.Errorf("runtime conversation evidence unavailable for codex: %v", err)
+			return "", fmt.Errorf("%w for codex: %v", launch.ErrResumeProofUnavailable, err)
 		}
 	}
 	// Only the exited target needs a prior report. The bridge creates its

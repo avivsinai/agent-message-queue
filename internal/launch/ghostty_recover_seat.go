@@ -404,7 +404,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s; start fresh with %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider, seatReplaceRecoveryRemedy(r.Session, handle))
 	}
-	if t.State != ExecutionAcknowledged || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
+	if !executionProviderReady(t) || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
 		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
 	}
 	if presentSeat {
@@ -431,7 +431,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errors.New("provider runtime evidence unavailable")
 	}
 	if _, err := r.CheckSeatRuntime(t, SeatExited); err != nil {
-		if codexResumeProofFailure(t, err) {
+		if errors.Is(err, ErrResumeProofUnavailable) {
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		}
 		return err
@@ -459,7 +459,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errors.New("exited process identity changed before Ghostty recovery")
 	}
 	if _, err = r.CheckSeatRuntime(t, SeatExited); err != nil {
-		if codexResumeProofFailure(t, err) {
+		if errors.Is(err, ErrResumeProofUnavailable) {
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		}
 		return err
@@ -724,15 +724,18 @@ func (b *GhosttyBackend) proveReplacement(ctx context.Context, r ReconcileReques
 	if err != nil {
 		return "", err
 	}
-	if t.State != ExecutionAcknowledged || t.GhosttySeat == nil || t.GhosttySeat.Holder == nil {
-		return "", errors.New("replacement provider is not acknowledged")
+	if !executionProviderReady(t) || t.GhosttySeat == nil || t.GhosttySeat.Holder == nil {
+		return "", errors.New("replacement provider execution is not confirmed")
 	}
-	// The wrapper advances the state, adds its holder, and timestamps Pi dispatch.
+	// The wrapper records its holder, may advance the state, and timestamps Pi dispatch.
 	// Everything else must still describe the command that went to this terminal.
 	sent.GhosttySeat = &ghosttyExecution{Layout: sent.GhosttySeat.Layout, Terminal: sent.GhosttySeat.Terminal, Holder: t.GhosttySeat.Holder}
 	sent.State, sent.Reason = t.State, t.Reason
+	if t.Mode == AdapterModeCapture || t.PiAlias() != "" {
+		sent.ProviderProcess = t.ProviderProcess
+	}
 	if t.PiAlias() != "" {
-		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
+		sent.PiDispatchedAt = t.PiDispatchedAt
 	}
 	holder := *t.GhosttySeat.Holder
 	sent, sameHolder := acceptExecAcknowledgement(sent, t, holder)

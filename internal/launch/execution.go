@@ -1204,8 +1204,12 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 }
 
 // acceptExecAcknowledgement adds only the fields the wrapper writes at its
-// final acknowledgement. Replacement proof still compares every other field.
+// final acknowledgement. Embedded Codex instead proves its spawn through the
+// provider and backend holder. Replacement proof compares every other field.
 func acceptExecAcknowledgement(sent, acknowledged ExecutionTicket, holder HolderIdentity) (ExecutionTicket, bool) {
+	if embeddedCodexExecutionProven(acknowledged) && acknowledged.ExecutionProcess == nil && acknowledged.LauncherExecutableIdentity == "" {
+		return sent, true
+	}
 	if acknowledged.ExecutionProcess == nil || !sameProcessHolder(*acknowledged.ExecutionProcess, holder) {
 		return sent, false
 	}

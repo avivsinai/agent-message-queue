@@ -191,6 +191,7 @@ type retainedFleet struct {
 	req             ReconcileRequest
 	binding         BindingRecord
 	agents          []plannedAgent
+	handles         []string
 	backend         *TmuxBackend
 	result          ReconcileResult
 	lease           *Lease
@@ -239,6 +240,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 		}},
 	}
 	handles := []string{"first", "second", "observer"}
+	f.handles = handles
 	initial := f.lock(testLaunchNonce, handles)
 	for i, h := range handles {
 		provider, mode := PiProvider, AdapterModeMint
@@ -328,7 +330,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 			}
 			t.Cleanup(func() { inspectProcess = original })
 		}
-		f.acknowledge(initial, v, exec)
+		initial = f.acknowledge(initial, v, exec)
 		if i == 0 && fault == "wrong nonce" {
 			v.generation = testConversationID
 		}
@@ -379,13 +381,42 @@ func (f *retainedFleet) lock(nonce string, handles []string) *Lease {
 	return l
 }
 
-func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIdentity) {
+func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIdentity) *Lease {
 	f.t.Helper()
 	ticket, err := LoadExecutionTicket(f.req.Root, v.handle)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
+	if ticket.Provider == CodexProvider {
+		recoverExited, attempt := ticket.RecoverExitedSeat, ticket.RecoveryAttempt
+		ticket.RecoverExitedSeat, ticket.RecoveryAttempt = false, nil
+		if err := writeExecutionTicket(f.req.Root, l, ticket, false); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := l.Release(); err != nil {
+			f.t.Fatal(err)
+		}
+		env := make([]string, 0, len(ticket.TargetEnv))
+		for key, value := range ticket.TargetEnv {
+			env = append(env, key+"="+value)
+		}
+		if _, err := PrepareExecution(f.req.Root, ticket.Handle, ticket.LaunchNonce, ExecutionEnvelope{
+			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
+			TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution,
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		l = f.lock(ticket.LaunchNonce, f.handles)
+		ticket, err = LoadExecutionTicket(f.req.Root, ticket.Handle)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		ticket.RecoverExitedSeat, ticket.RecoveryAttempt = recoverExited, attempt
+		ticket.ProviderProcess = &holder
+	} else {
+		// Other providers use final acknowledgement; Codex keeps its real spawn state.
+		ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
+	}
 	if ticket.PreSpawnAcquire {
 		ticket.EvidenceRefs = []string{"sha256:" + strings.Repeat("a", 64)}
 		for _, agent := range f.agents {
@@ -401,6 +432,7 @@ func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIden
 	if err := writeExecutionTicket(f.req.Root, l, ticket, false); err != nil {
 		f.t.Fatal(err)
 	}
+	return l
 }
 
 // The fake server exposes the same two observations as tmux. After dispatch,
@@ -442,7 +474,7 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 			lease := f.lock(ticket.LaunchNonce, []string{v.handle})
 			v.generation, v.dead, v.deadTime = ticket.LaunchNonce, false, ""
 			v.panePID = f.holder.PID
-			f.acknowledge(lease, v, f.holder)
+			lease = f.acknowledge(lease, v, f.holder)
 			if err := lease.Release(); err != nil {
 				f.t.Fatal(err)
 			}
@@ -520,7 +552,7 @@ func TestRecoveryCodexProofRunsBeforeRespawn(t *testing.T) {
 	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
 			called = true
-			return "", errors.New("runtime conversation evidence unavailable for codex: proof refused")
+			return "", errors.Join(ErrResumeProofUnavailable, errors.New("proof refused"))
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
@@ -541,6 +573,19 @@ func TestRecoveryCodexProofRunsBeforeRespawn(t *testing.T) {
 	after, err := LoadExecutionTicket(f.req.Root, "first")
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("proof failure changed the ticket: %v", err)
+	}
+}
+
+// Review finding: Real embedded Codex execution stays spawn_attempted; tmux must close and confirm recovery without a synthetic acknowledgement.
+func TestCodexRecoverySucceedsWithPrepareExecutionState(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || f.result.Outcome != OutcomeRecovered || len(f.dispatches) != 1 {
+		t.Fatalf("recovery = %+v proceed=%t dispatches=%v error=%v", f.result, proceed, f.dispatches, err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || !realCodexSpawnExecution(ticket) {
+		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
 	}
 }
 
@@ -582,32 +627,40 @@ func TestCodexReplacementProofFailureRetainsAttempt(t *testing.T) {
 
 // Review finding: The managed Codex recovery design admits embedded capture but keeps daemon and wrapped execution refused.
 func TestResumeProofSupportedCodexShapes(t *testing.T) {
+	freshFixture := newFirstGenerationCodexRexFixture(t)
+	fresh, err := LoadExecutionTicket(freshFixture.request.Root, "codex-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedFixture := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	resumed, err := LoadExecutionTicket(resumedFixture.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := fresh
+	daemon.PreSpawnAcquire = true
+	wrapped := fresh
+	wrapped.Wrapper = &Wrapper{}
+	wrongHolder := fresh
+	other := *fresh.ProviderProcess
+	other.PID++
+	wrongHolder.ProviderProcess = &other
 	for _, tc := range []struct {
 		name   string
 		ticket ExecutionTicket
 		want   bool
 	}{
-		{"embedded fresh", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, State: ExecutionAcknowledged}, true},
-		{"embedded resumed", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, ConversationID: testConversationID}, true},
-		{"daemon", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, PreSpawnAcquire: true}, false},
-		{"wrapped", ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, Wrapper: &Wrapper{}}, false},
+		{"embedded fresh", fresh, true},
+		{"embedded resumed", resumed, true},
+		{"daemon", daemon, false},
+		{"wrapped", wrapped, false},
+		{"different provider process", wrongHolder, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ResumeProofSupported(tc.ticket); got != tc.want {
 				t.Fatalf("ResumeProofSupported = %t, want %t", got, tc.want)
 			}
 		})
-	}
-}
-
-// Review finding: The managed Codex recovery design reserves the fresh-seat remedy for proof failure, not an operational wake or idle-pane refusal.
-func TestCodexRecoveryRemedyOnlyForProofFailure(t *testing.T) {
-	ticket := ExecutionTicket{Provider: CodexProvider}
-	if !codexResumeProofFailure(ticket, errors.New("runtime conversation evidence unavailable for codex: wrong rollout")) {
-		t.Fatal("Codex proof failure did not select its remedy")
-	}
-	if codexResumeProofFailure(ticket, errors.New("previous wake is alive")) {
-		t.Fatal("operational refusal selected the fresh-seat remedy")
 	}
 }
 

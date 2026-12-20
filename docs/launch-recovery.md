@@ -612,8 +612,10 @@ the execution ticket, launch nonce, handle, canonical working directory, and
 from canonical `$HOME/.codex`; the launcher terminal's environment does not
 select it. The Codex identity record must name the same thread, home, session
 root, and handle. A fresh ticket takes its conversation ID from this ready
-capture; a resume ticket must name it exactly once in its resolved argv. The
-thread's writer lock must be free and its current rollout must have the same
+capture; a resume ticket must name it exactly once in its resolved argv.
+Embedded Codex tickets remain `spawn_attempted`: AMQ accepts that state only
+when the launch nonce and `ProviderProcess` match the backend's exec holder.
+The thread's writer lock must be free and its current rollout must have the same
 UUID and working directory.
 
 After dispatch, AMQ requires the attempt's launch nonce and live

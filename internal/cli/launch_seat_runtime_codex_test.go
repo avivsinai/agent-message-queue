@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,86 +40,73 @@ func writeCodexRecoveryRollouts(t *testing.T, home, cwd string) string {
 	return write("rollout-"+created.Add(time.Second).Format("2006-01-02T15-04-05")+"-"+codexRecoveryThread+"_019c5a10-75d8-7eef-8db7-ffffffffffff.jsonl", "0.179.0")
 }
 
-func newCodexRecoveryFixture(t *testing.T) (launch.ExecutionTicket, launch.ExecutionTicket, string, string, launch.ConversationRecord) {
+type codexRecoverySeed struct {
+	nonce, conversationID string
+	home, declaredHome    string
+	rolloutCwd            string
+	defaultHome           bool
+}
+
+func newCodexRecoveryHome(t *testing.T) string {
 	t.Helper()
-	session, root, _ := seedCodexNotifyCLI(t, "0.179.0")
-	homeInput := filepath.Join(t.TempDir(), "home", ".codex")
-	if err := os.MkdirAll(homeInput, 0o700); err != nil {
+	home := filepath.Join(t.TempDir(), "home", ".codex")
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	home, err := filepath.EvalSymlinks(homeInput)
+	resolved, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := launch.LoadExecutionTicket(root, "codex")
+	return resolved
+}
+
+func newCodexRecoveryTicket(t *testing.T, seed codexRecoverySeed) (launch.ExecutionTicket, launch.ConversationRecord, string) {
+	t.Helper()
+	declaredHome := seed.declaredHome
+	if declaredHome == "" {
+		declaredHome = seed.home
+	}
+	session, root, _ := seedCodexNotifyCLIWithOptions(t, "0.179.0", codexNotifySeedOptions{
+		nonce: seed.nonce, conversationID: seed.conversationID, home: declaredHome, defaultHome: seed.defaultHome,
+	})
+	ticket, err := launch.LoadExecutionTicket(root, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cwd, err := filepath.EvalSymlinks(base.Cwd)
-	if err != nil {
-		t.Fatal(err)
+	if ticket.State != launch.ExecutionSpawnAttempted || ticket.ProviderProcess == nil {
+		t.Fatalf("PrepareExecution did not persist the real embedded state: state=%s provider=%+v", ticket.State, ticket.ProviderProcess)
 	}
-	rollout := writeCodexRecoveryRollouts(t, home, cwd)
-	if _, err := launch.RecordCodexNotify(root, "codex", base.AMQExecutable, home, []byte(fmt.Sprintf(`{"type":"agent-turn-complete","thread-id":%q,"turn-id":"turn-1","cwd":%q,"input-messages":["reply with ok"],"last-assistant-message":"ok"}`, codexRecoveryThread, cwd))); err != nil {
+	rolloutCwd := seed.rolloutCwd
+	if rolloutCwd == "" {
+		rolloutCwd = ticket.Cwd
+	}
+	rollout := writeCodexRecoveryRollouts(t, seed.home, rolloutCwd)
+	if _, err := launch.RecordCodexNotify(root, "codex", ticket.AMQExecutable, seed.home, []byte(fmt.Sprintf(`{"type":"agent-turn-complete","thread-id":%q,"turn-id":"turn-1","cwd":%q,"input-messages":["reply with ok"],"last-assistant-message":"ok"}`, codexRecoveryThread, ticket.Cwd))); err != nil {
 		t.Fatal(err)
 	}
 	rootID, err := fsq.StableTreeIdentity(session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := codexidentity.Publish(codexidentity.Record{Thread: codexRecoveryThread, CodexHome: home, Root: session, BaseRoot: session, Me: "codex", RootID: rootID, BaseRootID: rootID}); err != nil {
+	if err := codexidentity.Publish(codexidentity.Record{Thread: codexRecoveryThread, CodexHome: seed.home, Root: session, BaseRoot: session, Me: "codex", RootID: rootID, BaseRootID: rootID}); err != nil {
 		t.Fatal(err)
 	}
-	makeTicket := func(nonce string) launch.ExecutionTicket {
-		argv := append([]string{base.ProviderExecutable, "resume"}, base.TargetArgv[1:]...)
-		argv = append(argv, codexRecoveryThread)
-		ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
-			Handle: "codex", LaunchNonce: nonce, Mode: launch.AdapterModeCapture, Provider: launch.CodexProvider,
-			ProviderVersion: "0.179.0", ConversationID: codexRecoveryThread, Backend: base.Backend, Profile: base.Profile,
-			ProjectRoot: base.ProjectRoot, SessionRoot: session, Cwd: cwd,
-			ProviderExecutable: base.ProviderExecutable, AMQExecutable: base.AMQExecutable,
-			TargetArgv:  argv,
-			DynamicArgv: []launch.DynamicArg{{Index: len(argv) - 1, Kind: launch.DynamicArgConversationID}},
-			TargetEnv:   map[string]string{"HOME": filepath.Dir(home), "CODEX_HOME": home}, State: launch.ExecutionAcknowledged, Reason: "acknowledged",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ticket.RecoverExitedSeat = true
-		ticket.SessionIdentity, ticket.CwdIdentity = rootID, mustStableTreeIdentity(t, cwd)
-		return ticket
-	}
-	closed := makeTicket("78787878-7878-4787-8787-787878787878")
-	replacement := makeTicket("79797979-7979-4797-9797-797979797979")
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacement.RecoveryAttempt = &launch.TmuxSeatAttempt{PreviousGeneration: closed.LaunchNonce,
-		Previous: launch.TmuxSeatProcess{Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: closed.LaunchNonce, Server: holder, PaneProcess: holder, Exec: holder},
-		ExitedAt: "1", Authority: "sha256:" + strings.Repeat("a", 64), Neighbors: map[string]string{}}
+	ticket.RecoverExitedSeat = true
+	ticket.SessionIdentity = rootID
+	ticket.CwdIdentity = mustStableTreeIdentity(t, ticket.Cwd)
 	record, err := launch.LoadConversation(root, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return closed, replacement, home, rollout, record
+	return ticket, record, rollout
 }
 
-func codexRecoveryTicketWithEnv(t *testing.T, ticket launch.ExecutionTicket, env map[string]string) launch.ExecutionTicket {
-	t.Helper()
-	updated, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
-		Handle: ticket.Handle, LaunchNonce: ticket.LaunchNonce, Mode: ticket.Mode, Provider: ticket.Provider,
-		ProviderVersion: ticket.ProviderVersion, ConversationID: ticket.ConversationID, Backend: ticket.Backend, Profile: ticket.Profile,
-		ProjectRoot: ticket.ProjectRoot, SessionRoot: ticket.SessionRoot, Cwd: ticket.Cwd,
-		ProviderExecutable: ticket.ProviderExecutable, AMQExecutable: ticket.AMQExecutable,
-		TargetArgv: ticket.TargetArgv, DynamicArgv: ticket.DynamicArgv, TargetEnv: env, State: ticket.State, Reason: ticket.Reason,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	updated.RecoverExitedSeat = ticket.RecoverExitedSeat
-	updated.SessionIdentity, updated.CwdIdentity = ticket.SessionIdentity, ticket.CwdIdentity
-	return updated
+func codexRecoveryAttempt(ticket launch.ExecutionTicket, previous string) launch.ExecutionTicket {
+	holder := *ticket.ProviderProcess
+	ticket.RecoveryAttempt = &launch.TmuxSeatAttempt{PreviousGeneration: previous,
+		Previous: launch.TmuxSeatProcess{Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: previous, Server: holder, PaneProcess: holder, Exec: holder},
+		ExitedAt: "1", Authority: "sha256:" + strings.Repeat("a", 64), Neighbors: map[string]string{}}
+	return ticket
 }
 
 func mustStableTreeIdentity(t *testing.T, path string) string {
@@ -132,110 +118,109 @@ func mustStableTreeIdentity(t *testing.T, path string) string {
 	return identity
 }
 
-// Review finding: The managed Codex recovery design requires the same UUID for fresh and resumed closed seats and for the live replacement.
-func TestCodexEmbeddedRecoveryProof(t *testing.T) {
-	closed, replacement, home, rolloutPath, record := newCodexRecoveryFixture(t)
-	fresh := closed
-	fresh.ConversationID = ""
-	fresh.LaunchNonce = record.LaunchNonce
-	fresh.TargetArgv = append([]string{closed.TargetArgv[0]}, closed.TargetArgv[2:len(closed.TargetArgv)-1]...)
-	fresh.DynamicArgv = nil
-	if err := proveCodexExited(fresh); err != nil {
-		t.Fatalf("fresh closed-seat proof: %v", err)
-	}
-	t.Setenv("CODEX_HOME", t.TempDir())
-	defaultEnv := maps.Clone(closed.TargetEnv)
-	delete(defaultEnv, "CODEX_HOME")
-	defaultHome := codexRecoveryTicketWithEnv(t, closed, defaultEnv)
-	if err := proveCodexExited(defaultHome); err != nil {
-		t.Fatalf("default CODEX_HOME proof: %v", err)
-	}
-	if err := proveCodexExited(closed); err != nil {
-		t.Fatalf("closed-seat proof: %v", err)
-	}
-	rollout, err := os.Open(rolloutPath)
+func openCodexRecoveryRollout(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rollout.Close() }()
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacement.ProviderProcess = &holder
-	if _, err := proveCodexReplacement(replacement); err == nil {
-		t.Fatal("old ready record proved a replacement without its writer lock")
-	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+func holdCodexRecoveryLock(t *testing.T, home string, check func() error) {
+	t.Helper()
 	lockPath := codexWriterLockPath(home, codexRecoveryThread)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := amqlock.WithExclusiveFileLock(lockPath, func() error {
+	if err := amqlock.WithExclusiveFileLock(lockPath, check); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review finding: Real embedded Codex execution stays spawn_attempted; closed and replacement proof must use the process PrepareExecution recorded.
+func TestCodexEmbeddedRecoveryProof(t *testing.T) {
+	home := newCodexRecoveryHome(t)
+	closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home})
+	if err := proveCodexExited(closed); err != nil {
+		t.Fatalf("fresh closed-seat proof: %v", err)
+	}
+	defaultClosed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home, defaultHome: true})
+	t.Setenv("CODEX_HOME", t.TempDir())
+	if err := proveCodexExited(defaultClosed); err != nil {
+		t.Fatalf("default CODEX_HOME proof: %v", err)
+	}
+	holdCodexRecoveryLock(t, home, func() error {
 		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("closed-seat proof accepted another live writer")
 		}
+		return nil
+	})
+
+	replacementHome := newCodexRecoveryHome(t)
+	replacement, _, rolloutPath := newCodexRecoveryTicket(t, codexRecoverySeed{
+		nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: replacementHome,
+	})
+	if err := proveCodexExited(replacement); err != nil {
+		t.Fatalf("resumed closed-seat proof: %v", err)
+	}
+	replacement = codexRecoveryAttempt(replacement, "78787878-7878-4787-8787-787878787878")
+	openCodexRecoveryRollout(t, rolloutPath)
+	if _, err := proveCodexReplacement(replacement); err == nil {
+		t.Fatal("old ready record proved a replacement without its writer lock")
+	}
+	holdCodexRecoveryLock(t, replacementHome, func() error {
 		confirmed, err := proveCodexReplacement(replacement)
 		if err != nil || confirmed != codexRecoveryThread {
 			return fmt.Errorf("replacement proof = %q, %v", confirmed, err)
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 }
 
 // Review finding: The managed Codex recovery design requires changed homes, working directories, generations, and execution shapes to fail closed.
 func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
-	closed, replacement, _, rolloutPath, _ := newCodexRecoveryFixture(t)
-	rollout, err := os.Open(rolloutPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rollout.Close() }()
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacement.ProviderProcess = &holder
 	t.Run("old record is not replacement proof", func(t *testing.T) {
+		home := newCodexRecoveryHome(t)
+		replacement, _, rolloutPath := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: home})
+		replacement = codexRecoveryAttempt(replacement, "78787878-7878-4787-8787-787878787878")
+		openCodexRecoveryRollout(t, rolloutPath)
 		if _, err := proveCodexReplacement(replacement); err == nil {
 			t.Fatal("old ready record replaced launch and process proof")
 		}
 	})
 	t.Run("wrong home", func(t *testing.T) {
-		env := maps.Clone(closed.TargetEnv)
-		env["CODEX_HOME"] = t.TempDir()
-		changed := codexRecoveryTicketWithEnv(t, closed, env)
-		if err := proveCodexExited(changed); err == nil {
+		home := newCodexRecoveryHome(t)
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home, declaredHome: newCodexRecoveryHome(t)})
+		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("changed CODEX_HOME passed")
 		}
 	})
 	t.Run("wrong cwd", func(t *testing.T) {
-		changed := closed
-		changed.Cwd = t.TempDir()
-		changed.CwdIdentity = mustStableTreeIdentity(t, changed.Cwd)
-		if err := proveCodexExited(changed); err == nil {
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t), rolloutCwd: t.TempDir()})
+		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("rollout from another working directory passed")
 		}
 	})
 	t.Run("daemon shape", func(t *testing.T) {
-		changed := closed
-		changed.PreSpawnAcquire = true
-		if err := proveCodexExited(changed); err == nil {
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t)})
+		closed.PreSpawnAcquire = true
+		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("daemon capture passed embedded proof")
 		}
 	})
 	t.Run("wrapped shape", func(t *testing.T) {
-		changed := closed
-		changed.Wrapper = &launch.Wrapper{}
-		if err := proveCodexExited(changed); err == nil {
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t)})
+		closed.Wrapper = &launch.Wrapper{}
+		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("wrapped capture passed embedded proof")
 		}
 	})
 	t.Run("generation", func(t *testing.T) {
-		changed := replacement
-		changed.RecoveryAttempt.PreviousGeneration = changed.LaunchNonce
-		if _, err := proveCodexReplacement(changed); err == nil {
+		replacement, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: newCodexRecoveryHome(t)})
+		replacement = codexRecoveryAttempt(replacement, replacement.LaunchNonce)
+		if _, err := proveCodexReplacement(replacement); err == nil {
 			t.Fatal("matching old and new generations passed")
 		}
 	})
@@ -243,33 +228,20 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 
 // Review finding: The managed Codex recovery design makes two open user rollouts ambiguous, so they must not prove a replacement.
 func TestCodexRecoveryRejectsDuplicateOpenRollouts(t *testing.T) {
-	_, replacement, home, latest, _ := newCodexRecoveryFixture(t)
+	home := newCodexRecoveryHome(t)
+	replacement, _, latest := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: home})
+	replacement = codexRecoveryAttempt(replacement, "78787878-7878-4787-8787-787878787878")
 	paths, err := filepath.Glob(filepath.Join(filepath.Dir(latest), "rollout-*.jsonl"))
 	if err != nil || len(paths) != 2 {
 		t.Fatalf("rollout fixtures = %v, %v", paths, err)
 	}
 	for _, path := range paths {
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = f.Close() }()
+		openCodexRecoveryRollout(t, path)
 	}
-	holder, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacement.ProviderProcess = &holder
-	lockPath := codexWriterLockPath(home, codexRecoveryThread)
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := amqlock.WithExclusiveFileLock(lockPath, func() error {
+	holdCodexRecoveryLock(t, home, func() error {
 		if _, err := proveCodexReplacement(replacement); err == nil {
 			t.Fatal("two open top-level rollouts proved a replacement")
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 }

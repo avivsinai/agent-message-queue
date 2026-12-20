@@ -25,15 +25,28 @@ func ResumeProven(provider string) bool {
 	return provider == ClaudeProvider || provider == PiProvider
 }
 
+// ErrResumeProofUnavailable marks a failed provider-specific resume proof.
+var ErrResumeProofUnavailable = errors.New("resume proof unavailable")
+
 // ResumeProofSupported admits a ticket to backend-specific runtime proof.
 // Embedded Codex uses rollout and lock proof; daemon capture remains refused.
 func ResumeProofSupported(ticket ExecutionTicket) bool {
-	return ResumeProven(ticket.Provider) || ticket.Provider == CodexProvider && ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire && ticket.Wrapper == nil &&
-		(ticket.ConversationID != "" || ticket.State == ExecutionAcknowledged)
+	return ResumeProven(ticket.Provider) || embeddedCodexExecutionProven(ticket)
 }
 
-func codexResumeProofFailure(ticket ExecutionTicket, err error) bool {
-	return ticket.Provider == CodexProvider && err != nil && strings.HasPrefix(err.Error(), "runtime conversation evidence unavailable for codex:")
+// embeddedCodexExecutionProven accepts the state PrepareExecution persists
+// for embedded Codex. The provider process must equal the backend's exec holder.
+func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
+	if ticket.Provider != CodexProvider || ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil ||
+		ticket.LaunchNonce == "" || ticket.ProviderProcess == nil || ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
+		return false
+	}
+	holder := ticket.SeatExecHolder()
+	return holder != nil && sameProcessHolder(*holder, *ticket.ProviderProcess)
+}
+
+func executionProviderReady(ticket ExecutionTicket) bool {
+	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket)
 }
 
 func seatReplaceRecoveryRemedy(session, handle string) string {
@@ -177,10 +190,10 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	holderState, _ := InspectHolder(anchor.Exec)
 	if v.dead {
 		waitingCapture := t.Handle != replacement && t.ConversationID == "" && ticketNamesConversation(t, record)
-		if t.RecoveryAttempt == nil && t.State != ExecutionAcknowledged && !waitingCapture {
+		if t.RecoveryAttempt == nil && !executionProviderReady(t) && !waitingCapture {
 			return seat, fmt.Errorf("previous exec did not acknowledge the saved session")
 		}
-		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && t.State != ExecutionAcknowledged {
+		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && !executionProviderReady(t) {
 			return seat, fmt.Errorf("replacement exited without acknowledging its conversation")
 		}
 		if holderState != LeaseStale {
@@ -503,7 +516,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		}
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && (codexResumeProofFailure(seat.ticket, err) || !ResumeProofSupported(seat.ticket)) {
+			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && (errors.Is(err, ErrResumeProofUnavailable) || !ResumeProofSupported(seat.ticket)) {
 				result.Remedy = seatReplaceRecoveryRemedy(r.Session, seat.ticket.Handle)
 			}
 			if seat.ticket.RecoveryAttempt != nil {
@@ -597,7 +610,7 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []pla
 	waitRequest.Context = ctx
 	for {
 		live, err := b.inspectSeat(waitRequest, binding, s.agent, v.pane, t.Handle)
-		if err == nil && live.ticket.TmuxPane != nil && live.ticket.State == ExecutionAcknowledged && live.view.generation == plan.LaunchNonce {
+		if err == nil && live.ticket.TmuxPane != nil && executionProviderReady(live.ticket) && live.view.generation == plan.LaunchNonce {
 			break
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
@@ -632,7 +645,7 @@ func (b *TmuxBackend) finishSeat(r ReconcileRequest, lease *Lease, binding Bindi
 		return err
 	}
 	completed := self.ticket
-	if self.view.generation != lease.LaunchNonce() || completed.State != ExecutionAcknowledged {
+	if self.view.generation != lease.LaunchNonce() || !executionProviderReady(completed) {
 		return errors.New("replacement generation is unconfirmed")
 	}
 	attempt := completed.RecoveryAttempt

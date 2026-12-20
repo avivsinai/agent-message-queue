@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+func realCodexSpawnExecution(ticket ExecutionTicket) bool {
+	holder := ticket.SeatExecHolder()
+	return ticket.Provider == CodexProvider && ticket.State == ExecutionSpawnAttempted && ticket.LaunchNonce != "" &&
+		ticket.ProviderProcess != nil && holder != nil && sameProcessHolder(*holder, *ticket.ProviderProcess)
+}
+
 // A fresh Codex ticket has no ConversationID, so its generation and Rex
 // holder must identify the ready conversation record.
 func TestTicketNamesConversationFirstGenerationCodexRex(t *testing.T) {
@@ -53,6 +59,24 @@ func newFirstGenerationCodexRexFixture(t *testing.T) *rexRecoveryFixture {
 	for _, handle := range handles {
 		fixture.acknowledge(t, handle, fixture.pane(t, handle))
 	}
+	initial := map[string]bool{}
+	for _, pane := range fake.launched().Panes {
+		initial[pane.ID] = true
+	}
+	fake.onProcess = func(block string) {
+		if initial[block] {
+			return
+		}
+		initial[block] = true
+		handle := ""
+		for _, pane := range fake.launched().Panes {
+			if pane.ID == block {
+				handle = pane.Label
+			}
+		}
+		fixture.replaced = append(fixture.replaced, handle)
+		fixture.acknowledge(t, handle, block)
+	}
 	ticket, err := LoadExecutionTicket(request.Root, "codex-worker")
 	if err != nil {
 		t.Fatal(err)
@@ -74,23 +98,24 @@ func syncFirstGenerationCodexRexHolder(t *testing.T, fixture *rexRecoveryFixture
 	})
 }
 
-// A closed first-generation Codex seat must name the fresh-seat remedy.
-func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
+// Review finding: Real embedded Codex execution stays spawn_attempted; Rex must recover and confirm that state.
+func TestRexEmbeddedCodexRecoverySucceeds(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
 	syncFirstGenerationCodexRexHolder(t, fixture)
-	fixture.request.CheckSeatRuntime = func(ExecutionTicket, SeatRuntimeState) (string, error) {
-		t.Fatal("unsupported Codex ticket reached runtime proof")
-		return "", nil
+	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatReplacement && !realCodexSpawnExecution(ticket) {
+			return "", errors.New("replacement execution is not proven")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
 	}
 	got, err := Reconcile(fixture.request)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || got.Outcome != OutcomeRecovered || len(fixture.replaced) != 1 {
+		t.Fatalf("result=%+v replaced=%v error=%v", got, fixture.replaced, err)
 	}
-	wantReason := "seat codex-worker: runtime conversation evidence unavailable for codex; start fresh with amq launch seat replace --session collab --handle codex-worker"
-	wantRemedy := "amq launch seat replace --session collab --handle codex-worker"
-	if got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired || got.Reason != wantReason || got.Remedy != wantRemedy || len(fixture.replaced) != 0 {
-		t.Fatalf("result=%+v replaced=%v, want exact refusal %q and remedy %q", got, fixture.replaced, wantReason, wantRemedy)
+	ticket, err := LoadExecutionTicket(fixture.request.Root, "codex-worker")
+	if err != nil || !realCodexSpawnExecution(ticket) {
+		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
 	}
 }
 
@@ -99,24 +124,11 @@ func TestRexEmbeddedCodexProofRunsBeforeReplacement(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
 	syncFirstGenerationCodexRexHolder(t, fixture)
-	fixture.editTicket(t, "codex-worker", func(ticket *ExecutionTicket) {
-		ticket.ConversationID = testConversationID
-		_, executable := testExecutable(t, CodexProvider)
-		plan, err := NewCodexAdapter(executable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{
-			Handle: ticket.Handle, AMQExecutable: ticket.AMQExecutable, SessionRoot: ticket.SessionRoot,
-			ProjectRoot: ticket.ProjectRoot, Cwd: ticket.Cwd, LaunchNonce: ticket.LaunchNonce, ResumePolicy: ResumeEnabled},
-			Conversation: ConversationIdentity{Provider: CodexProvider, ID: testConversationID}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ticket.TargetArgv, ticket.DynamicArgv = plan.Argv, plan.DynamicArgv
-		ticket.State, ticket.Reason = ExecutionAcknowledged, "acknowledged"
-	})
 	called := false
 	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
 			called = true
-			return "", errors.New("runtime conversation evidence unavailable for codex: proof refused")
+			return "", errors.Join(ErrResumeProofUnavailable, errors.New("proof refused"))
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
@@ -129,8 +141,8 @@ func TestRexEmbeddedCodexProofRunsBeforeReplacement(t *testing.T) {
 	}
 }
 
-// Rex restart adoption reports the same proof gap without a stale conversation clause.
-func TestRexFirstGenerationCodexAdoptionRefusal(t *testing.T) {
+// Review finding: A restarted Rex layout must admit the real embedded Codex execution shape before any pane changes.
+func TestRexEmbeddedCodexAdoptionSucceeds(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.restart(t, "", false)
 	fixture.fake.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", "")
@@ -149,8 +161,7 @@ func TestRexFirstGenerationCodexAdoptionRefusal(t *testing.T) {
 	request := fixture.request
 	request.Context = context.Background()
 	adopted, evidence, err := adoptRestartedLayout(request, lease, fixture.backend, fixture.backend.Detect(), binding, LauncherRex)
-	want := "a seat cannot come back after the restart: seat codex-worker: runtime conversation evidence unavailable for codex"
-	if adopted != nil || err != nil || evidence != want {
-		t.Fatalf("adopted=%+v evidence=%q error=%v, want exact evidence %q", adopted, evidence, err, want)
+	if adopted == nil || err != nil || evidence != "" {
+		t.Fatalf("adopted=%+v evidence=%q error=%v", adopted, evidence, err)
 	}
 }
