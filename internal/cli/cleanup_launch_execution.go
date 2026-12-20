@@ -75,5 +75,8 @@ func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ig
 	if err := launch.ClearExecutionForCleanup(root, lease, target); err != nil {
 		return ActionRequiredError("preserve native execution: %v", err)
 	}
+	if err := launch.RemoveStartupSignalFiles(target.Ticket); err != nil {
+		return ActionRequiredError("native execution cleared; remove its startup signal residue: %v", err)
+	}
 	return output(true)
 }

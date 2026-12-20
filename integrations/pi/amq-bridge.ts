@@ -2756,6 +2756,16 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 	}
 }
 
+// hasStartupWakeDialog protects the launch-owned hold from every Pi marker.
+function hasStartupWakeDialog(file: string): boolean {
+	try {
+		const current = JSON.parse(fs.readFileSync(file, "utf8"));
+		return current?.schema === 1 && current?.event === "Startup";
+	} catch {
+		return false;
+	}
+}
+
 // openWakeDialog installs the marker by an exclusive temp file and a rename,
 // without fsync: the marker is advisory, and the prompt is rendering. It
 // returns the bytes it installed, or "" when it installed none.
@@ -2772,11 +2782,17 @@ function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string
 		session_generation: owner?.generation || undefined,
 		prompt_id: promptId,
 	};
+	const file = path.join(dir, WAKE_DIALOG);
+	if (hasStartupWakeDialog(file)) return "";
 	const temp = path.join(dir, `.wake.dialog.tmp.${process.pid}.${randomUUID()}`);
 	const text = `${JSON.stringify(marker)}\n`;
 	try {
 		fs.writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
-		fs.renameSync(temp, path.join(dir, WAKE_DIALOG));
+		if (hasStartupWakeDialog(file)) {
+			fs.unlinkSync(temp);
+			return "";
+		}
+		fs.renameSync(temp, file);
 		return text;
 	} catch {
 		try {
