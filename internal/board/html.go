@@ -52,6 +52,7 @@ func loadPageTemplate() *template.Template {
 		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
 		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
 		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
+		"reservedNameError": func() string { return NewTeamReservedNameError("__NAME__") },
 	}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn

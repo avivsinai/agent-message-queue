@@ -22,7 +22,18 @@ const (
 var (
 	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamNamePattern  = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
 )
+
+func newTeamReservedNames() []string {
+	return append([]string{"collab"}, fsq.BaseOwnsDirNames()...)
+}
+
+// NewTeamReservedNameError is the one reserved-name message shared by the
+// server and the browser's early validation.
+func NewTeamReservedNameError(name string) string {
+	return fmt.Sprintf("team name %q is reserved", name)
+}
 
 // NormalizeTeamName derives the default name from a repository alias and
 // applies the same validation as an explicitly supplied team name.
@@ -66,8 +77,8 @@ func ValidateTeamName(name string) error {
 			return fmt.Errorf("invalid team name %q", name)
 		}
 	}
-	if name == "collab" || fsq.BaseOwnsDirName(name) {
-		return fmt.Errorf("team name %q is reserved", name)
+	if slices.Contains(newTeamReservedNames(), name) {
+		return fmt.Errorf("%s", NewTeamReservedNameError(name))
 	}
 	return nil
 }
@@ -158,6 +169,8 @@ type NewTeamView struct {
 	MaxCoders         int                 `json:"max_coders"`
 	MissionCharacters int                 `json:"mission_max_characters"`
 	NameBytes         int                 `json:"name_max_bytes"`
+	NamePattern       string              `json:"name_pattern"`
+	ReservedNames     []string            `json:"reserved_names"`
 	Repositories      []newTeamRepository `json:"repositories"`
 }
 
@@ -307,6 +320,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
+		NamePattern: newTeamNamePattern, ReservedNames: newTeamReservedNames(),
 		Repositories: []newTeamRepository{},
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
