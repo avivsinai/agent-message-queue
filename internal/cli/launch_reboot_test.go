@@ -31,6 +31,8 @@ type rebootFixtureBackend struct {
 	afterCreate     func(launch.CreateRequest)
 }
 
+func (*rebootFixtureBackend) SupportsJoinJournal() bool { return true }
+
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
 	profile := launch.TmuxProfile()
 	return launch.DetectResult{Available: true, Profile: profile, Effective: profile.Capabilities, HostIdentity: "host:test", InstanceIdentity: "socket:test"}

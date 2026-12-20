@@ -896,8 +896,19 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 	}
 	result.Backend = backendName
-	joinJournal := joinBinding != nil &&
-		(backendName == LauncherTMux || backendName == LauncherRex || backendName == LauncherGhostty)
+	joinJournal := false
+	switch backend.(type) {
+	case *TmuxBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherTMux
+	case *RexBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherRex
+	case *GhosttyBackend:
+		joinJournal = joinBinding != nil && backendName == LauncherGhostty
+	}
+	if compatible, ok := backend.(interface{ SupportsJoinJournal() bool }); ok && compatible.SupportsJoinJournal() {
+		joinJournal = joinBinding != nil &&
+			(backendName == LauncherTMux || backendName == LauncherRex || backendName == LauncherGhostty)
+	}
 	persistCandidate := func(candidate BindingRecord) error {
 		candidate.BootID = journal.BootID
 		candidate.CallerContext = cloneCallerContext(request.CallerContext)
