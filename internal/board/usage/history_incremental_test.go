@@ -489,7 +489,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			}
 			var countStore *historyIdentityCountingStore
-			var historyStore edge.HistoryPersistence = store
+			historyStore := edge.HistoryPersistence(store)
 			if tc.settleAfterMerge {
 				countStore = &historyIdentityCountingStore{HistoryPersistence: store}
 				historyStore = countStore
