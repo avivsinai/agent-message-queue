@@ -111,15 +111,16 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	}
 	// Review finding: an explicit reserved name also needs the reservation
 	// reason and the --name remedy, rather than the generic payload error.
+	const wantReservedError = `team name "meta" is reserved; pass --name`
 	_, err = teamNewRequest(teamNewOptions{name: "meta", coders: -1}, defaults, true, repository)
-	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), `team name "meta" is reserved`) || !strings.Contains(err.Error(), "pass --name") {
-		t.Fatalf("reserved explicit name error = %v", err)
+	if exitcode.GetExitCode(err) != 2 || err.Error() != wantReservedError {
+		t.Fatalf("reserved explicit name error = %v, want %q", err, wantReservedError)
 	}
 	// Review finding: a reserved derived name failed with the generic decode
 	// error and no --name remedy.
 	_, err = teamNewRequest(teamNewOptions{coders: -1}, defaults, true, board.TeamRepository{Name: "meta"})
-	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), `team name "meta" is reserved`) || !strings.Contains(err.Error(), "pass --name") {
-		t.Fatalf("reserved derived name error = %v", err)
+	if exitcode.GetExitCode(err) != 2 || err.Error() != wantReservedError {
+		t.Fatalf("reserved derived name error = %v, want %q", err, wantReservedError)
 	}
 	// Review finding: --coders 0 with saved coder defaults said "require
 	// --coders" although --coders was given.

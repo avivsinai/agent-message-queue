@@ -55,8 +55,7 @@ func NormalizeTeamName(repositoryName string) (string, error) {
 	return name, nil
 }
 
-// ValidateTeamName checks a normalized team name and identifies reserved
-// aliases so the caller can suggest a different --name.
+// ValidateTeamName checks a normalized team name and identifies reserved aliases.
 func ValidateTeamName(name string) error {
 	if len(name) == 0 || len(name) > newTeamNameMaxBytes {
 		return fmt.Errorf("invalid team name %q", name)
@@ -68,7 +67,7 @@ func ValidateTeamName(name string) error {
 		}
 	}
 	if name == "collab" || fsq.BaseOwnsDirName(name) {
-		return fmt.Errorf("team name %q is reserved; pass --name with a non-reserved value", name)
+		return fmt.Errorf("team name %q is reserved", name)
 	}
 	return nil
 }

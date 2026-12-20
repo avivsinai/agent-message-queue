@@ -224,8 +224,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		if err != nil {
 			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 		}
-	}
-	if err := board.ValidateTeamName(name); err != nil {
+	} else if err := board.ValidateTeamName(name); err != nil {
 		return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 	}
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: repository.Name, Mission: mission, Seats: seats, Launcher: launcher}
