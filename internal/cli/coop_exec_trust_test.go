@@ -253,6 +253,13 @@ func TestCodex164StartupNeedsTrustAndNativeHookReview(t *testing.T) {
 				byCwd[link] = fmt.Sprintf(tc.linkHooks, link)
 			}
 			bin := fakeCodexForTest(t, filepath.Dir(config), tc.version, byCwd, tc.requirements, tc.config)
+			if tc.kind == wakeStartupKindUpdate {
+				// Update-marker cases need a newer cache; otherwise the cache itself rules out the prompt.
+				cache := fmt.Sprintf(`{"latest_version":"0.180.0","last_checked_at":%q,"dismissed_version":null}`, time.Now().UTC().Format(time.RFC3339))
+				if err := os.WriteFile(filepath.Join(filepath.Dir(config), codexVersionFile), []byte(cache), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := syncStartupDialogMarker(h.root, "codex", bin, args, false); err != nil {
 				t.Fatal(err)
 			}
