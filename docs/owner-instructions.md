@@ -457,6 +457,17 @@ promises; `--all` includes closed promises and `--instruction` selects one
 instruction. Add, re-date, and close require the instruction's assignee and
 the exact `--expected` action ID.
 
+A non-merge, non-revert commit reachable from the selected base can propose a
+close with an exact `Delivers: <instruction-message-id>` trailer. `amq
+instruction promise evidence --json` lists these proposals without writing.
+Its positive day window and commit cap bound the Git read; reaching the cap is
+an error. An instruction with multiple open promises produces a review row,
+not an implicit choice. The assignee confirms a proposal with `promise close
+--delivers <full-commit-sha>` and the exact `--expected` action ID. The writer
+revalidates the commit, trailer, reachability, and single open promise before
+the normal lifecycle compare-and-swap. The existing `close_reason` stores the
+short commit ID and subject. No schema or automatic close path changes.
+
 Each re-date requires a reason and appends the previous due time to history.
 From the third re-date onward, the reader requires a non-empty escalation ID
 and stores it as given. A missing ID makes only that instruction a history
