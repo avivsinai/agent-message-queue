@@ -604,9 +604,9 @@ func startupDialogMarkerFor(binaryPath string, args []string, wd string, recorde
 	}
 	installed, known := codexInstalledVersion(binaryPath)
 	cacheRuledOut := codexUpdatePromptRuledOut(installed, known)
-	// The verified releases before hook review keep the trust and version
-	// cache decision.
-	if known && codexUpdateVersionVerified(installed) && codexVersionNewer(codexHookReviewSince, installed) {
+	// Releases with the cache rule that predate hook review keep the trust
+	// and version cache decision.
+	if known && codexUpdateCacheRuleApplies(installed) && codexVersionNewer(codexHookReviewSince, installed) {
 		return startupDialogMarkerDecision(harness, dir, trust, cacheRuledOut)
 	}
 	// Any other release may review hooks after its trust screen. It starts
