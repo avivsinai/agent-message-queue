@@ -32,6 +32,9 @@ func (s Snapshot) requestIndexFor(m *RequestMemo) requestIndex {
 	m.reset(s.Generation)
 	if m.index == nil {
 		x := newRequestIndex(s)
+		if err := s.EvidenceError(); err != nil {
+			return x
+		}
 		x.s = Snapshot{} // The caller supplies the current read context on each projection.
 		m.index = &x
 	}
