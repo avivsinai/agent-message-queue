@@ -9,7 +9,8 @@ share one directory:
   [`integrations/pi/amq-bridge.ts`](../integrations/pi/amq-bridge.ts).
 
 They never talk directly. Every fact crosses the filesystem as a complete,
-atomically published file or as an fsynced line. Anyone can implement either
+atomically published file or as an fsynced line; the activity stream, which
+is evidence of nothing, is appended without fsync. Anyone can implement either
 side from this document.
 
 ## Identity and layout
@@ -256,7 +257,8 @@ only as a regular file in a plain `activity/` directory (never through a
 symlink), skips lines that do not parse, carry another protocol, or name
 another session, and never writes it. A bridge
 without this file simply exports no activity. The stream is evidence of
-nothing: it never decides a request outcome.
+nothing: it never decides a request outcome. The extension appends it without
+fsync, so a crash can lose its last records.
 
 ## `bridge.liveness`
 
@@ -320,9 +322,10 @@ for the opt-in owner-input capture consent channel; they never carry prompt
 content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
-start token of its pid. It runs `amq coop parent-start --json` once when the
-bridge starts. If the command fails, the bridge omits the field and the wake
-checks only whether the pid is running. The heartbeat's pid, token when
+start token of its pid. It runs `amq coop parent-start --json` once, without
+waiting, when the extension loads. A record written before the command
+finishes, or after it fails, omits the field, and the wake then checks only
+whether the pid is running. The heartbeat's pid, token when
 present, and generation identify one process. Another generation's ask
 supplies no identity for that heartbeat.
 

@@ -15,12 +15,6 @@ try {
 	throw new Error("Pi approval tests require @earendil-works/pi-tui. Run npm ci --legacy-peer-deps --ignore-scripts from the repository root.", { cause });
 }
 
-mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
-	assert.equal(command, "amq");
-	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
-	return JSON.stringify("12345.000000000");
-});
-
 type ActionGateFixture = {
 	calls: { args: string[]; options: Record<string, unknown>; body: string }[];
 	reply: unknown;
@@ -101,6 +95,11 @@ mock.method(childProcess, "execFile", (
 		return child;
 	}
 	assert.equal(command, "amq");
+	if (args[0] === "coop") {
+		assert.deepEqual(args, ["coop", "parent-start", "--json"]);
+		queueMicrotask(() => callback(null, JSON.stringify("12345.000000000"), ""));
+		return {} as childProcess.ChildProcess;
+	}
 	assert.deepEqual(args.slice(0, 4), ["--no-update-check", "gate", "check", "--json"]);
 	const fixture = actionGateFixtures.get(options.cwd ?? "") ?? { calls: [], reply: { decision: "allow" } };
 	return {
@@ -286,6 +285,9 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	const register = mod?.registerAmqBridge ?? registerAmqBridge;
 	const bridge = host ? register(pi as never, host(root)) : undefined;
 	if (!host) (mod?.default ?? amqPiBridge)(pi as never);
+	const waitFor = async (cond: () => boolean) => {
+		for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+	};
 	const emit = async (name: string, event: object = {}) => {
 		for (const h of handlers.get(name) ?? []) await h({ type: name, ...event }, ctx);
 	};
@@ -357,8 +359,27 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 				.map((l) => JSON.parse(l));
 		},
 		hasReceipt: (ref: string) => fs.existsSync(path.join(dir, "receipts", `${ref}.json`)),
-		async waitFor(cond: () => boolean) {
-			for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+		waitFor,
+		// activity reads the activity records once until accepts them: a pi
+		// handler only queues its record for the bridge's writer.
+		async activity(until: (rows: Record<string, string>[]) => boolean): Promise<Record<string, string>[]> {
+			const read = () => {
+				let data = "";
+				try {
+					data = fs.readFileSync(path.join(dir, "activity", "pi-session-1.jsonl"), "utf8");
+				} catch {
+					// Not written yet.
+				}
+				return data.split("\n").flatMap((l) => {
+					try {
+						return [JSON.parse(l)];
+					} catch {
+						return [];
+					}
+				});
+			};
+			await waitFor(() => until(read()));
+			return read();
 		},
 		async done() {
 			await emit("session_shutdown", { reason: "quit" });
@@ -693,6 +714,8 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 	fs.copyFileSync(path.join(GOLDEN, "receipts", `${ORPHAN}.json`), path.join(h.dir, "receipts", `${ORPHAN}.json`));
 	aged(h.dir, ORPHAN);
 
+	// The start token is read without blocking when the extension loads.
+	await new Promise((r) => setImmediate(r));
 	await h.start();
 	try {
 		// The adapter's request bytes (asserted by the Go golden test),
@@ -1408,28 +1431,41 @@ test("an old adapter's requests are refused with one upgrade notice in pi", asyn
 });
 
 // Pre-merge review: truncating the activity file at a run start dropped the
-// run before it, whose end the session mirror had not read yet.
-test("a run start past the size cap keeps the run before it", async () => {
+// run before it, whose end the session mirror had not read yet. Field
+// profiles of large pi sessions: the synchronous activity append froze typing
+// in pi, so handlers now only queue records, and the writer keeps seq order
+// across the trim.
+test("a run start past the size cap keeps the run before it, in seq order", async () => {
 	const h = harness();
 	await h.start();
+	const file = path.join(h.dir, "activity", "pi-session-1.jsonl");
+	const run = async (tools: number) => {
+		await h.emit("agent_start");
+		const big = "x".repeat(48000);
+		for (let i = 0; i < tools; i++) {
+			await h.emit("tool_execution_end", { toolCallId: `c${i}`, toolName: "read", result: { content: [{ type: "text", text: big }] }, isError: false });
+		}
+		await h.emit("message_end", assistantMessage("answer"));
+		await h.emit("agent_before_settle", { outcome: "completed" });
+		await h.emit("agent_settled", { aborted: false });
+	};
+	await run(1);
+	await run(90);
 	await h.emit("agent_start");
-	const big = "x".repeat(48000);
-	for (let i = 0; i < 90; i++) {
-		await h.emit("tool_execution_end", { toolCallId: `c${i}`, toolName: "read", result: { content: [{ type: "text", text: big }] }, isError: false });
-	}
-	await h.emit("message_end", assistantMessage("first answer"));
-	await h.emit("agent_before_settle", { outcome: "completed" });
-	await h.emit("agent_settled", { aborted: false });
-	await h.emit("agent_start");
+	await h.emit("message_end", userMessage("next"));
+	assert.equal(fs.existsSync(file) ? fs.statSync(file).size : 0, 0, "a pi handler wrote activity on pi's thread");
+	await h.emit("session_shutdown", { reason: "quit" });
 	const lines = fs
-		.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
+		.readFileSync(file, "utf8")
 		.trim()
 		.split("\n")
 		.map((l) => JSON.parse(l));
 	const kinds = lines.map((l) => l.kind);
 	assert.equal(kinds[0], "run_start");
-	assert.deepEqual(kinds.slice(-3), ["assistant", "settled", "run_start"]);
-	assert.notEqual(lines[0].run, lines[lines.length - 1].run);
+	assert.deepEqual(kinds.slice(-4), ["assistant", "settled", "run_start", "user"]);
+	assert.deepEqual(new Set(lines.map((l) => l.run)).size, 2);
+	assert.match(lines[0].run, /-r2$/);
+	assert.deepEqual(lines.map((l) => l.seq - lines[0].seq), lines.map((_, i) => i));
 	await h.done();
 });
 
@@ -1445,11 +1481,7 @@ test("session activity is recorded to activity/<session_id>.jsonl", async () => 
 	await h.emit("turn_end", { turnIndex: 0 });
 	await h.emit("agent_before_settle", { outcome: "completed" });
 	await h.emit("agent_settled", { aborted: false });
-	const lines = fs
-		.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-		.trim()
-		.split("\n")
-		.map((l) => JSON.parse(l));
+	const lines = await h.activity((rows) => rows.at(-1)?.kind === "settled");
 	assert.deepEqual(
 		lines.map((l) => [l.kind, l.text, l.tool, l.status]),
 		[
@@ -1517,12 +1549,8 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 				["completed", "HOST RESULT"],
 			],
 		);
-		const activity = fs
-			.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((l) => JSON.parse(l));
-		assert.equal(activity.find((l) => l.kind === "user").id, REF);
+		const activity = await h.activity((rows) => rows.at(-1)?.kind === "settled");
+		assert.equal(activity.find((l) => l.kind === "user")?.id, REF);
 
 		busy = true;
 		h.publish(OTHER, "second task", h.generation());
@@ -1562,11 +1590,7 @@ test("a host request's ref tags only its own user message", async () => {
 			await h.emit("message_start", userMessage(text));
 			await h.emit("message_end", userMessage(text));
 		}
-		const users = fs
-			.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((l) => JSON.parse(l))
+		const users = (await h.activity((rows) => rows.filter((l) => l.kind === "user").length === 2))
 			.filter((l) => l.kind === "user")
 			.map((l) => [l.text, l.id ?? ""]);
 		assert.deepEqual(users, [
@@ -1762,11 +1786,7 @@ test("a granted task's tool calls ask the person at the terminal until the perso
 
 		await h.emit("message_start", userMessage(h.sent[0].content as string));
 		await h.emit("message_end", userMessage(h.sent[0].content as string));
-		const activity = fs
-			.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line));
+		const activity = await h.activity((rows) => rows.some((row) => row.kind === "user"));
 		assert.deepEqual(activity.filter((row) => row.kind === "user").map((row) => [row.id, row.text]), [[REF, "remote task"]]);
 		h.answer = () => "yes";
 		const input = { command: "ls -la" };
