@@ -269,7 +269,7 @@ states `Consultant: advice only by instruction; it can still edit files in
 not approvals. Mission goes only to the lead. Team records keep followers in
 request order with `role: "consultant"`; a consultant is never a coder.
 Schema-1 browser actions are unchanged. The New team form has no consultant
-control yet.
+control.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.

@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/team"
@@ -128,6 +132,17 @@ func TestTeamNewRequestReplacesAndClearsConsultants(t *testing.T) {
 	}
 }
 
+func TestTeamNewRequestCoderCountKeepsConsultant(t *testing.T) {
+	request := consultantWriterRequest()
+	defaults := teamDefaults{Launcher: request.Launcher, Seats: []board.TeamCreateSeat{request.Seats[0], request.Seats[1], request.Seats[2]}}
+	for _, coders := range []int{0, 1} {
+		got, err := teamNewRequest(teamNewOptions{coders: coders}, defaults, true, consultantWriterRepository(t.TempDir()))
+		if err != nil || len(got.Seats) != coders+2 || got.Seats[len(got.Seats)-1].Type != "consultant" {
+			t.Fatalf("--coders %d request = %+v, err=%v", coders, got, err)
+		}
+	}
+}
+
 func TestTeamConsultantPreviewAndRecordUseRequestOrder(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	writeTeamNewHostID(t)
@@ -219,6 +234,50 @@ func TestTeamNewActionIDRejectsConsultantChanges(t *testing.T) {
 	}
 }
 
+func TestTeamNewBrowserConsultantRefused(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	request.Seats = append(request.Seats, board.TeamCreateSeat{Type: "consultant", Harness: "pi", Model: "openai/gpt-5.5:high"})
+	rawRequest, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "consultant seats in a new team need the writer, which ships separately"
+	authority := &teamNewBrowserAuthority{}
+	_, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.Reason != want {
+		t.Fatalf("browser Preview reason = %q, want %q", result.Reason, want)
+	}
+	preview := teamNewBrowserPreview{ActionID: fixture.answer.ActionID, PreviewedAt: fixture.env.Now().Format(time.RFC3339Nano),
+		ConfirmationDigest: strings.Repeat("a", 64), Request: string(rawRequest)}
+	started := startTeamNewBrowserRequest(t, authority, fixture, preview, string(rawRequest))
+	if started.Reason != want {
+		t.Fatalf("browser Start reason = %q, want %q", started.Reason, want)
+	}
+	_, err = authority.signoffDigest(t.Context(), fixture.store, fixture.env, teamNewBrowserStartQuery(t, preview, string(rawRequest)), "credential")
+	if err == nil || err.Error() != want {
+		t.Fatalf("browser sign-off error = %v, want %q", err, want)
+	}
+	body, err := json.Marshal(map[string]string{"action": board.ActionTeamCreatePreview, "payload": string(rawRequest)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "127.0.0.1:8080"
+	httpRequest := httptest.NewRequest(http.MethodPost, "http://"+host+"/read/actions", bytes.NewReader(body))
+	httpRequest.Header.Set("Origin", "http://"+host)
+	httpRequest.Header.Set("Content-Type", "application/json")
+	httpRequest.Header.Set("X-AMQ-Write-Token", "fixture-write")
+	response := httptest.NewRecorder()
+	live := board.Live{WriteToken: "fixture-write", Submit: ownerAnswer(t.Context(), fixture.store, fixture.env)}
+	live.Handler("read", host).ServeHTTP(response, httpRequest)
+	var posted board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &posted); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusConflict || posted.Reason != want || posted.ID != "" {
+		t.Fatalf("consultant Preview POST = %d, %+v", response.Code, posted)
+	}
+}
+
 func TestTeamNewConsultantRealPrepareMatchesAcrossSetupAndSubmit(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	var defaultsOutput bytes.Buffer
@@ -263,5 +322,13 @@ func TestTeamNewConsultantRealPrepareMatchesAcrossSetupAndSubmit(t *testing.T) {
 	stored, err := team.List(fixture.base)
 	if err != nil || len(stored) != 1 || len(stored[0].Coders) != 2 || stored[0].Coders[1].Role != "consultant" || stored[0].Coders[1].Worktree != stored[0].Repo {
 		t.Fatalf("launched consultant record = %+v, %v", stored, err)
+	}
+	sendCount, err := os.ReadFile(teamTestEvidence("send-count"))
+	if err != nil || string(sendCount) != "1" {
+		t.Fatalf("Mission send count = %q, err=%v", sendCount, err)
+	}
+	mission, err := os.ReadFile(teamTestEvidence("mission"))
+	if err != nil || !strings.Contains(string(mission), "alpha-consultant-1") {
+		t.Fatalf("lead Mission lacks consultant instruction: %q, %v", mission, err)
 	}
 }

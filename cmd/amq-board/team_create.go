@@ -1290,12 +1290,14 @@ Quality is not optional: a change that misses one of these is not done.`
 
 func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) string {
 	brief := request.Mission + "\n\n"
-	consultants := 0
 	var consultantHandles []string
-	for i, seat := range request.Seats {
-		if i > 0 && seat.Type == "consultant" {
-			consultants++
-			consultantHandles = append(consultantHandles, fmt.Sprintf("%s-consultant-%d", request.Name, consultants))
+	if request.SchemaVersion == 2 {
+		if allocations, err := allocateTeamCreateSeats(request); err == nil {
+			for _, allocation := range allocations {
+				if allocation.Seat.Type == "consultant" {
+					consultantHandles = append(consultantHandles, allocation.Handle)
+				}
+			}
 		}
 	}
 	if len(consultantHandles) != 0 {

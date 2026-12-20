@@ -203,6 +203,17 @@ func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreate
 	return request, nil
 }
 
+// ValidateBrowserTeamCreateRequest keeps consultant creation out of the
+// browser until its form presents the consultant authority statement.
+func ValidateBrowserTeamCreateRequest(request TeamCreateRequest) error {
+	for _, seat := range request.Seats {
+		if seat.Type == "consultant" {
+			return errors.New("consultant seats in a new team need the writer, which ships separately")
+		}
+	}
+	return nil
+}
+
 func decodeTeamCreateSeats(fields map[string]json.RawMessage, request *TeamCreateRequest) error {
 	rawSeats, present := fields["seats"]
 	if !present || bytes.Equal(bytes.TrimSpace(rawSeats), []byte("null")) {
