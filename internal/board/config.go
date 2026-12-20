@@ -82,9 +82,7 @@ func DefaultFileConfig() FileConfig {
 type rawConfig struct {
 	Pages       *[]string `json:"pages"`
 	LandingView *string   `json:"landing_view"`
-	NavLayout   *string   `json:"nav_layout"`
 	Title       *string   `json:"title"`
-	Appearance  *string   `json:"appearance"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -104,6 +102,7 @@ type rawConfig struct {
 	DailyDigest           *string           `json:"daily_digest"`
 	OwnerQuestionReminder *string           `json:"owner_question_reminder"`
 	ObligationMaxAge      *string           `json:"obligation_max_age"`
+	RetroMail             *bool             `json:"retro_mail"`
 	DecidedWindow         *string           `json:"decided_window"`
 	OwnerAudit            *rawOwnerAudit    `json:"owner_audit"`
 	Notifications         *rawNotifications `json:"notifications"`
@@ -246,14 +245,6 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.Board.DisplayTitle = title
 		}
 	}
-	if raw.Appearance != nil {
-		switch *raw.Appearance {
-		case "light", "dark", "system":
-			cfg.Board.Appearance = *raw.Appearance
-		default:
-			warn("%s: key %q: %q is not \"light\", \"dark\", or \"system\"; this key ignored", path, "appearance", *raw.Appearance)
-		}
-	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
@@ -372,9 +363,6 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 	if raw.Title != nil {
 		warn("%s: title may be set only in the user file; ignored", path)
 	}
-	if raw.Appearance != nil {
-		warn("%s: appearance may be set only in the user file; ignored", path)
-	}
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)
 	}
@@ -423,6 +411,20 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	pagesChanged, landingChanged := false, false
+	if raw.Pages != nil {
+		var mapped []string
+		mapped, pagesChanged = migrateRetiredPages(*raw.Pages)
+		raw.Pages = &mapped
+	}
+	if raw.LandingView != nil {
+		var mapped string
+		mapped, landingChanged = migrateRetiredPage(*raw.LandingView)
+		raw.LandingView = &mapped
+	}
+	if pagesChanged || landingChanged {
+		warn("%s: retired page IDs mapped to current HTML views", path)
+	}
 	landingFitsPages := false
 	if raw.Pages != nil && raw.LandingView != nil {
 		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
@@ -443,15 +445,6 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
 		} else {
 			cfg.Board.LandingView = *raw.LandingView
-		}
-	}
-	if raw.NavLayout != nil {
-		cfg.Deprecations = append(cfg.Deprecations, path+": nav_layout is deprecated; the sidebar is always used")
-		switch *raw.NavLayout {
-		case "top", "sidebar":
-			// Accepted for compatibility; no stored setting remains.
-		default:
-			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
 		}
 	}
 	setDuration := func(name string, v *string, dst *time.Duration) {
@@ -495,10 +488,14 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	}
 	if v := raw.ObligationMaxAge; v != nil {
 		if _, err := ParseDuration(*v); err != nil {
+			cfg.RejectedKeys = append(cfg.RejectedKeys, "obligation_max_age")
 			warn("%s: obligation_max_age %q is not a duration; ignored", path, *v)
 		} else {
 			cfg.Board.ObligationMaxAge = *v
 		}
+	}
+	if raw.RetroMail != nil {
+		cfg.Board.RetroMail = *raw.RetroMail
 	}
 	if v := raw.DecidedWindow; v != nil {
 		if d, err := ParseDuration(*v); err != nil || d < time.Minute {
@@ -530,6 +527,44 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.ReadyToMergeWaitsH = *g.ReadyToMergeWaitsOnHuman
 		}
 	}
+}
+
+var retiredPageViewIDs = map[string]string{
+	"home": "inbox", "decisions": "inbox", "requests": "inbox",
+	"coders": "team", "floor": "team",
+	"projects": "flow", "roadmap": "flow", "history": "flow",
+	"instructions": "orders", "models": "cost", "sources": "status",
+}
+
+func migrateRetiredPage(id string) (string, bool) {
+	mapped, ok := retiredPageViewIDs[id]
+	if !ok {
+		return id, false
+	}
+	return mapped, true
+}
+
+func migrateRetiredPages(pages []string) ([]string, bool) {
+	mapped := append([]string(nil), pages...)
+	changed := false
+	for index, id := range mapped {
+		var retired bool
+		mapped[index], retired = migrateRetiredPage(id)
+		changed = changed || retired
+	}
+	if !changed {
+		return mapped, false
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(mapped))
+	for _, id := range mapped {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, true
 }
 
 func validatePages(pages []string) error {

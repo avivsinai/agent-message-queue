@@ -39,7 +39,7 @@ const inbox = {dataset:{writeToken:"token"}, querySelector(selector){
     "[data-away-start-at]":startField, "[data-away-until]":untilField}[selector] || null;
 }, querySelectorAll(){return [result];}};
 const context = {writeToken:"token", confirmedAt:Date.now(), freshnessWindow:60, say(){},
-  document:{getElementById(id){return id === "view-inbox" ? inbox : null;}},
+  document:{getElementById(id){return id === "inbox" ? inbox : null;}},
   window:{location:{reload(){context.reloads++;}}}, reloads:0,
   async fetch(url, init){requests.push({url, init});return {ok:true, json:async()=>({ok:true})};}};
 context.globalThis = context;

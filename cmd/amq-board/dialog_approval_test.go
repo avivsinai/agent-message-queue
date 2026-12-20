@@ -90,13 +90,13 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 	f.env.Now = func() time.Time { return f.now }
 	f.dialogLive = &board.Live{WriteToken: "fixture-write-authority", Now: f.env.Now, Ctx: t.Context(), Logf: func(string, ...any) {},
 		Load:    func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-		Build:   func(context.Context, board.FileConfig, bool) board.Model { return f.build() },
+		Build:   func(context.Context, board.FileConfig) board.Model { return f.build() },
 		Dialogs: f.read, Dialog: ownerDialog(t.Context(), f.boardStore, f.env, openGateApproval, f.ownerRead)}
 	f.dialogLive.SetSignoffKey(&f.key, func(context.Context) *passkey.Key { return &f.key })
 	f.dialogLive.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
 		return bindDialogSignoff(model, q, credentialID, openGateApproval)
 	}
-	f.dialogLive.Refresh(t.Context(), false)
+	f.dialogLive.Refresh(t.Context())
 	return f
 }
 
@@ -283,7 +283,7 @@ func TestDialogIPv4OnlyRenderedDenyRecordsDenial(t *testing.T) {
 	// #2792 review: removing Allow left Deny carrying Allow's option number.
 	f := newSignedDialogFixture(t)
 	f.dialogLive.SignoffReason = board.SignoffIPv4OnlyReason
-	f.dialogLive.Refresh(t.Context(), false)
+	f.dialogLive.Refresh(t.Context())
 	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
 	pageResponse := httptest.NewRecorder()
 	handler.ServeHTTP(pageResponse,

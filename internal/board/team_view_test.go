@@ -102,7 +102,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	// This fixture has no native observation, so the requested label is intentional.
-	for _, expected := range []string{"id=\"team/alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · provider/builder-model requested · not yet reported", "provider/builder-model", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#view-inbox\">Answer in the Inbox</a>", "station-waits"} {
+	for _, expected := range []string{"id=\"team/alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · provider/builder-model requested · not yet reported", "provider/builder-model", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#inbox\">Answer in the Inbox</a>", "station-waits"} {
 		if !strings.Contains(html.String(), expected) {
 			t.Errorf("Team HTML lacks %q", expected)
 		}

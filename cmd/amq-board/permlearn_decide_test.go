@@ -48,6 +48,27 @@ func withRealPermlearnQuestion(f *answerFixture) {
 	f.opener = record.Question.ID
 }
 
+// Review finding: the production read must attach metadata to a real permission question.
+func TestGateApprovalsAttachesPermissionQuestion(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "permlearn", withRealPermlearnQuestion,
+		func(f *answerFixture) { f.useAMQRead = true })
+	t.Setenv("HOME", f.home)
+	model := f.model
+	if err := gateApprovals(t.Context(), &model, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range model.Inbox.Items {
+		if item.Kind != "question" || !strings.HasSuffix(item.ID, "#"+f.opener) {
+			continue
+		}
+		if item.Permission == nil || item.Permission.Pattern != "go test" || item.Permission.Project != "source" {
+			t.Fatalf("permission metadata = %+v", item.Permission)
+		}
+		return
+	}
+	t.Fatalf("permission question is missing from the Inbox: %+v", model.Inbox.Items)
+}
+
 func writeRealPermlearnRule(f *answerFixture, rule string) {
 	learningStore, err := openBoardLearningStore(f.rootDir)
 	if err != nil {

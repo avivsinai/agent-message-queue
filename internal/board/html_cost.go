@@ -15,6 +15,7 @@ import (
 // model and per seat over the longest window, and each account's limits.
 // Every figure is the text view's wording of the published usage view.
 type pageCost struct {
+	Outcomes      modelsPage
 	Headline      string
 	Quotas        []quotaItem
 	FleetTokens   string
