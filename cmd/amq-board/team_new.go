@@ -27,7 +27,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
-const teamNewDefaultMission = "Read the project and report the first verified next step. Do not change files."
+const (
+	teamNewDefaultMission = "Read the project and report the first verified next step. Do not change files."
+	teamNewNameMaxBytes   = 40
+)
 
 type teamNewOptions struct {
 	name, repo, lead, harness, coderModel, launcher, mission string
@@ -149,6 +152,32 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))
 }
 
+func defaultTeamNewName(repositoryName string) (string, error) {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(repositoryName) {
+		valid := r >= 'a' && r <= 'z' || r >= '0' && r <= '9'
+		if !valid {
+			if b.Len() == 0 || lastDash {
+				continue
+			}
+			b.WriteByte('-')
+			lastDash = true
+			continue
+		}
+		b.WriteRune(r)
+		lastDash = false
+	}
+	name := strings.Trim(b.String(), "-")
+	if len(name) > teamNewNameMaxBytes {
+		name = strings.Trim(name[:teamNewNameMaxBytes], "-")
+	}
+	if name == "" {
+		return "", exitcode.UsageError("cannot derive a team name from repository %q; pass --name", repositoryName)
+	}
+	return name, nil
+}
+
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
@@ -184,6 +213,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i] = template
 		}
 	}
+	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
+		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require --coders")
+	}
 	for i := range coderSeats {
 		if options.harness != "" {
 			coderSeats[i].Harness = options.harness
@@ -217,7 +249,10 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
-		name = repository.Name
+		name, err = defaultTeamNewName(repository.Name)
+		if err != nil {
+			return board.TeamCreateRequest{}, err
+		}
 	}
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: repository.Name, Mission: mission, Seats: seats, Launcher: launcher}
 	raw, err := json.Marshal(request)
@@ -412,8 +447,8 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
-		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
+	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
+		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(writer, "Trust token: %s\n", preview.TrustToken); err != nil {
@@ -477,7 +512,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	flags := flag.NewFlagSet("amq-board team new", flag.ContinueOnError)
 	var options teamNewOptions
-	flags.StringVar(&options.name, "name", "", "team name (defaults to repository name)")
+	flags.StringVar(&options.name, "name", "", "team name (defaults to a normalized repository name)")
 	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path")
 	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id")
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
