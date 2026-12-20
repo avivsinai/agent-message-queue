@@ -5,17 +5,13 @@ package cli
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -742,124 +738,72 @@ func TestLaunchSeatAddAdvancesGeneration(t *testing.T) {
 	if after.EffectiveGeneration() == before.EffectiveGeneration() {
 		t.Fatalf("generation stayed %q", after.EffectiveGeneration())
 	}
+	if first.Generation != after.EffectiveGeneration() {
+		t.Fatalf("result generation = %q, binding generation = %q", first.Generation, after.EffectiveGeneration())
+	}
 	stale, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "other", adapter: "claude", generation: before.EffectiveGeneration()})
 	if err != nil || stale.Reason != "generation_mismatch" || stale.DeclarationWritten {
 		t.Fatalf("stale generation add = %+v, error=%v", stale, err)
+	}
+	second, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "other", adapter: "claude", generation: first.Generation})
+	if err != nil || second.ExitCode != 0 || !second.DeclarationWritten {
+		t.Fatalf("chained generation add = %+v, error=%v", second, err)
 	}
 }
 
 // A retry minted a new nonce instead of reusing the journal one, blocking recovery of the open journal.
 func TestLaunchSeatAddRetryReusesJournalNonce(t *testing.T) {
-	project, declaration := prepareSeatAddCLI(t)
-	original, err := os.ReadFile(declaration)
+	project, _ := prepareSeatAddCLI(t)
+	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
+	backend.created = 0
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	seatAddReconcileCrashHook = func(stage string) error {
+		if stage == "journal_written" {
+			return errors.New("injected crash after journal write")
+		}
+		return nil
+	}
+	t.Cleanup(func() { seatAddReconcileCrashHook = nil })
+	first, firstErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if firstErr == nil || !first.DeclarationWritten || backend.created != 0 {
+		t.Fatalf("journal crash = %+v, error=%v, creates=%d", first, firstErr, backend.created)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, err := launch.AppendProjectAgentDeclaration(original, "claude", json.RawMessage(`{"adapter":"claude","command":["claude"],"handle":"worker","resume_policy":"resume"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := setupWriteAtomicIfChanged(project, setupConfigPath, updated, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := launch.ParseProjectConfig(declaration, updated)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
-	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	root, err := fsq.OpenDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"), identity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	request, err := sessionLaunchRequest(project, "collab", root, cfg)
+	journal, err := launch.LoadJournal(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
 	binding, err := launch.LoadBinding(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	journalNonce := "22222222-2222-4222-8222-222222222222"
-	if binding.EffectiveGeneration() == journalNonce {
-		t.Fatal("test nonce must differ from the binding")
+	if journal.JoinBinding == nil || journal.JoinBinding.LaunchNonce != binding.LaunchNonce || journal.LaunchNonce == binding.LaunchNonce {
+		t.Fatalf("crash journal nonce=%q binding=%q join=%+v", journal.LaunchNonce, binding.LaunchNonce, journal.JoinBinding)
 	}
-	lease, err := launch.AcquireLease(root, journalNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding.Revision = binding.LaunchNonce
-	binding.LaunchNonce = journalNonce
-	if err := launch.WriteBinding(root, lease, binding); err != nil {
-		t.Fatal(err)
-	}
-	request.DryRun = true
-	request.HeldLease = lease
-	preview, err := launch.Reconcile(request)
-	if err != nil || preview.Plan == nil {
-		t.Fatalf("journal plan = %+v, error=%v", preview, err)
-	}
-	planDigest, err := preview.Plan.SemanticDigest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conversation, err := launch.LoadConversation(root, "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	agents := slices.Clone(preview.Agents)
-	for i := range agents {
-		agents[i].Code = 0
-		agents[i].Reason = ""
-	}
-	journal, err := launch.NewLaunchJournal(request, launch.LauncherTMux, backend.Detect(), *preview.Plan, planDigest, journalNonce, agents, []launch.ConversationRecord{conversation, {Version: launch.ConversationVersion, Handle: "worker", State: launch.CapturePending, LaunchNonce: journalNonce}}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	canonicalProject, err := filepath.EvalSymlinks(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectSum := sha256.Sum256([]byte(canonicalProject))
-	sessionSum := sha256.Sum256([]byte("collab"))
-	sessionName := fmt.Sprintf("amq-%s-%s-%s-%s", filepath.Base(canonicalProject), hex.EncodeToString(projectSum[:5]), "collab", hex.EncodeToString(sessionSum[:4]))
-	joinBinding := binding
-	joinBinding.Resources.Resources = append([]launch.ResourceIdentity{
-		{OpaqueID: "tmux:v1:session:$1:" + sessionName},
-		{OpaqueID: "tmux:v1:epoch:1234"},
-		{OpaqueID: "tmux:v1:start:1000"},
-	}, joinBinding.Resources.Resources...)
-	if err := launch.WriteBinding(root, lease, joinBinding); err != nil {
-		t.Fatal(err)
-	}
-	journal.JoinBinding = &joinBinding
-	journal.JoinKept = []string{"claude"}
-	if err := launch.WriteJournal(root, lease, journal); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
+	journalNonce := journal.LaunchNonce
+	seatAddReconcileCrashHook = nil
 	backend.afterCreate = func(create launch.CreateRequest) {
 		if !create.JoinRetry || len(create.Plan.Agents) == 0 || create.Plan.Agents[0].LaunchNonce != journalNonce {
 			t.Errorf("join retry = %v, plan=%+v", create.JoinRetry, create.Plan.Agents)
 		}
 	}
-	launchIsTerminal = func() bool { return true }
-	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
-	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
-	if err != nil || result.ExitCode != 0 || result.Outcome == string(launch.OutcomeNoAction) {
-		t.Fatalf("journal retry = %+v, error=%v", result, err)
+	second, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
+	if err != nil || second.ExitCode != 0 || second.Outcome == string(launch.OutcomeNoAction) || second.Generation != journalNonce {
+		t.Fatalf("journal retry = %+v, error=%v", second, err)
 	}
 	if _, err := launch.LoadJournal(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("journal remains after retry: %v", err)
 	}
-	registered, err := config.LoadConfig(filepath.Join(sessionRoot, "meta", "config.json"))
+	registered, err := config.LoadConfig(filepath.Join(root.Base(), "meta", "config.json"))
 	if err != nil || !slices.Contains(registered.Agents, "worker") {
 		t.Fatalf("session roster = %+v, error=%v", registered, err)
 	}

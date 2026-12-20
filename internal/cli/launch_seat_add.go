@@ -373,6 +373,14 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, nil
 	}
 	result.Backend = launched.Backend
+	if err == nil && launched.AggregateCode == 0 {
+		current, loadErr := launch.LoadBinding(pinned)
+		if loadErr != nil {
+			err = loadErr
+		} else {
+			result.Generation = current.EffectiveGeneration()
+		}
+	}
 	if err != nil {
 		result.ExitCode = GetExitCode(err)
 		if result.ExitCode == 0 {
