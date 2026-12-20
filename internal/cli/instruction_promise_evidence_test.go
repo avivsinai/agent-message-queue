@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 var deliveryEvidenceFileSeq atomic.Uint64
@@ -115,6 +117,41 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	if _, err := runDeliveryEvidenceList(t, root, repo, "--base", "missing"); err == nil || !strings.Contains(err.Error(), "base") {
 		t.Fatalf("missing base error = %v", err)
 	}
+
+	// Review finding: a real later revert has no Delivers trailer, so subject
+	// filtering alone must not leave the original delivery eligible.
+	runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "revert", "--no-edit", delivered)
+	if rows, err := runDeliveryEvidenceList(t, root, repo); err != nil || len(rows) != 0 {
+		t.Fatalf("evidence after later revert = %#v, %v", rows, err)
+	}
+
+	// Review finding: the shared Git output bound needs an actionable usage
+	// error instead of an unrelated repository-not-found error.
+	largeMessage := filepath.Join(repo, "large-message.txt")
+	if err := os.WriteFile(largeMessage, []byte(strings.Repeat("x", 2<<20)+"\n\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "-F", largeMessage)
+	if _, err := runDeliveryEvidenceList(t, root, repo); err == nil || !strings.Contains(err.Error(), "Git output limit") ||
+		!strings.Contains(err.Error(), "narrow --days") {
+		t.Fatalf("Git output limit error = %v", err)
+	}
+
+	// Review finding: workspace executable safety failures must retain their
+	// typed refusal rather than becoming a missing-repository result.
+	fakeBin := filepath.Join(repo, "bin")
+	if err := os.Mkdir(fakeBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "git"), []byte("#!/bin/sh\nexit 99\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, err = runDeliveryEvidenceList(t, root, repo)
+	var worktreeErr *workspace.WorktreeError
+	if !errors.As(err, &worktreeErr) || worktreeErr.Code != "worktree_executable_contained" {
+		t.Fatalf("workspace safety error = %#v, %v", worktreeErr, err)
+	}
 }
 
 func TestInstructionPromiseEvidenceLeavesPromiseChoiceOpen(t *testing.T) {
@@ -147,6 +184,14 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 		root, id, current := seedInstructionPromiseCLI(t)
 		repo := newDeliveryEvidenceRepo(t)
 		sha := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
+		for _, extra := range [][]string{{"--repo", repo}, {"--base", "other"}} {
+			args := []string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
+				"--reason", "manual proof", "--json", id, "1"}
+			if _, _, err := captureEnvOutput(t, func() error { return runInstruction(append(args, extra...)) }); err == nil ||
+				!strings.Contains(err.Error(), "--repo and --base require --delivers") {
+				t.Fatalf("flags without --delivers (%v) = %v", extra, err)
+			}
+		}
 		stdout, stderr, err := captureEnvOutput(t, func() error {
 			return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
 				"--repo", repo, "--base", "main", "--delivers", sha, "--json", id, "1"})
@@ -186,7 +231,12 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	wrongTrailer := commitDeliveryEvidence(t, repo, "feat: wrong delivery", "not-"+id)
 	commits := map[string]string{"unreachable": unreachable, "merge": merge, "revert": revert, "wrong trailer": wrongTrailer}
 
-	for _, kind := range []string{"stale expected ID", "wrong promise", "unreachable", "merge", "revert", "wrong trailer", "multiple promises"} {
+	refusals := map[string]string{
+		"stale expected ID": "stale", "wrong promise": "exactly one open promise", "unreachable": "not reachable",
+		"merge": "is a merge", "revert": "is a merge, a revert", "wrong trailer": "no exact Delivers trailer",
+		"multiple promises": "exactly one open promise", "reverted": "was reverted",
+	}
+	for _, kind := range []string{"stale expected ID", "wrong promise", "unreachable", "merge", "revert", "wrong trailer", "reverted", "multiple promises"} {
 		t.Run(kind, func(t *testing.T) {
 			expected, number, sha := current, "1", valid
 			switch kind {
@@ -194,13 +244,24 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 				expected = "stale-id"
 			case "wrong promise":
 				number = "2"
+			case "reverted":
+				// Review finding: close must detect a later real revert even
+				// though Git does not copy the original Delivers trailer.
+				runDeliveryEvidenceGit(t, repo, "-c", "maintenance.auto=false", "revert", "--no-edit", valid)
 			case "multiple promises":
-				if _, _, err := captureEnvOutput(t, func() error {
+				sha = commitDeliveryEvidence(t, repo, "feat: re-land delivery", id)
+				stdout, _, err := captureEnvOutput(t, func() error {
 					return runInstruction([]string{"promise", "add", "--root", root, "--me", "lead", "--expected", current, "--json", id,
 						"--text", "second result", "--due", "2026-12-17T18:00:00Z"})
-				}); err != nil {
+				})
+				if err != nil {
 					t.Fatal(err)
 				}
+				var added instructionMutationResult
+				if err := json.Unmarshal([]byte(stdout), &added); err != nil {
+					t.Fatal(err)
+				}
+				expected = added.ActionID
 			default:
 				sha = commits[kind]
 			}
@@ -212,8 +273,8 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 				return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", expected,
 					"--repo", repo, "--base", "main", "--delivers", sha, "--json", id, number})
 			})
-			if err == nil {
-				t.Fatal("invalid delivery close succeeded")
+			if err == nil || !strings.Contains(err.Error(), refusals[kind]) {
+				t.Fatalf("invalid delivery close error = %v, want %q", err, refusals[kind])
 			}
 			_, lifecycle, projectErr := instruction.Project(openInstructionTestRoot(t, root), "", id)
 			if projectErr != nil {
@@ -229,4 +290,5 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 			}
 		})
 	}
+
 }

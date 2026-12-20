@@ -177,6 +177,9 @@ func runInstructionPromiseWrite(operation string, args []string) error {
 		body = *reason
 	}
 	var delivery *instructionPromiseDelivery
+	if operation == "close" && *delivers == "" && (*repo != "." || *base != "main") {
+		return UsageError("--repo and --base require --delivers")
+	}
 	if operation == "close" && *delivers != "" {
 		if body != "" {
 			return UsageError("--delivers and --reason are mutually exclusive")

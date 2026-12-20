@@ -75,11 +75,19 @@ func deliveryBaseSHA(repo, base string) (string, error) {
 		return "", UsageError("--base must not be empty")
 	}
 	if _, err := runDeliveryGit(repo, "rev-parse", "--git-dir"); err != nil {
-		return "", NotFoundError("delivery repository %q is not a Git repository", repo)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return "", NotFoundError("delivery repository %q is not a Git repository", repo)
+		}
+		return "", fmt.Errorf("inspect delivery Git repository: %w", err)
 	}
 	out, err := runDeliveryGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}")
 	if err != nil {
-		return "", NotFoundError("delivery base %q was not found", base)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return "", NotFoundError("delivery base %q was not found", base)
+		}
+		return "", fmt.Errorf("resolve delivery base: %w", err)
 	}
 	sha := strings.TrimSpace(string(out))
 	if len(sha) != 40 {
@@ -126,7 +134,11 @@ func deliveryCommitBySHA(repo, value string) (deliveryCommit, error) {
 	}
 	resolved, err := runDeliveryGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", value+"^{commit}")
 	if err != nil {
-		return deliveryCommit{}, NotFoundError("delivery commit %q was not found", value)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return deliveryCommit{}, NotFoundError("delivery commit %q was not found", value)
+		}
+		return deliveryCommit{}, fmt.Errorf("resolve delivery commit: %w", err)
 	}
 	sha := strings.TrimSpace(string(resolved))
 	out, err := runDeliveryGit(repo, "show", "--no-show-signature", "-s",
@@ -139,6 +151,15 @@ func deliveryCommitBySHA(repo, value string) (deliveryCommit, error) {
 		return deliveryCommit{}, fmt.Errorf("delivery commit metadata is incomplete")
 	}
 	return deliveryCommit{SHA: sha, Parents: strings.Fields(string(fields[0])), Subject: string(fields[1]), Trailers: splitDeliveryTrailers(string(fields[2]))}, nil
+}
+
+func deliveryReverted(repo, baseSHA, commitSHA string) (bool, error) {
+	out, err := runDeliveryGit(repo, "log", "--max-count=1", "--fixed-strings",
+		"--grep=This reverts commit "+commitSHA, "--format=%H", commitSHA+".."+baseSHA, "--")
+	if err != nil {
+		return false, fmt.Errorf("check later delivery reverts: %w", err)
+	}
+	return len(bytes.TrimSpace(out)) != 0, nil
 }
 
 func deliveryCommitMatches(commit deliveryCommit, base, instructionID string) bool {
@@ -186,6 +207,13 @@ func verifyDeliveryClose(root *fsq.DeliveryRoot, namespace, id string, number in
 	if !deliveryCommitMatches(commit, root.Base(), id) {
 		return "", UsageError("delivery commit %s is a merge, a revert, or has no exact Delivers trailer for %s", commit.SHA, id)
 	}
+	reverted, err := deliveryReverted(delivery.Repo, baseSHA, commit.SHA)
+	if err != nil {
+		return "", err
+	}
+	if reverted {
+		return "", UsageError("delivery commit %s was reverted on base %q", commit.SHA, delivery.Base)
+	}
 	_, lifecycle, err := instruction.Project(root, namespace, id)
 	if err != nil {
 		return "", err
@@ -215,7 +243,8 @@ func runInstructionPromiseEvidence(args []string) error {
 	session := fs.String("session", "", "Owner session under the resolved base root")
 	ignorePin := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction promise evidence [--repo .] [--base main] [--days 14] [--max-commits 1000] --json [options]",
-		"List commit-backed close proposals for open owner promises. This command never closes a promise.")
+		"List commit-backed close proposals for open owner promises. This command never closes a promise.",
+		"Evidence runs only at the owner terminal outside an agent session.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -255,6 +284,9 @@ func runInstructionPromiseEvidence(args []string) error {
 	out, err := runDeliveryGit(*repo, "log", "--no-show-signature", "--no-merges",
 		"--max-count="+strconv.Itoa(*maxCommits+1), "--since="+since, "--format="+format, baseSHA, "--")
 	if err != nil {
+		if errors.Is(err, workspace.ErrDeliveryEvidenceTooLarge) {
+			return UsageError("delivery evidence exceeds the Git output limit; narrow --days or reduce --max-commits")
+		}
 		return fmt.Errorf("read delivery evidence: %w", err)
 	}
 	commits, err := parseDeliveryLog(out)
@@ -298,7 +330,14 @@ func runInstructionPromiseEvidence(args []string) error {
 			if !ok {
 				continue
 			}
+			reverted, revertErr := deliveryReverted(*repo, baseSHA, commit.SHA)
+			if revertErr != nil {
+				return revertErr
+			}
 			seen[id] = true
+			if reverted {
+				break
+			}
 			entry := instructionPromiseEvidenceEntry{InstructionID: id, State: "close", Commit: commit.SHA,
 				Subject: commit.Subject, Proof: deliveryProof(commit)}
 			if len(openPromises) != 1 {
