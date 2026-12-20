@@ -725,7 +725,7 @@ func (b *GhosttyBackend) proveReplacement(ctx context.Context, r ReconcileReques
 		return "", err
 	}
 	if !executionProviderReady(t) || t.GhosttySeat == nil || t.GhosttySeat.Holder == nil {
-		return "", errors.New("replacement provider execution is not confirmed")
+		return "", errors.New("replacement provider is not acknowledged")
 	}
 	// The wrapper records its holder, may advance the state, and timestamps Pi dispatch.
 	// Everything else must still describe the command that went to this terminal.
