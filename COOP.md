@@ -576,7 +576,7 @@ required checks and approvals on that revision, then merges through the
 project's normal process. Record the resulting revision and observed outcome.
 
 At the end of a reporting period, run `amq-board sync` and
-`amq-board retro --since 14d`. Read time to first reply, time to closure
+`amq-board retro --since 7d`. Read time to first reply, time to closure
 and the count still open alongside history coverage. Give any follow-up
 improvement an owner. For a decision or a reversible ruling, follow
 [Ask the owner without stopping](skills/amq-cli/SKILL.md#ask-the-owner-without-stopping).

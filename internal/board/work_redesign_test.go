@@ -52,9 +52,10 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		}
 	}
 	t.Run("old Monday slot shows following Sunday", func(t *testing.T) {
-		monday := time.Date(2026, 12, 7, 6, 30, 0, 0, time.Local)
-		page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &monday}}, monday.Add(24*time.Hour))
-		want := clockWords(time.Date(2026, 12, 13, 6, 30, 0, 0, time.Local))
+		zone := time.UTC
+		monday := time.Date(2026, 12, 7, 6, 30, 0, 0, zone)
+		page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &monday}}, monday.Add(24*time.Hour), zone)
+		want := clockWords(time.Date(2026, 12, 13, 6, 30, 0, 0, zone))
 		if page.Next != want {
 			t.Fatalf("Next = %q, want %q", page.Next, want)
 		}

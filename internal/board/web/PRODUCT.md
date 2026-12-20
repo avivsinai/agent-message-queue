@@ -155,8 +155,8 @@ structured identity controls how source records are grouped.
   owner's time zone, at the first production sync or board read after the slot.
   The first Sunday after a stored Monday slot is due. Static HTML reads stored
   state without running it. Scheduled owner mail requires `retro_mail: true`
-  and is off by default. Run now uses the authenticated POST path, sends no mail, and
-  leaves the schedule anchor unchanged. Boards without full owner-write
+  and is off by default. Run now uses the authenticated POST path, sends no
+  mail, and leaves the schedule anchor unchanged. Boards without full owner-write
   authority hide it and refuse direct POSTs. A busy run reports that a retro
   run is in progress. Corrupt
   state and claims remain visible as sanitized errors.

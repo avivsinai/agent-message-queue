@@ -174,12 +174,10 @@ func retroDueSlot(last *time.Time, now time.Time, zone *time.Location) (time.Tim
 
 func retroLatestSlot(now time.Time, zone *time.Location) time.Time {
 	local := now.In(zone)
-	daysSinceSunday := int(local.Weekday())
-	day := local.AddDate(0, 0, -daysSinceSunday)
-	year, month, date := day.Date()
-	slot := time.Date(year, month, date, 6, 30, 0, 0, zone)
+	year, month, date := local.Date()
+	slot := time.Date(year, month, date-int(local.Weekday()), 6, 30, 0, 0, zone)
 	if local.Before(slot) {
-		slot = slot.AddDate(0, 0, -7)
+		slot = time.Date(year, month, date-int(local.Weekday())-7, 6, 30, 0, 0, zone)
 	}
 	return slot.UTC()
 }
