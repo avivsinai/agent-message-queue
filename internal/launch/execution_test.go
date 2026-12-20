@@ -184,7 +184,9 @@ func TestAcknowledgedRevertPreservesProofByAdapterMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				_, err = compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionAcknowledged, next, "spawn_failed", nil)
+				if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionAcknowledged, next, "spawn_failed", nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			reverted, err := LoadExecutionTicket(fixture.root, "claude")
 			if err != nil || reverted.State != next {
