@@ -12,7 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-// Review finding: PR 2797 review B2 found that launch wrote the Buzz roster outside zap admission; take admission before the roster write.
+// Review finding: PR 2797 review, blocker B2: launch wrote the Buzz roster outside zap admission; take admission before the roster write.
 func TestLinkHonorsZapAdmission(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

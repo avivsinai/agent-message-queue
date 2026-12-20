@@ -109,7 +109,11 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 		t.Fatalf("bindings = %+v, %v", all, err)
 	}
 	got := all[0]
-	if !got.Mailbox() || got.Root != root || got.Handle != "claude" || got.Name != link.Name || got.Harness != "claude" || got.HarnessSession == "" {
+	wantRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Mailbox() || got.Root != wantRoot || got.Handle != "claude" || got.Name != link.Name || got.Harness != "claude" || got.HarnessSession == "" {
 		t.Fatalf("mailbox binding = %+v", got)
 	}
 	roster, err := config.LoadConfig(filepath.Join(root, "meta", "config.json"))
@@ -256,7 +260,7 @@ func TestLaunchWithoutPhoneSetupWritesNothing(t *testing.T) {
 	}
 }
 
-// Review finding: PR 2797 review B1 found that a symlinked root could revive a detached seat; compare canonical root identities.
+// Review finding: PR 2797 review, blocker B1: a symlinked root could revive a detached seat; compare canonical root identities.
 func TestLaunchPhoneDetachWins(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
