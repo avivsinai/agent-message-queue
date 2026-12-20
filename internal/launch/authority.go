@@ -50,7 +50,7 @@ func plannedInputByKind(input *PlannedInitialInput) (initial, resume *InitialInp
 		return nil, nil
 	}
 	converted := &InitialInputRequest{Kind: input.Kind, SHA256: input.SHA256}
-	if input.Source == "resume" {
+	if input.Source == InputSourceResume {
 		return nil, converted
 	}
 	return converted, nil

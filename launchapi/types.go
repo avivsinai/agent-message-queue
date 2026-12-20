@@ -273,7 +273,6 @@ type ParticipantPreviewV1 struct {
 	Provider       string              `json:"provider,omitempty"`
 	Command        *CommandV1          `json:"command,omitempty"`
 	ResumePolicy   ResumePolicy        `json:"resume_policy,omitempty"`
-	ResumeInput    *InitialInputV1     `json:"resume_input,omitempty"`
 	Execution      *ExecutionOptionsV1 `json:"execution,omitempty"`
 	Worktree       *WorktreePreviewV1  `json:"worktree,omitempty"`
 	PlannedOutcome string              `json:"planned_outcome"`

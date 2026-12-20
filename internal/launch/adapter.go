@@ -269,7 +269,7 @@ func validateResumeInput(request PlanRequest, provider string) error {
 	return nil
 }
 
-func appendInitialInput(plan *AgentPlan, input *InitialInputRequest, source string) error {
+func appendInitialInput(plan *AgentPlan, input *InitialInputRequest, source InputSource) error {
 	if input == nil {
 		return nil
 	}

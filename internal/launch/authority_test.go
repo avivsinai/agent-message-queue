@@ -1,6 +1,8 @@
 package launch
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -297,42 +299,51 @@ func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
 	}
 }
 
-// Review finding: a resume plan with initial A and resume B showed both as resume.
-func TestPlanAuthorityLinesResumeShowsOnlyResume(t *testing.T) {
-	resumeDigest := "sha256:" + strings.Repeat("b", 64)
-	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{
-		Handle: "alice", Provider: "claude", Argv: []string{"claude"},
-		ResumePolicy: ResumeEnabled,
-		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: resumeDigest, Source: "resume"},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := strings.Join(lines, "\n")
-	if strings.Contains(joined, "initial") {
-		t.Fatalf("resume plan showed initial input: %q", joined)
-	}
-	if !strings.Contains(joined, "resume") || !strings.Contains(joined, resumeDigest) {
-		t.Fatalf("resume plan missing resume input: %q", joined)
-	}
-}
+// Regression (r5 should-fix 1): fresh and resume plans must label inputs by
+// adapter source, not by ResumePolicy inference. RED on aebbd3359.
+func TestAdapterInputSourceLabels(t *testing.T) {
+	project, executable := testExecutable(t, ClaudeProvider)
+	adapter := NewClaudeAdapter(executable)
+	request := planRequest(project, ClaudeProvider)
+	initialSum := sha256.Sum256([]byte("initial-prompt"))
+	resumeSum := sha256.Sum256([]byte("resume-prompt"))
+	request.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "initial-prompt", SHA256: "sha256:" + hex.EncodeToString(initialSum[:])}
+	request.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "resume-prompt", SHA256: "sha256:" + hex.EncodeToString(resumeSum[:])}
 
-// Review finding: a fresh default-policy plan showed the initial input as resume.
-func TestPlanAuthorityLinesFreshDefaultShowsOnlyInitial(t *testing.T) {
-	initialDigest := "sha256:" + strings.Repeat("a", 64)
-	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{
-		Handle: "alice", Provider: "claude", Argv: []string{"claude"},
-		ResumePolicy: ResumeEnabled,
-		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: initialDigest, Source: "initial"},
-	}}})
+	fresh, err := adapter.PlanFresh(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined := strings.Join(lines, "\n")
-	if strings.Contains(joined, "resume") {
-		t.Fatalf("fresh plan showed resume input: %q", joined)
+	fresh.Provider = ClaudeProvider
+	freshLines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{fresh}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(joined, "initial") || !strings.Contains(joined, initialDigest) {
-		t.Fatalf("fresh plan missing initial input: %q", joined)
+	freshText := strings.Join(freshLines, "\n")
+	if !strings.Contains(freshText, "initial_input") || !strings.Contains(freshText, "sha256:"+hex.EncodeToString(initialSum[:])) {
+		t.Fatalf("fresh plan missing initial input: %q", freshText)
+	}
+	if strings.Contains(freshText, "resume_input") {
+		t.Fatalf("fresh plan showed resume input: %q", freshText)
+	}
+
+	resume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest:  request,
+		Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume.Provider = ClaudeProvider
+	resumeLines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{resume}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeText := strings.Join(resumeLines, "\n")
+	if !strings.Contains(resumeText, "resume_input") || !strings.Contains(resumeText, "sha256:"+hex.EncodeToString(resumeSum[:])) {
+		t.Fatalf("resume plan missing resume input: %q", resumeText)
+	}
+	if strings.Contains(resumeText, "initial_input") {
+		t.Fatalf("resume plan showed initial input: %q", resumeText)
 	}
 }

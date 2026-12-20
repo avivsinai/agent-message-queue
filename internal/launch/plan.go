@@ -62,12 +62,31 @@ const (
 	InitialInputFile     InitialInputKind = "file"
 )
 
+// InputSource identifies which declared input the adapter appended.
+type InputSource string
+
+const (
+	InputSourceInitial InputSource = "initial"
+	InputSourceResume  InputSource = "resume"
+)
+
+// ValidateInputSource refuses unknown non-empty values.
+func ValidateInputSource(s InputSource) error {
+	switch s {
+	case "", InputSourceInitial, InputSourceResume:
+		return nil
+	default:
+		return fmt.Errorf("unknown input source %q", s)
+	}
+}
+
 type PlannedInitialInput struct {
 	Kind      InitialInputKind `json:"kind"`
 	SHA256    string           `json:"sha256"`
 	ArgvIndex int              `json:"argv_index"`
-	// Source records which declared input the adapter appended: "initial" or "resume".
-	Source string `json:"source,omitempty"`
+	// Source records which declared input the adapter appended.
+	// Empty (pre-Source journal) keeps the earlier ResumePolicy-based label.
+	Source InputSource `json:"source,omitempty"`
 }
 
 // Plan is the public, backend-independent execution contract. Nonce and

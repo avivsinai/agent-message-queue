@@ -349,7 +349,6 @@ type PreparedParticipant struct {
 	preSpawnAcquire bool
 	Command         *PrepareCommand         `json:"command,omitempty"`
 	ResumePolicy    ResumePolicy            `json:"resume_policy,omitempty"`
-	ResumeInput     *InitialInputRequest    `json:"resume_input,omitempty"`
 	Execution       PrepareExecutionOptions `json:"execution,omitempty"`
 	Worktree        *WorktreePlan           `json:"worktree,omitempty"`
 	PlannedOutcome  string                  `json:"planned_outcome"`

@@ -113,7 +113,7 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 		},
 		ConversationEnv: []string{sessionguard.PiSessionEnv},
 	}
-	if err := appendInitialInput(&plan, request.InitialInput, "initial"); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, InputSourceInitial); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -161,7 +161,7 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 		},
 		ConversationEnv: []string{sessionguard.PiSessionEnv},
 	}
-	if err := appendInitialInput(&plan, request.ResumeInput, "resume"); err != nil {
+	if err := appendInitialInput(&plan, request.ResumeInput, InputSourceResume); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
