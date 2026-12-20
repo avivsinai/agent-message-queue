@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,8 +62,9 @@ func TestTeamConsultantFleetAndDefaults(t *testing.T) {
 		request board.TeamCreateRequest
 		handles []string
 		program string
+		fixture string
 	}{
-		{name: "mixed", request: mixed, handles: []string{"alpha-lead", "alpha-consultant-1", "alpha-1", "alpha-2"}, program: "pi"},
+		{name: "mixed", request: mixed, handles: []string{"alpha-lead", "alpha-consultant-1", "alpha-1", "alpha-2"}, program: "pi", fixture: "testdata/team_consultant_fleet.json"},
 	}
 	for _, harness := range []string{"claude", "codex", "pi", "agy"} {
 		tests = append(tests, struct {
@@ -70,6 +72,7 @@ func TestTeamConsultantFleetAndDefaults(t *testing.T) {
 			request board.TeamCreateRequest
 			handles []string
 			program string
+			fixture string
 		}{name: harness, request: board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
 			Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "lead-model"}, {Type: "consultant", Harness: harness, Model: "consultant-model"}}},
 			handles: []string{"alpha-lead", "alpha-consultant-1"}, program: harness})
@@ -98,15 +101,16 @@ func TestTeamConsultantFleetAndDefaults(t *testing.T) {
 			if fleet.Agents[1].Worktree != nil || fleet.Agents[1].LaunchRole != "consultant" {
 				t.Fatalf("consultant launch shape = %+v", fleet.Agents[1])
 			}
-			if test.name == "mixed" {
-				want, err := os.ReadFile(filepath.Join("testdata", "team_consultant_fleet.json"))
+			if test.fixture != "" {
+				want, err := os.ReadFile(test.fixture)
 				if err != nil || !bytes.Equal(encoded, want) {
 					t.Fatalf("consultant fleet bytes differ from setup fixture: %v\n%s", err, encoded)
 				}
-				for i, path := range []string{"", "", ".worktrees/alpha-coder-1", ".worktrees/alpha-coder-2"} {
-					if i > 1 && (fleet.Agents[i].Worktree == nil || fleet.Agents[i].Worktree.Path != path) {
-						t.Fatalf("coder %d worktree = %+v", i, fleet.Agents[i].Worktree)
-					}
+			}
+			for i := 2; i < len(fleet.Agents); i++ {
+				path := fmt.Sprintf(".worktrees/%s-coder-%d", test.request.Name, i-1)
+				if fleet.Agents[i].Worktree == nil || fleet.Agents[i].Worktree.Path != path {
+					t.Fatalf("coder %d worktree = %+v", i, fleet.Agents[i].Worktree)
 				}
 			}
 		})
@@ -125,7 +129,7 @@ func TestTeamNewRequestReplacesAndClearsConsultants(t *testing.T) {
 	if err != nil || len(got.Seats) != 3 || got.Seats[1].Type != "coder" || got.Seats[2].Type != "coder" {
 		t.Fatalf("cleared request = %+v, err=%v", got, err)
 	}
-	// Review finding: team new reports a mixed none/value flag list as an invalid combination.
+	// Review finding: pre-merge review of this change found the mixed none/value error text ambiguous.
 	_, err = teamNewRequest(teamNewOptions{coders: -1, consultants: teamNewChoiceList{"none", "claude:x"}, explicit: map[string]bool{"consultant": true}}, defaults, true, consultantWriterRepository(t.TempDir()))
 	if err == nil || !strings.Contains(err.Error(), "none cannot be combined with another consultant") {
 		t.Fatalf("mixed none error = %v", err)
@@ -271,7 +275,7 @@ func TestTeamNewBrowserConsultantRefused(t *testing.T) {
 	}
 }
 
-func TestTeamNewConsultantRealPrepareMatchesAcrossSetupAndSubmit(t *testing.T) {
+func TestTeamNewConsultantRealPrepareAndApply(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	var defaultsOutput bytes.Buffer
 	if err := runTeamDefaults([]string{"--lead", "claude:claude-opus-5-5", "--coders", "1:codex:gpt-5.5",

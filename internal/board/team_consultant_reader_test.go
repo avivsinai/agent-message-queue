@@ -1,7 +1,6 @@
 package board
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,28 +18,21 @@ func TestTeamCreateSchemaTwoReadsConsultant(t *testing.T) {
 	}
 }
 
-func TestTeamCreateSchemaTwoRequiresCanonicalSeatOrder(t *testing.T) {
-	raw := `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"coder","harness":"codex","model":"coder-model"},{"type":"consultant","harness":"pi","model":"consultant-model"}],"launcher":"tmux"}`
-	_, err := DecodeTeamCreatePayload(raw)
-	if err == nil || err.Error() != "schema-2 seats must be ordered lead, consultants, then coders" {
-		t.Fatalf("noncanonical request error = %v", err)
-	}
-}
-
 func TestTeamCreateSchemaTwoRejectsUnavailableSeatTypes(t *testing.T) {
 	for _, test := range []struct {
-		seatType string
-		want     string
+		name string
+		raw  string
+		want string
 	}{
-		{seatType: "reviewer", want: "invalid schema-2 seat"},
-		{seatType: "researcher", want: "invalid schema-2 seat"},
-		{seatType: "builder", want: "invalid schema-2 seat"},
+		{name: "reviewer", raw: `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"reviewer","harness":"pi","model":"seat-model"}],"launcher":"tmux"}`, want: "invalid schema-2 seat"},
+		{name: "researcher", raw: `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"researcher","harness":"pi","model":"seat-model"}],"launcher":"tmux"}`, want: "invalid schema-2 seat"},
+		{name: "builder", raw: `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"builder","harness":"pi","model":"seat-model"}],"launcher":"tmux"}`, want: "invalid schema-2 seat"},
+		{name: "noncanonical order", raw: `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"coder","harness":"codex","model":"coder-model"},{"type":"consultant","harness":"pi","model":"consultant-model"}],"launcher":"tmux"}`, want: "schema-2 seats must be ordered lead, consultants, then coders"},
 	} {
-		t.Run(test.seatType, func(t *testing.T) {
-			raw := fmt.Sprintf(`{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":%q,"harness":"pi","model":"seat-model"}],"launcher":"tmux"}`, test.seatType)
-			_, err := DecodeTeamCreatePayload(raw)
+		t.Run(test.name, func(t *testing.T) {
+			_, err := DecodeTeamCreatePayload(test.raw)
 			if err == nil || err.Error() != test.want {
-				t.Fatalf("seat type %q error = %v, want %q", test.seatType, err, test.want)
+				t.Fatalf("%s error = %v, want %q", test.name, err, test.want)
 			}
 		})
 	}

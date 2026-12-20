@@ -55,7 +55,7 @@ func parseTeamDefaultCoders(value string) ([]board.TeamCreateSeat, error) {
 	harness, model, modelFound := strings.Cut(rest, ":")
 	count, err := strconv.Atoi(countText)
 	if !found || !modelFound || err != nil || count < 0 || count > board.TeamCreateMaxFollowers || harness == "" || model == "" {
-		return nil, errors.New("expected N:harness:full-model-id with N from 0 to 6")
+		return nil, fmt.Errorf("expected N:harness:full-model-id with N from 0 to %d", board.TeamCreateMaxFollowers)
 	}
 	seats := make([]board.TeamCreateSeat, 0, count)
 	for range count {

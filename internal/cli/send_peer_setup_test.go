@@ -81,6 +81,11 @@ func TestSetupSendPeersUsesDispatchLead(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"team-lead"}) {
 		t.Fatalf("non-first dispatch lead peers = %+v, err=%v", peers, err)
 	}
+	project.Agents = []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}
+	peers, err = setupSendPeers(project, "other-lead")
+	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"other-lead"}) {
+		t.Fatalf("explicit dispatch overrides first role lead: peers = %+v, err=%v", peers, err)
+	}
 }
 
 func TestSetupSendPeersRejectsInvalidDispatchLead(t *testing.T) {
@@ -90,7 +95,6 @@ func TestSetupSendPeersRejectsInvalidDispatchLead(t *testing.T) {
 	}{
 		{name: "missing", lead: "ghost", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
 		{name: "consultant", lead: "team-consultant-1", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
-		{name: "role mismatch", lead: "other-lead", want: "differs from first declared agent", agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}},
 		{name: "role lead after first without dispatch", lead: "", want: "move that seat first", agents: []launch.ProjectAgentConfig{{Handle: "team-coder"}, {Handle: "team-lead", Role: "lead"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

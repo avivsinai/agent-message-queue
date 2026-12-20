@@ -2,9 +2,14 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // Review finding: consultant setup uses the first declared team agent when no dispatch lead is configured.
@@ -24,7 +29,23 @@ func TestSetupPreviewAcceptsConsultantTeamFleet(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != "preview" || len(result.Preview.Agents) != 4 || result.Preview.Agents[0].Handle != "alpha-lead" || result.Preview.Agents[0].Role != "" {
-		t.Fatalf("consultant team setup preview = %+v", result.Preview)
+	if result.Status != "preview" {
+		t.Fatalf("consultant team setup status = %q", result.Status)
+	}
+	fleetData, err := os.ReadFile(fleet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := launch.ParseProjectConfig(fleet, fleetData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedAgents := slices.Clone(plan.Agents)
+	for i := range expectedAgents {
+		// The setup preview derives this field instead of serializing it.
+		expectedAgents[i].LaunchRole = ""
+	}
+	if !reflect.DeepEqual(result.Preview.Agents, expectedAgents) {
+		t.Fatalf("consultant team setup agents = %+v, want %+v", result.Preview.Agents, expectedAgents)
 	}
 }

@@ -261,13 +261,13 @@ sibling and owner proof.
 A schema-2 `consultant` row declares an advice seat through the existing
 launch `consultants` field. `amq team new --consultant
 harness:full-model-id` adds one; repeat the flag for more. Explicit flags
-replace saved consultant rows in flag order, and `--consultant none` clears
-them. Coder flags change only coder rows. Requests and launches use the
-canonical order lead, consultants, then coders; other request orders are
-refused. Each consultant runs in the project root without a worktree. The preview
-states `Consultant: the lead is instructed to request advice only; the
-consultant can still edit files in <root>.` The lead sends design questions over AMQ and treats answers as advice,
-not approvals. Mission goes only to the lead. Team records keep followers in
+replace saved consultant rows in flag order. `--consultant none` clears them.
+Coder flags change only coder rows. Requests and launches use canonical order:
+lead, consultants, then coders. Other request orders are refused. Each
+consultant runs in the project root without a worktree. The preview states
+`Consultant: the lead is instructed to request advice only; the consultant can
+still edit files in <root>.` The lead sends design questions over AMQ and
+treats answers as advice, not approvals. Mission goes only to the lead. Team records keep followers in
 canonical order with `role: "consultant"`; a consultant is never a coder.
 Schema-1 browser actions are unchanged. The New team form has no consultant
 control. Browser Preview and Start refuse consultant rows with `the New team

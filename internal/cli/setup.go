@@ -1224,9 +1224,6 @@ func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.S
 				}
 			}
 		}
-		if dispatchLead != "" && project.Agents[0].Role == "lead" && dispatchLead != first {
-			return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from first declared agent %q", dispatchLead, first)
-		}
 	}
 	lead := dispatchLead
 	if lead == "" {
