@@ -1553,6 +1553,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			// disk, not pruned, not repeated.
 			excess := used - evidenceLimit
 			counted := map[string]bool{}
+			for _, prior := range blobs[:i] {
+				sum := sha256.Sum256(prior)
+				counted[hex.EncodeToString(sum[:])] = true
+			}
 			for _, rest := range blobs[i:] {
 				sum := sha256.Sum256(rest)
 				h := hex.EncodeToString(sum[:])
@@ -1570,14 +1574,6 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 		files = append(files, fsq.StateFile{Name: filepath.Join(filepath.Base(s.Dir), "evidence", name), Data: b, Perm: 0o600})
 		used += int64(len(b))
 	}
-	batchCommitted := false
-	defer func() {
-		// A failed chunk can leave visible evidence names. The next pass must
-		// sync their directory even when every referenced blob is already present.
-		if !batchCommitted {
-			_ = fsq.SyncDir(dir)
-		}
-	}()
 	for len(files) > 0 {
 		if err := ctx.Err(); err != nil {
 			return written, err
@@ -1599,10 +1595,6 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			written[filepath.Base(file.Name)] = true
 		}
 		files = files[len(chunk):]
-	}
-	batchCommitted = true
-	if err := fsq.SyncDir(dir); err != nil {
-		return written, err
 	}
 	if used >= 0 && s.evidenceBudget != nil {
 		budget.remember(dir, directory, used)

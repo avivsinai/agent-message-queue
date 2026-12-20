@@ -939,23 +939,6 @@ func IsAtomicWriteTempName(name, finalName string) bool {
 	return true
 }
 
-var renameAtomicFaultForTest func(oldPath, newPath string) error
-
-// SetRenameAtomicFaultForTest injects a batch rename failure. Production never
-// sets it. The caller must restore it before another test can run.
-func SetRenameAtomicFaultForTest(fn func(oldPath, newPath string) error) (restore func()) {
-	previous := renameAtomicFaultForTest
-	renameAtomicFaultForTest = fn
-	return func() { renameAtomicFaultForTest = previous }
-}
-
-func (r *DeliveryRoot) renameAtomic(oldPath, newPath string) error {
-	if renameAtomicFaultForTest != nil {
-		return renameAtomicFaultForTest(oldPath, newPath)
-	}
-	return r.root.Rename(oldPath, newPath)
-}
-
 func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
 	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)
@@ -989,7 +972,7 @@ func (r *DeliveryRoot) writeFileAtomicBatchFile(dir, filename string, perm os.Fi
 	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
 		return err
 	}
-	if err := r.renameAtomic(tmpPath, finalPath); err != nil {
+	if err := r.root.Rename(tmpPath, finalPath); err != nil {
 		return r.cleanupTemp(tmpPath, err)
 	}
 	return nil

@@ -46,6 +46,8 @@ func TestWriteStateFilesSyncsParentOnce(t *testing.T) {
 }
 
 func TestWriteStateFilesDirectorySyncFailureNamesParent(t *testing.T) {
+	// A committed rename followed by a directory-sync failure must name the
+	// directory whose entry needs the caller's recovery attention.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +78,9 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := filepath.Join(root, "evidence")
+	if err := os.MkdirAll(filepath.Join(parent, "two.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	restoreSync := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {
@@ -84,15 +89,6 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 		return nil
 	})
 	defer restoreSync()
-	renames := 0
-	restoreRename := SetRenameAtomicFaultForTest(func(oldPath, newPath string) error {
-		renames++
-		if renames == 2 {
-			return errors.New("second rename failed")
-		}
-		return os.Rename(filepath.Join(root, oldPath), filepath.Join(root, newPath))
-	})
-	defer restoreRename()
 	files := []StateFile{
 		{Name: filepath.Join("evidence", "one.json"), Data: []byte("one"), Perm: 0o600},
 		{Name: filepath.Join("evidence", "two.json"), Data: []byte("two"), Perm: 0o600},
@@ -102,5 +98,20 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("evidence parent directory syncs = %d, want 1 after failed rename", calls)
+	}
+}
+
+func TestWriteStateFilesRefusesExemptPath(t *testing.T) {
+	root := t.TempDir()
+	err := WriteStateFiles(root, []StateFile{
+		{Name: filepath.Join("agents", "worker", "presence.json"), Data: []byte("presence"), Perm: 0o600},
+		{Name: filepath.Join("agents", "worker", "presence.json"), Data: []byte("presence"), Perm: 0o600},
+	})
+	var pathErr *StateBatchPathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("error = %T %v, want StateBatchPathError", err, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "agents")); !os.IsNotExist(err) {
+		t.Fatalf("batch created agents path before refusal: %v", err)
 	}
 }
