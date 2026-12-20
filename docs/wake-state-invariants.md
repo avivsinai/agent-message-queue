@@ -258,14 +258,17 @@ writers:
 - the agy relay of `amq coop exec agy`, from agy's OSC 7501 status;
 - the AMQ pi extension.
 
-**Invariant:** every writer is opt-in. A hook writes only once the person
-installed it (for Codex, also trusted it); coop exec writes a `Startup`
-marker only while that harness's hook is installed; the agy relay runs only
-when the person set `AGY_CLI_OSC7501=on`; the pi extension only when the
-person installed it. Without an opt-in no marker holds, and the wake rings a
-plain doorbell. No hold is unbounded without an installed hook: a marker
-that proves no open dialog holds only while the AMQ dialog hook of its
-harness is installed.
+**Invariant:** hook and relay writers are opt-in. A hook writes only once
+the person installed it (for Codex, also trusted it); a guarded coop exec
+writes a `Startup` marker only while that harness's hook is installed; the
+agy relay runs only when the person set `AGY_CLI_OSC7501=on`; the pi
+extension only when the person installed it. An unguarded managed Codex or
+Pi launch writes a `Startup` marker only with launch-owned rollout or
+launch-local session-signal evidence. Without an evidence path no marker
+holds, and the wake rings a plain doorbell. Guarded Startup holds never
+release by age. Unguarded managed Codex and Pi Startup holds release after
+120 seconds without exact provider evidence. Other markers retain their
+existing quiet-hold rules.
 
 The wake reads the marker before each delivery attempt and each terminal
 write and never infers it from other wake state. The doorbell is held while
@@ -287,8 +290,10 @@ assistant message of its own chain; a subagent's marker only by that
 subagent's own transcript, its `agent_transcript_path` or else the one file
 found at the layout Claude Code writes, where a later interrupt record also
 proves a permission dialog gone), and only the exact
-version it read, under the marker lock. A marker's age never releases input.
-No wake cleanup removes it. A marker that is unreadable, dated in the
+version it read, under the marker lock. A guarded Startup marker's age
+never releases input. Routine wake cleanup does not remove it; exact
+provider-exit and managed-evidence cleanup remove only the exact Startup
+marker and its declared signal files. A marker that is unreadable, dated in the
 future, behind a non-canonical agent directory, or older than the quiet hold
 blocks input only while the AMQ dialog hook of the harness that wrote it
 (Claude Code, Codex trusted, or Cursor) is installed with its amq binary

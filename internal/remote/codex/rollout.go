@@ -32,6 +32,10 @@ type RolloutLine struct {
 	TS int64
 	// TurnID is the turn an event belongs to; "" when it names none.
 	TurnID string
+	// RootTurnID is the root attribution of a task_started turn.
+	RootTurnID string
+	// SessionID is the thread ID on a session_meta line.
+	SessionID string
 	// Trigger is what started a task_started turn (turn_attribution).
 	Trigger string
 	// Error is set on a task_complete that carries an error.
@@ -78,8 +82,10 @@ func ParseRolloutLine(line string) (RolloutLine, bool) {
 		Payload   struct {
 			Type            string `json:"type"`
 			TurnID          string `json:"turn_id"`
+			ID              string `json:"id"`
 			TurnAttribution *struct {
 				TurnTrigger string `json:"turn_trigger"`
+				RootTurnID  string `json:"root_turn_id"`
 			} `json:"turn_attribution"`
 			Error            json.RawMessage `json:"error"`
 			LastAgentMessage *string         `json:"last_agent_message"`
@@ -103,7 +109,7 @@ func ParseRolloutLine(line string) (RolloutLine, bool) {
 		return RolloutLine{}, false
 	}
 	p := raw.Payload
-	l := RolloutLine{Type: raw.Type, TurnID: p.TurnID}
+	l := RolloutLine{Type: raw.Type, TurnID: p.TurnID, SessionID: p.ID}
 	if ts, err := time.Parse(time.RFC3339Nano, raw.Timestamp); err == nil {
 		l.TS = ts.UnixMilli()
 	}
@@ -118,6 +124,7 @@ func ParseRolloutLine(line string) (RolloutLine, bool) {
 	l.Event = p.Type
 	if p.TurnAttribution != nil {
 		l.Trigger = p.TurnAttribution.TurnTrigger
+		l.RootTurnID = p.TurnAttribution.RootTurnID
 	}
 	l.Error = len(p.Error) > 0 && string(p.Error) != "null"
 	if p.LastAgentMessage != nil {

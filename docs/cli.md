@@ -121,6 +121,7 @@ options not repeated here.
 - [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
+- [amq launch seat add](#amq-launch-seat-add)
 - [amq launch seat replace](#amq-launch-seat-replace)
 - [amq launch seat remove](#amq-launch-seat-remove)
 
@@ -1594,6 +1595,7 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
+  add      Declare and join one managed seat to a running tmux, Rex, or Ghostty layout.
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
@@ -2836,7 +2838,7 @@ Options:
 ```text
 $ amq wake dialog --help
 Usage:
-  amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit
+  amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit|close-startup
 
 Claude Code hook receiver for the wake dialog guard; amq wake install-dialog-hook
 installs it. Reads the hook input JSON on stdin.
@@ -2848,17 +2850,26 @@ stdin removes it. With --harness codex or cursor only a turn or session event
 removes it; for codex without AM_* the seat is the one amq coop exec recorded for
 the hook's session_id.
 On macOS the Claude submit hook records the submitting host and closes the dialog.
-Always exits 0 once the arguments parse and prints nothing.
+close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.
+A late provider-token close exits 0 quietly; an unmatched operator close returns not found.
 
 Options:
   -harness string
         Hook input of claude, codex or cursor (default "claude")
   -host-pid int
         Pid of the process that ran the hook ($PPID); a Claude Code open records it as the dialog's host
+  -kind string
+        Exact Startup marker kind for operator close
   -me string
         Agent handle (or AM_ME)
+  -opened-at string
+        Exact Startup marker opening timestamp for operator close
   -root string
         Root directory for the queue (default: AM_ROOT, else .amqrc discovery from the hook's cwd)
+  -session-id string
+        Provider session for a launch-local Startup signal
+  -startup-token string
+        Launch-local Startup signal token
 ```
 
 ## amq wake install-dialog-hook
@@ -3704,6 +3715,36 @@ Options:
         Emit JSON output
   -root string
         Source AMQ root (default: resolved like other commands)
+```
+
+## amq launch seat add
+
+```text
+$ amq launch seat add --help
+Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]
+Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.
+Use --root ROOT in place of --session SESSION to address a session root directly.
+A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.
+  -adapter string
+        Provider adapter
+  -dry-run
+        Preview the declaration and launch without writing state
+  -fresh
+        Start a fresh conversation
+  -handle string
+        Managed seat handle
+  -if-generation string
+        Required launch generation
+  -json
+        Emit JSON
+  -model string
+        Provider model for a direct adapter
+  -role string
+        Declared role name
+  -root string
+        Existing session queue root
+  -session string
+        Running session
 ```
 
 ## amq launch seat replace

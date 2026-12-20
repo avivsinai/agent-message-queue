@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// Claude S1 F2: a lost thread/start reply had no operator exit. The command
+// A lost thread/start reply needs an operator recovery path. The command
 // reports the exact attempt, leaves it on dry run, and explicitly abandons it.
 func TestCleanupIncompleteNativeExecution(t *testing.T) {
 	for _, known := range []bool{false, true} {

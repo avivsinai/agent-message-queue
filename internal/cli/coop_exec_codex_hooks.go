@@ -47,9 +47,10 @@ type codexStartupProbe struct {
 	// (codexRequirementsAllowNoUpdateCheck).
 	requirementsClear bool
 	// configRead: config/read answered; resumeCwd is then its effective
-	// tui.resume_cwd, or "" when unset.
+	// tui.resume_cwd, or "" when unset. ephemeral is an explicit effective true.
 	configRead bool
 	resumeCwd  string
+	ephemeral  bool
 }
 
 // codexStartupPlan is what one startup probe needs.
@@ -154,6 +155,7 @@ func runCodexStartupProbe(ctx context.Context, plan codexStartupPlan) codexStart
 		requirementsClear: state.Requirements != nil && codexRequirementsAllowNoUpdateCheck(state.Requirements),
 		configRead:        configRead,
 		resumeCwd:         resumeCwd,
+		ephemeral:         state.Config != nil && codexlaunch.ConfigEphemeral(state.Config),
 	}
 }
 
