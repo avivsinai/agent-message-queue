@@ -643,7 +643,7 @@ func TestLaunchSeatAddJoinRefusalDoesNotWriteDeclaration(t *testing.T) {
 	}
 }
 
-// Review finding (PR #2770 maintainer review): setup sessions without session config failed after writing the declaration.
+// Review finding: PR #2770 feedback: setup sessions without session config failed after writing the declaration.
 func TestLaunchSeatAddUsesBaseRosterWithoutSessionConfig(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
 	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
@@ -668,7 +668,7 @@ func TestLaunchSeatAddUsesBaseRosterWithoutSessionConfig(t *testing.T) {
 	}
 }
 
-// Review finding (PR #2770 maintainer review): the trust prompt held the session lease and blocked close and seat operations.
+// Review finding: PR #2770 feedback: the trust prompt held the session lease and blocked close and seat operations.
 func TestLaunchSeatAddTrustPromptDoesNotHoldLease(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
 	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
@@ -698,7 +698,7 @@ func TestLaunchSeatAddTrustPromptDoesNotHoldLease(t *testing.T) {
 	}
 }
 
-// Review finding (PR #2770 maintainer review): a completed add reused the old generation, so stale tokens still passed.
+// Review finding: PR #2770 feedback: a completed add reused the old generation, so stale tokens still passed.
 func TestLaunchSeatAddAdvancesGeneration(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
 	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))

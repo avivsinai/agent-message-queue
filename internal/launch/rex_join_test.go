@@ -105,7 +105,7 @@ func TestRexJoinRetryAfterCrashOpensNoSecondPane(t *testing.T) {
 	requireTesterJoined(t, fake.launched(), request, before)
 }
 
-// Review finding (PR #2770 maintainer review): a retry minted a new nonce instead of reusing the journal one.
+// Review finding: PR #2770 feedback: a retry minted a new nonce instead of reusing the journal one.
 func TestRexJoinRetryReusesJournalNonce(t *testing.T) {
 	fake, request, before := runningRexLayout(t)
 	request.CrashHook = func(stage string) error {

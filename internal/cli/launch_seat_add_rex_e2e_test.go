@@ -356,7 +356,7 @@ wait "$child"
 	testSeatAddRexBindingWrittenRetry(t, amqBinary, project, sessionRoot, xdgState, env, root, providerLog)
 }
 
-// Review finding (PR #2770 maintainer review): the printed retry repeated the old generation and could not clear the journal.
+// Review finding: PR #2770 feedback: the printed retry repeated the old generation and could not clear the journal.
 func testSeatAddRexBindingWrittenRetry(t *testing.T, amqBinary, project, sessionRoot, xdgState string, env []string, root *fsq.DeliveryRoot, providerLog string) {
 	t.Helper()
 	binding, err := launch.LoadBinding(root)
