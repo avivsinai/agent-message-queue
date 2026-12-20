@@ -61,8 +61,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		{
 			// Regression for the post-merge board audit: a rewritten record whose
 			// size and mtime were restored must not survive an incremental splice.
-			name:   "same stamp rewrite",
-			settle: true,
+			name: "same stamp rewrite",
 			initial: []edge.HistoryRecord{
 				mergeRecord("/work/target.jsonl", "claude", "target", "claude-sonnet-4-6", 1, at, 20),
 				mergeRecord("/work/other.jsonl", "claude", "other", "claude-sonnet-4-6", 2, at, 30),
@@ -246,8 +245,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		{
 			// Review finding (NO-GO blocker 2): rows added by an incremental
 			// pass must be known to the next pass's duplicate guard.
-			name:   "duplicate of a row added incrementally",
-			settle: true,
+			name: "duplicate of a row added incrementally",
 			initial: []edge.HistoryRecord{
 				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
 				mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30),
