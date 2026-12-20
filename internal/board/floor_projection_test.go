@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -13,6 +14,81 @@ import (
 // A quiet floor tick reread request evidence and missed the next tick's
 // crossed seat-stall threshold. Reused evidence must not freeze that clock.
 func TestFloorQuietPassReadsEvidenceOnceAndAdvancesStalls(t *testing.T) {
+	plan, start := floorProjectionFixture(t)
+	reads := map[string]bool{}
+	original := openWatchEvidence
+	openWatchEvidence = func(path string, max int64) (*os.File, os.FileInfo, error) {
+		reads[path] = true
+		return original(path, max)
+	}
+	t.Cleanup(func() { openWatchEvidence = original })
+	first := Notify(context.Background(), plan)
+	if first.Err != nil || len(first.Model.openWork) != 1 || len(reads) == 0 || plan.Memo.index == nil {
+		t.Fatalf("first projection: open=%+v evidence reads=%d err=%v", first.Model.openWork, len(reads), first.Err)
+	}
+	for path := range reads {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan.Now = func() time.Time { return start.Add(2 * time.Minute) }
+	second := Notify(context.Background(), plan)
+	if second.Err != nil || plan.Memo.index == nil {
+		t.Fatalf("second floor tick did not retain the request graph: %v", second.Err)
+	}
+	problems, err := Check(second.Model, plan.Config, second.Model.GeneratedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, problem := range problems {
+		if problem.Kind == ProblemSeatStalled && problem.Handle == "lead" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("second tick did not report the crossed stall threshold: %+v", problems)
+	}
+}
+
+// PR #2780 review: a transient read error was retained as an empty envelope,
+// so the next quiet tick projected successfully without retrying the evidence.
+func TestFloorQuietPassRetriesTransientEvidenceRead(t *testing.T) {
+	plan, _ := floorProjectionFixture(t)
+	original := openWatchEvidence
+	reads := 0
+	fail := false
+	openWatchEvidence = func(path string, max int64) (*os.File, os.FileInfo, error) {
+		reads++
+		if fail {
+			fail = false
+			return nil, nil, &os.PathError{Op: "open", Path: path, Err: errors.New("transient open failure")}
+		}
+		return original(path, max)
+	}
+	t.Cleanup(func() { openWatchEvidence = original })
+	if report := Notify(context.Background(), plan); report.Err != nil {
+		t.Fatal(report.Err)
+	}
+	plan.Memo.envelopes = nil
+	fail = true
+	first := Notify(context.Background(), plan)
+	if first.Err == nil {
+		t.Fatal("first floor tick ignored the transient evidence failure")
+	}
+	beforeRetry := reads
+	second := Notify(context.Background(), plan)
+	if second.Err != nil {
+		t.Fatalf("second floor tick did not recover: %v", second.Err)
+	}
+	if reads == beforeRetry {
+		t.Fatalf("second floor tick reused the empty result without retrying evidence: first=%d second=%d", beforeRetry, reads)
+	}
+	t.Logf("evidence reads: first=%d second=%d", beforeRetry, reads)
+}
+
+func floorProjectionFixture(t *testing.T) (NotifyPlan, time.Time) {
+	t.Helper()
 	store := noticeStore(t)
 	plan, _ := noticeTestPlan(t, store)
 	start := time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
@@ -54,38 +130,5 @@ func TestFloorQuietPassReadsEvidenceOnceAndAdvancesStalls(t *testing.T) {
 	plan.Obligations = NewObligationState()
 	plan.Memo = NewRequestMemo()
 	plan.Now = func() time.Time { return start }
-	reads := map[string]bool{}
-	original := openWatchEvidence
-	openWatchEvidence = func(path string, max int64) (*os.File, os.FileInfo, error) {
-		reads[path] = true
-		return original(path, max)
-	}
-	t.Cleanup(func() { openWatchEvidence = original })
-	first := Notify(context.Background(), plan)
-	if first.Err != nil || len(first.Model.openWork) != 1 || len(reads) == 0 || plan.Memo.index == nil {
-		t.Fatalf("first projection: open=%+v evidence reads=%d err=%v", first.Model.openWork, len(reads), first.Err)
-	}
-	for path := range reads {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	plan.Now = func() time.Time { return start.Add(2 * time.Minute) }
-	second := Notify(context.Background(), plan)
-	if second.Err != nil || plan.Memo.index == nil {
-		t.Fatalf("second floor tick did not retain the request graph: %v", second.Err)
-	}
-	problems, err := Check(second.Model, plan.Config, second.Model.GeneratedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, problem := range problems {
-		if problem.Kind == ProblemSeatStalled && problem.Handle == "lead" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("second tick did not report the crossed stall threshold: %+v", problems)
-	}
+	return plan, start
 }
