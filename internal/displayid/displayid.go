@@ -265,5 +265,5 @@ func validateTarget(target Target) error {
 }
 
 func validSession(name string) bool {
-	return name != "" && name != "threads" && !fsq.BaseOwnsDirName(name) && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
+	return name != "" && !fsq.BaseOwnsDirName(name) && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
