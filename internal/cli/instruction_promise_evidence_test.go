@@ -261,6 +261,7 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	}
 	// Review finding: PR 2794 review found that an empty --delivers value
 	// closed the promise without a delivery check.
+	t.Chdir(t.TempDir())
 	if _, _, err := captureEnvOutput(t, func() error {
 		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
 			"--delivers", "", "--json", id, "1"})

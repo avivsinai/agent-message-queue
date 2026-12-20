@@ -79,16 +79,16 @@ func deliveryProof(commit workspace.DeliveryCommit, base string) string {
 func verifyDeliveryClose(root *fsq.DeliveryRoot, namespace, id string, number int, delivery instructionPromiseDelivery) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), deliveryGitTimeout)
 	defer cancel()
-	baseSHA, err := workspace.ResolveDeliveryCommit(ctx, delivery.Repo, delivery.Base)
-	if err != nil {
-		return "", deliveryResolveError(delivery.Repo, delivery.Base, err)
-	}
 	commit, err := workspace.ReadDeliveryCommit(ctx, delivery.Repo, delivery.Commit)
 	if workspace.ErrorCode(err) == workspace.DeliveryCommitInvalid {
 		return "", UsageError("--delivers must be a full 40-character commit SHA")
 	}
 	if err != nil {
 		return "", deliveryResolveError(delivery.Repo, delivery.Commit, err)
+	}
+	baseSHA, err := workspace.ResolveDeliveryCommit(ctx, delivery.Repo, delivery.Base)
+	if err != nil {
+		return "", deliveryResolveError(delivery.Repo, delivery.Base, err)
 	}
 	reachable, err := workspace.DeliveryCommitReachable(ctx, delivery.Repo, commit.SHA, baseSHA)
 	if err != nil {
