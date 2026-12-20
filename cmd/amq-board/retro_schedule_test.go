@@ -345,7 +345,7 @@ func TestRetroSchedulerReloadsStateAfterClaimWait(t *testing.T) {
 				mu.Unlock()
 				return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Seats: []board.RetroSeat{}}}, nil
 			})
-			now := time.Date(2026, 12, 21, 6, 30, 0, 0, time.UTC)
+			now := time.Date(2026, 12, 20, 6, 30, 0, 0, time.UTC)
 			firstResult := make(chan retroScheduleRunResult, 1)
 			go func() {
 				state, attempted, err := scheduler.Sync(context.Background(), now, time.UTC)
