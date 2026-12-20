@@ -28,8 +28,8 @@ func TestUnpublishedSnapshotsDoNotShareRequestMemory(t *testing.T) {
 	memo := NewRequestMemo()
 	state := Snapshot{}
 	state.requestIndexFor(memo)
-	memo.digest(0, "token", func() string { return "one" })
-	if got := memo.digest(0, "token", func() string { return "two" }); got != "two" {
+	memo.digest(Snapshot{}, "token", func() string { return "one" })
+	if got := memo.digest(Snapshot{}, "token", func() string { return "two" }); got != "two" {
 		t.Fatalf("unpublished snapshot retained token %q", got)
 	}
 	if memo.index != nil {
