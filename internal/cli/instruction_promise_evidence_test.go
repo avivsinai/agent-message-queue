@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 var deliveryEvidenceFileSeq atomic.Uint64
@@ -137,20 +135,12 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		t.Fatalf("Git output limit error = %v", err)
 	}
 
-	// Review finding: workspace executable safety failures must retain their
-	// typed refusal rather than becoming a missing-repository result.
-	fakeBin := filepath.Join(repo, "bin")
-	if err := os.Mkdir(fakeBin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fakeBin, "git"), []byte("#!/bin/sh\nexit 99\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Review finding: a Git lookup failure is not proof that the repository
+	// is missing and must retain its original diagnostic.
+	t.Setenv("PATH", filepath.Join(repo, "missing-bin"))
 	_, err = runDeliveryEvidenceList(t, root, repo)
-	var worktreeErr *workspace.WorktreeError
-	if !errors.As(err, &worktreeErr) || worktreeErr.Code != "worktree_executable_contained" {
-		t.Fatalf("workspace safety error = %#v, %v", worktreeErr, err)
+	if err == nil || !strings.Contains(err.Error(), "executable file not found") || strings.Contains(err.Error(), "not a Git repository") {
+		t.Fatalf("Git lookup error = %v", err)
 	}
 }
 
