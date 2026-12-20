@@ -26,7 +26,11 @@ const answerTimeout = 90 * time.Second
 const boardOwnerIdentityRefusal = "owner terminal identity check refused the write"
 
 func ownerAnswerNotice(env board.Env) string {
-	actor := env.Run.(execRunner).initialActor
+	runner, ok := env.Run.(interface{ boardInitialActor() string })
+	if !ok {
+		return ""
+	}
+	actor := runner.boardInitialActor()
 	if actor == "" || actor == thread.HumanHandle {
 		return ""
 	}
@@ -104,7 +108,8 @@ func boardOwnerWriteRefusalWithEnv(store board.Store, env board.Env) (string, bo
 	// The browser runner can carry markers from an explicit child environment.
 	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
 	// owner proof must resist a hostile same-user process, not just confusion.
-	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+	runner, ok := env.Run.(interface{ boardEnvironment() []string })
+	if !ok || sessionguard.InAgentEnvironment(runner.boardEnvironment()) {
 		return boardOwnerIdentityRefusal, true
 	}
 	return "", false

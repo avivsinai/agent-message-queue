@@ -61,6 +61,7 @@ type teamNewBrowserAuthority struct {
 
 	prepareDetailed teamNewDetailedPrepareFunc
 	apply           func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
+	execute         ownerCommandFunc
 }
 
 func (authority *teamNewBrowserAuthority) secret() ([]byte, error) {
@@ -187,6 +188,7 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 	if preview.PasskeyRequired {
 		preview.TrustQuestion = "Create this team only with the exact prepared commands and approval behavior shown. Any change requires a new preview."
 	}
+	created.execute = authority.execute
 	return preview, created, nil
 }
 

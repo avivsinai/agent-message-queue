@@ -91,6 +91,7 @@ type teamNewPreview struct {
 
 	trustConfirmation         bool
 	prepareDetailed           teamNewDetailedPrepareFunc
+	execute                   ownerCommandFunc
 	browserConfirmationDigest string
 	afterCommit               func()
 	afterUndo                 func()
@@ -234,7 +235,11 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
 	request board.TeamCreateRequest, repository board.TeamRepository, actionID string,
 	prepare teamNewDetailedPrepareFunc) (teamNewPreview, error) {
-	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
+	runner, ok := env.Run.(boardCommandRunner)
+	if !ok {
+		return teamNewPreview{}, errors.New("team creation requires a pinned command runner")
+	}
+	if err := runner.validateBoard(ctx); err != nil {
 		return teamNewPreview{}, err
 	}
 	plan, pinned, err := teamCreateAdmissionPlan(ctx, store, env, state, cfg, request, repository, false,
