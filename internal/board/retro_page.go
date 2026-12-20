@@ -67,7 +67,7 @@ func buildRetroPage(m Model, now time.Time) pageRetro {
 	if zone == "Local" {
 		zone, _ = now.In(time.Local).Zone()
 	}
-	page := pageRetro{Zone: zone, Schedule: "every second Monday at 06:30 (" + zone + ")", LastRun: "No retro has run.", CanRun: m.RetroRunEnabled}
+	page := pageRetro{Zone: zone, Schedule: "every Sunday at 06:30 (" + zone + ")", LastRun: "No retro has run.", CanRun: m.RetroRunEnabled}
 	if m.Retro == nil {
 		return page
 	}
@@ -76,7 +76,7 @@ func buildRetroPage(m Model, now time.Time) pageRetro {
 	}
 	page.Next = "due now"
 	if m.Retro.LastSlot != nil {
-		local := m.Retro.LastSlot.In(time.Local).AddDate(0, 0, 14)
+		local := m.Retro.LastSlot.In(time.Local).AddDate(0, 0, 7)
 		year, month, day := local.Date()
 		next := time.Date(year, month, day, 6, 30, 0, 0, time.Local)
 		if next.After(now) {

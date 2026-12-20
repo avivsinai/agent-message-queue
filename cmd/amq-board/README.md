@@ -203,10 +203,10 @@ Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
 from other completed, cancelled, and no-longer-tracked work, and preserves the
 existing evidence and commands in closed details. It shows the 25 most recently
 updated of N tasks when history exceeds that cap. Retro reads stored measured
-request and owner-wait facts. Its schedule runs on every second Monday at
-06:30 in the owner's time zone, on the first production sync or board read
-after the slot, when the last run is at least 13 days old. Static HTML never
-runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
+request and owner-wait facts from the previous seven days. Its schedule runs
+every Sunday at 06:30 in the owner's time zone, on the first production sync
+or board read after the slot. A stored Monday slot from the former schedule
+stays valid. Static HTML never runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
 the default is off. The authenticated **Run now** POST computes without sending
 mail and does not move the schedule anchor. A board without full owner-write
 authority, including a seat pin, agent environment, or failed owner guard, hides
@@ -1887,7 +1887,7 @@ open audit or quality-loop question suppresses proposal. A completed,
 answered, or declined batch retains a seven-day cooldown; expiry drops the
 declined state and selects remaining findings normally.
 
-Run it every two weeks or after a bad day. The lead takes the worst
+Run it weekly or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 

@@ -27,7 +27,7 @@ type retroScheduleMailbox interface {
 	// HasSlot checks new and current owner mailbox messages and returns when
 	// ctx ends.
 	HasSlot(context.Context, string) (bool, error)
-	// SendRetro sends "Your 2-week retro is ready" with the slot label.
+	// SendRetro sends "Your weekly retro is ready" with the slot label.
 	SendRetro(context.Context, string) error
 }
 
@@ -161,12 +161,12 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 
 func retroDueSlot(last *time.Time, now time.Time, zone *time.Location) (time.Time, bool) {
 	latest := retroLatestSlot(now, zone)
-	if last == nil || last.After(now) && last.Sub(now) > 14*24*time.Hour {
+	if last == nil || last.After(now) && last.Sub(now) > 7*24*time.Hour {
 		return latest, true
 	}
 	lastDate := retroScheduleDate(*last, zone)
 	latestDate := retroScheduleDate(latest, zone)
-	if latestDate.Sub(lastDate) >= 13*24*time.Hour {
+	if latestDate.Sub(lastDate) >= 6*24*time.Hour {
 		return latest, true
 	}
 	return time.Time{}, false
@@ -174,8 +174,8 @@ func retroDueSlot(last *time.Time, now time.Time, zone *time.Location) (time.Tim
 
 func retroLatestSlot(now time.Time, zone *time.Location) time.Time {
 	local := now.In(zone)
-	daysSinceMonday := (int(local.Weekday()) - int(time.Monday) + 7) % 7
-	day := local.AddDate(0, 0, -daysSinceMonday)
+	daysSinceSunday := int(local.Weekday())
+	day := local.AddDate(0, 0, -daysSinceSunday)
 	year, month, date := day.Date()
 	slot := time.Date(year, month, date, 6, 30, 0, 0, zone)
 	if local.Before(slot) {
@@ -195,7 +195,7 @@ func retroScheduleSlotLabel(slot time.Time) string {
 	return "retro-slot-" + slot.UTC().Format("20060102T150405Z")
 }
 
-// retroScheduleView computes the same full 14-day document as amq-board retro.
+// retroScheduleView computes the same full seven-day document as amq-board retro --since 7d.
 func retroScheduleView(state board.Snapshot, cfg board.FileConfig, now time.Time) (retroDocument, error) {
 	if err := board.CheckFreshnessAt(board.Snapshot{Generation: state.Generation, PublishedAt: state.PublishedAt}, cfg.Board, now, board.Freshness{}); err != nil {
 		return retroDocument{}, err
@@ -203,5 +203,5 @@ func retroScheduleView(state board.Snapshot, cfg board.FileConfig, now time.Time
 	if err := state.EvidenceError(); err != nil {
 		return retroDocument{}, err
 	}
-	return buildRetroDocument(state, cfg, "14d", false, now)
+	return buildRetroDocument(state, cfg, "7d", false, now)
 }

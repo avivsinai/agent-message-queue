@@ -9,7 +9,7 @@ import (
 
 func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	slot := now.AddDate(0, 0, -14)
+	slot := now.AddDate(0, 0, -7)
 	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), RetroRunEnabled: true,
 		Historical: []Card{{ID: "done-1", Title: "Finished work"}},
 		Retro: &RetroScheduleData{LastSlot: &slot, RanAt: now, View: &RetroView{
@@ -28,7 +28,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	for _, want := range []string{
 		`href="#work"`, `href="#work/done"`, `href="#work/retro"`,
 		`data-work-panel="board"`, `data-work-panel="done"`, `data-work-panel="retro"`,
-		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", ">2</strong> through AMQ", ">1</strong> left in chat",
+		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", "every Sunday at 06:30", "How the last week went", ">2</strong> through AMQ", ">1</strong> left in chat",
 		`data-retro-run`, "Tool permissions", "git push", "Rule written", "amq permissions forget p1",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
 		// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.

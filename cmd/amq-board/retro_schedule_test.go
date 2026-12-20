@@ -90,22 +90,22 @@ func TestRetroDueSlot(t *testing.T) {
 		hasLast, due, repeat bool
 		elapsed              time.Duration
 	}{
-		{name: "New York spring", zone: "America/New_York", last: [6]int{2026, 2, 23, 6, 30, 0}, before: [6]int{2026, 3, 8, 6, 30, 0}, now: [6]int{2026, 3, 9, 6, 30, 0}, want: [6]int{2026, 3, 9, 6, 30, 0}, hasLast: true, due: true},
-		{name: "New York fall", zone: "America/New_York", last: [6]int{2026, 10, 26, 6, 30, 0}, before: [6]int{2026, 11, 8, 6, 30, 0}, now: [6]int{2026, 11, 9, 6, 30, 0}, want: [6]int{2026, 11, 9, 6, 30, 0}, hasLast: true, due: true},
-		{name: "London spring", zone: "Europe/London", last: [6]int{2026, 3, 16, 6, 30, 0}, before: [6]int{2026, 3, 29, 6, 30, 0}, now: [6]int{2026, 3, 30, 6, 30, 0}, want: [6]int{2026, 3, 30, 6, 30, 0}, hasLast: true, due: true},
-		{name: "London fall", zone: "Europe/London", last: [6]int{2026, 10, 12, 6, 30, 0}, before: [6]int{2026, 10, 25, 6, 30, 0}, now: [6]int{2026, 10, 26, 6, 30, 0}, want: [6]int{2026, 10, 26, 6, 30, 0}, hasLast: true, due: true},
-		{name: "midnight DST spring", zone: "America/Santiago", last: [6]int{2026, 8, 24, 6, 30, 0}, before: [6]int{2026, 9, 6, 6, 30, 0}, now: [6]int{2026, 9, 7, 6, 30, 0}, want: [6]int{2026, 9, 7, 6, 30, 0}, hasLast: true, due: true},
-		{name: "midnight DST fall", zone: "America/Santiago", last: [6]int{2026, 3, 23, 6, 30, 0}, before: [6]int{2026, 4, 5, 6, 30, 0}, now: [6]int{2026, 4, 6, 6, 30, 0}, want: [6]int{2026, 4, 6, 6, 30, 0}, hasLast: true, due: true},
-		{name: "first slot before Monday", now: [6]int{2026, 12, 7, 6, 29, 0}, want: [6]int{2026, 11, 30, 6, 30, 0}, due: true},
-		{name: "first slot on Monday", now: [6]int{2026, 12, 7, 6, 30, 0}, want: [6]int{2026, 12, 7, 6, 30, 0}, due: true},
-		{name: "missed month", last: [6]int{2026, 1, 5, 6, 30, 0}, now: [6]int{2026, 2, 9, 6, 30, 0}, want: [6]int{2026, 2, 9, 6, 30, 0}, hasLast: true, due: true},
-		{name: "completed slot", last: [6]int{2026, 2, 9, 6, 30, 0}, now: [6]int{2026, 2, 9, 6, 30, 0}, hasLast: true},
-		{name: "small clock rollback", last: [6]int{2026, 12, 7, 6, 30, 0}, now: [6]int{2026, 12, 7, 5, 0, 0}, hasLast: true},
-		{name: "far future anchor", last: [6]int{2026, 12, 22, 6, 30, 0}, now: [6]int{2026, 12, 7, 6, 30, 0}, want: [6]int{2026, 12, 7, 6, 30, 0}, hasLast: true, due: true},
-		{name: "fourteen day future anchor", last: [6]int{2026, 12, 21, 6, 30, 0}, now: [6]int{2026, 12, 7, 6, 30, 0}, hasLast: true},
-		// Review finding: local calendar dates must run this slot although its
-		// instant is less than 13 elapsed days after the stored slot.
-		{name: "large move east runs once", zone: "Pacific/Kiritimati", lastZone: "Etc/GMT+12", last: [6]int{2026, 12, 7, 6, 30, 0}, now: [6]int{2026, 12, 21, 6, 30, 0}, want: [6]int{2026, 12, 21, 6, 30, 0}, hasLast: true, due: true, repeat: true, elapsed: 12*24*time.Hour + 22*time.Hour},
+		{name: "New York spring", zone: "America/New_York", last: [6]int{2026, 3, 1, 6, 30, 0}, before: [6]int{2026, 3, 8, 6, 29, 0}, now: [6]int{2026, 3, 8, 6, 30, 0}, want: [6]int{2026, 3, 8, 6, 30, 0}, hasLast: true, due: true},
+		{name: "New York fall", zone: "America/New_York", last: [6]int{2026, 11, 1, 6, 30, 0}, before: [6]int{2026, 11, 8, 6, 29, 0}, now: [6]int{2026, 11, 8, 6, 30, 0}, want: [6]int{2026, 11, 8, 6, 30, 0}, hasLast: true, due: true},
+		{name: "London spring", zone: "Europe/London", last: [6]int{2026, 3, 22, 6, 30, 0}, before: [6]int{2026, 3, 29, 6, 29, 0}, now: [6]int{2026, 3, 29, 6, 30, 0}, want: [6]int{2026, 3, 29, 6, 30, 0}, hasLast: true, due: true},
+		{name: "London fall", zone: "Europe/London", last: [6]int{2026, 10, 18, 6, 30, 0}, before: [6]int{2026, 10, 25, 6, 29, 0}, now: [6]int{2026, 10, 25, 6, 30, 0}, want: [6]int{2026, 10, 25, 6, 30, 0}, hasLast: true, due: true},
+		{name: "midnight DST spring", zone: "America/Santiago", last: [6]int{2026, 8, 30, 6, 30, 0}, before: [6]int{2026, 9, 6, 6, 29, 0}, now: [6]int{2026, 9, 6, 6, 30, 0}, want: [6]int{2026, 9, 6, 6, 30, 0}, hasLast: true, due: true},
+		{name: "midnight DST fall", zone: "America/Santiago", last: [6]int{2026, 3, 29, 6, 30, 0}, before: [6]int{2026, 4, 5, 6, 29, 0}, now: [6]int{2026, 4, 5, 6, 30, 0}, want: [6]int{2026, 4, 5, 6, 30, 0}, hasLast: true, due: true},
+		{name: "first slot before Sunday", now: [6]int{2026, 12, 6, 6, 29, 0}, want: [6]int{2026, 11, 29, 6, 30, 0}, due: true},
+		{name: "first slot on Sunday", now: [6]int{2026, 12, 6, 6, 30, 0}, want: [6]int{2026, 12, 6, 6, 30, 0}, due: true},
+		{name: "old Monday slot admits first Sunday", last: [6]int{2026, 12, 7, 6, 30, 0}, now: [6]int{2026, 12, 13, 6, 30, 0}, want: [6]int{2026, 12, 13, 6, 30, 0}, hasLast: true, due: true},
+		{name: "missed month", last: [6]int{2026, 1, 4, 6, 30, 0}, now: [6]int{2026, 2, 8, 6, 30, 0}, want: [6]int{2026, 2, 8, 6, 30, 0}, hasLast: true, due: true},
+		{name: "completed slot", last: [6]int{2026, 2, 8, 6, 30, 0}, now: [6]int{2026, 2, 8, 6, 30, 0}, hasLast: true},
+		{name: "small clock rollback", last: [6]int{2026, 12, 6, 6, 30, 0}, now: [6]int{2026, 12, 6, 5, 0, 0}, hasLast: true},
+		{name: "far future anchor", last: [6]int{2026, 12, 20, 6, 30, 0}, now: [6]int{2026, 12, 6, 6, 30, 0}, want: [6]int{2026, 12, 6, 6, 30, 0}, hasLast: true, due: true},
+		{name: "seven day future anchor", last: [6]int{2026, 12, 13, 6, 30, 0}, now: [6]int{2026, 12, 6, 6, 30, 0}, hasLast: true},
+		// Review finding: PR #2767 review found that a zone move could repeat a local Retro slot.
+		{name: "large move east runs once", zone: "Pacific/Kiritimati", lastZone: "Etc/GMT+12", last: [6]int{2026, 12, 13, 6, 30, 0}, now: [6]int{2026, 12, 20, 6, 30, 0}, want: [6]int{2026, 12, 20, 6, 30, 0}, hasLast: true, due: true, repeat: true, elapsed: 5*24*time.Hour + 22*time.Hour},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			zone := time.UTC
@@ -129,7 +129,7 @@ func TestRetroDueSlot(t *testing.T) {
 			}
 			if test.before != ([6]int{}) {
 				if slot, due := retroDueSlot(previous, at(test.before, zone), zone); due {
-					t.Fatalf("ran before the 13-day local-date boundary at %s", slot)
+					t.Fatalf("ran before the weekly local-date boundary at %s", slot)
 				}
 			}
 			slot, due := retroDueSlot(previous, at(test.now, zone), zone)
@@ -515,7 +515,7 @@ func TestRetroTextWritesHistoryBeforeReviewError(t *testing.T) {
 // Review finding: a newer nested retro document must remain readable after downgrade.
 func TestRetroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
 	store := newRetroScheduleStore(t.TempDir())
-	raw := []byte(`{"schema":"amq/board-retro-schedule/v1","result":{"ran_at":"2026-12-21T06:30:00Z","view":{"since":"2026-12-07T06:30:00Z","requests":7,"future_retro_field":{"value":1}}}}`)
+	raw := []byte(`{"schema":"amq/board-retro-schedule/v1","result":{"ran_at":"2026-12-21T06:30:00Z","view":{"since":"2026-12-14T06:30:00Z","requests":7,"future_retro_field":{"value":1}}}}`)
 	if err := os.WriteFile(store.statePath(), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestRetroScheduleLoadAllowsNewerRetroFields(t *testing.T) {
 }
 
 // Review finding: the stored result must equal the complete CLI JSON document.
-func TestRetroScheduleViewMatchesFourteenDayWindow(t *testing.T) {
+func TestRetroScheduleViewMatchesSevenDayWindow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AMQ_GLOBAL_ROOT", t.TempDir())
 	t.Setenv("AM_ROOT", t.TempDir())
@@ -540,12 +540,12 @@ func TestRetroScheduleViewMatchesFourteenDayWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !view.Since.Equal(now.Add(-14*24*time.Hour)) || len(view.OwnerAudits) == 0 {
+	if !view.Since.Equal(now.Add(-7*24*time.Hour)) || len(view.OwnerAudits) == 0 {
 		t.Fatalf("retro since = %s, owner audits = %d", view.Since, len(view.OwnerAudits))
 	}
 	code := 0
 	output := captureTestStdout(t, func() {
-		code = retroPublishedAtReviews(state, cfg, "14d", true, false, false, board.Freshness{}, now)
+		code = retroPublishedAtReviews(state, cfg, "7d", true, false, false, board.Freshness{}, now)
 	})
 	var command struct {
 		retroDocument
