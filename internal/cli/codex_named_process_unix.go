@@ -41,6 +41,7 @@ var (
 var (
 	codexNamedDiscoveryPoll         = time.Second
 	inspectCodexNamingProcess       = inspectWakeProcessPlatform
+	codexProcessParentsForDiscovery = codexProcessParents
 	codexOpenRolloutsForDiscovery   = codexOpenRolloutsForPID
 	locateCodexProcessThreadForWait = locateCodexProcessThread
 	startCodexNamingSidecar         = startCodexSidecar
@@ -201,53 +202,21 @@ func locateCodexProcessThread(ctx context.Context, target codexNamingTarget) (co
 	if !ready {
 		return codexProcessThread{}, errCodexThreadNotReady
 	}
-	parents, err := codexProcessParents(ctx)
-	if err != nil {
-		return codexProcessThread{}, err
-	}
-	pids := codexDescendantPIDs(target.PID, parents)
-	type pidRollouts struct {
-		pid      int
-		before   wakeProcessInfo
-		rollouts []codexOpenRollout
-	}
-	var observed []pidRollouts
-	for _, pid := range pids {
-		before := inspectCodexNamingProcess(pid)
-		if !before.Running || before.InspectError != nil || before.StartToken == "" || before.BootID == "" {
-			continue
-		}
-		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
-		if err != nil {
-			return codexProcessThread{}, err
-		}
-		observed = append(observed, pidRollouts{pid: pid, before: before, rollouts: rollouts})
-	}
-	// One process-table snapshot taken after every rollout read confirms
-	// that each process kept its identity and parent while it was read.
-	afterParents, err := codexProcessParents(ctx)
+	observed, err := codexStableDescendantRollouts(ctx, target.PID)
 	if err != nil {
 		return codexProcessThread{}, err
 	}
 	seen := make(map[codexFileIdentity]codexProcessThread)
-	for _, o := range observed {
-		pid, before := o.pid, o.before
-		after := inspectCodexNamingProcess(pid)
-		parentChanged := pid != target.PID && parents[pid] != afterParents[pid]
-		if !after.Running || after.InspectError != nil || after.StartToken != before.StartToken || after.BootID != before.BootID || parentChanged || !codexPIDDescendsFrom(pid, target.PID, afterParents) {
+	for _, rollout := range observed {
+		meta, err := readCodexSessionMeta(rollout.Path, rollout.Identity)
+		if err != nil || !isCodexRootUserThread(meta) {
 			continue
 		}
-		for _, rollout := range o.rollouts {
-			meta, err := readCodexSessionMeta(rollout.Path, rollout.Identity)
-			if err != nil || !isCodexRootUserThread(meta) {
-				continue
-			}
-			candidate := codexProcessThread{ThreadID: meta.Payload.ID, RolloutPath: rollout.Path, Identity: rollout.Identity}
-			if prior, ok := seen[rollout.Identity]; ok && prior != candidate {
-				return codexProcessThread{}, errors.New("one open Codex rollout produced inconsistent metadata")
-			}
-			seen[rollout.Identity] = candidate
+		candidate := codexProcessThread{ThreadID: meta.Payload.ID, RolloutPath: rollout.Path, Identity: rollout.Identity}
+		if prior, ok := seen[rollout.Identity]; ok && prior != candidate {
+			return codexProcessThread{}, errors.New("one open Codex rollout produced inconsistent metadata")
 		}
+		seen[rollout.Identity] = candidate
 	}
 	if readyAgain, err := validateCodexNamingTarget(target); err != nil || !readyAgain {
 		if err != nil {
@@ -399,6 +368,90 @@ func codexPIDDescendsFrom(pid, rootPID int, parents map[int]int) bool {
 		}
 	}
 	return false
+}
+
+func codexStableProcessIdentity(pid int, before wakeProcessInfo) (bool, error) {
+	after := inspectCodexNamingProcess(pid)
+	if !after.Running && after.InspectError == nil {
+		return false, nil
+	}
+	if after.InspectError != nil || after.StartToken == "" || after.BootID == "" {
+		return false, errCodexThreadNotReady
+	}
+	if !after.Running || after.StartToken != before.StartToken || after.BootID != before.BootID {
+		return false, nil
+	}
+	return true, nil
+}
+
+func codexReadRolloutsAfterInspection(ctx context.Context, pid int, before wakeProcessInfo) ([]codexOpenRollout, error) {
+	rollouts, readErr := codexOpenRolloutsForDiscovery(ctx, pid)
+	stable, identityErr := codexStableProcessIdentity(pid, before)
+	if readErr != nil {
+		// An exited holder has no descriptors. Keep Startup held when the
+		// holder is still live or its identity cannot be established.
+		if identityErr == nil && !stable {
+			return nil, nil
+		}
+		return nil, readErr
+	}
+	if identityErr != nil || !stable {
+		return nil, nil
+	}
+	return rollouts, nil
+}
+
+func codexStableDescendantRollouts(ctx context.Context, rootPID int) ([]codexOpenRollout, error) {
+	return codexStableProcessRollouts(ctx, rootPID, nil, true)
+}
+
+// codexStableProcessRollouts requires ancestry only for a launch-owned scan.
+// Other-holder scans require the candidate's parent to remain unchanged.
+func codexStableProcessRollouts(ctx context.Context, rootPID int, pids []int, requireDescendant bool) ([]codexOpenRollout, error) {
+	parents, err := codexProcessParentsForDiscovery(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if requireDescendant {
+		pids = codexDescendantPIDs(rootPID, parents)
+	}
+	if len(pids) == 0 {
+		return nil, nil
+	}
+	type observedProcess struct {
+		pid      int
+		rollouts []codexOpenRollout
+	}
+	var observed []observedProcess
+	for _, pid := range pids {
+		before := inspectCodexNamingProcess(pid)
+		if !before.Running || before.InspectError != nil || before.StartToken == "" || before.BootID == "" {
+			continue
+		}
+		rollouts, readErr := codexReadRolloutsAfterInspection(ctx, pid, before)
+		if readErr != nil {
+			return nil, readErr
+		}
+		observed = append(observed, observedProcess{pid: pid, rollouts: rollouts})
+	}
+	// A second snapshot closes PID reuse and reparenting during descriptor reads.
+	afterParents, err := codexProcessParentsForDiscovery(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var stable []codexOpenRollout
+	for _, process := range observed {
+		oldParent, existed := parents[process.pid]
+		newParent, exists := afterParents[process.pid]
+		if existed != exists || (existed && oldParent != newParent) {
+			continue
+		}
+		if requireDescendant && !codexPIDDescendsFrom(process.pid, rootPID, afterParents) {
+			continue
+		}
+		stable = append(stable, process.rollouts...)
+	}
+	return stable, nil
 }
 
 func codexOpenRolloutsForPID(ctx context.Context, pid int) ([]codexOpenRollout, error) {

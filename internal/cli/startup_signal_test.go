@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -498,31 +499,84 @@ func TestCodexRolloutTurnEvidence(t *testing.T) {
 	}
 }
 
-// CI run 50652180748: a changed descendant identity must not release Startup.
-func TestCodexEmbeddedRolloutRevalidatesDescendantIdentity(t *testing.T) {
-	oldRollouts, oldInspect := codexOpenRolloutsForDiscovery, inspectCodexNamingProcess
+// CI run 50652180748: an exiting descendant returned EACCES and hid the rollout.
+// First-review finding: a reused PID must still descend from the launch.
+func TestCodexStableDescendantRollouts(t *testing.T) {
+	oldParents, oldRollouts, oldInspect := codexProcessParentsForDiscovery, codexOpenRolloutsForDiscovery, inspectCodexNamingProcess
 	t.Cleanup(func() {
-		codexOpenRolloutsForDiscovery, inspectCodexNamingProcess = oldRollouts, oldInspect
+		codexProcessParentsForDiscovery, codexOpenRolloutsForDiscovery, inspectCodexNamingProcess = oldParents, oldRollouts, oldInspect
 	})
-	const launchPID, providerPID = 41, 42
-	codexOpenRolloutsForDiscovery = func(context.Context, int) ([]codexOpenRollout, error) {
-		return []codexOpenRollout{{HolderPID: providerPID, Path: "/rollout.jsonl", Identity: codexFileIdentity{Device: 1, Inode: 2}}}, nil
+	const launchPID, ownerPID, otherPID = 41, 42, 43
+	const sessionID = "01999999-9999-7999-8999-999999999999"
+	ownerRollout := codexOpenRollout{HolderPID: ownerPID, Path: "/work/rollout-2026-12-20T18-00-00-" + sessionID + ".jsonl", Identity: codexFileIdentity{Device: 1, Inode: 2}}
+	tests := []struct {
+		name          string
+		secondParents map[int]int
+		read          func(context.Context, int) ([]codexOpenRollout, error)
+		inspect       func(int) wakeProcessInfo
+		want          []codexOpenRollout
+	}{
+		{
+			name:          "exiting descendant does not hide owner rollout",
+			secondParents: map[int]int{launchPID: 1, ownerPID: launchPID},
+			read: func(_ context.Context, pid int) ([]codexOpenRollout, error) {
+				switch pid {
+				case ownerPID:
+					return []codexOpenRollout{ownerRollout}, nil
+				case otherPID:
+					return nil, os.ErrPermission
+				default:
+					return nil, nil
+				}
+			},
+			inspect: func() func(int) wakeProcessInfo {
+				otherInspections := 0
+				return func(pid int) wakeProcessInfo {
+					if pid == otherPID {
+						otherInspections++
+						if otherInspections > 1 {
+							return wakeProcessInfo{PID: pid}
+						}
+					}
+					return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", BootID: "boot"}
+				}
+			}(),
+			want: []codexOpenRollout{ownerRollout},
+		},
+		{
+			name:          "reused pid loses ancestry",
+			secondParents: map[int]int{launchPID: 1, ownerPID: 1},
+			read: func(_ context.Context, pid int) ([]codexOpenRollout, error) {
+				if pid == ownerPID {
+					return []codexOpenRollout{ownerRollout}, nil
+				}
+				return nil, nil
+			},
+			inspect: func(pid int) wakeProcessInfo {
+				return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", BootID: "boot"}
+			},
+		},
 	}
-	inspections := 0
-	inspectCodexNamingProcess = func(pid int) wakeProcessInfo {
-		if pid != providerPID {
-			return wakeProcessInfo{}
-		}
-		inspections++
-		start := "provider"
-		if inspections > 1 {
-			start = "replacement"
-		}
-		return wakeProcessInfo{PID: pid, Running: true, StartToken: start, BootID: "boot"}
-	}
-	path, _, err := codexExactOpenRollout(context.Background(), []int{launchPID, providerPID}, "")
-	if !errors.Is(err, errCodexThreadNotReady) || path != "" {
-		t.Fatalf("replaced rollout holder returned path %q, error %v; want no rollout", path, err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parentCalls := 0
+			codexProcessParentsForDiscovery = func(context.Context) (map[int]int, error) {
+				parentCalls++
+				if parentCalls == 1 {
+					return map[int]int{launchPID: 1, ownerPID: launchPID, otherPID: launchPID}, nil
+				}
+				return test.secondParents, nil
+			}
+			codexOpenRolloutsForDiscovery = test.read
+			inspectCodexNamingProcess = test.inspect
+			got, err := codexStableDescendantRollouts(context.Background(), launchPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("stable rollouts = %#v, want %#v", got, test.want)
+			}
+		})
 	}
 }
 
