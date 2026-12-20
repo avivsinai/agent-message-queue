@@ -245,19 +245,20 @@ native Windows terminal supervision is not a contract; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
 `amq team defaults` saves owner-only lead, coder, consultant, and launcher
-defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
-worktree, prints one schema-2 launch preview, and asks for Enter once before
-creation. `--dry-run` stops without writes and `--plan` prints the preview as
-JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`. The token
-covers the versioned trust question, plan, executable, wrapper, reviewer, and
-terminal-only trust facts. The question binds the session, project, and
-required-action choices, not the internal subject digest whose session identity
-exists only after session create. `--mission -` requires that form because interactive confirmation owns
-stdin. After confirmation, Ctrl-C and SIGHUP stay active until launch commit. After commit,
-they are ignored until the stated deadline while Mission delivery finishes.
-`--action-id` resumes a saved action and `--choice ITEM=OPTION` answers a launch
-choice. Resume fills the default mission; a custom mission must be given again
-with `--mission` before any write. Both commands use the matching `amq-board`
+defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
+configured Git worktree, prints one schema-2 launch preview, and asks for Enter
+once before creation. `--dry-run` stops without writes and `--plan` prints the
+preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
+The token covers the versioned trust question, plan, executable, wrapper,
+reviewer, and terminal-only trust facts. The question binds the session,
+project, and required-action choices, not the internal subject digest whose
+session identity exists only after session create. `--mission -` requires that
+form because interactive confirmation owns stdin. After confirmation, Ctrl-C
+and SIGHUP stay active until launch commit. After commit, they are ignored
+until the stated deadline while Mission delivery finishes. `--action-id`
+resumes a saved action and `--choice ITEM=OPTION` answers a launch choice.
+Resume fills the default mission; a custom mission must be given again with
+`--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
 
 A schema-2 `consultant` row declares an advice seat through the existing
