@@ -177,7 +177,13 @@ func runInstructionPromiseWrite(operation string, args []string) error {
 		body = *reason
 	}
 	var delivery *instructionPromiseDelivery
-	if operation == "close" && *delivers == "" && (*repo != "." || *base != "main") {
+	deliveryFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "repo" || f.Name == "base" {
+			deliveryFlagSet = true
+		}
+	})
+	if operation == "close" && *delivers == "" && deliveryFlagSet {
 		return UsageError("--repo and --base require --delivers")
 	}
 	if operation == "close" && *delivers != "" {
