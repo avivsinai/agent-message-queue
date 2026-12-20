@@ -276,9 +276,6 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 			t.Fatal(readErr)
 		}
 		want := http.StatusOK
-		if path == "refresh" {
-			want = http.StatusAccepted
-		}
 		if response.StatusCode != want {
 			t.Fatalf("served %s: HTTP %d: %s", path, response.StatusCode, data)
 		}
@@ -287,9 +284,9 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 	for _, path := range []string{"", "model.json", "pane.json"} {
 		faces["served/"+path] = get(path)
 	}
-	faces["served/refresh"] = get("refresh")
+	live.Refresh(t.Context())
 	live.Wait()
-	faces["served/model-after-refresh.json"] = get("model.json")
+	faces["served/model-after-check.json"] = get("model.json")
 	return faces
 }
 

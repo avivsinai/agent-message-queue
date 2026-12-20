@@ -396,7 +396,7 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := at.Add(time.Hour)
-	cache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state,
+	cache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state, retro: retroSchedulerForFixture(facts),
 		history: func() (edge.HistoryViewPersistence, error) { return historyStore, nil }}
 	cfg := board.DefaultFileConfig()
 	cfg.Usage.Enabled = true
@@ -432,7 +432,7 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		{name: "history view stat", statErr: errors.New("history stat unavailable")},
 	} {
 		t.Run(failure.name, func(t *testing.T) {
-			failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state,
+			failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state, retro: retroSchedulerForFixture(facts),
 				history: func() (edge.HistoryViewPersistence, error) {
 					return &historyCostErrorStore{HistoryViewPersistence: historyStore, indexErr: failure.indexErr, statErr: failure.statErr}, nil
 				}}

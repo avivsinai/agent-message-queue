@@ -331,9 +331,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	f.key = store.BaseRoot + "#" + sent.ID
 	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(ctx, store, pinned), Gate: ownerGate(ctx, store, pinned, nil), Now: time.Now,
 		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model },
+		Build: func(context.Context, board.FileConfig) board.Model { return f.model },
 		Logf:  func(format string, args ...any) { fmt.Fprintf(&f.log, format, args...) }}
-	live.Refresh(ctx, false)
+	live.Refresh(ctx)
 	f.handler = live.Handler("read", actionHost)
 	return f
 }

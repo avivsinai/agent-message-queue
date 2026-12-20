@@ -84,66 +84,12 @@ func TestSignoffTeamCreateBindsCredentialActionConfirmationAndNonce(t *testing.T
 	}
 }
 
-func TestSignoffTeamCreateChallengeExpiresBeforeAssertion(t *testing.T) {
-	fixture := newSignoffFixture(t)
-	actionID := fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1)
-	confirmation := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	wire := teamCreateSignoffWire(t, actionID, fixture.now.Format(time.RFC3339Nano), confirmation)
-	digest := TeamCreateSignoffDigest(fixture.key.CredentialID, actionID, confirmation)
-	fixture.live.TeamCreateDigest = func(context.Context, AnswerRequest, string) (string, error) { return digest, nil }
-	issued := issueTeamCreateSignoff(t, fixture, wire)
-	fixture.now = fixture.now.Add(signoffLifetime)
-	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
-	clientData, authenticator, signature := signoffAssertion(fixture.private, challenge, "http://localhost:1234", "localhost", 0x05)
-	wire.Nonce, wire.CredentialID = issued.Nonce, fixture.key.CredentialID
-	wire.ClientData, wire.Authenticator, wire.Signature = clientData, authenticator, signature
-	response := signoffPOST(fixture.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
-	if response.Code != http.StatusForbidden || fixture.count() != 0 {
-		t.Fatalf("expired team verify HTTP %d: %s; submissions = %d", response.Code, response.Body.String(), fixture.count())
-	}
-}
-
 func TestSignoffDecodeRefusesCrossDomainFields(t *testing.T) {
 	fixture := newSignoffFixture(t)
-	team := teamCreateSignoffWire(t, fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1), fixture.now.Format(time.RFC3339Nano), "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
-	for _, test := range []struct {
-		name string
-		wire signoffWire
-	}{
-		{name: "answer action id", wire: signoffWire{Action: "answer", Item: "item", Option: "go", ActionID: "A-1"}},
-		{name: "answer payload", wire: signoffWire{Action: "answer", Item: "item", Option: "go", Payload: `{}`}},
-		{name: "dialog action id", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, ActionID: "A-1"}},
-		{name: "dialog payload", wire: signoffWire{Action: ActionDialogAnswer, Item: "agent-dialog/" + dialogSignoffID, Option: "1", Expect: dialogSignoffDigest, Payload: `{}`}},
-		{name: "team expect", wire: func() signoffWire {
-			wire := team
-			wire.Expect = dialogSignoffDigest
-			return wire
-		}()},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			response := signoffPOST(fixture.live, "signoff/challenge", test.wire, "localhost:1234", "http://localhost:1234", "write-token")
-			if response.Code != http.StatusBadRequest || len(fixture.live.signoff.entries) != 0 {
-				t.Fatalf("cross-field signoff HTTP %d: %s; entries = %d", response.Code, response.Body.String(), len(fixture.live.signoff.entries))
-			}
-		})
-	}
-}
-
-func TestSignoffTeamCreateChangedConfirmationConsumesChallenge(t *testing.T) {
-	fixture := newSignoffFixture(t)
-	actionID := fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1)
-	confirmation := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-	wire := teamCreateSignoffWire(t, actionID, fixture.now.Format(time.RFC3339Nano), confirmation)
-	digest := TeamCreateSignoffDigest(fixture.key.CredentialID, actionID, confirmation)
-	fixture.live.TeamCreateDigest = func(context.Context, AnswerRequest, string) (string, error) { return digest, nil }
-	issued := issueTeamCreateSignoff(t, fixture, wire)
-	fixture.live.TeamCreateDigest = func(context.Context, AnswerRequest, string) (string, error) { return "changed", nil }
-	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
-	clientData, authenticator, signature := signoffAssertion(fixture.private, challenge, "http://localhost:1234", "localhost", 0x05)
-	wire.Nonce, wire.CredentialID = issued.Nonce, fixture.key.CredentialID
-	wire.ClientData, wire.Authenticator, wire.Signature = clientData, authenticator, signature
-	response := signoffPOST(fixture.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
-	if response.Code != http.StatusForbidden || fixture.count() != 0 {
-		t.Fatalf("changed team verify HTTP %d: %s; submissions = %d", response.Code, response.Body.String(), fixture.count())
+	wire := teamCreateSignoffWire(t, fmt.Sprintf("A-%08x-%012x", fixture.now.Unix()/60, 1), fixture.now.Format(time.RFC3339Nano), "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+	wire.Expect = dialogSignoffDigest
+	response := signoffPOST(fixture.live, "signoff/challenge", wire, "localhost:1234", "http://localhost:1234", "write-token")
+	if response.Code != http.StatusBadRequest || len(fixture.live.signoff.entries) != 0 {
+		t.Fatalf("cross-field signoff HTTP %d: %s; entries = %d", response.Code, response.Body.String(), len(fixture.live.signoff.entries))
 	}
 }

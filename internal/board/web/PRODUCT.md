@@ -52,15 +52,24 @@ structured identity controls how source records are grouped.
 
 ## Capabilities and Constraints
 
-- Home summarizes the first owner items, decisions made without the owner,
-  Flow stage counts and Floor state counts, linking each summary to the full
-  view. It reads the same publication as those views.
-- Inbox lists what waits on the owner: each decision with its options, pros
+- Home is a CLI-only machine view. It summarizes owner items, decisions,
+  Work stage counts and seat states from the same publication.
+- Inbox has four ordinary fragment routes: `#inbox` for Waiting,
+  `#inbox/mail` for Mail, `#inbox/answered` for Answered, and
+  `#inbox/between` for Between agents. Without script every panel and link
+  target remains visible. With script one panel is selected and its link
+  carries `aria-current`. Waiting lists each decision with its options, pros
   and cons, the recommended option with its stated reasons, whether it
   blocks work, what happens if the answer comes later, and one copied answer
-  command per option; a closed group shows answers of the last 12 hours and
-  the asker's exact receipt evidence; then the
-  owner's unread mail per session, which is never counted as a decision.
+  command per option. Optional type filters affect only current waiting
+  rows; their counts cover the full item set. The default hides rows beyond
+  its limit, while a type filter shows every matching row. Older obligations
+  stay intact.
+  Answered retains answers of the last 12 hours, decided records, and exact
+  receipt evidence. Mail groups unread owner mail per session and never
+  counts it as a decision. Between agents separates open, replied, closed,
+  and not-assessed agent requests. Direct replies take precedence over closure; expiry is not closure; none counts as owner waiting work, and its
+  thread actions use the existing command projection.
   Away periods pause only non-ruling owner question and overrule clocks;
   rulings keep their default time. An active band
   says **Away until**; after return, **Decided while you were away** groups
@@ -70,7 +79,20 @@ structured identity controls how source records are grouped.
   action digest covering the request and binding. Permission Deny takes two clicks; Allow and one-way answers
   need signed owner approval. Corrupt dialogs and "Answer in terminal" write
   nothing, and one corrupt dialog never hides the others.
-- Flow shows every current card in one lifecycle stage:
+- New team keeps the current schema-1 launch payload: team name, exact Mission,
+  one configured repository alias, and coder model aliases. It does not offer
+  unsupported per-seat agents, consultants, permission flags, or saved-default
+  writes. Recent and detected folders come from the authenticated local folder
+  endpoint. A configured root selects by name. An unconfigured folder shows
+  the existing terminal root-add command and never writes configuration.
+  Folder paths are presentation-only and never enter the launch payload.
+  The browser lists folders only, without file names or contents. Typed paths
+  stay under the owner home, with hidden paths, `..`, escaping symlinks, and
+  outside paths refused. It does not scan the disk for repositories. At the
+  200-entry bound it says more folders are not shown, without claiming those
+  are the first 200 by name. Static HTML keeps the configured choices and does
+  not call the endpoint.
+- Work shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
   when the tracker links the PR or the PR carries a matching Bead trailer. Needs you is a flag on
@@ -84,7 +106,7 @@ structured identity controls how source records are grouped.
   a floor problem (door_without_go), once per task. An open bead with the
   native human label is itself an Inbox row. A card whose record lacks a
   part of this minimum says which in its side sheet, as a note.
-- Floor shows each agent seat with recent evidence as a station in one of
+- The CLI-only Floor machine view shows each agent seat with recent evidence as a station in one of
   nine states: Waits on a prompt, May wait on a prompt, Limit reached, Stalled,
   Working, Not measured, Quiet, Off, or Unknown. Each state names its evidence and its reason reads that evidence
   (mail, a fixed start time, presence, wake, usage, account limits); the board
@@ -92,25 +114,23 @@ structured identity controls how source records are grouped.
   with a start record but no wake and no recent activity reads Quiet, not Off.
   Mailboxes with no recent evidence fold into one dormant count. An agent's
   presence note and status are quoted as self-reports, never shown as facts.
-- Requests shows recorded questions, review requests, and todos of the last
+- The CLI-only Requests machine view shows recorded questions, review requests, and todos of the last
   14 days by scoped addressee, each with the first sentence of its message
   body. Each recipient carries an observation (direct
   reply or none, with later thread messages as secondary context, or not
   assessed). The headline counts the Inbox items
   and links to the Inbox; the count for requests to agents stays in the
-  Requests view as the agents' bookkeeping, and is not unfinished work. Each
-  addressee shows five rows before its Show-more note. A checkbox, Include
-  older than 14 days, folds the old Older-requests view into Requests as one
-  disclosure of the newest 200. Every reply-by time reads in the viewer's
-  local time and turns to an overdue warning once past.
-- Teams is a main navigation entry. Floor sits under More. An index inside the Teams page lists declared teams, including closed teams with a managed resume. Each link selects one team; without JavaScript every team article remains available. A declared non-coordinator role makes a session a team, even without a lead. Unpaired seats stay under Not on a team. Human seats and coordinators never become member cards. Non-human, non-lead and non-coordinator roles are coder-class; a missing role is Unknown. Repo comes from the shared team record, falling back to the declared project name or root folder. The shared `internal/team` reader supplies the record's repository and open time. Closed teams are not listed unless their managed launch can be resumed. The existing launch preview puts Close team on the selected Team page and Resume team on a closed managed team. Adding a seat to an existing team is not a board action. Mission quotes the earliest verified coordinator-to-team-lead or owner-to-team-lead message, with cut-window and sender named. Only the optional creation date comes from the team record; an unavailable date or a closed team omits that header fact. A record-level read failure shows `record unreadable` on its own card and withholds its owner composer. Other teams remain usable. A failure to read the shared record directory affects the whole view.
-  Header state is Waiting, Idle or an explicit no-read state. Waiting comes from owner questions. Lead, coder and general-lead identities come only from declared roles. Owner questions use an exact member session and handle. They show id, title, state and time, with visible history bounded to 50 per member. With complete question data, waiting cards and counts retain every open or marked-to-discuss question, including waits older than that history window. Unreadable teams and incomplete question reads are named in the chart summary. Unreadable-team questions are not counted, and incomplete reads use an at-least count instead of a bare zero. Answered, Accepted by default, Marked to discuss and Waits for you stay distinct. Waiting questions link to Inbox when that view exists. The chart summary counts unique session-and-handle seats, waiting questions, running seats, and unreadable teams. Its legend uses only state words present in the model. Orange connectors lead to waiting seats, and written waits remain without color. A single lead card contains its team name, with consultants beside the lead and coders below in one column. Every card reports permission-marker evidence as `waits on a prompt`, `prompt state not confirmed`, or exactly `prompt state not reported`; owner-question waits alone are not permission-marker evidence. On desktop screens with script, Canvas opens in a fixed frame. Drag pans, and arrow keys pan when the frame itself has focus. Control or Command with the wheel and two-touch pinch zoom. Plus and minus zoom and zero fits on the focused frame; named buttons provide the same zoom and Fit actions plus Canvas and List. Zoom ranges from 50 to 200 percent; the first view stays at least 75 percent. Focusing an off-screen card reveals it, and a refreshed page restores the focused or nearest card at its previous frame offset. Only the Canvas or List choice is stored. Phone, print, and no-script views keep the nested list. On desktop Canvas, a card or the team index opens the existing server-rendered team article in one detail panel. Selecting a coder highlights its Agents row without changing the public `#team/<session>` fragment. The coordinator opens a server-rendered section with its recorded state, questions, and Inbox or Floor link. The original article, composer, forms, and actions move into the panel and return to their original position on Close, List, phone layout, or update. List and phone hide the panel buttons and keep only card text. The first fit measures the frame after the panel opens. Moving an article retains its chat reading position, and a newly opened chat starts at its newest message. Hash navigation preserves explicit panel focus. Escape inside a non-empty composer does not close; elsewhere it closes, retains the draft, and returns focus to the live card. List and phone keep the coordinator section available. Printing retains every team article and the coordinator section.
+  Requests view as the agents' bookkeeping, and is not unfinished work.
+  Every reply-by time reads in the viewer's local time and turns to an
+  overdue warning once past.
+- Teams is a main navigation entry. Seat usage and base-seat messaging stay on this page. An index inside the Teams page lists declared teams, including closed teams with a managed resume. Each link selects one team; without JavaScript every team article remains available. A declared non-coordinator role makes a session a team, even without a lead. Unpaired seats stay under Not on a team. Human seats and coordinators never become member cards. Non-human, non-lead and non-coordinator roles are coder-class; a missing role is Unknown. Repo comes from the shared team record, falling back to the declared project name or root folder. The shared `internal/team` reader supplies the record's repository and open time. Closed teams are not listed unless their managed launch can be resumed. The existing launch preview puts Close team on the selected Team page and Resume team on a closed managed team. Adding a seat to an existing team is not a board action. Mission quotes the earliest verified coordinator-to-team-lead or owner-to-team-lead message, with cut-window and sender named. Only the optional creation date comes from the team record; an unavailable date or a closed team omits that header fact. A record-level read failure shows `record unreadable` on its own card and withholds its owner composer. Other teams remain usable. A failure to read the shared record directory affects the whole view.
+  Header state is Waiting, Idle or an explicit no-read state. Waiting comes from owner questions. Lead, coder and general-lead identities come only from declared roles. Owner questions use an exact member session and handle. They show id, title, state and time, with visible history bounded to 50 per member. With complete question data, waiting cards and counts retain every open or marked-to-discuss question, including waits older than that history window. Unreadable teams and incomplete question reads are named in the chart summary. Unreadable-team questions are not counted, and incomplete reads use an at-least count instead of a bare zero. Answered, Accepted by default, Marked to discuss and Waits for you stay distinct. Waiting questions link to Inbox when that view exists. The chart summary counts unique session-and-handle seats, waiting questions, running seats, and unreadable teams. Its legend uses only state words present in the model. Orange connectors lead to waiting seats, and written waits remain without color. A single lead card contains its team name, with consultants beside the lead and coders below in one column. Every card reports permission-marker evidence as `waits on a prompt`, `prompt state not confirmed`, or exactly `prompt state not reported`; owner-question waits alone are not permission-marker evidence. On desktop screens with script, Canvas opens in a fixed frame. Drag pans, and arrow keys pan when the frame itself has focus. Control or Command with the wheel and two-touch pinch zoom. Plus and minus zoom and zero fits on the focused frame; named buttons provide the same zoom and Fit actions plus Canvas and List. Zoom ranges from 50 to 200 percent; the first view stays at least 75 percent. Focusing an off-screen card reveals it, and a refreshed page restores the focused or nearest card at its previous frame offset. Only the Canvas or List choice is stored. Desktop List is a server-rendered flat table of the coordinator, every team agent, and non-team stations, with agent, team, state, current owned work, and last recorded activity. All, Needs a look, Waiting on you, Working, and Idle filters use measured station state and separate question facts. An owner wait never removes a seat from its measured state group. Non-team rows say Not on a team and open their own server-rendered sections. Team rows open the original server-rendered article or coordinator section in the side panel. Phone, print, and no-script views keep the nested list. On desktop Canvas, a card or the team index opens the existing server-rendered team article in one detail panel. Selecting a coder highlights its Agents row without changing the public `#team/<session>` fragment. The coordinator opens a server-rendered section with its recorded state, questions, and Inbox link. The original article, composer, forms, and actions move into the panel and return to their original position on Close, List, phone layout, or update. List and phone hide the panel buttons and keep only card text. The first fit measures the frame after the panel opens. Moving an article retains its chat reading position, and a newly opened chat starts at its newest message. Hash navigation preserves explicit panel focus. Escape inside a non-empty composer does not close; elsewhere it closes, retains the draft, and returns focus to the live card. List and phone keep the coordinator section available. Printing retains every team article and the coordinator section.
   Conversation is oldest first. Only direct canonical p2p evidence in that session counts; custom threads, broadcasts and other sessions do not. Six connections and the newest 50 messages per connection bound the read, with at most 4,096 Unicode code points per displayed message. A closed long message retains a visible eight-line preview outside its disclosure. Owner mission and owner question rows never change the direct-message or thread counts. Team-record changes independently invalidate the live cache. Questions, messages and presence retain their own source-failure lines. A source unavailable only because its tool is absent stays grey without a line. Hook activity has no separate source status and no invented fourth line. This view does not write tasks or launch state. With live owner write authority and exactly one declared lead, an always-open **Message** card below the conversation sends through the existing `send.handle` action to that selected child session's lead. Its To: lead pill is inside the card and it offers no message-kind selector; the lead classifies messages. Static or seat-pinned boards, and teams without one declared lead, do not show a composer or model-change controls. No board changes team membership or restarts a provider to change its model. With live owner write authority, a non-lead coder row in Agents can change its declared model through the shared team record and notify the checked lead; the provider does not restart.
-- Cost leads with current allowances and reset times. When the snapshot
+- Usage leads with current allowances and reset times. When the snapshot
   identifies billing kinds, the fleet figures show subscription estimates,
   metered charges, internal tokens and unknown usage separately. Provider
   groups show account limits, followed by the seat, model and alert-turn tables.
-- Models compares delivered-task quality, cost, coverage, and finding examples
+- Usage → Models compares delivered-task quality, cost, coverage, and finding examples
   by model, team, task size, and window. Null measurements stay unavailable.
 - Work categories distinguish needs-you items, declared in-progress work, blocked work, and backlog. A source
   strip (ok, degraded, unavailable, disabled, plus "partial" with what was not
@@ -121,24 +141,51 @@ structured identity controls how source records are grouped.
 - Commands are shown for supported actions; the CLI validates them when run.
 - Free text does not by itself place or merge task records. The configured
   tracker (beads, GitHub) is the source of truth for task state.
-- History shows completed, cancelled, and no-longer-reported tasks outside
-  current work and next actions. Requests remain distinct from tasks.
+- Work has Work, Done, and Retro panels. Without script all three remain
+  readable in document order; with script one panel is selected. Done shows
+  Shipped only for Flow-shipped work, Done for other completed work, Cancelled,
+  and No longer tracked. It uses the real close time only for Shipped and
+  otherwise names the last update. Evidence links and existing commands remain
+  in each row's closed details. At most 25 rows appear, with the total named
+  when history is larger. The CLI-only History machine view retains every
+  record. Requests remain distinct from tasks.
+- Work → Retro stores measured request timings, open counts, owner wait, and
+  AMQ/dialog totals. It invents no overall median, reply time, or earlier run.
+  The schedule runs on every second Monday at 06:30 in the owner's time zone,
+  at the first production sync or board read after the slot, and only when the
+  last stored run is at least 13 days old. Static HTML reads stored state
+  without running it. Scheduled owner mail requires `retro_mail: true` and is
+  off by default. Run now uses the authenticated POST path, sends no mail, and
+  leaves the schedule anchor unchanged. Boards without full owner-write
+  authority hide it and refuse direct POSTs. A busy run reports that a retro
+  run is in progress. Corrupt
+  state and claims remain visible as sanitized errors.
+- Rules → Tool permissions lists applied rule-written rows only. Pending
+  permission questions stay in Inbox → Waiting. Forget uses the existing
+  `amq permissions forget` command and is unavailable for unresolved or
+  non-rule rows.
+- Health shows Problems, Sources, and This Mac. Problems contain only the
+  status projection's lead problems. Partly read sources remain in Sources,
+  and navigation needs-attention state continues to use the broader health
+  projection. Source Read details retain exact task-list identities. Static
+  Health HTML includes the Regenerate command in Snapshot details. Usage keeps
+  its measured limits, cost, models, and turn tables.
 - Terminology: owner, worker/agent, handle, session, source, card, evidence,
   "Waiting on you", bead, PR.
 
 ## Brand Commitments
 
-- Inbox, Home, Flow, Teams, and Cost are the primary destinations. Inbox opens first with what
-  waits on the owner. Home links to the full views. Flow shows where all work stands and
-  what needs the owner. Cost shows spend and limits. Floor shows the agent seats
-  under More. Decisions, the per-session Teams list, Models, Requests, Standing orders, Owner instructions, History, and Sources also sit under More; Agents and
-  Older requests are not views: Agents folds into Floor as a wake-and-
-  presence disclosure, and Older requests folds into Requests behind the
-  include-older checkbox.
+- The seven HTML routes are New team, Inbox, Teams, Work, Rules, Health, and
+  Usage. Inbox opens first. Work holds the board, dispatch actions, Projects,
+  Roadmap, and Done. Rules holds standing rules and owner instructions. Usage
+  holds cost and model outcomes. Home, Decisions, Coders, Floor, Models,
+  Requests, Projects, Roadmap, History, and Sources remain registered machine
+  views where their CLI consumers require them; they are not separate HTML
+  pages.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
 
-- Owner instructions lists open and deviated promoted or imported records, not
+- Rules → Owner instructions lists open and deviated promoted or imported records, not
   unclassified captures or plain legacy owner mail. Imported rows are read-only
   evidence and have no lifecycle clock. Each row shows exact words,
   capture source seat, promoter, lifecycle, assignee and age. A live owner can

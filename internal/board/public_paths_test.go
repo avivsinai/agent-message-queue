@@ -147,7 +147,7 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	if err := WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<span class="project">repo</span>`) {
+	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<title>repo · AMQ board</title>`) {
 		t.Fatalf("empty-project header exposes its directory: %s", page.String())
 	}
 	raw, err := json.Marshal(model)

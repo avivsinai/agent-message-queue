@@ -18,10 +18,12 @@ func TestCodexVersionCacheDecidesTheUpdatePrompt(t *testing.T) {
 		installed               [3]uint64
 		ruledOut                bool
 	}{
-		{"newer", "0.164.0", "", [3]uint64{0, 163, 0}, false},
-		{"current", "0.163.0", "", [3]uint64{0, 163, 0}, true},
-		{"dismissed", "0.164.0", "0.164.0", [3]uint64{0, 163, 0}, true},
-		{"unverified installed version", "0.162.0", "", [3]uint64{0, 162, 0}, false},
+		{"newer", "0.180.0", "", [3]uint64{0, 179, 0}, false},
+		{"current 0.178.0", "0.178.0", "", [3]uint64{0, 178, 0}, true},
+		// Review finding: a user report and PR #2785 review found that exact-version checks held valid fresh caches on Codex 0.179.0 and other newer releases.
+		{"current 0.179.0", "0.179.0", "", [3]uint64{0, 179, 0}, true},
+		{"dismissed", "0.180.0", "0.180.0", [3]uint64{0, 179, 0}, true},
+		{"below cache rule", "0.144.0", "", [3]uint64{0, 144, 0}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(fmt.Sprintf(`{"latest_version":%q,"dismissed_version":%q,"last_checked_at":%q}`, tc.latest, tc.dismissed, now.Format(time.RFC3339)))

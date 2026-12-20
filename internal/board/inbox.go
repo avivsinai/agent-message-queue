@@ -22,13 +22,14 @@ type OwnerItem struct {
 	// ToolApproval is private server-side routing for the owner resolver.
 	// The browser receives only the request ID in the rendered control.
 	toolApprovalID string
-	ToolApproval   *InboxToolApproval `json:"-"`
+	ToolApproval   *InboxToolApproval  `json:"-"`
+	Permission     *PermissionQuestion `json:"permission,omitempty"`
 	// dialog is the private ordinary-dialog write route. dialogPromptID joins
 	// the older terminal-only prompt card to its replacement.
 	dialog         *InboxDialog
 	dialogPromptID string
 	ID             string        `json:"id"`   // the card or request it links to
-	Kind           string        `json:"kind"` // question, review_request, todo, bead, task
+	Kind           string        `json:"kind"` // question, permission, review_request, todo, bead, task
 	Bead           string        `json:"bead,omitempty"`
 	Title          string        `json:"title"`
 	Summary        string        `json:"summary,omitempty"`
@@ -63,6 +64,7 @@ type OwnerItem struct {
 
 	signoffUnavailable bool
 	permissionLearning bool
+	permissionRoot     string
 }
 
 // OwnerOption is one option of a decision.
@@ -272,6 +274,7 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 	}
 	if refusal := PermissionLearningAnswerRefusal(message); refusal != "" {
 		it.permissionLearning = true
+		it.permissionRoot = message.Root
 		it.Options = slices.DeleteFunc(it.Options, func(option OwnerOption) bool {
 			return option.Label != permlearn.LabelBlock && option.Label != permlearn.DenyDecisionLabel() &&
 				option.Label != permlearn.WriteDecisionLabel()

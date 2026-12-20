@@ -82,13 +82,14 @@ func TestApplyPreflightRunsBeforeSessionPublication(t *testing.T) {
 }
 
 func TestApplyPreflightRunsUnderExistingSessionLease(t *testing.T) {
-	request, dependencies, backend, done := committedRunnableApplyFixture(t)
+	request, dependencies, backend, _ := committedRunnableApplyFixture(t)
+	_ = attachApplyChildAcknowledgement(t, backend, true)
 	if _, err := Apply(t.Context(), request, dependencies); err != nil {
 		t.Fatalf("initial Apply = %v", err)
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	backend.mu.Lock()
+	backend.inspect = InspectAbsent
+	backend.mu.Unlock()
 	created := backend.creates
 	root := preflightRoot(t, request.Prepare.Target.SessionRoot)
 	before, err := LoadBinding(root)

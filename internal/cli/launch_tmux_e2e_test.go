@@ -345,12 +345,12 @@ int main(int argc, char **argv) {
 	stdout, stderr, launchErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
 	var result launch.ReconcileResult
 	if err := json.Unmarshal(stdout, &result); err != nil {
-		t.Fatalf("launch JSON = %s: %v (stderr %s)", stdout, err, stderr)
+		t.Fatalf("launch JSON = %s: %v (stderr %s, launch error %v)", stdout, err, stderr, launchErr)
 	}
 	var exitErr *exec.ExitError
 	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() == 0 ||
-		result.AggregateCode == 0 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
-		result.Agents[0].Code == 0 || (result.Agents[0].Reason != "spawn_failed" && result.Agents[0].Reason != "execution_unconfirmed") ||
+		result.AggregateCode != 6 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
+		result.Agents[0].Code != 6 || result.Agents[0].Reason != "execution_unconfirmed" ||
 		!strings.Contains(result.Agents[0].DebugDetail, "pane") {
 		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s", stdout, launchErr, stderr)
 	}

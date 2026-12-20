@@ -84,7 +84,7 @@ func TestPermissionLearningQuestionOffersBoardDenyAndWrite(t *testing.T) {
 		t.Fatalf("inbox items = %+v", model.Inbox.Items)
 	}
 	item := model.Inbox.Items[0]
-	if len(item.Options) != 2 || item.Options[0].Label != permlearn.LabelBlock ||
+	if item.Kind != "question" || len(item.Options) != 2 || item.Options[0].Label != permlearn.LabelBlock ||
 		item.Options[1].Label != permlearn.WriteDecisionLabel() || len(item.Answer) != 0 || item.NoAnswer != "" {
 		t.Fatalf("learning answers = %+v / %+v, no answer = %q", item.Options, item.Answer, item.NoAnswer)
 	}

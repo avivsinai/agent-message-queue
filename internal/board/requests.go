@@ -150,20 +150,23 @@ type RequestView struct {
 
 // requestIndex holds the lookups every request projection needs.
 type requestIndex struct {
-	s        Snapshot
-	project  string
-	coverage RequestCoverage
-	byID     map[string][]string // namespace#id -> keys
-	byThread map[string][]string // namespace#thread -> keys
-	lastRef  map[string][]string // namespace#id -> keys whose last ref is id
-	referrer map[string][]string // namespace#id -> keys that ref id
-	tasks    map[string][]RequestTask
+	s         Snapshot
+	project   string
+	coverage  RequestCoverage
+	byID      map[string][]string // namespace#id -> keys
+	byThread  map[string][]string // namespace#thread -> keys
+	lastRef   map[string][]string // namespace#id -> keys whose last ref is id
+	envelopes map[string]Message  // retained, immutable evidence for notice joins
+	referrer  map[string][]string // namespace#id -> keys that ref id
+	tasks     map[string][]RequestTask
 	// These maps belong to a single projection, including when the request index is shared.
 	threads map[string]*requestThread
 	encoded map[string][]byte
 	// Memos of per-message derivations; an index is used by one goroutine.
-	senders map[string]senderMemo
-	times   map[string]timeMemo
+	senders        map[string]senderMemo
+	times          map[string]timeMemo
+	memo           *RequestMemo
+	cacheEnvelopes bool
 }
 
 type senderMemo struct {
@@ -243,8 +246,9 @@ func newRequestIndex(s Snapshot) requestIndex {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	x.envelopes = make(map[string]Message, len(s.Messages))
 	for _, key := range keys {
-		m := s.Messages[key]
+		m := x.envelope(key)
 		x.byID[m.Namespace+"#"+m.ID] = append(x.byID[m.Namespace+"#"+m.ID], key)
 		if m.Thread != "" {
 			x.byThread[m.Namespace+"#"+m.Thread] = append(x.byThread[m.Namespace+"#"+m.Thread], key)
@@ -773,7 +777,7 @@ func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[
 		r.read = progressReadAction(r.Message)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
-			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
+			r.EvidenceDigest = memo.digest(s, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
@@ -1039,6 +1043,16 @@ func requestFacts(r Request) []requestFact {
 	return out
 }
 
+func (x requestIndex) envelope(key string) Message {
+	if m, ok := x.envelopes[key]; ok {
+		return m
+	}
+	if x.cacheEnvelopes && x.memo != nil {
+		return x.memo.messageEnvelope(x.s, key)
+	}
+	return x.s.messageEnvelope(key)
+}
+
 func (x requestIndex) directReplies(opener Message, sender Participant) []string {
 	keys := []string{}
 	for _, key := range x.lastRef[opener.Namespace+"#"+opener.ID] {
@@ -1059,7 +1073,7 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 	var best *RequestProgress
 	var bestDated bool
 	for _, replyKey := range rec.DirectReplies {
-		rm := x.s.messageEnvelope(replyKey)
+		rm := x.envelope(replyKey)
 		if rm.Kind != format.KindStatus {
 			continue
 		}

@@ -56,6 +56,8 @@ type NativeConversationInspection struct {
 	Cwd          string
 	CwdIdentity  string
 	LaunchNonce  string
+	// ProviderVersion is the verified installed provider release.
+	ProviderVersion string
 	// EnvOverlay is the declared target provider environment. Inspectors use
 	// only provider data-directory settings; source environments are never copied.
 	EnvOverlay map[string]string
@@ -86,19 +88,20 @@ func nativeAdoptionReason(err error) string {
 // planAdoptedNativeConversation uses the adapter's ordinary resume plan after
 // provider-owned ownership and completion proof. The synthetic conversation is
 // only planning input; the ordinary ticket/journal/commit path owns persistence.
-func planAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID string, inspectors map[string]NativeConversationInspector) (AgentPlan, error) {
-	if err := verifyAdoptedNativeConversation(ctx, root, adapter, base, nativeID, inspectors); err != nil {
+func planAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, providerVersion string, inspectors map[string]NativeConversationInspector) (AgentPlan, error) {
+	if err := verifyAdoptedNativeConversation(ctx, root, adapter, base, nativeID, providerVersion, inspectors); err != nil {
 		return AgentPlan{}, err
 	}
 	return planResume(adapter, root, base, ConversationRecord{Identity: ConversationIdentity{Provider: adapter.Name(), ID: nativeID}})
 }
 
-func verifyAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID string, inspectors map[string]NativeConversationInspector) error {
-	return verifyAdoptedNativeConversationRecovery(ctx, root, adapter, base, nativeID, "", false, inspectors)
+func verifyAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, providerVersion string, inspectors map[string]NativeConversationInspector) error {
+	return verifyAdoptedNativeConversationRecovery(ctx, root, adapter, base, nativeID, providerVersion, "", false, inspectors)
 }
 
-func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, recoveryNonce string, recoveredBackend bool, inspectors map[string]NativeConversationInspector) error {
-	if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, providerVersion, recoveryNonce string, recoveredBackend bool, inspectors map[string]NativeConversationInspector) error {
+	// Codex remains a temporary missing-inspector limit until its resume-proof work adds one.
+	if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 		return NewNativeConversationRefusal(NativeAdoptionUnsupported, fmt.Errorf("provider %q cannot adopt native conversations", adapter.Name()))
 	}
 	identity := ConversationIdentity{Provider: adapter.Name(), ID: nativeID}
@@ -159,7 +162,7 @@ func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.Deli
 	return inspector.InspectNativeConversation(ctx, NativeConversationInspection{
 		Root: root, Handle: base.Handle, Conversation: identity,
 		ProjectRoot: base.ProjectRoot, Cwd: resolvedCwd, CwdIdentity: cwdIdentity,
-		LaunchNonce: base.LaunchNonce, EnvOverlay: cloneEnv(base.EnvOverlay),
+		LaunchNonce: base.LaunchNonce, ProviderVersion: providerVersion, EnvOverlay: cloneEnv(base.EnvOverlay),
 	})
 }
 
@@ -193,7 +196,7 @@ func revalidateAdoptedNativeConversations(ctx context.Context, request Reconcile
 			Cwd: agent.plan.Cwd, LaunchNonce: agent.plan.LaunchNonce, EnvOverlay: cloneEnv(agent.plan.EnvOverlay),
 			nativeAdoptionBase: request.nativeAdoptionBase,
 		}
-		if err := verifyAdoptedNativeConversationRecovery(ctx, request.Root, agent.adapter, base, agent.plan.ConversationID, recoveryNonce, recoveredBackend, request.NativeConversationInspectors); err != nil {
+		if err := verifyAdoptedNativeConversationRecovery(ctx, request.Root, agent.adapter, base, agent.plan.ConversationID, agent.providerVersion, recoveryNonce, recoveredBackend, request.NativeConversationInspectors); err != nil {
 			return i, err
 		}
 	}

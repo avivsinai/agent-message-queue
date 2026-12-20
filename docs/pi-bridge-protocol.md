@@ -9,7 +9,8 @@ share one directory:
   [`integrations/pi/amq-bridge.ts`](../integrations/pi/amq-bridge.ts).
 
 They never talk directly. Every fact crosses the filesystem as a complete,
-atomically published file or as an fsynced line. Anyone can implement either
+atomically published file or as an fsynced line; the activity stream, which
+is evidence of nothing, is appended without fsync. Anyone can implement either
 side from this document.
 
 ## Identity and layout
@@ -256,7 +257,12 @@ only as a regular file in a plain `activity/` directory (never through a
 symlink), skips lines that do not parse, carry another protocol, or name
 another session, and never writes it. A bridge
 without this file simply exports no activity. The stream is evidence of
-nothing: it never decides a request outcome.
+nothing: it never decides a request outcome. The extension appends it without
+fsync from an in-memory queue, so a crash can lose its last records, and
+power loss can also lose the whole file just after a trim, which renames a new
+copy into place without fsync. On `session_shutdown` pi waits at most one
+second for queued records; the extension then drops the records still queued
+and changes the file no more.
 
 ## `bridge.liveness`
 
@@ -279,8 +285,13 @@ nothing: it never decides a request outcome.
 
 The extension replaces the whole file (temporary file plus rename) every 2
 seconds. Freshness is the file's modification time: a record older than 5
-seconds is stale. The record is live only when it is fresh, parses, carries
-this protocol, and has `live: true` and `pid > 0`. `session_generation` is the
+seconds is stale. The extension does not fsync the record, so after power loss
+it can be empty or torn. A record that does not parse and is younger than
+`OWNER_STALE_MS` may be a live bridge's, so the wake holds the seat's typed
+doorbells (`branch=bridge_unreadable`). One older than `OWNER_STALE_MS` reads as
+absent, as a stale record that parses reads as not live, and a restarted pi
+bridge takes it over about two heartbeats later. The record is live only when it
+is fresh, parses, carries this protocol, and has `live: true` and `pid > 0`. `session_generation` is the
 current generation; the adapter addresses first-contact requests to it. Only the
 owner (see [Ownership](#ownership)) writes the record; the adapter's 5-second
 staleness says whether the bridge is reachable now, not who owns the mailbox. On shutdown it writes
@@ -320,9 +331,10 @@ for the opt-in owner-input capture consent channel; they never carry prompt
 content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
-start token of its pid. It runs `amq coop parent-start --json` once when the
-bridge starts. If the command fails, the bridge omits the field and the wake
-checks only whether the pid is running. The heartbeat's pid, token when
+start token of its pid. It runs `amq coop parent-start --json` once, without
+waiting, when the extension loads, and stops the command after one second. A
+record written before the command finishes, or after it fails, omits the field, and the wake then checks only
+whether the pid is running. The heartbeat's pid, token when
 present, and generation identify one process. Another generation's ask
 supplies no identity for that heartbeat.
 
@@ -594,7 +606,8 @@ the request is for, and a deadline.
   `pid`, and `updatedAt` (RFC 3339). The extension rewrites its own file
   atomically (tmp write renamed over it), so a reader sees one whole
   phase. While the turn is active, the serving bridge refreshes its running
-  record on each heartbeat, including during a long tool call. Renewal stops
+  record on each heartbeat, including during a long tool call; a refresh
+  does not sync the directory, a change of phase does. Renewal stops
   at `agent_end`. If `agent_settled` never closes the record, its final stamp
   expires after ten minutes. The wake reads
   it for the busy hold: a running attestation
@@ -1023,7 +1036,11 @@ For non-terminal one-way-action gate approvals answered in Buzz (`openDialog`),
 the bridge shares one canonical UUID `prompt_id` between the remote dialog
 request and an advisory-only record under
 `extensions/pi-bridge/gate-dialogs/<prompt_id>.json` scoped to the live bridge
-process, generation, root, and handle. `doctor --ops` reads this record only
+process, generation, root, and handle. The bridge writes this record only
+after the `process_start` read (see [`bridge.liveness`](#bridgeliveness))
+finishes, so the record can appear up to one second after the dialog opens,
+and it omits
+`process_start` when the read failed. `doctor --ops` reads this record only
 when the live bridge process and generation match, and it never touches
 `.wake.dialog` or holds wake delivery.
 

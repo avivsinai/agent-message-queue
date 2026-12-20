@@ -106,6 +106,9 @@ type ReconcileRequest struct {
 	// Preflight runs after session lease acquisition and before handle locks,
 	// binding mutation, or backend creation. The caller owns its policy.
 	Preflight func() error
+	// AfterAdmission runs under the same lease after live admission and before
+	// journal or terminal mutation. It is for caller-owned declaration writes.
+	AfterAdmission func(*Lease) error
 	// AllowExternalCwd is set only by the public intent seam, whose cwd identity
 	// was already bound by lease-held Prepare.
 	AllowExternalCwd bool
@@ -296,7 +299,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			continue
 		}
 		adapter := request.Adapters[agent.Adapter]
-		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 			result.Agents = append(result.Agents, AgentReconcileResult{
 				Handle: agent.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: NativeAdoptionUnsupported,
 			})
@@ -892,6 +895,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, nil
 		}
 		request.Placement = placement
+	}
+	if request.AfterAdmission != nil {
+		if err := request.AfterAdmission(lease); err != nil {
+			return result, err
+		}
 	}
 	result.Backend = backendName
 	joinJournal := false
@@ -1818,7 +1826,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 				continue
 			}
 			nativeSelections[key] = cfg.Handle
-			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, NativeAdoptionUnsupported
 				result.Agents = append(result.Agents, item)
 				continue
@@ -1935,7 +1943,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			if !capabilities.Resume {
 				err, capabilityRefusal = errors.New(resumeReason), resumeReason
 			} else {
-				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, request.NativeConversationInspectors)
+				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, capabilities.ProviderVersion, request.NativeConversationInspectors)
 				if err == nil {
 					disposition, adopted = DispositionResumed, true
 				}
@@ -2358,9 +2366,6 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		// Resolve the launcher once, before close. In particular, do not probe a
 		// current_window launcher again after its old layout has closed.
 		placement, placementErr := admitCreatePlacement(*request, selected, backend)
-		if placementErr == nil && placement != nil {
-			placementErr = rebindCloseLauncherRefusal(*placement, binding)
-		}
 		if placementErr != nil {
 			markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
 			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
@@ -2377,6 +2382,14 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
+			if placement != nil {
+				if err := rebindCloseLauncherRefusal(*placement, binding, selected); err != nil {
+					markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
+					result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
+					result.Backend, result.Detail = selected, err.Error()
+					return selected, backend, detect, false, nil
+				}
+			}
 			*outcomeReported = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			result.Close = &closed

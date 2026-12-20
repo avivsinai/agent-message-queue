@@ -85,6 +85,56 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	if err != nil || len(request.Seats) != 3 || request.Seats[1].Harness != "codex" || request.Seats[2].Harness != "codex" {
 		t.Fatalf("mixed explicit resize = %+v, err=%v", request, err)
 	}
+
+	// Post-merge audit of #2748: a repository alias can need normalization
+	// before it is a valid default team name.
+	for _, test := range []struct{ repository, want string }{
+		{repository: "my_repo", want: "my-repo"},
+		{repository: "my.repo", want: "my-repo"},
+		{repository: "a-very-long-repository-name-that-exceeds-forty", want: "a-very-long-repository-name-that-exceeds"},
+	} {
+		t.Run(test.repository, func(t *testing.T) {
+			request, err := teamNewRequest(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, defaults, true,
+				board.TeamRepository{Name: test.repository, Harness: "claude", LauncherPreference: []string{"tmux"}})
+			if err != nil || request.Name != test.want {
+				t.Fatalf("request = %+v, %v; want team name %q", request, err, test.want)
+			}
+			var preview strings.Builder
+			if err := printTeamNewPreview(&preview, teamNewPreview{Request: request}); err != nil || !strings.Contains(preview.String(), "Team: "+test.want+"\n") {
+				t.Fatalf("preview = %q, %v", preview.String(), err)
+			}
+		})
+	}
+	request, err = teamNewRequest(teamNewOptions{name: "My_Explicit_Name", coders: -1}, defaults, true, board.TeamRepository{Name: "my_repo"})
+	if exitcode.GetExitCode(err) != 2 || request.Name != "" {
+		t.Fatalf("explicit name was rewritten: request = %+v, %v", request, err)
+	}
+	// Review finding: an explicit reserved name also needs the reservation
+	// reason and the --name remedy, rather than the generic payload error.
+	const wantReservedError = `team name "meta" is reserved; pass --name`
+	_, err = teamNewRequest(teamNewOptions{name: "meta", coders: -1}, defaults, true, repository)
+	if exitcode.GetExitCode(err) != 2 || err.Error() != wantReservedError {
+		t.Fatalf("reserved explicit name error = %v, want %q", err, wantReservedError)
+	}
+	// Review finding: a reserved derived name failed with the generic decode
+	// error and no --name remedy.
+	_, err = teamNewRequest(teamNewOptions{coders: -1}, defaults, true, board.TeamRepository{Name: "meta"})
+	if exitcode.GetExitCode(err) != 2 || err.Error() != wantReservedError {
+		t.Fatalf("reserved derived name error = %v, want %q", err, wantReservedError)
+	}
+	// Review finding on #2791: a repository aliased threads derived a team
+	// (session) name the queue owns.
+	const wantThreadsError = `team name "threads" is reserved; pass --name`
+	_, err = teamNewRequest(teamNewOptions{coders: -1}, defaults, true, board.TeamRepository{Name: "threads"})
+	if exitcode.GetExitCode(err) != 2 || err.Error() != wantThreadsError {
+		t.Fatalf("reserved session name error = %v, want %q", err, wantThreadsError)
+	}
+	// Review finding: --coders 0 with saved coder defaults said "require
+	// --coders" although --coders was given.
+	_, err = teamNewRequest(teamNewOptions{coders: 0, harness: "codex"}, defaults, true, repository)
+	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "at least one coder seat") || strings.Contains(err.Error(), "require --coders") {
+		t.Fatalf("explicit lead-only coder override error = %v", err)
+	}
 }
 
 // Review finding: --lead without saved defaults sliced an empty defaults list.
@@ -98,6 +148,17 @@ func TestTeamNewRequestLeadWithoutSavedDefaults(t *testing.T) {
 		board.TeamRepository{Name: "demo", Harness: "claude", LauncherPreference: []string{"commands"}})
 	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "no managed launcher") {
 		t.Fatalf("no managed launcher error = %v", err)
+	}
+	// Post-merge audit of #2748: coder flags without saved coder defaults had
+	// no seat to configure and were silently discarded.
+	for _, options := range []teamNewOptions{
+		{lead: "claude:claude-opus-5-5", coders: -1, harness: "claude"},
+		{lead: "claude:claude-opus-5-5", coders: -1, coderModel: "claude-opus-5-5"},
+	} {
+		_, err := teamNewRequest(options, teamDefaults{}, false, board.TeamRepository{Name: "demo", LauncherPreference: []string{"tmux"}})
+		if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "at least one coder seat") {
+			t.Fatalf("coder override error = %v", err)
+		}
 	}
 }
 

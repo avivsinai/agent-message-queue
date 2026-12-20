@@ -1099,7 +1099,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 
 	if deadView != nil && !req.AbandonFailed {
 		remedy := fmt.Sprintf("replacement pane %s exited unconfirmed", newPaneID)
-		if hasTicket && ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionPending {
+		if hasTicket && ticket.LaunchNonce == op.SeatNonce && failedSeatTicketAbandonable(ticket) {
 			remedy += fmt.Sprintf("; inspect pane %s and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", newPaneID, req.Session, op.Handle)
 		} else {
 			remedy += "; inspect preserved evidence and conversation before reconciling"
@@ -1242,7 +1242,7 @@ func promoteDiscoveredPathBJournal(req SeatReplaceRequest, journal LaunchJournal
 func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, newPaneID string, deadView *tmuxSeatView, ticket ExecutionTicket, hasTicket bool, disposition string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	// Joint unprogressed admissibility check: NEVER discard progressed provider evidence.
-	if !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionPending {
+	if !hasTicket || ticket.LaunchNonce != op.SeatNonce || !failedSeatTicketAbandonable(ticket) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"
@@ -1328,7 +1328,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 	liveTicket, hasLiveTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != op.SeatNonce || liveTicket.State != ExecutionPending {
+	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != op.SeatNonce || !failedSeatTicketAbandonable(liveTicket) {
 		r.refuse("seat_replace_progressed_evidence", "replacement ticket changed before lock acquisition; preserving evidence untouched")
 		return r
 	}

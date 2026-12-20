@@ -103,11 +103,15 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	if !validDigest(request.SubjectDigest) {
 		return ApplyResult{}, fmt.Errorf("invalid Apply subject digest")
 	}
-	state, err := openPrepareTargetForApply(request.Prepare.Target)
+	var state *prepareTargetState
+	var err error
+	state, err = openPrepareTargetForApply(request.Prepare.Target)
 	if err != nil {
 		return ApplyResult{}, err
 	}
 	defer state.close()
+	var pending *executionOutcomeReport
+	defer func() { reportExecutionOutcomes(ctx, pending, &result, &returnErr) }()
 
 	// Refuse an ungated launch before session or roster mutation. Reconcile
 	// repeats the admission check at the launch boundary and emits warnings.
@@ -121,7 +125,7 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 		}
 	}
 	if state.baseRoot == nil {
-		return applyMissingBaseRoot(ctx, request, dependencies, state)
+		return applyMissingBaseRoot(ctx, request, dependencies, state, &pending)
 	}
 	if state.sessionRoot != nil {
 		if refusal, refused := applyDeclaredReservationRefusal(state.baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
@@ -134,7 +138,7 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 				result = refusal
 				return nil
 			}
-			result, err = applyUnderAuthority(ctx, request, dependencies, state, nil)
+			result, err = applyUnderAuthority(ctx, request, dependencies, state, nil, &pending)
 			return err
 		})
 		return result, err
@@ -175,16 +179,16 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 		}
 		return applyActionResult(current, "launch_lease_unavailable"), nil
 	}
-	defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+	defer func() { releaseApplyLease(lease, state.sessionRoot, &result, &returnErr) }()
 	if dependencies.Preflight != nil {
 		if err := dependencies.Preflight(); err != nil {
 			return ApplyResult{}, err
 		}
 	}
-	return applyUnderAuthority(ctx, request, dependencies, state, lease)
+	return applyUnderAuthority(ctx, request, dependencies, state, lease, &pending)
 }
 
-func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState, lease *Lease) (result ApplyResult, returnErr error) {
+func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState, lease *Lease, pending **executionOutcomeReport) (result ApplyResult, returnErr error) {
 	if err := state.verify(); err != nil {
 		if lease != nil {
 			lease.abandonCapability()
@@ -219,7 +223,7 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 		}
 		return refusal, err
 	}
-	return applyPreparedUnderAuthority(ctx, request, dependencies, state, lease, prepared, decisions)
+	return applyPreparedUnderAuthority(ctx, request, dependencies, state, lease, prepared, decisions, pending)
 }
 
 func authorizeApply(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState) (PrepareResult, map[RequiredActionKind]string, ApplyResult, bool, error) {
@@ -270,7 +274,7 @@ func hasRunnableParticipants(participants []PrepareParticipant) bool {
 	return false
 }
 
-func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState, lease *Lease, prepared PrepareResult, decisions map[RequiredActionKind]string) (result ApplyResult, returnErr error) {
+func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState, lease *Lease, prepared PrepareResult, decisions map[RequiredActionKind]string, pending **executionOutcomeReport) (result ApplyResult, returnErr error) {
 	var err error
 	handles := make([]string, 0, len(request.Prepare.Participants))
 	for _, participant := range request.Prepare.Participants {
@@ -303,7 +307,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 				}
 				defer func() { _ = root.Close() }()
 				lease = stagedLease
-				defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+				defer func() { releaseApplyLease(lease, root, &result, &returnErr) }()
 				return result, nil
 			}
 			if stagedLease != nil {
@@ -326,7 +330,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		}
 		state.sessionRoot = root
 		lease = stagedLease
-		defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+		defer func() { releaseApplyLease(lease, root, &result, &returnErr) }()
 	} else {
 		if err := provisionExistingApplyRoster(root, lease, handles); err != nil {
 			var committed *applyCommittedMutationError
@@ -397,14 +401,16 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
 		}
 	}
-	defer func() { releaseApplyLeaseAndReport(ctx, lease, root, &reconciled, &result, &returnErr) }()
+	defer func() {
+		beforeRelease := returnErr
+		releaseApplyLease(lease, root, &result, &returnErr)
+		if returnErr == nil && beforeRelease == nil && result.ReasonCode != "post_commit_evidence_failed" {
+			*pending = &executionOutcomeReport{root: root, result: &reconciled}
+		}
+	}()
 	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
 	result.Disposition, result.BindingGeneration = classified.Disposition, classified.BindingGeneration
-	result.Evidence, err = collectApplyEvidenceRefs(root, handles)
-	if err != nil {
-		return applyPostCommitFailure(prepared, finalPrepared, request, root, reconciled, "post_commit_evidence_failed", err), nil
-	}
 	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction {
 		result.Outcome = ApplyOutcomeApplied
 		result.ReasonCode = ""
@@ -425,7 +431,7 @@ func prepareApplyStatus(ctx context.Context, request PrepareRequest, dependencie
 	return prepareAtTarget(ctx, request, dependencies, state, subjectSchema)
 }
 
-func applyMissingBaseRoot(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState) (result ApplyResult, returnErr error) {
+func applyMissingBaseRoot(ctx context.Context, request ApplyRequest, dependencies ApplyDependencies, state *prepareTargetState, pending **executionOutcomeReport) (result ApplyResult, returnErr error) {
 	if state.baseAuthority == nil || !state.baseAuthority.baseMissing || state.baseAuthority.parentRoot == nil {
 		return ApplyResult{}, fmt.Errorf("missing base-root creation authority")
 	}
@@ -461,7 +467,7 @@ func applyMissingBaseRoot(ctx context.Context, request ApplyRequest, dependencie
 			result = refusal
 			return nil
 		}
-		result, err = applyPreparedUnderAuthority(ctx, request, dependencies, state, nil, prepared, decisions)
+		result, err = applyPreparedUnderAuthority(ctx, request, dependencies, state, nil, prepared, decisions, pending)
 		return err
 	})
 	return result, err
@@ -942,24 +948,8 @@ func applyCreationLockPath(session string) string {
 // after a launch commit or uncertain mutation must not discard the result:
 // it becomes an action-required result that keeps the disposition and
 // binding generation. When nothing was mutated, the failure is a plain error.
-func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
-	releaseApplyLeaseAndReport(context.Background(), lease, nil, nil, result, returnErr)
-}
-
-// releaseApplyLeaseAndReport releases the parent's lease before waiting for
-// child tickets. A release failure keeps its existing higher-precedence
-// result; reporting never masks an uncertain lease release.
-func releaseApplyLeaseAndReport(ctx context.Context, lease *Lease, root *fsq.DeliveryRoot, reconciled *ReconcileResult, result *ApplyResult, returnErr *error) {
+func releaseApplyLease(lease *Lease, root *fsq.DeliveryRoot, result *ApplyResult, returnErr *error) {
 	releaseErr := lease.Release()
-	if releaseErr == nil && reconciled != nil && root != nil {
-		ReportExecutionOutcomes(ctx, root, reconciled, ExecutionOutcomeDeadline)
-		stampExecutionOutcomeObservations(result.Observations, *reconciled)
-		if reconciled.AggregateCode != 0 && result.ReasonCode != "post_commit_evidence_failed" {
-			result.Outcome = ApplyOutcomeActionRequired
-			result.ReasonCode = applyReconcileReasonCode(*reconciled)
-			result.FailureDetail = reconciled.Reason
-		}
-	}
 	if releaseErr == nil {
 		return
 	}
@@ -967,9 +957,59 @@ func releaseApplyLeaseAndReport(ctx context.Context, lease *Lease, root *fsq.Del
 		*returnErr = errors.Join(*returnErr, releaseErr)
 		return
 	}
+	if result.ReasonCode != "post_commit_evidence_failed" {
+		evidence, evidenceErr := collectApplyEvidenceRefs(root, observationHandles(result.Observations))
+		if evidenceErr != nil {
+			result.Outcome = ApplyOutcomeActionRequired
+			result.ReasonCode = "post_commit_evidence_failed"
+			result.FailureDetail = evidenceErr.Error()
+			return
+		}
+		result.Evidence = evidence
+	}
 	result.Outcome = ApplyOutcomeActionRequired
 	result.ReasonCode = "lease_release_failed"
 	result.FailureDetail = releaseErr.Error()
+}
+
+type executionOutcomeReport struct {
+	root   *fsq.DeliveryRoot
+	result *ReconcileResult
+}
+
+// Outcome waiting runs after the creation lock. Evidence collection follows
+// the wait so callers cannot retain that lock while a provider settles.
+func reportExecutionOutcomes(ctx context.Context, pending *executionOutcomeReport, result *ApplyResult, returnErr *error) {
+	if pending == nil || pending.root == nil || pending.result == nil {
+		return
+	}
+	ReportExecutionOutcomes(ctx, pending.root, pending.result, ExecutionOutcomeDeadline)
+	if *returnErr == nil {
+		stampExecutionOutcomeObservations(result.Observations, *pending.result)
+	}
+	if *returnErr == nil {
+		var err error
+		result.Evidence, err = collectApplyEvidenceRefs(pending.root, observationHandles(result.Observations))
+		if err != nil {
+			// Evidence failure preserves the already-stamped observations.
+			result.Outcome, result.ReasonCode, result.FailureDetail = ApplyOutcomeActionRequired, "post_commit_evidence_failed", err.Error()
+			return
+		}
+	}
+	if pending.result.AggregateCode != 0 && *returnErr == nil {
+		result.Outcome = ApplyOutcomeActionRequired
+		result.ReasonCode = applyReconcileReasonCode(*pending.result)
+		result.FailureDetail = pending.result.Reason
+	}
+}
+
+func observationHandles(observations []PrepareObservation) []string {
+	handles := make([]string, 0, len(observations))
+	for _, observation := range observations {
+		handles = append(handles, observation.Handle)
+	}
+	slices.Sort(handles)
+	return handles
 }
 
 func applyPrePrepareResult(request ApplyRequest, reason string) ApplyResult {

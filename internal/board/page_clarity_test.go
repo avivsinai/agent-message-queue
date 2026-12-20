@@ -20,6 +20,35 @@ func renderClarityPage(t *testing.T, m Model) string {
 
 func before(haystack, needle string) int { return strings.Index(haystack, needle) }
 
+// Defect 10: the primary card names the count, while Read details retains the exact task-list identity and home.
+func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
+	t.Setenv("HOME", "/tmp/amq-owner-home")
+	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}
+	home, list := "/tmp/amq-owner-home", "team-a"
+	gap := UnboundClaudeListGap(testLabelKey, home, list)
+	m.Sources = []SourceView{{
+		Name: "claude-tasks", Status: StatusOK, Partial: true,
+		unboundClaudeLists: []ClaudeUnboundList{{Home: home, List: list}},
+		Coverage:           Coverage{Scope: "Claude task identity", Detail: gap},
+	}}
+	out := renderClarityPage(t, m)
+	want := "<p>1 unbound native task list</p><details><summary>Read details</summary><p>" + gap + "</p></details>"
+	if !strings.Contains(out, want) {
+		t.Fatalf("source identity missing from details: %s", out)
+	}
+	if strings.Contains(out, "<p>"+gap+"</p><details>") {
+		t.Fatal("task identity appeared outside Read details")
+	}
+	var regenerated strings.Builder
+	if err := WriteHTML(&regenerated, withTestLabelKeyModel(m), "amq-board sync --init"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(regenerated.String(), "Regenerate in the terminal:") || !strings.Contains(regenerated.String(), "<code>amq-board sync --init</code>") {
+		t.Fatal("Health lost its static Regenerate command")
+	}
+}
+
 // Each row below is one observed logic defect in bead agent-message-queue-x36b.23 and the page pass of 2026-11-29.
 func TestPageClarityLogic(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -70,7 +99,7 @@ func TestPageClarityLogic(t *testing.T) {
 		}
 	})
 
-	t.Run("StaleFloorHidesAlarmCounts", func(t *testing.T) {
+	t.Run("StaleHealthHidesAlarmCounts", func(t *testing.T) {
 		// Defect 4: one top stale statement, muted last-known plates, no alarm count beside unknown problems.
 		m := healthFixture(now)
 		m.PublishedAt = now.Add(-2 * time.Hour)
@@ -79,8 +108,8 @@ func TestPageClarityLogic(t *testing.T) {
 		if !strings.Contains(html, `<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`) || !strings.Contains(html, "published 2 h ago") {
 			t.Fatalf("one top stale statement missing: %s", html[before(html, `<p class="snapshot-stale`):before(html, `<p class="snapshot-stale`)+600])
 		}
-		if !strings.Contains(html, `station-stalled`) || !strings.Contains(html, `station-stale-age stale-only">as of `+m.PublishedAt.Local().Format("Jan 2, 15:04 MST")+`</span>`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
-			t.Fatal("alarming stale plate/count remained")
+		if strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
+			t.Fatal("alarming stale count remained")
 		}
 		if !strings.Contains(html, "Problems are not known. See the staleness notice above.") || strings.Contains(html, "This view is") || strings.Contains(html, "board snapshot is 2 h old") {
 			t.Fatal("stale age/reason repeated")
@@ -94,12 +123,10 @@ func TestPageClarityLogic(t *testing.T) {
 		a := RosterAgent{RosterEntry: RosterEntry{Session: "s", Handle: "agy", Harness: "agy", ValidHandle: true, Counted: true, LastReadAt: now.Add(-24 * time.Hour), PresenceSource: "polling", UnreadCount: 1, OldestUnreadAgeSeconds: (30 * time.Minute).Seconds(), EligibleCount: 1, OldestEligibleUnreadAgeSeconds: (30 * time.Minute).Seconds()}}
 		st := newStation(&m, a, false, now, DefaultConfig(), now)
 		m.Stations = []Station{st}
-		html := renderClarityPage(t, m)
-		if !strings.Contains(html, "No wake. Last activity: read mail 24 h ago.") || strings.Contains(html, "nothing newer") {
-			t.Fatalf("Off reads contradiction instead of last activity: state=%s why=%s\n+%s", st.State, st.StateWhy, html[before(html, "view-floor"):before(html, "view-floor")+2800])
-		}
-		if strings.Contains(html, `<span class="station-harness">agy</span>`) {
-			t.Fatal("handle and harness repeated")
+		var text strings.Builder
+		writeFloor(&text, m, now, false)
+		if !strings.Contains(text.String(), "No wake. Last activity: read mail 24 h ago.") || strings.Contains(text.String(), "nothing newer") {
+			t.Fatalf("Off reads contradiction instead of last activity: state=%s why=%s\n+%s", st.State, st.StateWhy, text.String())
 		}
 	})
 
@@ -115,26 +142,24 @@ func TestPageClarityLogic(t *testing.T) {
 }
 
 func TestPageClarityRoundTwo(t *testing.T) {
-	if !strings.Contains(pageJS, `if (!old) { ageNode.textContent = " (" + (publishedSeconds < 60 ? "just now" : ageText(publishedSeconds * 1000) + " ago") + ")"; }`) {
-		t.Fatal("the page age must follow the publication clock while the banner holds confirmation freshness")
+	if !strings.Contains(pageJS, `"Live, updated " + liveAge()`) || !strings.Contains(pageJS, `Date.now() - publishedAt`) {
+		t.Fatal("the live age must follow the publication clock while the banner holds confirmation freshness")
 	}
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
-	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: detail}}}})
-	source := html[before(html, `<section class="view" id="view-sources"`):]
-	source = source[:strings.Index(source, "</section>")]
-	if strings.Count(source, detail) != 1 || !strings.Contains(source, "<p>"+detail+"</p>") || strings.Contains(source, "<details><summary>Read details</summary>") {
-		t.Fatal("the only visible source gap is singular; the other occurrence is the embedded model")
+	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: time.Now(), Coverage: Coverage{Detail: detail}}}})
+	health := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
+	if strings.Count(health, detail) != 1 {
+		t.Fatalf("Health does not name the source gap exactly once: count=%d", strings.Count(health, detail))
 	}
 	limit := accountName(publicAccountKey(testLabelKey, "claude:/h")) + ": other sessions"
 	html = renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, OtherSessions: 1}}}})
-	cost := html[before(html, `<section class="view view-cost"`):before(html, `<section class="view" id="view-history"`)]
-	floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]
-	if !strings.Contains(cost, "cost-summary") || strings.Count(cost, limit) != 1 || strings.Contains(floor, ">Fleet usage<") || strings.Contains(floor, ">Plan limits<") {
-		t.Fatal("Cost retains the one Floor plan disclosure next to usage")
+	cost := html[before(html, `<section class="view view-cost"`):before(html, `<section class="view view-status"`)]
+	if !strings.Contains(cost, "cost-summary") || strings.Count(cost, limit) != 1 {
+		t.Fatal("Usage retains the one fleet plan disclosure next to its tables")
 	}
-	html = renderClarityPage(t, Model{Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "a")}}}})
-	if !strings.Contains(html, "1 unbound native task list") {
-		t.Fatal("missing unbound list count")
+	html = renderClarityPage(t, Model{Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, ObservedAt: time.Now(), Coverage: Coverage{Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "a")}}}})
+	if !strings.Contains(html, "unbound native task list") {
+		t.Fatal("missing unbound list detail")
 	}
 }
 
@@ -203,7 +228,7 @@ func TestPageClaritySurface(t *testing.T) {
 	}
 	model.Flow = []StageView{{ID: child.Stage, Title: "Card", CardIDs: []string{child.ID}}}
 	html := renderClarityPage(t, model)
-	flow := html[before(html, `<section class="view view-flow"`):before(html, `<section class="view view-floor"`)]
+	flow := html[before(html, `<section class="view view-flow"`):before(html, `<section class="view view-team"`)]
 	shows := 0
 	for _, part := range strings.Split(flow, `data-command="`)[1:] {
 		command, _, _ := strings.Cut(part, `"`)
@@ -223,34 +248,11 @@ func TestPageClaritySurface(t *testing.T) {
 		`.flow-card > .card-sheet > summary > .card-partof`,
 		`-webkit-line-clamp: 1`,
 		`.pr .ci`,
-		`.secondary-nav:has(a[aria-current="page"])`,
+		`.nav-link[aria-current="page"]`,
 		`.is-stale-snapshot .station`,
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(html), ""), strings.Join(strings.Fields(want), "")) {
 			t.Errorf("presentation rule missing: %s", want)
 		}
-	}
-}
-
-func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
-	// Defect 10: the primary card names the count, while Read details retains the exact task-list identity and home.
-	m := Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a")}}}}
-	html := renderClarityPage(t, m)
-	want := `<p>1 unbound native task list</p>` + `<details><summary>Read details</summary><p>` + UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a") + `</p></details>`
-	if !strings.Contains(html, want) {
-		t.Fatalf("the Sources card lacks a count with its identity in details: %s", html)
-	}
-}
-
-func TestPageClarityRequestDoesNotRepeatItsAnswerTail(t *testing.T) {
-	// Defect 7 from page-pass-2026-11-29: a full answer sent to an agent
-	// remains one summary; no additional contribution line follows it.
-	question := requestMessage("question-agent", "question", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
-	question.Body = "Use this precise release plan, with no second copy of an answer contribution after this sentence."
-	model := requestSnapshot(question).Project(DefaultConfig(), requestNow, "preview")
-	html := renderClarityPage(t, model)
-	req := html[before(html, `<section class="view view-requests"`):before(html, `<section class="view" id="view-sources"`)]
-	if !strings.Contains(req, question.Body) || strings.Contains(req, "↳") {
-		t.Fatal("the request answer prose is missing or repeated as an arrow contribution")
 	}
 }

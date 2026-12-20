@@ -118,10 +118,6 @@ func clockWords(t time.Time) string {
 	return t.Local().Format("Jan 2, 15:04 MST")
 }
 
-func requestDeadline(r Request) string {
-	return requestDeadlineAt(r, time.Time{})
-}
-
 func requestDeadlineAt(r Request, now time.Time) string {
 	human := slices.Contains(r.Message.To, reservedHuman)
 	return deadlineSuffix(kindWord(r.Message.Kind, r.Ruling), human, r.ReplyBy, now)
@@ -1010,21 +1006,6 @@ func askSummary(asks []Token) string {
 		verb = " names"
 	}
 	return pluralize(len(asks), "request") + verb + " this task. Newest " + asks[0].Basis
-}
-
-// askTasks maps each request key to the current cards that it names.
-func askTasks(columns []ColumnView) map[string][]Card {
-	out := map[string][]Card{}
-	for _, column := range columns {
-		for _, card := range column.Cards {
-			for _, t := range card.Related {
-				if t.Ref.Kind == RefAMQMessage {
-					out[t.Ref.ID] = append(out[t.Ref.ID], card)
-				}
-			}
-		}
-	}
-	return out
 }
 
 func refLabel(it Item) string {

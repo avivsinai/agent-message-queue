@@ -52,9 +52,9 @@ func testExecutable(t *testing.T, name string) (string, string) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	target := "/usr/bin/true"
+	target := "/usr/bin/sleep"
 	if _, err := os.Stat(target); err != nil {
-		target = "/bin/true"
+		target = "/bin/sleep"
 	}
 	executable := filepath.Join(bin, name)
 	if err := os.Symlink(target, executable); err != nil {
@@ -709,7 +709,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	request := planRequest(project, PiProvider)
 	withoutModel, err := adapter.PlanFresh(request)
-	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--session-id", withoutModel.ConversationID}) {
+	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--extension", StartupSignalPlaceholder, "--session-id", withoutModel.ConversationID}) {
 		t.Fatalf("plan without model = %#v, %v", withoutModel, err)
 	}
 	request.CommittedArgs = []string{"--model", "provider/model:high"}
@@ -717,7 +717,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
+	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--extension", StartupSignalPlaceholder, "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID ||
@@ -756,7 +756,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
+	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--extension", StartupSignalPlaceholder, "--session-id", testConversationID}) || resume.DynamicArgv[1].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
 	}
 	if resume.EnvOverlay[sessionguard.PiSessionEnv] != testConversationID ||

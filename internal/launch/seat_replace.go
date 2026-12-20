@@ -1187,7 +1187,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 		// Unacknowledged dead replacement pane.
 		if !req.AbandonFailed {
 			remedy := fmt.Sprintf("pane %s exited unconfirmed (ticket=%s); inspect pane %s", paneID, ticket.State, paneID)
-			if ticket.State == ExecutionPending {
+			if failedSeatTicketAbandonable(ticket) {
 				remedy += fmt.Sprintf(" and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", req.Session, req.Handle)
 			} else {
 				remedy += "; ticket progressed beyond pending — inspect preserved evidence and conversation before reconciling"
@@ -1210,10 +1210,18 @@ func handleAbsentFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 	return executeAbandonFailed(req, tmuxBackend, baseline, paneID, nil, ticket, disposition, r)
 }
 
+// failedSeatTicketAbandonable identifies an unattempted replacement or the
+// terminal ticket left when RevertExecution reports a failed provider exec.
+// Other execution states preserve their evidence for operator reconciliation.
+func failedSeatTicketAbandonable(ticket ExecutionTicket) bool {
+	return ticket.State == ExecutionPending ||
+		(ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed")
+}
+
 func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, baseline BindingRecord, paneID string, liveDeadView *tmuxSeatView, ticket ExecutionTicket, disposition string, r SeatReplaceResult) SeatReplaceResult {
 	attempt := ticket.RecoveryAttempt
 	// Joint unprogressed admissibility check: NEVER discard progressed provider evidence.
-	if ticket.State != ExecutionPending {
+	if !failedSeatTicketAbandonable(ticket) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"
@@ -1316,7 +1324,7 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 		return r
 	}
 	liveTicket, hasLiveTicket, tErr := loadOptionalExecutionTicket(req.Root, req.Handle)
-	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != ticket.LaunchNonce || liveTicket.State != ExecutionPending {
+	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != ticket.LaunchNonce || !failedSeatTicketAbandonable(liveTicket) {
 		r.refuse("seat_replace_progressed_evidence", "replacement ticket changed before lock acquisition; preserving evidence untouched")
 		return r
 	}
@@ -1976,8 +1984,8 @@ func unlinkUnprogressedSeatTicket(root *fsq.DeliveryRoot, lease *Lease, handle, 
 	if !exists {
 		return nil
 	}
-	if current.State != ExecutionPending || current.LaunchNonce != seatNonce {
-		return fmt.Errorf("execution ticket for %s progressed beyond unprogressed pending", handle)
+	if current.LaunchNonce != seatNonce || !failedSeatTicketAbandonable(current) {
+		return fmt.Errorf("execution ticket for %s progressed beyond failed-seat abandonment", handle)
 	}
 	return removeExecutionTicketFile(root, handle)
 }

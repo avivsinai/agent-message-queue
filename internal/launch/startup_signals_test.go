@@ -10,6 +10,39 @@ import (
 	"testing"
 )
 
+func TestRemoveStartupSignalFiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	ticket := ExecutionTicket{Handle: "pi", LaunchNonce: testLaunchNonce, Provider: PiProvider,
+		DynamicArgv: []DynamicArg{{Kind: DynamicArgPiStartupExtension}}}
+	path, err := StartupSignalPath(ticket, DynamicArgPiStartupExtension)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("signal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(filepath.Dir(path), "unrelated")
+	if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveStartupSignalFiles(ticket); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("declared signal remains: %v", err)
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatalf("unrelated launch file removed: %v", err)
+	}
+	if err := RemoveStartupSignalFiles(ticket); err != nil {
+		t.Fatalf("idempotent cleanup: %v", err)
+	}
+}
+
 func startupSignalPlanFixture(t *testing.T, provider string) (AgentPlan, AgentPlan) {
 	t.Helper()
 	project, executable := testExecutable(t, provider)
@@ -24,6 +57,39 @@ func startupSignalPlanFixture(t *testing.T, provider string) (AgentPlan, AgentPl
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	if provider == PiProvider {
+		signaled := base
+		base.Argv = slices.Clone(signaled.Argv)
+		base.DynamicArgv = nil
+		if signaled.InitialInput != nil {
+			initial := *signaled.InitialInput
+			base.InitialInput = &initial
+		}
+		signalIndex := -1
+		for _, dynamic := range signaled.DynamicArgv {
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				signalIndex = dynamic.Index
+				break
+			}
+		}
+		if signalIndex < 0 {
+			t.Fatal("Pi writer has no startup signal slot")
+		}
+		base.Argv = append(append([]string(nil), base.Argv[:signalIndex-1]...), base.Argv[signalIndex+1:]...)
+		if base.InitialInput != nil && base.InitialInput.ArgvIndex > signalIndex {
+			base.InitialInput.ArgvIndex -= 2
+		}
+		for _, dynamic := range signaled.DynamicArgv {
+			if dynamic.Kind == DynamicArgPiStartupExtension {
+				continue
+			}
+			if dynamic.Index > signalIndex {
+				dynamic.Index -= 2
+			}
+			base.DynamicArgv = append(base.DynamicArgv, dynamic)
+		}
+		return base, signaled
 	}
 	conversation := -1
 	for _, dynamic := range base.DynamicArgv {

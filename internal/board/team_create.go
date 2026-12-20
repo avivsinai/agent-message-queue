@@ -9,12 +9,9 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
@@ -24,8 +21,6 @@ const (
 	teamCreateSchemaVersionTwo = 2
 	teamCreatePayloadMaxBytes  = 16 << 10
 )
-
-var teamCreateNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
 
 // TeamCreateCoder names a configured model alias, not a provider argument.
 type TeamCreateCoder struct {
@@ -188,11 +183,11 @@ func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreate
 	} else if err := decodeTeamCreateSeats(fields, &request); err != nil {
 		return TeamCreateRequest{}, err
 	}
-	if !teamCreateNamePattern.MatchString(request.Name) || request.Name == "collab" || fsq.BaseOwnsDirName(request.Name) || len(request.Name) > newTeamNameMaxBytes ||
+	if ValidateTeamName(request.Name) != nil ||
 		!newTeamAliasPattern.MatchString(request.Repository) || strings.TrimSpace(request.Repository) != request.Repository {
 		return TeamCreateRequest{}, errors.New("invalid team name or repository")
 	}
-	if len(request.Name) > newTeamNameMaxBytes || utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
+	if utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
 		!utf8.ValidString(request.Mission) || !allowEmptyMission && strings.TrimSpace(request.Mission) == "" || strings.ContainsRune(request.Mission, '\x00') {
 		return TeamCreateRequest{}, errors.New("invalid team instructions")
 	}

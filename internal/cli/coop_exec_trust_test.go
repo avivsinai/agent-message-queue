@@ -253,6 +253,13 @@ func TestCodex164StartupNeedsTrustAndNativeHookReview(t *testing.T) {
 				byCwd[link] = fmt.Sprintf(tc.linkHooks, link)
 			}
 			bin := fakeCodexForTest(t, filepath.Dir(config), tc.version, byCwd, tc.requirements, tc.config)
+			if tc.kind == wakeStartupKindUpdate {
+				// Update-marker cases need a newer cache; otherwise the cache itself rules out the prompt.
+				cache := fmt.Sprintf(`{"latest_version":"0.180.0","last_checked_at":%q,"dismissed_version":null}`, time.Now().UTC().Format(time.RFC3339))
+				if err := os.WriteFile(filepath.Join(filepath.Dir(config), codexVersionFile), []byte(cache), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := syncStartupDialogMarker(h.root, "codex", bin, args, false); err != nil {
 				t.Fatal(err)
 			}
@@ -298,6 +305,10 @@ func TestCodex164MarkerIsNotReleasedByTheTrustRecord(t *testing.T) {
 	if len(h.injected) != 0 {
 		t.Fatalf("typed %q after the trust record, while Codex may review hooks", h.injected)
 	}
+}
+
+func emptyCodexHooksForTest() map[string]string {
+	return map[string]string{"": `{"id":2,"result":{"data":[]}}`}
 }
 
 // fakeCodexForTest writes a codex that reports version and answers
@@ -557,6 +568,28 @@ func TestCoopWakeTypesNothingBeforeTheStartupHoldIsReleased(t *testing.T) {
 	}
 }
 
+// Review finding: guarded Codex advice named rollout metadata while only its prompt hook could release the hold.
+func TestCodexStartupHoldReleaseMatchesEvidence(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		rollout bool
+		want    string
+		reject  string
+	}{
+		{name: "prompt_hook", want: "Codex dialog hook", reject: "session_meta"},
+		{name: "rollout", rollout: true, want: "session_meta", reject: "Codex dialog hook"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			release := codexStartupHoldRelease(wakeDialogMarker{
+				Harness: "codex", Kind: wakeStartupKindReview, Cwd: "/work", RolloutEvidence: test.rollout,
+			})
+			if !strings.Contains(release, test.want) || strings.Contains(release, test.reject) {
+				t.Fatalf("release advice = %q, want %q without %q", release, test.want, test.reject)
+			}
+		})
+	}
+}
+
 // Lead ruling on #1180: a trust hold that never closes (for example a Codex
 // directory kept untrusted) must be visible: amq wake check reports it, its
 // age, and what releases it. Such a hold exists only with the Codex dialog
@@ -596,7 +629,8 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	}
 	hold := result.StartupHold
 	if hold == nil || hold.Harness != "codex" || hold.Dir != "/work" || hold.AgeSeconds < 600 ||
-		!strings.Contains(hold.Release, "the Codex dialog hook releases it at the first prompt") {
+		!strings.Contains(hold.Release, "the Codex dialog hook releases it at the first prompt") ||
+		!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness codex") || strings.Contains(hold.Remedy, "120 seconds") {
 		t.Fatalf("startup hold = %#v", hold)
 	}
 
