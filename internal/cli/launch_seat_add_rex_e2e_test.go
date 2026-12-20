@@ -414,12 +414,13 @@ func testSeatAddRexBindingWrittenRetry(t *testing.T, amqBinary, project, session
 		t.Fatal(err)
 	}
 	parts := strings.Fields(first.RetryCommand)
-	if len(parts) < 2 || parts[0] != "amq" {
+	if len(parts) < 3 || parts[0] != "amq" || parts[1] != "launch" {
 		t.Fatalf("invalid retry command %q", first.RetryCommand)
 	}
-	output, stderr, retryErr := runRealAMQStreams(t, amqBinary, project, env, parts[1:]...)
+	seatAddReconcileCrashHook = nil
+	output, stderr, retryErr := captureEnvOutput(t, func() error { return runLaunch(parts[2:]) })
 	var retry launchSeatAddResult
-	if err := json.Unmarshal(output, &retry); err != nil || retryErr != nil || retry.ExitCode != 0 || retry.Generation != journal.LaunchNonce {
+	if err := json.Unmarshal([]byte(output), &retry); err != nil || retryErr != nil || retry.ExitCode != 0 || retry.Generation != journal.LaunchNonce {
 		t.Fatalf("printed retry = %s, stderr=%s, error=%v, result=%+v, decode=%v", output, stderr, retryErr, retry, err)
 	}
 	if _, err := launch.LoadJournal(root); !errors.Is(err, os.ErrNotExist) {
