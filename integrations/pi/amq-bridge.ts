@@ -708,7 +708,7 @@ export default function amqPiBridge(pi: ExtensionAPI): void {
 // its own identity, delivery, or upgrade remedy; without options this is
 // the plain extension.
 export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = {}): AmqBridge {
-	readProcessStart();
+	void readProcessStart();
 	// The guard does not use the mailbox: these handlers read only the arms,
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
@@ -1282,10 +1282,18 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (!open) return Promise.resolve(undefined);
 		const { dir, id, options: opts, openedAt } = open;
 		ownDialogs++;
-		if (gateOwner && promptId) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+		let settled = false;
+		if (gateOwner && promptId) {
+			// The record names this process's start token, so it waits for the
+			// token read, which its timeout bounds. A dialog that closed, or a
+			// bridge that stopped serving, in the meantime writes no record.
+			if (processStartDone) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+			else void readProcessStart().then(() => {
+				if (!settled && bridge === owner) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+			});
+		}
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
-			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | null = null;
 			let wait = POLL_MS;
 			const finish = (answer: AmqDialogAnswer | undefined) => {
@@ -1441,7 +1449,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 	const beat = setInterval(() => {
 		if (!owns(b)) return;
 		writeLiveness(b, true);
-		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running");
+		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running", false);
 	}, HEARTBEAT_MS);
 	const poll = setInterval(() => {
 		if (!owns(b)) return;
@@ -1871,8 +1879,11 @@ function writeUrgentSteerObservation(root: string, generation: string, cohort: s
 // doorbell's turn begins, phase ended when it completes. Best effort: the
 // wake's ask hold governs a missing or stale attestation, and a running
 // attestation names the generation and pid that own it, so a replacement
-// pi process is never held by an old record.
-function writeDoorbellTurn(b: Bridge, attempt: string, phase: string): void {
+// pi process is never held by an old record. The write of a phase syncs its
+// directory; a refresh of an unchanged running phase (durable false) does
+// not, because readers compare its pid and generation with a live heartbeat,
+// which a crash ends.
+function writeDoorbellTurn(b: Bridge, attempt: string, phase: string, durable = true): void {
 	const out = path.join(b.dir, "doorbell");
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
@@ -1889,7 +1900,7 @@ function writeDoorbellTurn(b: Bridge, attempt: string, phase: string): void {
 	try {
 		fs.writeFileSync(tmp, body);
 		fs.renameSync(tmp, path.join(out, `${attempt}.turn.json`));
-		syncDir(out);
+		if (durable) syncDir(out);
 	} catch {
 		// Best effort: the wake's ask hold governs when evidence is unreadable.
 		try {
@@ -2292,26 +2303,53 @@ function linkNew(dir: string, file: string, body: string): void {
 // processStart is the native start token of this pi process. It does not
 // change while the process runs, so it is read once, when the extension
 // loads, without blocking pi. Until the read finishes, and when it fails,
-// it is undefined and liveness omits process_start.
+// it is undefined and liveness omits process_start. processStartRead
+// settles when the read finished, failed or timed out; it never rejects.
 let processStart: string | undefined;
-let processStartRead = false;
+let processStartDone = false;
+let processStartRead: Promise<void> | null = null;
 
-function readProcessStart(): void {
-	if (processStartRead) return;
-	processStartRead = true;
-	try {
-		childProcess.execFile("amq", ["coop", "parent-start", "--json"], { encoding: "utf8", timeout: 1000, maxBuffer: 1024 }, (err, stdout) => {
-			if (err) return;
+function readProcessStart(): Promise<void> {
+	processStartRead ??= new Promise<void>((resolve) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const chunks: Buffer[] = [];
+		let size = 0;
+		const done = (output?: string) => {
+			if (processStartDone) return;
+			processStartDone = true;
+			clearTimeout(timer);
 			try {
-				const token: unknown = JSON.parse(stdout);
+				const token: unknown = output === undefined ? undefined : JSON.parse(output);
 				if (typeof token === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(token)) processStart = token;
 			} catch {
 				// A bridge can still publish a heartbeat without the optional token.
 			}
+			resolve();
+		};
+		let child: childProcess.ChildProcess;
+		try {
+			// stderr is ignored, so no diagnostic output can crowd out the token.
+			child = childProcess.spawn("amq", ["coop", "parent-start", "--json"], { stdio: ["ignore", "pipe", "ignore"] });
+		} catch {
+			return done();
+		}
+		timer = setTimeout(() => {
+			child.kill();
+			done();
+		}, 1000);
+		timer.unref();
+		child.stdout?.on("data", (chunk: Buffer) => {
+			size += chunk.length;
+			if (size > 1024) {
+				child.kill();
+				return done();
+			}
+			chunks.push(chunk);
 		});
-	} catch {
-		// A bridge can still publish a heartbeat without the optional token.
-	}
+		child.on("error", () => done());
+		child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined));
+	});
+	return processStartRead;
 }
 
 // writeLiveness replaces bridge.liveness atomically. The record is not
@@ -2663,7 +2701,7 @@ function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 		// inside the doorbell's work is not its end: refresh the running
 		// attestation and end it only when the run settles.
 		if (b.doorbell.turn && !b.doorbell.agentEnded) {
-			writeDoorbellTurn(b, b.doorbell.turn, "running");
+			writeDoorbellTurn(b, b.doorbell.turn, "running", false);
 		}
 		b.turn = "";
 	});

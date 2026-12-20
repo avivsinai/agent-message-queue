@@ -597,7 +597,8 @@ the request is for, and a deadline.
   `pid`, and `updatedAt` (RFC 3339). The extension rewrites its own file
   atomically (tmp write renamed over it), so a reader sees one whole
   phase. While the turn is active, the serving bridge refreshes its running
-  record on each heartbeat, including during a long tool call. Renewal stops
+  record on each heartbeat, including during a long tool call; a refresh
+  does not sync the directory, a change of phase does. Renewal stops
   at `agent_end`. If `agent_settled` never closes the record, its final stamp
   expires after ten minutes. The wake reads
   it for the busy hold: a running attestation

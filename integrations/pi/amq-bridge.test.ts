@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { execFile as realExecFile } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -14,6 +15,20 @@ try {
 } catch (cause) {
 	throw new Error("Pi approval tests require @earendil-works/pi-tui. Run npm ci --legacy-peer-deps --ignore-scripts from the repository root.", { cause });
 }
+
+// tokenGate, when set, holds the start token until it resolves.
+let tokenGate: Promise<void> | null = null;
+mock.method(childProcess, "spawn", (command: string, args: string[], options: { stdio?: unknown }) => {
+	assert.equal(command, "amq");
+	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
+	assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
+	const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill() {} });
+	void (tokenGate ?? Promise.resolve()).then(() => {
+		child.stdout.emit("data", Buffer.from(JSON.stringify("12345.000000000")));
+		child.emit("close", 0);
+	});
+	return child as unknown as childProcess.ChildProcess;
+});
 
 type ActionGateFixture = {
 	calls: { args: string[]; options: Record<string, unknown>; body: string }[];
@@ -95,11 +110,6 @@ mock.method(childProcess, "execFile", (
 		return child;
 	}
 	assert.equal(command, "amq");
-	if (args[0] === "coop") {
-		assert.deepEqual(args, ["coop", "parent-start", "--json"]);
-		queueMicrotask(() => callback(null, JSON.stringify("12345.000000000"), ""));
-		return {} as childProcess.ChildProcess;
-	}
 	assert.deepEqual(args.slice(0, 4), ["--no-update-check", "gate", "check", "--json"]);
 	const fixture = actionGateFixtures.get(options.cwd ?? "") ?? { calls: [], reply: { decision: "allow" } };
 	return {
@@ -2174,6 +2184,42 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 	} finally {
 		store.done();
 		await h.done();
+	}
+});
+
+// Lead review of the asynchronous start-token read: doctor skips a
+// gate-dialog record without process_start once liveness carries one, so a
+// record written before the read finished hid the open dialog.
+test("a gate dialog opened before the start token is read records the token", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(hostIdentity, undefined, await freshBridge());
+	tokenGate = null;
+	const store = remoteStore(h.root);
+	try {
+		writeRootGateConfig(h.root, {});
+		h.ctx.mode = "rpc";
+		await h.start();
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval: deploy" };
+		const pending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-token" });
+		const requests = path.join(store.dialogs, "requests");
+		await h.waitFor(() => fs.existsSync(requests) && fs.readdirSync(requests).some((name) => name.endsWith(".json")));
+		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
+		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
+		const gateFile = path.join(h.dir, "gate-dialogs", `${request.prompt_id}.json`);
+		release();
+		await h.waitFor(() => fs.existsSync(gateFile));
+		assert.equal(JSON.parse(fs.readFileSync(gateFile, "utf8")).process_start, "12345.000000000");
+		fs.writeFileSync(
+			path.join(store.dialogs, "answers", file),
+			JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }),
+			{ flag: "wx" },
+		);
+		await pending;
+	} finally {
+		release();
+		await h.done();
+		store.done();
 	}
 });
 
