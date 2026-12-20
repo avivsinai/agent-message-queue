@@ -143,6 +143,8 @@ func TestPageShellLiveAndStaleStates(t *testing.T) {
 			name: "stale notice precedes app", model: Model{Stale: true},
 			before: []string{`<p class="snapshot-stale`, `<div class="app"`},
 		},
+		// x36b.24 / daily page audit: the timer selects the one server-drawn stale
+		// view through the root class instead of separately repairing the Floor.
 		{
 			name: "fresh stale switch template", model: healthFixture(now),
 			want:        []string{`<html lang="en">`, `<p class="snapshot-stale is-stale" role="alert" hidden>`, `id="live-time"`, `<ul class="floor-problems status-problems"`},
