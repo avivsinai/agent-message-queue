@@ -27,10 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
-const (
-	teamNewDefaultMission = "Read the project and report the first verified next step. Do not change files."
-	teamNewNameMaxBytes   = 40
-)
+const teamNewDefaultMission = "Read the project and report the first verified next step. Do not change files."
 
 type teamNewOptions struct {
 	name, repo, lead, harness, coderModel, launcher, mission string
@@ -152,32 +149,6 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))
 }
 
-func defaultTeamNewName(repositoryName string) (string, error) {
-	var b strings.Builder
-	lastDash := false
-	for _, r := range strings.ToLower(repositoryName) {
-		valid := r >= 'a' && r <= 'z' || r >= '0' && r <= '9'
-		if !valid {
-			if b.Len() == 0 || lastDash {
-				continue
-			}
-			b.WriteByte('-')
-			lastDash = true
-			continue
-		}
-		b.WriteRune(r)
-		lastDash = false
-	}
-	name := strings.Trim(b.String(), "-")
-	if len(name) > teamNewNameMaxBytes {
-		name = strings.Trim(name[:teamNewNameMaxBytes], "-")
-	}
-	if name == "" {
-		return "", exitcode.UsageError("cannot derive a team name from repository %q; pass --name", repositoryName)
-	}
-	return name, nil
-}
-
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
@@ -214,7 +185,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		}
 	}
 	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
-		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require --coders")
+		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require at least one coder seat; pass --coders greater than 0")
 	}
 	for i := range coderSeats {
 		if options.harness != "" {
@@ -249,9 +220,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
-		name, err = defaultTeamNewName(repository.Name)
+		name, err = board.NormalizeTeamName(repository.Name)
 		if err != nil {
-			return board.TeamCreateRequest{}, err
+			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 		}
 	}
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: repository.Name, Mission: mission, Seats: seats, Launcher: launcher}
@@ -512,7 +483,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	flags := flag.NewFlagSet("amq-board team new", flag.ContinueOnError)
 	var options teamNewOptions
-	flags.StringVar(&options.name, "name", "", "team name (defaults to a normalized repository name)")
+	flags.StringVar(&options.name, "name", "", "team name (default: normalized repository name; repeated dashes collapse, edge dashes are trimmed)")
 	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path")
 	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id")
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
