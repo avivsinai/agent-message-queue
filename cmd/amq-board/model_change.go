@@ -285,6 +285,10 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		return uncertain("The seat stopped but the new model did not start. Run Change model again.")
 	case "stop_timed_out":
 		return uncertain("The seat stop timed out. Inspect the seat, then retry.")
+	case "declaration_rollback_required":
+		if replaced.Target.StopState == "stopped" {
+			return uncertain("The seat stopped, but the model declaration needs manual repair. Inspect the launch declaration and seat before retrying.")
+		}
 	}
 	for _, suffix := range []string{"_indeterminate", "_unconfirmed", "_partial"} {
 		if strings.HasSuffix(replaced.Reason, suffix) {
@@ -294,6 +298,8 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 	reason := replaced.Reason
 	if reason == "stop_preconditions_unproven" {
 		reason = "This live seat cannot change model yet. Exit the seat, then retry."
+	} else if replaced.Remedy != nil && strings.TrimSpace(*replaced.Remedy) != "" {
+		reason = strings.TrimSpace(*replaced.Remedy)
 	}
 	if reason == "" && cmdErr != nil {
 		reason = cmdErr.Error()

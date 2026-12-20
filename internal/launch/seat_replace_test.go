@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -607,19 +608,41 @@ func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	}
 }
 
+// Review finding: copying the stop plan's empty seam dropped stop_seam for an
+// exited seat, while the released result reported none.
+func TestReplaceSeatExitedStopKeepsNoneSeam(t *testing.T) {
+	fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	fixture.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
+	fixture.req.KeepConversation, fixture.req.Stop = true, true
+	fixture.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		request.Targets[0].StopState = "already_exited"
+		return removeStopSeatPlan{apply: func([]LayoutCloseTarget, func() error) (string, string, error) { return "", "", nil }}, "", "", nil
+	}
+	result := ReplaceSeat(fixture.req)
+	if result.ExitCode != 0 || result.Target.StopSeam != "none" {
+		t.Fatalf("exited stop seam = %+v", result)
+	}
+}
+
 // Review finding: live Pi model replacement had no native conditional-stop
 // path even though the existing close command already proved that path.
 func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
-	testReplaceSeatModelStopNativePi(t, false)
+	testReplaceSeatModelStopNativePi(t, "")
 }
 
 // Review finding: a wake-retirement failure after native shutdown left the old
 // seat stopped while the result looked like an ordinary pre-stop refusal.
 func TestReplaceSeatModelStopReportsStoppedNotReplaced(t *testing.T) {
-	testReplaceSeatModelStopNativePi(t, true)
+	testReplaceSeatModelStopNativePi(t, "wake")
 }
 
-func testReplaceSeatModelStopNativePi(t *testing.T, wakeFailure bool) {
+// Review finding: a confirmation failure after dispatch must retain its
+// specific unconfirmed outcome instead of claiming the new model did not start.
+func TestReplaceSeatModelStopPreservesPostDispatchUnconfirmed(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "confirm")
+}
+
+func testReplaceSeatModelStopNativePi(t *testing.T, mode string) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
 	f.req.Handle = "coder"
 	providerBin := filepath.Join(filepath.Dir(f.req.AMQPath), "pi")
@@ -688,6 +711,14 @@ func testReplaceSeatModelStopNativePi(t *testing.T, wakeFailure bool) {
 	defaultRespawn := f.onRespawn
 	f.onRespawn = func(pane, nonce string) string {
 		inspectProcess = previousInspect
+		if mode == "confirm" {
+			v := f.panes[pane]
+			v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+			f.panes[pane] = v
+			f.req.Backends[LauncherTMux].(*TmuxBackend).healthTimeout = 20 * time.Millisecond
+			f.req.Backends[LauncherTMux].(*TmuxBackend).healthPoll = time.Millisecond
+			return "dispatched"
+		}
 		return defaultRespawn(pane, nonce)
 	}
 	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
@@ -705,7 +736,7 @@ func testReplaceSeatModelStopNativePi(t *testing.T, wakeFailure bool) {
 				}
 				return previousInspect(pid)
 			}
-			if wakeFailure {
+			if mode == "wake" {
 				targets[0].WakeState = "unknown"
 				return "coder", "wake_unverified", errors.New("wake retirement failed after native shutdown")
 			}
@@ -713,7 +744,14 @@ func testReplaceSeatModelStopNativePi(t *testing.T, wakeFailure bool) {
 		}}, "", "", nil
 	}
 	result := ReplaceSeat(f.req)
-	if wakeFailure {
+	if mode == "confirm" {
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" ||
+			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
+			t.Fatalf("post-dispatch confirmation failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
+		}
+		return
+	}
+	if mode == "wake" {
 		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "seat_stopped_not_replaced" ||
 			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
 			t.Fatalf("stopped wake failure = %+v, planned=%t, stopped=%t", result, planned, stopped)

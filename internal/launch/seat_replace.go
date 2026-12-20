@@ -280,7 +280,7 @@ func seatLeaseErrorRemedy(err error) string {
 // retained tmux pane, reusing the tmux_recover_seat.go respawn + ack pipeline.
 func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	defer func() {
-		if r.ExitCode != 0 && r.nativeStopCompleted {
+		if r.ExitCode != 0 && r.Reason != "declaration_rollback_required" && r.nativeStopCompleted {
 			r.refuse(SeatStoppedNotReplacedReason, "the seat stopped but replacement did not complete; inspect the retained seat and launch journal before retrying")
 		}
 	}()
@@ -688,6 +688,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			ModelOnlyReplacement: req.nativeModelStop(priorTicket),
 		})
 		r.Target.StopSeam = stopTargets[0].StopSeam
+		if r.Target.StopSeam == "" {
+			r.Target.StopSeam = "none"
+		}
 		r.Target.StopState = stopTargets[0].StopState
 		r.Target.WakeState = stopTargets[0].WakeState
 		if err != nil {
@@ -905,7 +908,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	// Any refusal from this point can be a post-dispatch indeterminate
 	// result. Recovery needs the selected generation before that boundary.
 	r.SeatGeneration = seatNonce
-	// Dispatch atomic server-side respawnRetained.
+	// Dispatch atomic server-side respawnRetained. Later failures may belong to
+	// the new generation, so they must keep their specific outcome and remedy.
+	r.nativeStopCompleted = false
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
 	if err := tmuxBackend.respawnRetained(req.Context, view, seatNonce, cmd); err != nil {
 		var stateChanged *seatPaneStateChangedError
@@ -914,7 +919,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				r.refuse("seat_rollback_conflict", rbErr.Error())
 				return r
 			}
-			r.refuse("seat_state_changed", stateChanged.Error())
+			r.refuse(SeatStoppedNotReplacedReason, stateChanged.Error())
 			return r
 		}
 		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm respawn of pane %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", paneID, err, req.Session, req.Handle))

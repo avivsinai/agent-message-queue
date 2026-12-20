@@ -1351,8 +1351,9 @@ facts again immediately before shutdown, so a wake that starts a turn returns
 with `wake_retire_unsupported` before shutdown. After the native stop,
 replacement requires a dead bound pane and a stale lease for every previous
 holder; otherwise it returns `stop_indeterminate` without continuing to a new
-generation. Once the stop is proven, a later refusal returns
-`seat_stopped_not_replaced` and retains `stop_state: stopped`. Other live
+generation. Once the stop is proven, a pre-dispatch refusal returns
+`seat_stopped_not_replaced` and retains `stop_state: stopped`. Post-dispatch
+failures keep their specific indeterminate or unconfirmed outcome. Other live
 providers, and ordinary close or replacement without this exact model-resume
 request, retain their existing refusals.
 

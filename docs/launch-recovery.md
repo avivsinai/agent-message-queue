@@ -317,8 +317,9 @@ generation, editor, and prompt state before shutdown. Replacement then proves
 the old pane dead and every old holder's lease stale before resuming the saved
 conversation. A newly busy seat returns `seat_busy_in_turn`; uncertain stop
 evidence returns `stop_indeterminate`. An external inject-via wake refuses
-before shutdown. A later failure after a proven stop returns
-`seat_stopped_not_replaced` with `stop_state: stopped`. This does not enable
+before shutdown. A pre-dispatch failure after a proven stop returns
+`seat_stopped_not_replaced` with `stop_state: stopped`; post-dispatch failures
+keep their specific outcome. This does not enable
 live stops for other providers or for ordinary model-independent replacement.
 
 Add `--remove-worktrees` to audit the exact working directories in the closed
