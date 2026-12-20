@@ -311,6 +311,7 @@ type syncRun struct {
 	unrecordedMemo         unrecordedMemo
 	retro                  *retroScheduler
 	retroRunner            retroScheduleRunner
+	retroWarning           string
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -540,6 +541,12 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
 		r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+	}
+	if warning := r.retro.configWarning(); warning != r.retroWarning {
+		if warning != "" {
+			r.loader.Logf("%s", warning)
+		}
+		r.retroWarning = warning
 	}
 	nextUnrecordedMemo.generation = state.Generation
 	r.unrecordedMemo = nextUnrecordedMemo

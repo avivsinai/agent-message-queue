@@ -60,12 +60,18 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	return err
 }
 
-const retroMailConfigWarning = "Retro mail configuration was refused; keeping the last good retro_mail value."
+const (
+	retroMailConfigWarning        = "Retro mail configuration was refused; keeping the last good retro_mail value."
+	retroMailInitialConfigWarning = "Retro mail configuration was refused; retro_mail is off until a valid value is read."
+)
 
+// retroScheduleConfigState calls are serialized by the owner: serve holds c.mu,
+// sync uses one goroutine, and manual Run owns a separate instance.
 type retroScheduleConfigState struct {
-	projectDir string
-	retroMail  bool
-	warning    string
+	projectDir   string
+	retroMail    bool
+	hasRetroMail bool
+	warning      string
 }
 
 func (c *retroScheduleConfigState) load() (board.FileConfig, error) {
@@ -74,9 +80,13 @@ func (c *retroScheduleConfigState) load() (board.FileConfig, error) {
 		return cfg, err
 	}
 	if slices.Contains(cfg.RejectedKeys, "retro_mail") {
-		c.warning = retroMailConfigWarning
+		c.warning = retroMailInitialConfigWarning
+		if c.hasRetroMail {
+			c.warning = retroMailConfigWarning
+		}
 	} else {
 		c.retroMail = cfg.Board.RetroMail
+		c.hasRetroMail = true
 		c.warning = ""
 	}
 	return cfg, nil
@@ -87,10 +97,15 @@ func (c *retroScheduleConfigState) mailEnabled(context.Context) (bool, error) {
 	return c.retroMail, err
 }
 
-func (s *retroScheduler) applyConfigWarning(page *board.RetroScheduleData) {
-	if s.config != nil {
-		page.Warning = s.config.warning
+func (s *retroScheduler) configWarning() string {
+	if s.config == nil {
+		return ""
 	}
+	return s.config.warning
+}
+
+func (s *retroScheduler) applyConfigWarning(page *board.RetroScheduleData) {
+	page.Warning = s.configWarning()
 }
 
 func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {

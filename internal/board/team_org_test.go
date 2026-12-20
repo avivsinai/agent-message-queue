@@ -594,6 +594,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
+	// Review finding: PR #2767 review found that Teams Open Inbox used the machine view ID as an HTML fragment.
 	if !strings.Contains(html.String(), `href="#inbox">Open Inbox</a>`) || strings.Contains(html.String(), `href="#view-inbox"`) {
 		t.Fatal("Teams Open Inbox does not target the rendered Inbox route")
 	}

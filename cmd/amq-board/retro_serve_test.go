@@ -129,6 +129,10 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	if !strings.Contains(pageHTML.String(), retroMailConfigWarning) {
 		t.Fatal("refused retro_mail edit has no visible Retro warning")
 	}
+	firstRead := &retroScheduleConfigState{projectDir: project}
+	if _, err := firstRead.load(); err != nil || firstRead.warning != retroMailInitialConfigWarning {
+		t.Fatalf("initial refused retro_mail warning = %q, err %v", firstRead.warning, err)
+	}
 	_, attempted, err = scheduler.RunNow(context.Background(), fourth.Add(time.Hour), time.UTC)
 	if !attempted || err != nil || len(mail.sent()) != 2 {
 		t.Fatalf("manual run with refused retro_mail edit = attempted %t, err %v, mail %v", attempted, err, mail.sent())

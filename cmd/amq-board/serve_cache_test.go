@@ -560,7 +560,7 @@ func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := start
-	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, state: initial}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
+	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
 	cfg := board.DefaultFileConfig()
 	first := build(ctx, cfg)
 	if len(first.Stations) != 1 {

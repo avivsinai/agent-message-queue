@@ -459,12 +459,16 @@ func (p pageInbox) link(id string) string {
 	return "view-inbox"
 }
 
+func inboxHTMLTarget(target string) string {
+	if target == "view-inbox" {
+		return "inbox"
+	}
+	return target
+}
+
 // htmlLink maps the machine fallback to the HTML route for Flow and notices.
 func (p pageInbox) htmlLink(id string) string {
-	if link := p.link(id); link != "view-inbox" {
-		return link
-	}
-	return "inbox"
+	return inboxHTMLTarget(p.link(id))
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
