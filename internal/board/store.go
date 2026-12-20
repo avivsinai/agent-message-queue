@@ -2342,7 +2342,13 @@ func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model
 // ProjectCheckWith runs ProjectCheck using a caller-owned ObligationState to
 // reuse per-thread reductions across watch passes.
 func (s Snapshot) ProjectCheckWith(cfg Config, now time.Time, fresh Freshness, obs *ObligationState) Model {
-	return projectSnapshot(s, cfg, now, "notice", fresh, nil, obs, checkProjection)
+	return s.ProjectCheckCached(cfg, now, fresh, obs, nil)
+}
+
+// ProjectCheckCached reuses the immutable request graph for a quiet floor
+// pass. The projection still evaluates every deadline against now.
+func (s Snapshot) ProjectCheckCached(cfg Config, now time.Time, fresh Freshness, obs *ObligationState, memo *RequestMemo) Model {
+	return projectSnapshot(s, cfg, now, "notice", fresh, memo, obs, checkProjection)
 }
 
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
@@ -2587,16 +2593,30 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	// One direct-reference reduction serves every recipient. The latest
 	// nonclosing status controls the hold; its labels leave the request open.
 	// ObligationState already computes openWork[i].blocked per component.
-	if !checkOnly || obs == nil {
+	if !checkOnly || obs == nil || memo != nil {
 		index := newNoticeRequestIndex(s)
+		if memo != nil {
+			memo.mu.Lock()
+			memo.reset(s.Generation)
+			if memo.envelopes == nil {
+				memo.envelopes = map[string]Message{}
+			}
+			memo.mu.Unlock()
+			index = s.requestIndexFor(memo)
+			index.memo = memo
+			index.cacheEnvelopes = true
+		}
 		for i := range openWork {
-			msg := s.messageEnvelope(openWork[i].Key)
+			msg, ok := index.envelopes[openWork[i].Key]
+			if !ok {
+				msg = index.envelope(openWork[i].Key)
+			}
 			recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
 			recipient.DirectReplies = index.directReplies(msg, recipient.participant())
 			progress := index.resolveRecipientProgress(msg, recipient)
-			if progress != nil {
+			if progress != nil && obs == nil {
 				for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
-					rm := index.s.messageEnvelope(key)
+					rm := index.envelope(key)
 					if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
 						openWork[i].blocked = true
 						break

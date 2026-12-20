@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.287.0](https://github.com/avivsinai/agent-message-queue/compare/v0.286.0...v0.287.0) (2026-12-19)
+
+
+### Features
+
+* **board:** passkey sign-off for confirmed New team Start ([#2777](https://github.com/avivsinai/agent-message-queue/issues/2777)) ([c128343](https://github.com/avivsinai/agent-message-queue/commit/c1283434a0956226754c3842752b980aac1211e9))
+* **board:** show live coop exec teams on the Teams page ([#2766](https://github.com/avivsinai/agent-message-queue/issues/2766)) ([5600b5a](https://github.com/avivsinai/agent-message-queue/commit/5600b5abead591c9c81f4a50e3af0aded05391df))
+
+
+### Bug Fixes
+
+* **launch:** preserve the layout when a rebind launcher would close ([#2773](https://github.com/avivsinai/agent-message-queue/issues/2773)) ([3c0b801](https://github.com/avivsinai/agent-message-queue/commit/3c0b80137e0a662e416c36ea3c7e55fabe511c33))
+* **loginservice:** show AMQ for macOS login items ([#2760](https://github.com/avivsinai/agent-message-queue/issues/2760)) ([78a8d75](https://github.com/avivsinai/agent-message-queue/commit/78a8d755806d44cc9927b72c171078785aaa0bb3))
+* **usage:** arm incremental history merges for repeated row hashes ([#2775](https://github.com/avivsinai/agent-message-queue/issues/2775)) ([519f81c](https://github.com/avivsinai/agent-message-queue/commit/519f81c389f32810780538775163fb718f7c6478))
+
 ## [0.286.0](https://github.com/avivsinai/agent-message-queue/compare/v0.285.0...v0.286.0) (2026-12-19)
 
 

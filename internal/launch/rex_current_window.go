@@ -68,7 +68,28 @@ func (s *SeatOpIntent) rexReplaceHadNoEffect(inv rexInventory, id string, bound,
 	return !s.Dispatched && len(siblings) > 0 && window.holdsExactly(siblings) && inv.live([]string{old}) == 0
 }
 
-// launcherPane names the Rex pane that runs this process.
+// rebindCloseLauncherRefusal refuses a current_window rebind whose target is
+// one of the panes the close owns. The create must never resolve a launcher
+// after that pane has gone.
+func rebindCloseLauncherRefusal(placement Placement, binding BindingRecord) error {
+	if placement.Target != PlacementTargetCurrentWindow || placement.LauncherPane == "" || binding.Backend != LauncherRex {
+		return nil
+	}
+	owned, err := rexBoundBlocks(binding)
+	if err != nil {
+		return err
+	}
+	launcher, err := parseRexID(placement.LauncherPane, "block")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(owned, launcher) {
+		return nil
+	}
+	return errors.New("the launcher pane belongs to the layout that --rebind closes; launch again from a pane outside the team")
+}
+
+// launcherPane names the Rex pane in which this process runs.
 func (b *RexBackend) launcherPane() (string, error) {
 	ctx, cancel := b.commandCallContext()
 	defer cancel()
