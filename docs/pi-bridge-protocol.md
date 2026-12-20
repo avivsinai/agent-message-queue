@@ -258,10 +258,10 @@ symlink), skips lines that do not parse, carry another protocol, or name
 another session, and never writes it. A bridge
 without this file simply exports no activity. The stream is evidence of
 nothing: it never decides a request outcome. The extension appends it without
-fsync, so power loss can lose its last records, or the whole file just after a
-trim, which renames a new copy into place without fsync. On
-`session_shutdown` pi waits at most one second for queued records; records
-still queued then are lost if pi exits.
+fsync from an in-memory queue, so a crash can lose its last records, and
+power loss can also lose the whole file just after a trim, which renames a new
+copy into place without fsync. On `session_shutdown` pi waits at most one
+second for queued records; records still queued then are lost if pi exits.
 
 ## `bridge.liveness`
 
@@ -285,12 +285,14 @@ still queued then are lost if pi exits.
 The extension replaces the whole file (temporary file plus rename) every 2
 seconds. Freshness is the file's modification time: a record older than 5
 seconds is stale. The extension does not fsync the record, so after power loss
-it can be empty or torn: the wake reads it as unreadable with no pid and holds
-the seat's typed doorbells (`branch=bridge_unreadable` in the wake log, a
-`bridge_uncertain` hold in `amq wake check`) until a restarted pi bridge takes
-the record over, about two heartbeats after it is
-older than `OWNER_STALE_MS`; a seat that restarts as another harness keeps
-that hold until the operator removes the file. The record is live only when it
+it can be empty or torn. The wake then reads it as unreadable with no pid and,
+while mail is unread, holds the seat's typed doorbells (`branch=bridge_unreadable`
+in the wake log; `amq wake check` shows a `bridge_uncertain` hold whose remedy,
+`amq drain --me <seat> --for-turn`, reads the mail but leaves the record). A
+restarted pi bridge takes the record over about two heartbeats after it is
+older than `OWNER_STALE_MS`. No AMQ command removes the record, so a seat that
+restarts as another harness keeps the hold until the operator removes the file.
+The record is live only when it
 is fresh, parses, carries this protocol, and has `live: true` and `pid > 0`. `session_generation` is the
 current generation; the adapter addresses first-contact requests to it. Only the
 owner (see [Ownership](#ownership)) writes the record; the adapter's 5-second

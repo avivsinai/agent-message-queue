@@ -2367,13 +2367,13 @@ function readProcessStart(): Promise<void> {
 
 // writeLiveness replaces bridge.liveness atomically. The record is not
 // fsynced, so after power loss the rename can leave an empty or torn record.
-// The wake reads such a record as unreadable with no pid and holds the
-// mailbox's typed doorbells (branch=bridge_unreadable, shown by amq wake
-// check as a bridge_uncertain hold). A restarted pi bridge takes
-// the record over once its mtime is older than OWNER_STALE_MS, within about
-// two heartbeats; a seat that restarts as another harness keeps the hold
-// until the operator removes the file. The rename stays synchronous, so no
-// earlier write can land after the last.
+// The wake reads such a record as unreadable with no pid and, while mail is
+// unread, holds the mailbox's typed doorbells (branch=bridge_unreadable; amq
+// wake check shows a bridge_uncertain hold). A restarted pi bridge takes the
+// record over about two heartbeats after its mtime is older than
+// OWNER_STALE_MS. No AMQ command removes the record, so a seat that restarts
+// as another harness keeps the hold until the operator removes the file. The
+// rename stays synchronous, so no earlier write can land after the last.
 function writeLiveness(b: Bridge, live: boolean): void {
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
