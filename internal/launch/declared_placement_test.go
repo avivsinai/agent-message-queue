@@ -238,20 +238,20 @@ func TestRexRebindToTmuxLauncherDoesNotCheckRexMembership(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			b, fake := newFakeRexBackend(t)
 			req := rexReconcileRequest(t, b)
+			tmux := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent, createErr: errors.New("test stop after tmux create")}
+			req.Backends[LauncherTMux] = tmux
 			if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
 				t.Fatalf("launch = %+v, %v", result, err)
 			}
-			req.Backends[LauncherTMux] = rebindProfileBackend{Backend: req.Backends[LauncherTMux], launcher: "%1"}
+			req.Backends[LauncherTMux] = rebindProfileBackend{Backend: tmux, launcher: "%1"}
 			if test.rexBlock == "inside" {
 				t.Setenv("REX_BLOCK", fake.sessions[1].Windows[0].Panes[0].ID)
 			}
 			req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
 			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
 			result, err := Reconcile(req)
-			// The fake tmux create may fail afterwards; only the pre-close refusal is the defect.
-			_ = err
-			if result.Reason == PlacementUnsupportedReason {
-				t.Fatalf("rebind refused: reason=%q detail=%q err=%v", result.Reason, result.Detail, err)
+			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "test stop after tmux create" || tmux.creates != 1 {
+				t.Fatalf("tmux rebind = %+v, %v, creates = %d; want one create then the test error", result, err, tmux.creates)
 			}
 		})
 	}
