@@ -11,6 +11,7 @@ import (
 	"time"
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -25,6 +26,10 @@ type steadyCountingStore struct {
 func (s *steadyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
 	s.recordLoads++
 	return s.HistoryViewPersistence.LoadRecord(path)
+}
+
+func (s *steadyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	return s.HistoryViewPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
 }
 
 func (s *steadyCountingStore) SaveHistoryViewStream(w func(io.Writer) error) ([32]byte, error) {
@@ -90,6 +95,9 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
+	// A normal idle interval settles the collected compact records before the
+	// next pass compares their retained identities.
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	// Steady pass: grow one transcript; the collector rewrites its record.
 	parentPath := filepath.Join(source, "projects", "projA", "s005.jsonl")
 	extra := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s005","cwd":"/work/demo","version":"2.1.300","requestId":"r9000","message":{"id":"m9000","model":"claude-sonnet-4-6","usage":{"input_tokens":1100,"output_tokens":100}}}`+"\n",
@@ -126,6 +134,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	at = at.Add(6 * time.Minute)
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	store.recordLoads = 0
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)

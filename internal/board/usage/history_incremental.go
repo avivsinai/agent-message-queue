@@ -19,12 +19,13 @@ const historyMaxRetainedBloomBits = 1 << 25
 // historyRetainedFile holds what a later pass needs to prove that one record is
 // unchanged, or changed only by appended rows.
 type historyRetainedFile struct {
-	size, mtimeNS int64
-	fingerprint   string
-	missing       bool
-	sessions      []SessionRef
-	rows          int
-	maxLine       int64
+	version         edge.HistoryRecordVersion
+	versionCaptured bool
+	fingerprint     string
+	missing         bool
+	sessions        []SessionRef
+	rows            int
+	maxLine         int64
 	// digest covers the sorted row hashes, so a rewritten or removed row is
 	// detected even when it keeps its line number.
 	digest [32]byte
@@ -80,11 +81,22 @@ func historyHashDigest(hashes []uint64) [32]byte {
 }
 
 func historyFileFacts(file edge.HistoryFile) historyRetainedFile {
-	return historyRetainedFile{size: file.RecordSize, mtimeNS: file.RecordMtimeNS, fingerprint: file.Fingerprint, missing: file.Missing}
+	return historyRetainedFile{fingerprint: file.Fingerprint, missing: file.Missing}
 }
 
-// historyRecordFacts takes identity from the index entry, which is
-// authoritative: compact record bodies omit size and mtime.
+// historyVersionFacts retains the complete identity sampled with the read.
+// A fresh, unsettled identity may be retained but never reused unchanged.
+func historyVersionFacts(version edge.HistoryRecordVersion) historyRetainedFile {
+	return historyRetainedFile{version: version, versionCaptured: true}
+}
+
+func historySameVersion(a, b edge.HistoryRecordVersion) bool {
+	a.Versioned, b.Versioned = false, false
+	return a == b
+}
+
+// historyRecordFacts takes row facts from the compact record; record
+// identity is captured separately before the second pass.
 func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) historyRetainedFile {
 	facts := historyFileFacts(file)
 	hashes := make([]uint64, 0, len(record.Rows))
@@ -164,13 +176,31 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 		return false, nil
 	}
 	changed := map[string]struct{}{}
+	changedVersions := map[string]edge.HistoryRecordVersion{}
+	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
+	if !versioned {
+		return false, nil
+	}
 	for path, file := range index.Files {
 		old, ok := state.files[path]
-		if ok && (old.missing != file.Missing || old.fingerprint != file.Fingerprint) {
+		if ok && (!old.versionCaptured || (old.missing != file.Missing && (!old.missing || file.Missing)) || old.fingerprint != file.Fingerprint) {
 			return false, nil
 		}
-		if !ok || old.size != file.RecordSize || old.mtimeNS != file.RecordMtimeNS {
+		current, err := versioner.VersionRecord(path)
+		if err != nil {
+			return false, err
+		}
+		if file.Missing {
+			if !current.Present {
+				continue
+			}
+			// A present record invalidates a stale missing marker. It must
+			// be read rather than treated as unchanged absence.
 			changed[path] = struct{}{}
+			changedVersions[path] = current
+		} else if !ok || !current.Versioned || !historySameVersion(old.version, current) {
+			changed[path] = struct{}{}
+			changedVersions[path] = current
 		}
 	}
 	for path := range state.files {
@@ -237,7 +267,10 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 		if existed && historyHashDigest(kept) != old.digest {
 			return false, nil
 		}
-		factsByPath[path] = historyRecordFacts(index.Files[path], record)
+		facts := historyRecordFacts(index.Files[path], record)
+		facts.version = changedVersions[path]
+		facts.versionCaptured = true
+		factsByPath[path] = facts
 	}
 	// Close the selection over sessions and duplicate links: an added record
 	// can carry rows of a further session or a further repeated row.
@@ -309,7 +342,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			result.selectedState[path] = facts
 			result.newHashes = append(result.newHashes, preparedNewHashes[path]...)
 		}
-		// An unchanged record keeps its retained facts.
+		// An unchanged record keeps its verified identity.
 	}
 	// Rows repeated across selected records were counted once per record.
 	for _, holders := range state.dupHashes {

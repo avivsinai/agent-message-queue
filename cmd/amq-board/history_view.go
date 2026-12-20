@@ -278,7 +278,10 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		if previous != nil && previousErr == nil {
 			merge = previous.Merge
 		} else {
-			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+			if p.merger == nil {
+				p.merger = boardusage.NewHistoryMerger(store)
+			}
+			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
 		}
 	} else {
 		// Only a hash-verified previous view can supply unchanged buckets, and
