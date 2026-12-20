@@ -1,7 +1,6 @@
 package binding
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,26 +21,6 @@ func TestRemoveLeavesAnotherSessionsBinding(t *testing.T) {
 	}
 	if got, err := ReadNamed(b.Name); err != nil || !got.Same(b) {
 		t.Fatalf("binding = %+v %v", got, err)
-	}
-}
-
-func TestWriteSessionUnlessDetachedKeepsSameMailboxOff(t *testing.T) {
-	root := canonicalTempDir(t)
-	t.Setenv(EnvPath, filepath.Join(root, "remote", "binding.json"))
-	b := Binding{Carrier: CarrierMailbox, Root: root, Handle: "agent", Name: "agent-project-session", HarnessSession: "old"}
-	if err := WriteNamed(b); err != nil {
-		t.Fatal(err)
-	}
-	if removed, err := Retire(RemovedDetached, b.Same); err != nil || len(removed) != 1 {
-		t.Fatalf("detach = %v, %v", removed, err)
-	}
-	b.HarnessSession = "new"
-	if _, _, err := WriteSessionUnlessDetached(b, b.Name, Binding.Liveness); !errors.Is(err, ErrDetached) {
-		t.Fatalf("automatic write error = %v, want ErrDetached", err)
-	}
-	all, err := List()
-	if err != nil || len(all) != 0 {
-		t.Fatalf("automatic write revived a binding: %+v, %v", all, err)
 	}
 }
 

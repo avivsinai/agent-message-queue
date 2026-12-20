@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
 
 type launchPhoneOutput struct {
@@ -143,6 +144,14 @@ func TestLaunchPreservesAttachBinding(t *testing.T) {
 		HarnessSession: conversationID, Transcript: "/tmp/" + conversationID + ".jsonl", BoundAt: "2026-01-02T03:04:05Z",
 		AppServer: binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"},
 	}
+	detached := attached
+	detached.Name = "claude-detached"
+	if err := binding.WriteNamed(detached); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := binding.Retire(binding.RemovedDetached, detached.Same); err != nil || len(removed) != 1 {
+		t.Fatalf("detach = %v, %v", removed, err)
+	}
 	if err := binding.WriteNamed(attached); err != nil {
 		t.Fatal(err)
 	}
@@ -181,12 +190,29 @@ func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = deliveryRoot.Close() }()
+	const conversationB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	lease, err := launch.AcquireLease(deliveryRoot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	record := launch.ConversationRecord{Version: launch.ConversationVersion, Handle: "claude", State: launch.CaptureReady,
+		LaunchNonce: conversationB, Identity: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: conversationB},
+		ExecutionEvidence: &launch.ConversationExecutionEvidence{Backend: launch.LauncherTMux, Profile: launch.TmuxProfile().Identity(), Outcome: launch.OutcomeCreated, LaunchNonce: conversationB, ConversationID: conversationB}}
+	if err := launch.WriteConversation(deliveryRoot, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
 	result := launch.ReconcileResult{Outcome: launch.OutcomeCreated,
-		Plan:   &launch.Plan{Agents: []launch.AgentPlan{{Handle: "claude", ConversationID: "conversation-b", Cwd: root}}},
+		Plan:   &launch.Plan{Agents: []launch.AgentPlan{{Handle: "claude", ConversationID: conversationB, Cwd: root}}},
 		Agents: []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionFresh}}}
 	links := linkLaunchPhone(&result, deliveryRoot, cfg)
 	got, err := binding.ReadNamed(attached.Name)
-	if err != nil || got.HarnessSession != "conversation-b" || links["claude"] == nil {
+	if err != nil || got.HarnessSession != conversationB || links["claude"] == nil {
 		t.Fatalf("fresh binding = %+v, links = %+v, %v", got, links, err)
 	}
 }
@@ -230,10 +256,17 @@ func TestLaunchWithoutPhoneSetupWritesNothing(t *testing.T) {
 	}
 }
 
+// Review finding: PR 2797 review B1 found that a symlinked root could revive a detached seat; compare canonical root identities.
 func TestLaunchPhoneDetachWins(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
-	original := binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-project-collab", Harness: "claude", HarnessSession: "conversation"}
+	alias := filepath.Join(t.TempDir(), "session-root")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	original := mailboxsetup.NewBinding(alias, "claude")
+	original.Name = "claude-project-collab"
+	original.HarnessSession = "conversation"
 	if err := binding.WriteNamed(original); err != nil {
 		t.Fatal(err)
 	}
@@ -289,20 +322,6 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 	all, err := binding.List()
 	if err != nil || len(all) != 1 || all[0].Root != wantRoot || all[0].Handle != "claude" {
 		t.Fatalf("bindings = %+v, %v", all, err)
-	}
-}
-
-func TestOutputLaunchPhoneLink(t *testing.T) {
-	result := launch.ReconcileResult{Agents: []launch.AgentReconcileResult{{Handle: "one"}, {Handle: "two"}, {Handle: "three"}}}
-	links := map[string]*phoneLinkResult{
-		"one":   {State: "linked", Name: "one-project-collab"},
-		"two":   {State: "off", Name: "two-project-collab"},
-		"three": {State: "unavailable", Reason: "binding refused"},
-	}
-	stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, links) })
-	want := "  one: \n  two: \n  three: \n  one: phone: one-project-collab\n  two: phone: off\n  three: phone: unavailable (binding refused)\n"
-	if err != nil || stdout != want {
-		t.Fatalf("output = %q, %v; want %q", stdout, err, want)
 	}
 }
 

@@ -170,6 +170,22 @@ func (b Binding) Same(o Binding) bool {
 	return sameRoot && b.Target == o.Target && b.NativeSession == o.NativeSession
 }
 
+// SameDestination compares mailbox destinations by canonical session identity,
+// so a symlinked root and its real path name the same seat.
+func SameDestination(a, b Binding) bool {
+	if a.Mailbox() && b.Mailbox() {
+		return a.SessionIdentity() == b.SessionIdentity()
+	}
+	return a.Same(b)
+}
+
+// SameHarnessConversation reports whether an existing binding's evidence can
+// serve the conversation a launch names. Unknown conversation IDs do not prove
+// a change.
+func SameHarnessConversation(existing, launched Binding) bool {
+	return existing.RecordedSession() == "" || launched.HarnessSession == "" || existing.RecordedSession() == launched.HarnessSession
+}
+
 // SessionIdentity is the session b serves, the key that decides whether an
 // attach reuses b's name: the recorded Identity, else one derived from the
 // destination, so a binding written before Identity was recorded keeps its
@@ -814,11 +830,6 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool
 		if err != nil {
 			return err
 		}
-		if refuseDetached {
-			if _, off := DetachedForAutomatic(b, tombs); off {
-				return ErrDetached
-			}
-		}
 		reusable := func(o Binding) bool {
 			if o.SessionIdentity() != id {
 				return false
@@ -834,11 +845,10 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool
 		held := map[string]Binding{}
 		for _, o := range bound {
 			held[o.Name] = o
-			if o.Same(b) {
+			if SameDestination(o, b) {
 				// Preserve attach evidence only for the same conversation. A
 				// fresh conversation replaces the old conversation's evidence.
-				sameConversation := o.RecordedSession() == "" || b.HarnessSession == "" || o.RecordedSession() == b.HarnessSession
-				if refuseDetached && sameConversation {
+				if refuseDetached && SameHarnessConversation(o, b) {
 					name, reused = o.Name, true
 					return nil
 				}
@@ -850,6 +860,11 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool
 		for _, o := range bound {
 			if name == "" && reusable(o) {
 				name = o.Name
+			}
+		}
+		if refuseDetached {
+			if _, off := DetachedForAutomatic(b, tombs); off {
+				return ErrDetached
 			}
 		}
 		for _, t := range tombs {
@@ -1139,7 +1154,7 @@ func DetachedFor(b Binding, tombs []Binding) (string, bool) {
 func DetachedForAutomatic(b Binding, tombs []Binding) (string, bool) {
 	if b.Mailbox() {
 		for _, t := range tombs {
-			if t.Removed == RemovedDetached && t.Same(b) {
+			if t.Removed == RemovedDetached && SameDestination(t, b) {
 				return t.Name, true
 			}
 		}

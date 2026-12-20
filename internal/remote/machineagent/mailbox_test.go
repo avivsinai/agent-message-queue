@@ -16,7 +16,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/relay"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
-	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
 )
@@ -89,34 +88,6 @@ func TestMailboxBindingDeliversAndEndsOnTheFinalReply(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("want %s: %v", path, err)
 		}
-	}
-}
-
-func TestLaunchMailboxBindingDeliversOwnerMessage(t *testing.T) {
-	f := standalone(t)
-	root := canonicalTempDir(t)
-	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
-		t.Fatal(err)
-	}
-	b := mailboxsetup.NewBinding(root, "agent")
-	b.Harness, b.HarnessSession = "claude", "conversation"
-	name, _, err := binding.WriteSessionUnlessDetached(b, b.Name, binding.Binding.Liveness)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.Name = name
-	activeChannel(t, f.s, b, machineChanA)
-	f.s.startup.Timeout, f.s.startup.Poll, f.s.startup.Heartbeat = 2*time.Second, 5*time.Millisecond, 20*time.Millisecond
-	f.machine(t)
-
-	in := f.ownerSays(t, machineChanA, "say hi")
-	done := f.s.Owner(in)
-	id, prompt := promptOf(t, b)
-	answer := replyAs(t, root, prompt.Header.Thread, id, format.KindAnswer, "hi from the launched seat")
-	waitClosed(t, done)
-	out, _ := f.s.mailboxAnswered(in.Event.ID.Hex())
-	if out.ReplyID != answer || f.posts(machineChanA, "hi from the launched seat") != 1 {
-		t.Fatalf("outcome=%+v posts=%q", out, f.agentTexts(machineChanA))
 	}
 }
 

@@ -528,7 +528,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLin
 			if phoneLink.State == phoneLinkLinked && phoneLink.Name != "" {
 				line = "phone: " + phoneLink.Name
 			} else if phoneLink.Reason != "" {
-				line += " (" + sanitizeForTTY(phoneLink.Reason) + ")"
+				line += " (" + phoneLink.Reason + ")"
 			}
 			if err := writeStdout("  %s: %s\n", agent.Handle, line); err != nil {
 				return err

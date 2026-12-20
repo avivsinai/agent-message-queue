@@ -891,10 +891,16 @@ is not on AMQ is refused and pointed at `--native`.
 A committed-declaration `amq launch`, `amq session resume`, reboot resume, or
 board New team Start creates a mailbox binding for each live successful seat
 that lacks one when the machine has an enrolled machine-agent credential. An
-existing attach binding and its harness evidence stay unchanged. No separate
-attach step is needed. Without that credential, these paths write no binding
-or Buzz roster entry. An explicit `/amq-remote off` stays off across later
-launches; an explicit `attach --self` can attach the session again.
+existing attach binding and its harness evidence stay unchanged while the seat
+runs the same conversation; a fresh conversation replaces them. Without that
+credential, these paths write no binding or Buzz roster entry. An explicit
+`/amq-remote off` stays off across later launches; an explicit `attach --self`
+can attach the session again.
+
+A launch-written binding carries owner messages, replies, and supported
+approval dialogs. It records no holder, transcript, or app-server evidence, so
+`amq-remote attach --self` is still needed for session mirroring and end
+detection.
 
 The answer is posted once, as one signed event. When the relay does not
 confirm the post (outcome unknown), `amq-remote serve` sends the same event

@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // Configured reports whether this machine has the enrolled machine-agent
@@ -39,6 +40,7 @@ func Name(handle, root string) string {
 // NewBinding constructs the common mailbox binding. Callers add the harness
 // evidence they own before writing it.
 func NewBinding(root, handle string) binding.Binding {
+	root = canonicalRoot(root)
 	project, session := Place(root)
 	machine := binding.Machine()
 	return binding.Binding{
@@ -112,26 +114,50 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 	if !configured {
 		return nil
 	}
+	admission, err := zapgate.Admit(root.Base())
+	if err != nil {
+		return unavailableLinks(seats, err.Error())
+	}
+	defer admission.Release()
+	bound, err := binding.List()
+	if err != nil {
+		return unavailableLinks(seats, "cannot read phone bindings: "+err.Error())
+	}
 	tombs, err := binding.Tombstones()
 	if err != nil {
 		return unavailableLinks(seats, "cannot read phone bindings: "+err.Error())
 	}
 	out := make(map[string]LinkResult, len(seats))
 	bindings := make(map[string]binding.Binding, len(seats))
+	needsRoster := false
 	for _, seat := range seats {
 		b := NewBinding(root.Base(), seat.Handle)
 		b.Harness, b.HarnessSession = seat.Harness, seat.HarnessSession
 		b.Cwd, b.ConfigDir = seat.Cwd, seat.ConfigDir
+		live := false
+		for _, existing := range bound {
+			if binding.SameDestination(existing, b) && binding.SameHarnessConversation(existing, b) {
+				out[seat.Handle] = LinkResult{State: StateLinked, Name: existing.Name}
+				live, needsRoster = true, true
+				break
+			}
+		}
+		if live {
+			continue
+		}
 		if name, off := binding.DetachedForAutomatic(b, tombs); off {
 			out[seat.Handle] = LinkResult{State: StateOff, Name: name}
 			continue
 		}
 		bindings[seat.Handle] = b
+		needsRoster = true
 	}
-	if len(bindings) > 0 {
+	if needsRoster {
 		if err := EnsureBuzz(root); err != nil {
-			for handle := range bindings {
-				out[handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+			for _, seat := range seats {
+				if out[seat.Handle].State != StateOff {
+					out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+				}
 			}
 			return out
 		}
@@ -154,7 +180,7 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		}
 		if err == nil {
 			_, err = binding.Retire(binding.RemovedMoved, func(old binding.Binding) bool {
-				return old.Same(b) && old.Name != name
+				return binding.SameDestination(old, b) && old.Name != name
 			})
 		}
 		if err != nil {
@@ -172,6 +198,14 @@ func unavailableLinks(seats []Seat, reason string) map[string]LinkResult {
 		out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: reason}
 	}
 	return out
+}
+
+func canonicalRoot(root string) string {
+	root = filepath.Clean(root)
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	return root
 }
 
 // Place returns the project and AMQ session of a root

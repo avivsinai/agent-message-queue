@@ -160,7 +160,7 @@ func runLaunchResumeAll(args []string) error {
 					if seat.PhoneLink.State == phoneLinkLinked && seat.PhoneLink.Name != "" {
 						phone = seat.PhoneLink.Name
 					} else if seat.PhoneLink.Reason != "" {
-						phone += " (" + sanitizeForTTY(seat.PhoneLink.Reason) + ")"
+						phone += " (" + seat.PhoneLink.Reason + ")"
 					}
 					if err := writeStdout("  seat %s  phone  %s\n", seat.Handle, phone); err != nil {
 						return err

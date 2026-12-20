@@ -143,11 +143,12 @@ func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 
 func TestOutputLaunchResult(t *testing.T) {
 	tests := []struct {
-		name      string
-		version   string
-		result    launch.ReconcileResult
-		want      string
-		checkJSON bool
+		name       string
+		version    string
+		result     launch.ReconcileResult
+		phoneLinks map[string]*phoneLinkResult
+		want       string
+		checkJSON  bool
 	}{
 		{
 			name:      "declared pi seat names the tagged package remedy for a release",
@@ -165,6 +166,16 @@ func TestOutputLaunchResult(t *testing.T) {
 				Agents: []launch.AgentReconcileResult{{Handle: "pi", ConversationDisposition: launch.DispositionResumed, PiBridgeNotice: launch.PiBridgeNotice("/missing", "pi")}},
 			},
 			want: "  pi: resumed\n  pi: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); install the AMQ Pi package using integrations/pi/README.md#install, then restart the Pi seat\n",
+		},
+		{
+			name:   "phone link states",
+			result: launch.ReconcileResult{Agents: []launch.AgentReconcileResult{{Handle: "one"}, {Handle: "two"}, {Handle: "three"}}},
+			phoneLinks: map[string]*phoneLinkResult{
+				"one":   {State: "linked", Name: "one-project-collab"},
+				"two":   {State: "off", Name: "two-project-collab"},
+				"three": {State: "unavailable", Reason: "binding refused"},
+			},
+			want: "  one: \n  two: \n  three: \n  one: phone: one-project-collab\n  two: phone: off\n  three: phone: unavailable (binding refused)\n",
 		},
 		{
 			name: "inspect evidence names the blocked live state",
@@ -209,7 +220,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			cliVersion = tt.version
 			defer func() { cliVersion = previousVersion }()
 			// agent-message-queue-y8bh: the renderer exposed this inspection only through JSON.
-			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result, nil) })
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result, tt.phoneLinks) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,7 +229,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			}
 			if tt.checkJSON {
 				tt.result.Agents[0].PiBridgeNotice = launch.PiBridgeNotice("/missing", "pi")
-				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result, nil) })
+				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result, tt.phoneLinks) })
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1329,7 +1329,7 @@ func linkTeamLaunchPhone(plan teamCreatePlan, applied launchapi.ApplyResultV1) {
 		case !errors.Is(loadErr, os.ErrNotExist):
 			log.Printf("team create: phone link session=%s seat=%s conversation=%q", plan.Request.Name, observation.Handle, loadErr)
 		}
-		seats = append(seats, mailboxsetup.NewSeat(observation.Handle, agent.Adapter, conversationID, agent.Cwd, agent.Env))
+		seats = append(seats, mailboxsetup.NewSeat(observation.Handle, internallaunch.HarnessForProvider(agent.Adapter), conversationID, agent.Cwd, agent.Env))
 	}
 	for handle, link := range mailboxsetup.Link(root, seats) {
 		if link.State == mailboxsetup.StateUnavailable {
