@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -78,6 +79,19 @@ func TestTeamCreateSchemaTwoSavedActionContinuesToCompletion(t *testing.T) {
 	saved, found, err := fixture.store.LookupOwnerAction(query)
 	if err != nil || !found {
 		t.Fatalf("saved golden: found=%t err=%v", found, err)
+	}
+	// Post-merge audit of #2777: an unsigned answer resumed a halted passkey team Start without the trust check.
+	unsigned, prepares := operations, 0
+	unsigned.prepare = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		prepares++
+		return operations.prepare(ctx, request)
+	}
+	refused := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, unsigned, func(context.Context) bool { return true })
+	unchanged, _, err := fixture.store.LookupOwnerAction(query)
+	if fixture.applyCall != 0 || prepares != 0 || !strings.Contains(refused.Reason, "amq team new --action-id "+query.ActionID) ||
+		err != nil || !reflect.DeepEqual(unchanged, saved) {
+		t.Fatalf("unsigned schema-2 resume = %+v, Prepare calls = %d, Apply calls = %d, record changed = %t, err=%v",
+			refused, prepares, fixture.applyCall, !reflect.DeepEqual(unchanged, saved), err)
 	}
 	result = continueTeamCreate(t.Context(), fixture.store, fixture.env, saved, query, plan, operations)
 	saved, found, err = fixture.store.LookupOwnerAction(query)

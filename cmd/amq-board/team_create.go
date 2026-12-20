@@ -644,7 +644,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 			return replay
 		}
 		if teamCreateNeedsExactTrust(request, operations) {
-			result.Reason = "schema-2 team creation requires exact preview trust; resume it with amq team new --action-id " + q.ActionID + " in the owner terminal"
+			result.Reason = "schema-2 team creation requires exact preview trust; resume it with amq team new --action-id " + q.ActionID + " in the owner terminal, and give a custom mission again with --mission"
 			return result
 		}
 		plan, err := decodeTeamCreatePlan(saved.Payload, request, store)

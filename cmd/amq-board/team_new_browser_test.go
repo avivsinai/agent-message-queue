@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -427,53 +426,6 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	replayed := startTeamNewBrowser(t, authority, fixture, preview)
 	if replayed.Reason != "" || replayed.ID != started.ID || applyCalls != 1 {
 		t.Fatalf("unsigned saved replay = %+v, Apply calls = %d", replayed, applyCalls)
-	}
-}
-
-// Post-merge audit of #2777: an unsigned answer resumed a halted passkey team Start without the trust check.
-func TestTeamNewBrowserHaltedSignedStartRefusesUnsignedResume(t *testing.T) {
-	fixture, _, request := newTeamNewBrowserFixture(t)
-	prepares := 0
-	drifting := func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepares++
-		prepared, details, err := launchapi.PrepareDetailed(ctx, input)
-		if prepares > 2 { // Preview and the Start re-preview see the confirmed facts; the launch Prepare sees drift.
-			details.Participants[0].BypassArgs = []string{"--dangerously-skip-permissions"}
-		}
-		return prepared, details, err
-	}
-	authority := &teamNewBrowserAuthority{prepareDetailed: drifting}
-	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
-	if result.Reason != "" || !preview.PasskeyRequired {
-		t.Fatalf("preview = %+v, result = %+v", preview, result)
-	}
-	applyCalls := 0
-	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
-	query := teamNewBrowserStartQuery(t, preview, preview.Request)
-	credential := "credential-one"
-	query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
-	query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-	query.SetSignoffGuard(func(context.Context) error { return nil })
-	if started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query); started.Reason == "" || applyCalls != 0 {
-		t.Fatalf("signed Start with drifted trust = %+v, Apply calls = %d", started, applyCalls)
-	}
-	halted, found, err := fixture.store.ReadOwnerAction(preview.ActionID)
-	if err != nil || !found || halted.State != teamSetupApplied {
-		t.Fatalf("halted action = %+v, found=%t err=%v", halted, found, err)
-	}
-	raw := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: preview.Request}
-	prepare := func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
-		prepared, _, err := drifting(ctx, input)
-		return prepared, err
-	}
-	resumed := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, raw,
-		teamCreateOperations{prepare: prepare, apply: authority.apply}, func(context.Context) bool { return true })
-	if applyCalls != 0 || !strings.Contains(resumed.Reason, "amq team new --action-id "+preview.ActionID) {
-		t.Fatalf("unsigned resume = %+v, Apply calls = %d", resumed, applyCalls)
-	}
-	after, found, err := fixture.store.ReadOwnerAction(preview.ActionID)
-	if err != nil || !found || !reflect.DeepEqual(after, halted) {
-		t.Fatalf("unsigned resume changed the action: %+v, found=%t err=%v", after, found, err)
 	}
 }
 
