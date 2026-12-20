@@ -27,7 +27,8 @@ func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg
 	}
 	adapters := make(map[string]string, len(cfg.Agents))
 	for _, agent := range cfg.Agents {
-		adapters[agent.Handle] = launch.HarnessForProvider(agent.Adapter)
+		provider, _ := launch.ManagedProvider(agent.Adapter)
+		adapters[agent.Handle] = launch.HarnessForProvider(provider)
 	}
 	seats := make([]mailboxsetup.Seat, 0, len(result.Agents))
 	for _, agent := range result.Agents {
@@ -42,7 +43,9 @@ func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg
 		if record, err := launch.LoadConversation(root, agent.Handle); err == nil {
 			conversationID = record.Identity.ID
 		}
-		seats = append(seats, mailboxsetup.NewSeat(agent.Handle, adapters[agent.Handle], conversationID, plan.Cwd, plan.EnvOverlay))
+		seat := mailboxsetup.NewSeat(agent.Handle, adapters[agent.Handle], conversationID, plan.Cwd, plan.EnvOverlay)
+		seat.ReplaceExisting = conversationID == "" && (agent.ConversationDisposition == launch.DispositionFresh || agent.ConversationDisposition == launch.DispositionFreshAfterStale)
+		seats = append(seats, seat)
 	}
 	linked := mailboxsetup.Link(root, seats)
 	var out map[string]*phoneLinkResult

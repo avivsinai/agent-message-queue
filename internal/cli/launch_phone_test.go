@@ -137,6 +137,37 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 	}
 }
 
+// Review finding: PR 2797 review, finding M2: an adapter alias must resolve to its harness before a launch binding is written.
+func TestLaunchPhoneLinkResolvesHarnessAlias(t *testing.T) {
+	_, root, _ := prepareAttachedPhoneLaunch(t)
+	enrollFakeMachineAgent(t)
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "harnesses.json"), []byte(`{"aliases":{"my-helper":"pi"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents[0].Adapter = "my-helper"
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	result := launch.ReconcileResult{Outcome: launch.OutcomeAttached,
+		Plan:   &launch.Plan{Agents: []launch.AgentPlan{{Handle: "claude", Cwd: root}}},
+		Agents: []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionResumed}}}
+	linkLaunchPhone(&result, deliveryRoot, cfg)
+	all, err := binding.List()
+	if err != nil || len(all) != 1 || all[0].Harness != "pi" {
+		t.Fatalf("alias binding = %+v, %v", all, err)
+	}
+}
+
 // Review finding: pre-merge review of this change found that automatic launch erased explicit attach evidence; preserve it for the same conversation.
 func TestLaunchPreservesAttachBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
@@ -218,6 +249,58 @@ func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 	got, err := binding.ReadNamed(attached.Name)
 	if err != nil || got.HarnessSession != conversationB || links["claude"] == nil {
 		t.Fatalf("fresh binding = %+v, links = %+v, %v", got, links, err)
+	}
+}
+
+// Review finding: PR 2797 review, finding M3: a fresh capture with no ID kept an ended attach binding; replace it before capture publishes the new ID.
+func TestLaunchFreshCaptureReplacesBinding(t *testing.T) {
+	_, root, _ := prepareAttachedPhoneLaunch(t)
+	enrollFakeMachineAgent(t)
+	attached := binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached", Harness: "codex", HarnessSession: "conversation-a",
+		Holder: launch.HolderIdentity{PID: 1, ProcessStart: "old-holder"}}
+	if err := binding.WriteNamed(attached); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents[0].Adapter = launch.CodexProvider
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	lease, err := launch.AcquireLease(deliveryRoot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	const conversationB = "b0000000-0000-4000-8000-000000000000"
+	if err := launch.WriteConversation(deliveryRoot, lease, launch.ConversationRecord{
+		Version: launch.ConversationVersion, Handle: "claude", State: launch.CapturePending, LaunchNonce: conversationB,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	result := launch.ReconcileResult{Outcome: launch.OutcomeCreated,
+		Plan:   &launch.Plan{Agents: []launch.AgentPlan{{Handle: "claude", Cwd: root}}},
+		Agents: []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionFresh}}}
+	linkLaunchPhone(&result, deliveryRoot, cfg)
+	all, err := binding.List()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("bindings = %+v, %v", all, err)
+	}
+	if all[0].Harness != "codex" || all[0].HarnessSession != "" || all[0].Holder != (launch.HolderIdentity{}) {
+		t.Fatalf("fresh capture kept old evidence: %+v", all[0])
 	}
 }
 

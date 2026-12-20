@@ -161,22 +161,13 @@ func (b Binding) Same(o Binding) bool {
 	if b.Mailbox() != o.Mailbox() {
 		return false
 	}
+	if b.Mailbox() {
+		return b.SessionIdentity() == o.SessionIdentity()
+	}
 	// A root is an identity, so spelling (a trailing slash) does not matter,
 	// including for values read back from an older file.
 	sameRoot := filepath.Clean(b.Root) == filepath.Clean(o.Root)
-	if b.Mailbox() {
-		return sameRoot && b.Handle == o.Handle
-	}
 	return sameRoot && b.Target == o.Target && b.NativeSession == o.NativeSession
-}
-
-// SameDestination compares mailbox destinations by canonical session identity,
-// so a symlinked root and its real path name the same seat.
-func SameDestination(a, b Binding) bool {
-	if a.Mailbox() && b.Mailbox() {
-		return a.SessionIdentity() == b.SessionIdentity()
-	}
-	return a.Same(b)
 }
 
 // SameHarnessConversation reports whether an existing binding's evidence can
@@ -788,7 +779,7 @@ func WriteNamedIf(b Binding, allow func(old Binding) bool) error { return writeN
 // another session's Buzz agent, and the same session always gets back its own
 // name. The choice and the write share one transaction.
 func WriteSession(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, false)
+	return writeSession(b, base, inspect, false, false)
 }
 
 // ErrDetached reports that the owner turned off the session an automatic
@@ -798,10 +789,16 @@ var ErrDetached = errors.New("session detached by owner")
 // WriteSessionUnlessDetached is WriteSession for an automatic writer. The
 // detach check and binding write share the binding transaction.
 func WriteSessionUnlessDetached(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, true)
+	return writeSession(b, base, inspect, true, false)
 }
 
-func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool) (name string, reused bool, err error) {
+// WriteSessionReplacingUnlessDetached replaces an old conversation even when
+// the fresh capture has not published its conversation ID yet.
+func WriteSessionReplacingUnlessDetached(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
+	return writeSession(b, base, inspect, true, true)
+}
+
+func writeSession(b Binding, base string, inspect Inspector, refuseDetached, replaceUnknown bool) (name string, reused bool, err error) {
 	if err := ValidName(base); err != nil {
 		return "", false, err
 	}
@@ -845,10 +842,11 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool
 		held := map[string]Binding{}
 		for _, o := range bound {
 			held[o.Name] = o
-			if SameDestination(o, b) {
+			if o.Same(b) {
 				// Preserve attach evidence only for the same conversation. A
 				// fresh conversation replaces the old conversation's evidence.
-				if refuseDetached && SameHarnessConversation(o, b) {
+				sameConversation := SameHarnessConversation(o, b) && (!replaceUnknown || b.HarnessSession != "")
+				if refuseDetached && sameConversation {
 					name, reused = o.Name, true
 					return nil
 				}
@@ -1154,7 +1152,7 @@ func DetachedFor(b Binding, tombs []Binding) (string, bool) {
 func DetachedForAutomatic(b Binding, tombs []Binding) (string, bool) {
 	if b.Mailbox() {
 		for _, t := range tombs {
-			if t.Removed == RemovedDetached && SameDestination(t, b) {
+			if t.Removed == RemovedDetached && t.Same(b) {
 				return t.Name, true
 			}
 		}

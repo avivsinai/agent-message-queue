@@ -68,6 +68,8 @@ type Seat struct {
 	HarnessSession string
 	Cwd            string
 	ConfigDir      string
+	// ReplaceExisting prevents preservation when a fresh capture has no ID yet.
+	ReplaceExisting bool
 }
 
 // NewSeat builds one seat identity for every launch writer.
@@ -136,7 +138,7 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		b.Cwd, b.ConfigDir = seat.Cwd, seat.ConfigDir
 		live := false
 		for _, existing := range bound {
-			if binding.SameDestination(existing, b) && binding.SameHarnessConversation(existing, b) {
+			if existing.Same(b) && !seat.ReplaceExisting && binding.SameHarnessConversation(existing, b) {
 				out[seat.Handle] = LinkResult{State: StateLinked, Name: existing.Name}
 				live, needsRoster = true, true
 				break
@@ -167,7 +169,11 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		if !ok {
 			continue
 		}
-		name, _, err := binding.WriteSessionUnlessDetached(b, b.Name, binding.Binding.Liveness)
+		write := binding.WriteSessionUnlessDetached
+		if seat.ReplaceExisting {
+			write = binding.WriteSessionReplacingUnlessDetached
+		}
+		name, _, err := write(b, b.Name, binding.Binding.Liveness)
 		if errors.Is(err, binding.ErrDetached) {
 			name = b.Name
 			if current, readErr := binding.Tombstones(); readErr == nil {
@@ -180,7 +186,7 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		}
 		if err == nil {
 			_, err = binding.Retire(binding.RemovedMoved, func(old binding.Binding) bool {
-				return binding.SameDestination(old, b) && old.Name != name
+				return old.Same(b) && old.Name != name
 			})
 		}
 		if err != nil {

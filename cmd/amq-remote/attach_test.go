@@ -544,6 +544,30 @@ func attachMailboxAs(t *testing.T, root string) string {
 	return got.Name
 }
 
+// Review finding: PR 2797 review, blocker B1: canonical binding roots made self-detach miss a symlinked AM_ROOT; compare canonical mailbox identities.
+func TestAttachDetachSelfWithSymlinkedRoot(t *testing.T) {
+	dir := canonicalTempDir(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv(binding.EnvPath, filepath.Join(dir, "remote", "binding.json"))
+	root := filepath.Join(dir, "p", ".agent-mail", "session1")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "root-alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	attachMailboxAs(t, alias)
+	if code, err := detach([]string{"--self"}, io.Discard, io.Discard); code != 0 || err != nil {
+		t.Fatalf("detach from symlinked root: code=%d err=%v", code, err)
+	}
+	all, err := binding.List()
+	if err != nil || len(all) != 0 {
+		t.Fatalf("bindings after detach = %+v, %v", all, err)
+	}
+}
+
 // pinMailboxSession sets the environment of the AMQ handle claude of the
 // session at root, pinned as a real session is.
 func pinMailboxSession(t *testing.T, root string) {
