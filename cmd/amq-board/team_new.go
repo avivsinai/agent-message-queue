@@ -182,6 +182,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		if len(options.consultants) == 1 && options.consultants[0] == "none" {
 			consultantSeats = nil
 		} else {
+			if slices.Contains(options.consultants, "none") {
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
+			}
 			var err error
 			consultantSeats, err = parseTeamConsultants(options.consultants)
 			if err != nil {
@@ -493,7 +496,7 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			}
 		}
 		if seat.Type == "consultant" {
-			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; it can still edit files in %s.\n", preview.ProjectRoot); err != nil {
+			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; the consultant can still edit files in %s.\n", preview.ProjectRoot); err != nil {
 				return err
 			}
 		}

@@ -1217,9 +1217,11 @@ func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.S
 	first := ""
 	if len(project.Agents) != 0 {
 		first = project.Agents[0].Handle
-		for i, agent := range project.Agents {
-			if i > 0 && agent.Role == "lead" {
-				return nil, fmt.Errorf("consultant role lead %q must be the first declared agent; move that seat first", agent.Handle)
+		if dispatchLead == "" {
+			for i, agent := range project.Agents {
+				if i > 0 && agent.Role == "lead" {
+					return nil, fmt.Errorf("consultant role lead %q must be the first declared agent; move that seat first", agent.Handle)
+				}
 			}
 		}
 		if dispatchLead != "" && project.Agents[0].Role == "lead" && dispatchLead != first {

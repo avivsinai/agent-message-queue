@@ -125,6 +125,11 @@ func TestTeamNewRequestReplacesAndClearsConsultants(t *testing.T) {
 	if err != nil || len(got.Seats) != 3 || got.Seats[1].Type != "coder" || got.Seats[2].Type != "coder" {
 		t.Fatalf("cleared request = %+v, err=%v", got, err)
 	}
+	// Review finding: team new reports a mixed none/value flag list as an invalid combination.
+	_, err = teamNewRequest(teamNewOptions{coders: -1, consultants: teamNewChoiceList{"none", "claude:x"}, explicit: map[string]bool{"consultant": true}}, defaults, true, consultantWriterRepository(t.TempDir()))
+	if err == nil || !strings.Contains(err.Error(), "none cannot be combined with another consultant") {
+		t.Fatalf("mixed none error = %v", err)
+	}
 }
 
 func TestTeamNewRequestCoderCountKeepsConsultant(t *testing.T) {
@@ -146,7 +151,7 @@ func TestTeamNewPreviewExplainsConsultantAuthority(t *testing.T) {
 	if err := printTeamNewPreview(&out, preview); err != nil {
 		t.Fatal(err)
 	}
-	want := "Consultant: the lead is instructed to request advice only; it can still edit files in /project."
+	want := "Consultant: the lead is instructed to request advice only; the consultant can still edit files in /project."
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("preview lacks %q:\n%s", want, out.String())
 	}

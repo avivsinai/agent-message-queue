@@ -265,8 +265,8 @@ replace saved consultant rows in flag order, and `--consultant none` clears
 them. Coder flags change only coder rows. Requests and launches use the
 canonical order lead, consultants, then coders; other request orders are
 refused. Each consultant runs in the project root without a worktree. The preview
-states `Consultant: the lead is instructed to request advice only; it can
-still edit files in <root>.` The lead sends design questions over AMQ and treats answers as advice,
+states `Consultant: the lead is instructed to request advice only; the
+consultant can still edit files in <root>.` The lead sends design questions over AMQ and treats answers as advice,
 not approvals. Mission goes only to the lead. Team records keep followers in
 canonical order with `role: "consultant"`; a consultant is never a coder.
 Schema-1 browser actions are unchanged. The New team form has no consultant
