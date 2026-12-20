@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -39,6 +41,134 @@ func newTeamNewBrowserFixture(t *testing.T) (teamNewCommandFixture, board.TeamRe
 			{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
 		}}
 	return fixture, fixture.repository, request
+}
+
+// Review finding: PR #2779 reported that the HTTP fixture started Git child processes. Build the store and repository directly so setup starts no process.
+func newTeamNewBrowserHTTPFixture(t *testing.T) (teamNewCommandFixture, board.TeamCreateRequest) {
+	t.Helper()
+	clearTeamOwnerEnvironment(t)
+	installTeamNewFakeProviders(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	baseParent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(baseParent, ".agent-mail")
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := t.TempDir()
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(base, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: []string{"user"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	store.BaseRootID = identity
+	t.Setenv("AMQ_TEST_TEAM_CONTROL", "1")
+	t.Setenv("AMQ_TEST_TEAM_BASE", base)
+	t.Setenv("AMQ_TEST_TEAM_PROJECT", project)
+	t.Setenv("AMQ_TEST_TEAM_EVIDENCE", evidence)
+	t.Setenv("AMQ_TEST_TEAM_BASE_ID", identity)
+	t.Setenv("AMQ_TEST_TEAM_SEND_FAILURE", "")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := filepath.Join(t.TempDir(), "amq")
+	script := "#!/bin/sh\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
+	if err := os.WriteFile(runner, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 16, 45, 0, 0, time.UTC)
+	env := board.Env{Dir: project, Now: func() time.Time { return now }, Run: execRunner{amqExe: runner, amqEnv: boardTestEnvironmentWithoutProviders(t), amqValidate: func(context.Context) error { return nil }}}
+	repository := board.TeamRepository{Name: "alpha", ProjectRoot: project, Base: "HEAD", Harness: "claude",
+		Models: map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
+		HarnessModels: map[string]map[string]string{
+			"claude": {"opus": "claude-opus-5-5"}, "codex": {"gpt": "gpt-5.5"},
+			"pi": {"gpt": "openai/gpt-5.5:high"}, "agy": {"pro": "gemini-3-pro"},
+		}, LauncherPreference: []string{"tmux", "commands"}}
+	rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), rawConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTeamNewHostID(t)
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}
+	state.Input.Results[0].Result.AMQ = &board.AMQContext{Sessions: []board.SessionInfo{{Name: "operations"}}}
+	state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}
+	published, err := store.CommitState(t.Context(), board.Acquisition{ProjectID: state.ProjectID, Input: state.Input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousVersion := version
+	version = "test-version"
+	t.Cleanup(func() { version = previousVersion })
+	request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: repository.Name,
+		Mission: "Read the plan.", Launcher: "tmux", Seats: []board.TeamCreateSeat{
+			{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"},
+			{Type: "coder", Harness: "pi", Model: "openai/gpt-5.5:high"},
+		}}
+	fixture := teamNewCommandFixture{teamCreateTestEnv: teamCreateTestEnv{store: store, env: env, state: published, base: base, project: project, evidence: evidence}, repository: repository}
+	return fixture, request
+}
+
+func prepareTeamNewBrowserHTTP(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+	participants := make([]launchapi.ParticipantPreviewV1, len(request.Intent.Participants))
+	details := launchapi.PrepareDetails{Participants: make([]launchapi.PrepareParticipantDetails, len(request.Intent.Participants))}
+	desired := make([]string, len(request.Intent.Participants))
+	for i, participant := range request.Intent.Participants {
+		executable := participant.Executable
+		if !filepath.IsAbs(executable) {
+			executable = filepath.Join("/usr/bin", executable)
+		}
+		cwd := request.Target.ProjectRoot
+		var worktree *launchapi.WorktreePreviewV1
+		if participant.Cwd != nil {
+			cwd = participant.Cwd.Path
+		}
+		if participant.Worktree != nil {
+			cwd = participant.Worktree.Path
+			worktree = &launchapi.WorktreePreviewV1{Path: participant.Worktree.Path, Action: launchapi.WorktreeCreateV1, BaseRef: participant.Worktree.Base}
+		}
+		participants[i] = launchapi.ParticipantPreviewV1{Handle: participant.Handle, Runnable: true,
+			Command:  &launchapi.CommandV1{Argv: append([]string{executable}, participant.Args...), Cwd: cwd},
+			Worktree: worktree, PlannedOutcome: launchapi.PrepareOutcomeReady}
+		details.Participants[i] = launchapi.PrepareParticipantDetails{Handle: participant.Handle,
+			Executable: &launchapi.PrepareExecutableIdentity{Consulted: executable, Identity: json.RawMessage(`{"identity":"fixture"}`)}}
+		desired[i] = participant.Handle
+	}
+	return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+		Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("2", 64), PlanDigest: "sha256:" + strings.Repeat("1", 64),
+		RequiredActions: []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("3", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+			AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}},
+		Preview: launchapi.PreviewV1{Target: request.Target, Backend: request.Launcher, Participants: participants,
+			Roster: launchapi.RosterDriftV1{Desired: desired}}}, details, nil
 }
 
 func prepareTeamNewBrowserWithoutTrustQuestion(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
@@ -380,7 +510,7 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 		{name: "bypass flag", signed: true, mutate: func(participant *launchapi.PrepareParticipantDetails) {
 			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
 		}},
-		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+		{name: "approvals reviewer", signed: true, mutate: func(participant *launchapi.PrepareParticipantDetails) {
 			participant.ApprovalReviewer = "codex-reviewer"
 		}},
 	} {
@@ -421,8 +551,8 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 }
 
 func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
-	fixture, _, request := newTeamNewBrowserFixture(t)
-	authority := &teamNewBrowserAuthority{}
+	fixture, request := newTeamNewBrowserHTTPFixture(t)
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserHTTP}
 	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
 	if result.Reason != "" || !preview.PasskeyRequired {
 		t.Fatalf("signed Start preview = %+v, result = %+v", preview, result)
