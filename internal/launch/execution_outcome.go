@@ -149,6 +149,9 @@ func captureProviderExecConfirmed(ticket ExecutionTicket) bool {
 }
 
 func executionProofCannotSettle(ticket ExecutionTicket) bool {
+	if ticket.State != ExecutionAcknowledged {
+		return false
+	}
 	if executionProofIncomplete(ticket) {
 		return true
 	}

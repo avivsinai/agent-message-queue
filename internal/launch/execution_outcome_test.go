@@ -84,6 +84,10 @@ func TestProviderExecConfirmed(t *testing.T) {
 	}
 	ticket.Wrapper = nil
 	ticket.ExecutionProcess = nil
+	if providerExecConfirmed(ticket) || executionProofCannotSettle(ticket) {
+		t.Fatal("spawn_attempted settled before acknowledgement could record execution proof")
+	}
+	ticket.State = ExecutionAcknowledged
 	if providerExecConfirmed(ticket) || !executionProofCannotSettle(ticket) {
 		t.Fatal("legacy ticket without process proof did not settle unconfirmed")
 	}

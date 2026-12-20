@@ -483,8 +483,9 @@ func TestApplyMapsUnsupportedCreateToActionRequiredAndSupportedCreateToApplied(t
 	}
 
 	supported := &applyExecReuseBackend{reconcileBackend: reconcileBackend{name: "test", inspect: InspectAbsent}}
-	attachApplyChildAcknowledgement(t, &supported.reconcileBackend, true)
+	children := attachApplyChildAcknowledgement(t, &supported.reconcileBackend, true)
 	supportedResult := applyF31Result(t, supported)
+	children.Wait()
 	if supportedResult.Outcome != ApplyOutcomeApplied {
 		t.Fatalf("supported Apply result = %#v, want applied", supportedResult)
 	}
@@ -629,6 +630,11 @@ func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend, ex
 	installApplyExecutableObservation(t, &providerPath, execProvider)
 	var children sync.WaitGroup
 	backend.afterCreate = func(created CreateRequest) {
+		if execProvider {
+			backend.mu.Lock()
+			backend.inspect = InspectPresent
+			backend.mu.Unlock()
+		}
 		bindingNonce := created.Plan.Agents[0].LaunchNonce
 		if created.JoinBinding != nil {
 			bindingNonce = created.JoinBinding.LaunchNonce

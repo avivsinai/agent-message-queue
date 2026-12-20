@@ -87,6 +87,9 @@ func TestApplyPreflightRunsUnderExistingSessionLease(t *testing.T) {
 	if _, err := Apply(t.Context(), request, dependencies); err != nil {
 		t.Fatalf("initial Apply = %v", err)
 	}
+	backend.mu.Lock()
+	backend.inspect = InspectAbsent
+	backend.mu.Unlock()
 	created := backend.creates
 	root := preflightRoot(t, request.Prepare.Target.SessionRoot)
 	before, err := LoadBinding(root)
