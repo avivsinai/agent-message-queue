@@ -52,6 +52,14 @@ type serveSnapshot struct {
 	retroRunner retroScheduleRunner
 }
 
+func (c *serveSnapshot) copyRetroConfig(scheduler *retroScheduler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.retro != nil {
+		*scheduler.config = *c.retro.config
+	}
+}
+
 type historyViewStamp struct {
 	present     bool
 	size, mtime int64

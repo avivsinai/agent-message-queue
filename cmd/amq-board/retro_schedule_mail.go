@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -71,6 +72,7 @@ const (
 // sync uses one goroutine, and manual Run owns a separate instance.
 type retroScheduleConfigState struct {
 	projectDir          string
+	home                string
 	cfg                 board.FileConfig
 	hasConfig           bool
 	retroMail           bool
@@ -81,7 +83,7 @@ type retroScheduleConfigState struct {
 }
 
 func (c *retroScheduleConfigState) load() board.FileConfig {
-	cfg, _ := loadConfig(c.projectDir)
+	cfg, _ := loadConfigFiles(c.projectDir, c.home)
 	readFailed := cfg.ReadFailed
 	mailRefused := slices.Contains(cfg.RejectedKeys, "retro_mail")
 	obligationRefused := slices.Contains(cfg.RejectedKeys, "obligation_max_age")
@@ -125,10 +127,6 @@ func (c *retroScheduleConfigState) load() board.FileConfig {
 	return c.cfg
 }
 
-func (c *retroScheduleConfigState) mailEnabled(context.Context) (bool, error) {
-	return c.retroMail, nil
-}
-
 func (s *retroScheduler) configWarning() string {
 	return s.config.warning
 }
@@ -138,7 +136,8 @@ func (s *retroScheduler) applyConfigWarning(page *board.RetroScheduleData) {
 }
 
 func newProductionRetroScheduler(store board.Store, projectDir string, runner retroScheduleRunner) *retroScheduler {
-	config := &retroScheduleConfigState{projectDir: projectDir}
+	home, _ := os.UserHomeDir()
+	config := &retroScheduleConfigState{projectDir: projectDir, home: home}
 	return &retroScheduler{
 		store:  newRetroScheduleStore(store.Dir),
 		config: config,
@@ -153,7 +152,6 @@ func newProductionRetroScheduler(store board.Store, projectDir string, runner re
 			state, err := store.ReadContext(ctx)
 			return state.NotifierHandle, err
 		}},
-		mailEnabled: config.mailEnabled,
 	}
 }
 

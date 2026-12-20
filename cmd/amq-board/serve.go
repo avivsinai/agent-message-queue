@@ -154,6 +154,7 @@ func runServe(args []string) int {
 	live.OwnerWriteRefusal = liveOwnerWriteRefusal(store, pinned)
 	live.RetroRun = func(ctx context.Context) (bool, error) {
 		scheduler := newProductionRetroScheduler(store, dir, execRunner{amqExe: amq})
+		cache.copyRetroConfig(scheduler)
 		_, attempted, err := scheduler.RunNow(ctx, time.Now(), time.Local)
 		cache.mu.Lock()
 		cache.bucket = -1

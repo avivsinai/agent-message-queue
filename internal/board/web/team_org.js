@@ -39,7 +39,7 @@
       element("span", "team-org-prompt", face.prompt_note || "prompt state not reported")
     );
     node.append(text, button);
-    if (face.target) {
+    if (face.html_target) {
       var target = element("a", "team-org-target", waiting(face) ? "Inbox" : "Floor");
       target.setAttribute("href", "#" + face.html_target);
       target.setAttribute("data-handle", face.handle);

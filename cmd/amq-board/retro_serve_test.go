@@ -108,6 +108,25 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	if len(mail.sent()) != 1 {
 		t.Fatalf("opt-in Retro mail = %v, want one slot", mail.sent())
 	}
+	// Review finding: PR #2767 review found that serve Run now started with empty config state.
+	t.Run("manual serve run keeps cached config", func(t *testing.T) {
+		if err := os.WriteFile(configPath, []byte(`{"obligation_max_age":"later","liveness_window":"720h"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manual := newProductionRetroScheduler(store, project, nil)
+		serveCache := &serveSnapshot{retro: scheduler}
+		serveCache.copyRetroConfig(manual)
+		manualResult, attempted, err := manual.RunNow(context.Background(), third.Add(time.Hour), time.UTC)
+		open := 0
+		if manualResult.Result != nil && manualResult.Result.View != nil {
+			for _, seat := range manualResult.Result.View.Seats {
+				open += seat.Open
+			}
+		}
+		if !attempted || err != nil || open != 0 || manual.config.cfg.Board.ObligationMaxAge != "0" || manual.config.warning != retroConfigWarning {
+			t.Fatalf("manual cached config = %+v, attempted %t, err %v, open %d, config %+v, warning %q", manualResult.Result, attempted, err, open, manual.config.cfg.Board, manual.config.warning)
+		}
+	})
 	// Review finding: PR #2767 review found that a refused retro_mail edit blocked every run instead of keeping the last good value.
 	if err := os.WriteFile(configPath, []byte(`{"retro_mail":"yes","obligation_max_age":"0","liveness_window":"720h"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -129,7 +148,7 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	if !strings.Contains(pageHTML.String(), retroMailConfigWarning) {
 		t.Fatal("refused retro_mail edit has no visible Retro warning")
 	}
-	firstRead := &retroScheduleConfigState{projectDir: project}
+	firstRead := &retroScheduleConfigState{projectDir: project, home: project}
 	firstRead.load()
 	if firstRead.warning != retroMailInitialConfigWarning {
 		t.Fatalf("initial refused retro_mail warning = %q", firstRead.warning)

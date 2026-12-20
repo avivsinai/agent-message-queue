@@ -32,11 +32,10 @@ type retroScheduleMailbox interface {
 }
 
 type retroScheduler struct {
-	store       retroScheduleStore
-	compute     retroScheduleCompute
-	mail        retroScheduleMailbox
-	mailEnabled func(context.Context) (bool, error)
-	config      *retroScheduleConfigState
+	store   retroScheduleStore
+	compute retroScheduleCompute
+	mail    retroScheduleMailbox
+	config  *retroScheduleConfigState
 }
 
 // Sync computes only the latest due scheduled slot. Views call store.Load
@@ -138,11 +137,8 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	var mail func() error
 	if !manual {
 		mail = func() error {
-			if s.mailEnabled != nil {
-				enabled, err := s.mailEnabled(ctx)
-				if err != nil || !enabled {
-					return err
-				}
+			if !s.config.retroMail {
+				return nil
 			}
 			if s.mail == nil {
 				return errors.New("retro schedule mailbox is not configured")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -51,12 +52,20 @@ func (m *retroScheduleFakeMail) sent() []string {
 }
 
 func retroScheduleTestScheduler(store retroScheduleStore, mail retroScheduleMailbox, compute retroScheduleCompute) *retroScheduler {
+	if mail != nil {
+		if err := os.MkdirAll(filepath.Join(store.dir, ".amq"), 0o700); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(store.dir, ".amq", "board.json"), []byte(`{"retro_mail":true}`), 0o600); err != nil {
+			panic(err)
+		}
+	}
 	if compute == nil {
 		compute = func(_ context.Context, now time.Time) (retroDocument, error) {
 			return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Requests: 1, Seats: []board.RetroSeat{}}}, nil
 		}
 	}
-	return &retroScheduler{store: store, compute: compute, mail: mail, config: &retroScheduleConfigState{projectDir: store.dir}}
+	return &retroScheduler{store: store, compute: compute, mail: mail, config: &retroScheduleConfigState{projectDir: store.dir, home: store.dir}}
 }
 
 func retroSchedulerForFixture(store board.Store) *retroScheduler {
