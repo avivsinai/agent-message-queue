@@ -650,6 +650,9 @@ func (*discardedBody) UnmarshalJSON([]byte) error { return nil }
 // every row in a thread. Larger records never increase the pool's block size.
 var watchEvidenceBuffers = sync.Pool{New: func() any { return new([8192]byte) }}
 
+// openWatchEvidence is the bounded, no-follow evidence descriptor.
+var openWatchEvidence = fsq.OpenRegularNoFollowBounded
+
 // readWatchEntry checks the complete immutable record with a buffer shared by
 // successive reads. The extra byte detects growth after the descriptor stat.
 func (s Store) readWatchEntry(ctx context.Context, m Message, buf *[]byte, includeBody bool) (thread.Entry, error) {
@@ -664,7 +667,7 @@ func (s Store) readWatchEntry(ctx context.Context, m Message, buf *[]byte, inclu
 	if _, err := hex.Decode(want[:], []byte(m.EvidenceHash)); err != nil {
 		return e, fmt.Errorf("message evidence identity invalid: %s", m.Key)
 	}
-	f, info, err := fsq.OpenRegularNoFollowBounded(filepath.Join(s.Dir, "evidence", m.EvidenceHash+".json"), snapshotLimit)
+	f, info, err := openWatchEvidence(filepath.Join(s.Dir, "evidence", m.EvidenceHash+".json"), snapshotLimit)
 	if err != nil {
 		return e, fmt.Errorf("message evidence recovery required for %s: %w", m.Key, err)
 	}

@@ -356,8 +356,9 @@ type PreparedParticipant struct {
 	Executable      *ConsultedExecutable    `json:"executable_identity,omitempty"`
 	Wrapper         *ConsultedExecutable    `json:"wrapper_executable_identity,omitempty"`
 
-	ApprovalReviewer   string `json:"-"`
-	TerminalOnlyReason string `json:"-"`
+	ApprovalReviewer   string   `json:"-"`
+	TerminalOnlyReason string   `json:"-"`
+	BypassArgs         []string `json:"-"`
 }
 
 type PrepareRoster struct {
@@ -1351,6 +1352,9 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	prepared.preSpawnAcquire = plan.PreSpawnAcquire
 	prepared.ApprovalReviewer = plan.ApprovalReviewer
 	prepared.TerminalOnlyReason = plan.TerminalOnlyReason
+	// Adapters validate and append this partitioned argv themselves. Keep the
+	// exact bypass facts outside the V1 wire result for owner trust display.
+	prepared.BypassArgs = slices.Clone(base.BypassArgs)
 	return prepared, observation, &plan, actions, nil
 }
 

@@ -1674,12 +1674,34 @@
         button.setAttribute("aria-busy", "true");
         result(row, "Recording answer…", "The digest covers the request and binding.", false);
         try {
-          var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload), keepalive: keepalive});
-          var reply = await response.json().catch(function () { return null; });
+          var response, reply;
+          if (button.dataset.dialogSignoff === "true") {
+            if (!signoff) {
+              failed("Not recorded: passkey support is unavailable. Use the terminal or phone answer path.");
+              return;
+            }
+            var signed = await signoff(row, payload, function (message, error) { result(row, message, "", error); });
+            if (!signed) {
+              delete row.dataset.delivery;
+              disable(row, false);
+              button.textContent = label;
+              return;
+            }
+            if (!signed.response) { unconfirmed(); return; }
+            response = signed.response;
+            reply = signed.reply;
+          } else {
+            response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload), keepalive: keepalive});
+            reply = await response.json().catch(function () { return null; });
+          }
           if (response.ok && reply && reply.ok && reply.id === dialogID) {
             row.dataset.delivery = "sent";
             row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
-            result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
+            if (reply.replayed) {
+              result(row, "Already approved; nothing new was sent.", "Update shows the dialog outcome.", false);
+            } else {
+              result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
+            }
           } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
             failed("Not recorded: " + reply.reason + ".");
           } else { unconfirmed(); }
@@ -1689,6 +1711,7 @@
       var holdLabel = payload.text || button.dataset.dialogChoice || payload.option;
       delete row.dataset.dialogConfirm;
       button.textContent = label;
+      if (button.dataset.dialogSignoff === "true") { return sendAnswer(false); }
       if (window.amqInboxKeys) {
         window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, denial ? "deny" : "");
       } else { return sendAnswer(false); }

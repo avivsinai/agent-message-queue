@@ -846,7 +846,9 @@ fleet file or from the declaration it rewrites.
   closes a running layout for `--rebind`. A trust confirmation is recorded
   first. The backend does not use another target in its place. With
   `layout.type` `main`, only cmux places `current_window`, in its ordinary
-  columns layout.
+  columns layout. A `--rebind` that closes a Rex layout also refuses before
+  close when the launching pane belongs to that layout; launch again from a
+  pane outside the team.
 - `--dry-run` reports the same refusal, except over a running layout that
   another launcher or profile opened: a preview does not carry out a rebind,
   so with or without `--rebind` it refuses `present_binding_incompatible`.
@@ -949,9 +951,11 @@ without the child, before provider execution or filesystem mutation.
 
 `launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
 facts derived from the same internal result. The board's owner terminal compares
-executable, wrapper, approvals-reviewer, and terminal-only facts before trust
-and Apply. These detailed fields are excluded from subject JSON and do not change the
-launchapi contract or its version.
+executable, wrapper, adapter-reported bypass-argument, approvals-reviewer, and
+terminal-only facts before trust and Apply. Bypass arguments or an approvals
+reviewer select trust-question version 2, which changes the CLI trust token for
+those seats. These detailed fields are excluded from subject JSON and do not
+change the launchapi contract or its version.
 
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes

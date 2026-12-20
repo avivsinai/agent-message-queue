@@ -356,13 +356,16 @@ func TestPrepareCompilesAdapterBypassArguments(t *testing.T) {
 	fixture := newPublicPrepareFixture(t, true)
 	fixture.request.Intent.Participants[0].Args = []string{"--model", "test-model", "--dangerously-skip-permissions"}
 
-	result, err := Prepare(context.Background(), fixture.request)
+	result, details, err := PrepareDetailed(context.Background(), fixture.request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	command := result.Preview.Participants[0].Command
 	if command == nil || !slices.Contains(command.Argv, "--dangerously-skip-permissions") {
 		t.Fatalf("compiled bypass command = %#v", command)
+	}
+	if len(details.Participants) != 1 || !slices.Equal(details.Participants[0].BypassArgs, []string{"--dangerously-skip-permissions"}) {
+		t.Fatalf("Prepare bypass details = %#v", details.Participants)
 	}
 }
 

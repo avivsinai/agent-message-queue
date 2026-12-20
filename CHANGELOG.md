@@ -8,6 +8,42 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.287.0](https://github.com/avivsinai/agent-message-queue/compare/v0.286.0...v0.287.0) (2026-12-19)
+
+
+### Features
+
+* **board:** passkey sign-off for confirmed New team Start ([#2777](https://github.com/avivsinai/agent-message-queue/issues/2777)) ([c128343](https://github.com/avivsinai/agent-message-queue/commit/c1283434a0956226754c3842752b980aac1211e9))
+* **board:** show live coop exec teams on the Teams page ([#2766](https://github.com/avivsinai/agent-message-queue/issues/2766)) ([5600b5a](https://github.com/avivsinai/agent-message-queue/commit/5600b5abead591c9c81f4a50e3af0aded05391df))
+
+
+### Bug Fixes
+
+* **launch:** preserve the layout when a rebind launcher would close ([#2773](https://github.com/avivsinai/agent-message-queue/issues/2773)) ([3c0b801](https://github.com/avivsinai/agent-message-queue/commit/3c0b80137e0a662e416c36ea3c7e55fabe511c33))
+* **loginservice:** show AMQ for macOS login items ([#2760](https://github.com/avivsinai/agent-message-queue/issues/2760)) ([78a8d75](https://github.com/avivsinai/agent-message-queue/commit/78a8d755806d44cc9927b72c171078785aaa0bb3))
+* **usage:** arm incremental history merges for repeated row hashes ([#2775](https://github.com/avivsinai/agent-message-queue/issues/2775)) ([519f81c](https://github.com/avivsinai/agent-message-queue/commit/519f81c389f32810780538775163fb718f7c6478))
+
+## [0.286.0](https://github.com/avivsinai/agent-message-queue/compare/v0.285.0...v0.286.0) (2026-12-19)
+
+
+### Features
+
+* **board:** confirmed Preview and Start for schema-2 New team (server side) ([#2772](https://github.com/avivsinai/agent-message-queue/issues/2772)) ([32dae76](https://github.com/avivsinai/agent-message-queue/commit/32dae767791a2588f864c7bcd0c0a67f44d1bdf8))
+* **board:** sign terminal dialog approvals with passkeys ([15367f7](https://github.com/avivsinai/agent-message-queue/commit/15367f71ce88448fcb6fd857521acc631f35477b))
+* **launch:** preview seat authority in plain words ([#2756](https://github.com/avivsinai/agent-message-queue/issues/2756)) ([6bb8f08](https://github.com/avivsinai/agent-message-queue/commit/6bb8f0805f5d0badc53c300c5b3cb71da7386891))
+* **permissions:** enable board passkey auto-allow writes ([5f7fa6d](https://github.com/avivsinai/agent-message-queue/commit/5f7fa6db0d8a53975d0ab3b7f1190a7d5712ca4a))
+* **team:** create a team with one command and one Enter ([#2748](https://github.com/avivsinai/agent-message-queue/issues/2748)) ([7420e49](https://github.com/avivsinai/agent-message-queue/commit/7420e496ad31274d60803df7577bff027e35ffdd))
+* **team:** read consultant seat declarations ([#2764](https://github.com/avivsinai/agent-message-queue/issues/2764)) ([3fa34e4](https://github.com/avivsinai/agent-message-queue/commit/3fa34e4b218502df7427f08ea585a9d82ed2be44))
+
+
+### Bug Fixes
+
+* **board:** check PTY close errors in confirmation test ([#2762](https://github.com/avivsinai/agent-message-queue/issues/2762)) ([3738592](https://github.com/avivsinai/agent-message-queue/commit/37385921eef4c119d6a958a6f129f91c19da3abe))
+* **board:** refuse a passkey route to a folder that is not a session ([#2768](https://github.com/avivsinai/agent-message-queue/issues/2768)) ([9144d97](https://github.com/avivsinai/agent-message-queue/commit/9144d9797a6be12304725dabaa94caa35fc9eed2))
+* **launch:** check the declared target before a rebind closes the layout ([#2752](https://github.com/avivsinai/agent-message-queue/issues/2752)) ([2a9633d](https://github.com/avivsinai/agent-message-queue/commit/2a9633d1243ac144adac2dc89baa586fedc2290b))
+* **launch:** confirm provider execution before success ([#2754](https://github.com/avivsinai/agent-message-queue/issues/2754)) ([ca64da7](https://github.com/avivsinai/agent-message-queue/commit/ca64da7f9ce53c60be0602c6110b3394af42fc2c))
+* **wake:** follow Homebrew upgrades for managed seat wakes ([#2765](https://github.com/avivsinai/agent-message-queue/issues/2765)) ([ab0159e](https://github.com/avivsinai/agent-message-queue/commit/ab0159e56e6ac578e522399c5f743f00353bc1b1))
+
 ## [0.285.0](https://github.com/avivsinai/agent-message-queue/compare/v0.284.0...v0.285.0) (2026-12-19)
 
 

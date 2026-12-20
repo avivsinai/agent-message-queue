@@ -86,6 +86,8 @@ type Store struct {
 	labelKeyPath   string
 	labelKeyInfo   os.FileInfo
 	evidenceBudget *evidenceBudget
+	// baseRootInput preserves the absolute spelling used for path-keyed records.
+	baseRootInput string
 }
 
 type Snapshot struct {
@@ -119,6 +121,7 @@ type Snapshot struct {
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
 	// modelCostHistory is private exact-row evidence supplied by the local
 	// history reader. Native IDs must never cross a publication or face seam.
+	baseRootInput           string
 	modelCostHistory        map[usage.SessionRef][]edge.HistoryLine
 	modelCostHistoryPartial bool
 	// UsageState is "off" when the board configuration turns the usage
@@ -298,6 +301,10 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	if base == "" || identity == "" || hostID == "" {
 		return Store{}, errors.New("AMQ canonical base_root and base_root_id are required")
 	}
+	absolute, err := filepath.Abs(base)
+	if err != nil {
+		return Store{}, err
+	}
 	real, err := canonicalRootPath(base)
 	if err != nil {
 		return Store{}, err
@@ -315,6 +322,7 @@ func NewStore(base, identity, hostID string) (Store, error) {
 		labelKeyPath:   keyPath,
 		labelKeyInfo:   keyInfo,
 		evidenceBudget: &evidenceBudget{},
+		baseRootInput:  absolute,
 	}, nil
 }
 
@@ -382,7 +390,7 @@ func (s Store) Init(ctx context.Context) error {
 			return err
 		}
 
-		state := Snapshot{Facts: map[string]AliasFact{}, Schema: SnapshotSchema, BaseRoot: s.BaseRoot, BaseRootID: s.BaseRootID, ProjectID: project, HostID: s.HostID, Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{}, Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}}
+		state := Snapshot{Facts: map[string]AliasFact{}, Schema: SnapshotSchema, BaseRoot: s.BaseRoot, BaseRootID: s.BaseRootID, baseRootInput: s.baseRootInput, ProjectID: project, HostID: s.HostID, Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{}, Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}}
 		return s.publish(&state, document{})
 	})
 }
@@ -829,6 +837,7 @@ func (s Store) validateSnapshot(state *Snapshot, generation uint64) error {
 	// A reboot can renumber the base root's device; the next publish records
 	// the current token.
 	state.BaseRootID = s.BaseRootID
+	state.baseRootInput = s.baseRootInput
 	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
 		return ErrProjectChanged
 	}
@@ -2333,7 +2342,13 @@ func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model
 // ProjectCheckWith runs ProjectCheck using a caller-owned ObligationState to
 // reuse per-thread reductions across watch passes.
 func (s Snapshot) ProjectCheckWith(cfg Config, now time.Time, fresh Freshness, obs *ObligationState) Model {
-	return projectSnapshot(s, cfg, now, "notice", fresh, nil, obs, checkProjection)
+	return s.ProjectCheckCached(cfg, now, fresh, obs, nil)
+}
+
+// ProjectCheckCached reuses the immutable request graph for a quiet floor
+// pass. The projection still evaluates every deadline against now.
+func (s Snapshot) ProjectCheckCached(cfg Config, now time.Time, fresh Freshness, obs *ObligationState, memo *RequestMemo) Model {
+	return projectSnapshot(s, cfg, now, "notice", fresh, memo, obs, checkProjection)
 }
 
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
@@ -2370,6 +2385,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m := Build(input)
 	m.labelKey = s.labelKey
 	m.BaseRoot = s.BaseRoot
+	m.baseRootInput = s.baseRootInput
 	for i := range m.Sources {
 		m.Sources[i].baseRoot = s.BaseRoot
 		m.Sources[i].labelKey = s.labelKey
@@ -2577,16 +2593,30 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	// One direct-reference reduction serves every recipient. The latest
 	// nonclosing status controls the hold; its labels leave the request open.
 	// ObligationState already computes openWork[i].blocked per component.
-	if !checkOnly || obs == nil {
+	if !checkOnly || obs == nil || memo != nil {
 		index := newNoticeRequestIndex(s)
+		if memo != nil {
+			memo.mu.Lock()
+			memo.reset(s.Generation)
+			if memo.envelopes == nil {
+				memo.envelopes = map[string]Message{}
+			}
+			memo.mu.Unlock()
+			index = s.requestIndexFor(memo)
+			index.memo = memo
+			index.cacheEnvelopes = true
+		}
 		for i := range openWork {
-			msg := s.messageEnvelope(openWork[i].Key)
+			msg, ok := index.envelopes[openWork[i].Key]
+			if !ok {
+				msg = index.envelope(openWork[i].Key)
+			}
 			recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
 			recipient.DirectReplies = index.directReplies(msg, recipient.participant())
 			progress := index.resolveRecipientProgress(msg, recipient)
-			if progress != nil {
+			if progress != nil && obs == nil {
 				for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
-					rm := index.s.messageEnvelope(key)
+					rm := index.envelope(key)
 					if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
 						openWork[i].blocked = true
 						break

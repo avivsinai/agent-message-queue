@@ -93,6 +93,16 @@ Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
 
+A confirmed schema-2 team Start uses the same signed flow when its fresh
+Prepare facts require a passkey. The page requests the challenge at Start, not
+at Preview. The challenge binds the credential, action ID, confirmation
+digest, and nonce. Start recomputes the requirement and checks the assertion,
+verified-record expiry, and current key in the owner-answer lock before
+reservation. Challenges and verified records expire after 60 seconds. A saved
+launched result replays at any age, including after a board restart. An
+uncertain saved action returns for inspection without another Prepare or
+Apply. Preview expiry and the HMAC gate only a new reservation.
+
 `amq-board passkey status [--session NAME] [--json]` is read-only and takes no
 lock. It shows the fingerprint and registration time, or one sanitized status.
 Normal removal requires the current authenticator. `remove --lost` skips that
@@ -176,7 +186,7 @@ The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
 Narrow screens keep the compact bar and dismissible More menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
 Every face keeps the Floor and Cost names. Teams sits in the main navigation;
-Floor sits under More. An index inside the Teams page lists each declared team,
+Floor sits under More. An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
 remains available through its index link. No tokenless path redirects to a
@@ -184,7 +194,13 @@ token-bearing address. Print removes navigation and gives every view a
 full-width column.
 
 The Team page also shows a read-only chart from the same team records and
-seat projection. One recorded coordinator sits above every open team.
+seat projection. A coop-exec session is admitted by an exact live current
+process record; all roster seats stay visible. A seat with no live record
+and no other seat evidence is `Not measured`; presence and hook activity
+still show as on other teams, but never admit a session. A Pi-only coop
+session has no admitting record. Unreadable exec evidence or unverified
+liveness keeps every readable team visible and adds a Teams warning that some
+coop teams may be missing. One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below in one
 column. A single lead card contains its team name. Every card reports confirmed,
 unconfirmed, or unreported permission-marker evidence; missing evidence says
@@ -240,6 +256,11 @@ they are ignored until the stated deadline while Mission delivery finishes.
 choice. Resume fills the default mission; a custom mission must be given again
 with `--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
+
+A schema-2 `consultant` row is reserved for the consultant writer. The shared
+create-request decoder refuses it with `consultant seats in a new team need
+the writer, which ships separately`. Team-record and board readers preserve
+launched consultant seats. A consultant is never treated as a coder.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
@@ -429,11 +450,22 @@ write-token, Host and Origin checks, then revalidates the open phase, exact
 action digest, which covers the request and binding, and exact option number
 before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
-are refused without a file until signed owner approval is available. "Answer
-in terminal" writes nothing. A corrupt request, answer or resolution is
-terminal-only and does not hide other dialogs. Board models omit tool input,
-private roots and raw request digests; permission cards show only fixed text and
-Deny. Mirrored posts show a fixed Board outcome without answer text.
+are refused without a file until signed owner approval is available. A
+terminal-channel gated permission can use `Allow once` with the passkey
+challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+request body and selected option before `RecordBoardApproval` writes owner
+evidence. The write-token page shows the tool name and full unredacted
+request text before the passkey prompt. Signed Allow requires complete,
+untruncated printable ASCII plus newlines. Redacted or otherwise ineligible
+text keeps Allow terminal-only. External approval
+keeps its owner-key signed Buzz reply, and
+permission-learning writes keep their separate passkey digest domain. "Answer
+in terminal" writes nothing. If answer publication fails after state
+recording, the state rolls back but any written dialog answer files remain;
+only the terminal can answer that dialog. A corrupt request, answer or
+resolution is terminal-only and does not hide other dialogs. Board models omit tool input,
+private roots and raw request digests. Mirrored posts show a fixed Board
+outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
 unreadable dialog directory adds an incomplete-reading notice instead of
@@ -2422,7 +2454,9 @@ binary differs from disk` and needs no action. Otherwise it says `restart
 needed: running binary differs from disk` and names `amq-board service
 restart`. An unreadable PID or image says `running binary unknown` and always
 names `amq-board service restart`. Neither case is reported as current. A
-stale unit definition keeps `amq-board service install` as its remedy. Text
+stale unit definition keeps `amq-board service install` as its remedy. On
+macOS, reinstalling also associates the unit with the signed `AMQ.app` used
+for the Login Items label; upgrades do not rewrite installed units. Text
 status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly

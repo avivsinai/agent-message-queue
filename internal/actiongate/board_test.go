@@ -69,6 +69,37 @@ func boardToolDigest(t *testing.T, store *Store, id string, at time.Time) string
 	return view.ToolDigest
 }
 
+func TestBoardDenialSameCommandRetry(t *testing.T) {
+	// A same-command retry keeps the original denial evidence.
+	store, call, id, _ := pendingBoardRequest(t, false)
+	first, err := store.View(id, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordBoardDenial(id, call.ToolCallID, "board-denial-receipt", first.ToolDigest, testTime.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	secondCall := call
+	secondCall.ToolCallID = "tool-2"
+	second, err := store.Prepare(secondCall, testTime.Add(3*time.Second))
+	if err != nil || second.Decision != gate.Ask {
+		t.Fatalf("second request = %+v, %v", second, err)
+	}
+	boardDialog(t, store, secondCall, second.RequestID, false)
+	secondView, err := store.View(second.RequestID, testTime.Add(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fresh request for the same command must accept the owner's repeated denial.
+	if _, err := store.RecordBoardDenial(second.RequestID, secondCall.ToolCallID, "board-denial-receipt", secondView.ToolDigest, testTime.Add(4*time.Second)); err != nil {
+		t.Fatalf("repeated denial: %v", err)
+	}
+	resolved, err := store.View(second.RequestID, testTime.Add(4*time.Second))
+	if err != nil || resolved.Status != Denied {
+		t.Fatalf("repeated denial state = %+v, %v", resolved, err)
+	}
+}
+
 func TestBoardDenialValidatesExistingAnswerBeforeWriting(t *testing.T) {
 	t.Run("forged answer fields", func(t *testing.T) {
 		for name, mutate := range map[string]func(map[string]any){
