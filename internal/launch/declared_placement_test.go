@@ -231,6 +231,65 @@ func TestRexRebindRefusesBeforeClosingTheLaunchersLayout(t *testing.T) {
 	}
 }
 
+// Post-merge audit of #2773: a Rex close removes only Rex blocks, so a tmux
+// launcher is outside that layout even when REX_BLOCK names a closed block.
+func TestRexRebindToTmuxLauncherDoesNotCheckRexMembership(t *testing.T) {
+	for _, test := range []struct{ name, rexBlock string }{{"REX_BLOCK unset", ""}, {"stale REX_BLOCK", "inside"}} {
+		t.Run(test.name, func(t *testing.T) {
+			b, fake := newFakeRexBackend(t)
+			req := rexReconcileRequest(t, b)
+			if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+				t.Fatalf("launch = %+v, %v", result, err)
+			}
+			req.Backends[LauncherTMux] = rebindProfileBackend{Backend: req.Backends[LauncherTMux], launcher: "%1"}
+			if test.rexBlock == "inside" {
+				t.Setenv("REX_BLOCK", fake.sessions[1].Windows[0].Panes[0].ID)
+			}
+			req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
+			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			result, err := Reconcile(req)
+			// The fake tmux create may fail afterwards; only the pre-close refusal is the defect.
+			_ = err
+			if result.Reason == PlacementUnsupportedReason {
+				t.Fatalf("rebind refused: reason=%q detail=%q err=%v", result.Reason, result.Detail, err)
+			}
+		})
+	}
+}
+
+// Post-merge audit of #2773: with the leave disposition nothing closes, so the
+// launcher-in-layout refusal must not fire before the owner is asked.
+func TestRexRebindLeaveIsNotRefusedForTheLauncherPane(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	tab := fake.sessions[0].Windows[0]
+	req := rexReconcileRequest(t, b)
+	req.Placement = declaredCurrentWindow()
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("launch = %+v, %v", result, err)
+	}
+	launcher := tab.Panes[len(tab.Panes)-1].ID
+	for i := range tab.Panes {
+		if tab.Panes[i].ID == launcher {
+			tab.Panes[0], tab.Panes[i] = tab.Panes[i], tab.Panes[0]
+			break
+		}
+	}
+	req.Backends[LauncherRex] = rebindProfileBackend{Backend: b}
+	req.Rebind = true
+	asked := false
+	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) {
+		asked = true
+		return RebindLeave, true, nil
+	}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asked || result.Reason == PlacementUnsupportedReason || strings.Contains(result.Detail, "outside the team") {
+		t.Fatalf("leave rebind refused before the disposition prompt: %+v", result)
+	}
+}
+
 // Review of PR #2741: a journal that moved here from another host gave the
 // launch that host's pane id, so the team could open beside an unrelated
 // local pane.
