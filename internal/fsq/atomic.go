@@ -20,45 +20,48 @@ type StateFile struct {
 	Perm os.FileMode
 }
 
-// StateFileBatchError reports a failure after some files reached their final
-// names. A power failure before the final directory sync can still lose those
-// names; callers must verify the batch before relying on it after a failure.
-type StateFileBatchError struct {
-	Paths []string
-	Err   error
-}
-
-func (e *StateFileBatchError) Error() string { return e.Err.Error() }
-func (e *StateFileBatchError) Unwrap() error { return e.Err }
-
 // WriteStateFiles writes independent files in one directory through one pinned
 // root. Each file's contents are synced before it is renamed, then the parent
 // directory is synced once after every file reaches its final name.
-func WriteStateFiles(root string, files []StateFile) ([]string, error) {
+func WriteStateFiles(root string, files []StateFile) error {
 	if len(files) == 0 {
-		return nil, nil
+		return nil
 	}
-	paths := make([]string, len(files))
-	err := withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
-		for i, file := range files {
-			fileDir, fileName := filepath.Split(file.Name)
-			if filepath.Clean(fileDir) != dir {
-				return &StateFileBatchError{Paths: paths[:i], Err: fmt.Errorf("state batch spans directories %q and %q", dir, filepath.Clean(fileDir))}
-			}
-			if fileName == "" || fileName != filepath.Base(file.Name) {
-				return &StateFileBatchError{Paths: paths[:i], Err: fmt.Errorf("state file %q has no final name", file.Name)}
-			}
-			path, err := r.writeFileAtomicNoDirSync(dir, fileName, file.Perm, func(w io.Writer) error {
+	dir, _ := filepath.Split(files[0].Name)
+	dir = filepath.Clean(dir)
+	for _, file := range files {
+		fileDir, fileName := filepath.Split(file.Name)
+		if !filepath.IsLocal(file.Name) || fileName == "." || fileName == ".." || fileName == string(filepath.Separator) || fileName != filepath.Base(file.Name) {
+			return fmt.Errorf("state file %q has no local final name", file.Name)
+		}
+		if filepath.Clean(fileDir) != dir {
+			return fmt.Errorf("state batch spans directories %q and %q", dir, filepath.Clean(fileDir))
+		}
+	}
+	return withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
+		var writeErr error
+		for _, file := range files {
+			_, fileName := filepath.Split(file.Name)
+			if err := r.writeFileAtomicBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
 				return writeAll(w, file.Data)
-			})
-			paths[i] = path
-			if err != nil {
-				return &StateFileBatchError{Paths: paths[:i], Err: err}
+			}); err != nil {
+				writeErr = err
+				break
 			}
 		}
-		return r.syncDir(dir)
+		syncErr := r.syncDir(dir)
+		committedPath := r.displayPath(dir)
+		if writeErr != nil {
+			if syncErr != nil {
+				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
+			}
+			return writeErr
+		}
+		if syncErr != nil {
+			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}
+		}
+		return nil
 	})
-	return paths, err
 }
 
 // WriteStateFile atomically replaces root/rel with data. root is the trust

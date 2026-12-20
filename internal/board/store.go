@@ -1515,6 +1515,7 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 	defer budget.mu.Unlock()
 	used := int64(-1)
 	var files []fsq.StateFile
+	queued := map[string]bool{}
 	for i, b := range blobs {
 		if ctx.Err() != nil {
 			return written, ctx.Err()
@@ -1524,9 +1525,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 		}
 		sum := sha256.Sum256(b)
 		hash := hex.EncodeToString(sum[:])
-		if pruned[hash] {
+		if pruned[hash] || queued[hash] {
 			continue
 		}
+		queued[hash] = true
 		name := hash + ".json"
 		// The name is the content hash and a read re-hashes the file whenever it changes, so
 		// an existing regular file of the same size holds this blob.
@@ -1565,18 +1567,18 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			}
 			return written, evidenceBoundError{excess: excess}
 		}
-		files = append(files, fsq.StateFile{Name: filepath.Join("evidence", name), Data: b, Perm: 0o600})
+		files = append(files, fsq.StateFile{Name: filepath.Join(filepath.Base(s.Dir), "evidence", name), Data: b, Perm: 0o600})
 		used += int64(len(b))
 	}
 	if len(files) > 0 {
-		if _, err := fsq.WriteStateFiles(s.Dir, files); err != nil {
+		if err := fsq.WriteStateFiles(filepath.Dir(s.Dir), files); err != nil {
 			return written, err
 		}
 		for _, file := range files {
 			written[filepath.Base(file.Name)] = true
 		}
 	}
-	if err := fsq.SyncDir(s.Dir); err != nil {
+	if err := fsq.SyncDir(dir); err != nil {
 		return written, err
 	}
 	if used >= 0 && s.evidenceBudget != nil {

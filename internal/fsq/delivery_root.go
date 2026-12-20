@@ -939,40 +939,60 @@ func IsAtomicWriteTempName(name, finalName string) bool {
 	return true
 }
 
+var renameAtomicFaultForTest func(oldPath, newPath string) error
+
+// SetRenameAtomicFaultForTest injects a batch rename failure. Production never
+// sets it. The caller must restore it before another test can run.
+func SetRenameAtomicFaultForTest(fn func(oldPath, newPath string) error) (restore func()) {
+	previous := renameAtomicFaultForTest
+	renameAtomicFaultForTest = fn
+	return func() { renameAtomicFaultForTest = previous }
+}
+
+func (r *DeliveryRoot) renameAtomic(oldPath, newPath string) error {
+	if renameAtomicFaultForTest != nil {
+		return renameAtomicFaultForTest(oldPath, newPath)
+	}
+	return r.root.Rename(oldPath, newPath)
+}
+
 func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
-	path, err := r.writeFileAtomicWithPreRenameSync(dir, filename, perm, write, true)
-	if err != nil {
-		if path != "" {
-			return path, &CommittedDurabilityError{FinalPath: path, Err: err}
-		}
-		return path, err
-	}
-	if err := r.syncDir(dir); err != nil {
-		return path, &CommittedDurabilityError{FinalPath: path, Err: err}
-	}
-	return path, nil
-}
-
-func (r *DeliveryRoot) writeFileAtomicNoDirSync(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
-	return r.writeFileAtomicWithPreRenameSync(dir, filename, perm, write, false)
-}
-
-func (r *DeliveryRoot) writeFileAtomicWithPreRenameSync(dir, filename string, perm os.FileMode, write func(io.Writer) error, preRenameSync bool) (string, error) {
 	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)
 	finalPath := filepath.Join(dir, filename)
 	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
 		return "", err
 	}
-	if preRenameSync {
-		if err := r.syncDir(dir); err != nil {
-			return "", r.cleanupTemp(tmpPath, err)
-		}
+	if err := r.syncDir(dir); err != nil {
+		return "", r.cleanupTemp(tmpPath, err)
 	}
 	if err := r.root.Rename(tmpPath, finalPath); err != nil {
 		return "", r.cleanupTemp(tmpPath, err)
 	}
-	return r.displayPath(finalPath), nil
+	committedPath := r.displayPath(finalPath)
+	if err := r.syncDir(dir); err != nil {
+		return committedPath, &CommittedDurabilityError{
+			FinalPath: committedPath,
+			Err:       err,
+		}
+	}
+	return committedPath, nil
+}
+
+// writeFileAtomicBatchFile syncs the file's data before its rename. Its batch
+// caller syncs the directory once after all renames, so no pre-rename directory
+// barrier is needed.
+func (r *DeliveryRoot) writeFileAtomicBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) error {
+	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+	tmpPath := filepath.Join(dir, tmpName)
+	finalPath := filepath.Join(dir, filename)
+	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
+		return err
+	}
+	if err := r.renameAtomic(tmpPath, finalPath); err != nil {
+		return r.cleanupTemp(tmpPath, err)
+	}
+	return nil
 }
 
 // WriteHeartbeatFile replaces a root-relative heartbeat: a file its writer
