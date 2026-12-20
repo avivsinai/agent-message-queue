@@ -799,7 +799,8 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
-	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+	resumingAbandon := op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon
+	if !resumingAbandon && refuseFailedSeatWithoutAbandon(req, op, &r) {
 		return r
 	}
 
@@ -1102,7 +1103,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 
 	if deadView != nil && !req.AbandonFailed {
 		remedy := fmt.Sprintf("replacement pane %s exited unconfirmed", newPaneID)
-		if hasTicket && ticket.LaunchNonce == op.SeatNonce && failedSeatTicketAbandonable(ticket, op.SeatNonce) {
+		if hasTicket && ticket.LaunchNonce == op.SeatNonce && FailedSeatTicketAbandonable(ticket, op.SeatNonce) {
 			remedy += fmt.Sprintf("; inspect pane %s and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", newPaneID, req.Session, op.Handle)
 		} else {
 			remedy += "; inspect preserved evidence and conversation before reconciling"
@@ -1198,7 +1199,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 		r.refuse("seat_replace_unfinished", fmt.Sprintf("old pane %s is not confirmed globally absent", oldPaneID))
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, req.AbandonFailed); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}

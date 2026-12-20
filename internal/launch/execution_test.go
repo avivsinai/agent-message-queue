@@ -525,9 +525,13 @@ func TestPrepareCodexPinnedDaemonResolvesTerminalArgv(t *testing.T) {
 	nonce := "93939393-9393-4939-8939-939393939394"
 	ticket, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce, "--sandbox", "workspace-write")
 	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
-	prepared, argv, err := prepareResolvedExecution(fixture.root, "codex", nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
+	prepared, err := prepareExecution(fixture.root, "codex", nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
 	if err != nil || prepared.State != ExecutionAcknowledged {
 		t.Fatalf("pinned daemon prepare = %#v, %v", prepared, err)
+	}
+	argv, err := ResolveExecutionArgv(prepared, envelope.Environment)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if slices.Contains(argv, "--sandbox") || slices.Contains(argv, "workspace-write") || !slices.Contains(argv, testConversationID) {
 		t.Fatalf("terminal argv = %#v", argv)
@@ -535,6 +539,33 @@ func TestPrepareCodexPinnedDaemonResolvesTerminalArgv(t *testing.T) {
 	stored, err := LoadExecutionTicket(fixture.root, ticket.Handle)
 	if err != nil || stored.State != ExecutionAcknowledged || stored.ConversationID != testConversationID {
 		t.Fatalf("stored ticket = %#v, %v", stored, err)
+	}
+}
+
+func TestAcknowledgedExecutionWithoutIdentityRecordsSpawnFailure(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "98989898-9898-4989-8989-989898989899"
+	_, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce)
+	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
+	prepared, err := prepareExecution(fixture.root, "codex", nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
+	if err != nil || prepared.State != ExecutionAcknowledged {
+		t.Fatalf("prepare = %#v, %v", prepared, err)
+	}
+	prepared, err = LoadExecutionTicket(fixture.root, "codex")
+	if err != nil || prepared.State != ExecutionAcknowledged {
+		t.Fatalf("stored preparation = %#v, %v", prepared, err)
+	}
+	prepared.ConversationID = ""
+	_, resolveErr := ResolveExecutionArgv(prepared, envelope.Environment)
+	if resolveErr == nil {
+		t.Fatal("unresolved acknowledged identity was accepted")
+	}
+	if err := FailExecutionArgv(fixture.root, "codex", nonce, resolveErr); !IsArgvResolutionError(err) {
+		t.Fatalf("failure = %v, want ArgvResolutionError", err)
+	}
+	stored, err := LoadExecutionTicket(fixture.root, "codex")
+	if err != nil || stored.State != ExecutionIdentityAcquired || stored.Reason != "spawn_failed" || stored.ExecutionProcess != nil {
+		t.Fatalf("stored = %#v, %v", stored, err)
 	}
 }
 

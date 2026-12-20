@@ -1067,18 +1067,6 @@ func PrepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, nil)
 }
 
-// PrepareExecutionOnTerminal passes the real terminal output through only
-// agy's failed acquisition path. Diagnostics never enter launch values.
-func PrepareExecutionOnTerminal(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
-	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, terminalStderr)
-}
-
-// PrepareResolvedExecution returns the launch-local argv separately from the
-// persisted ticket. Startup arguments remain placeholders until their writer runs.
-func PrepareResolvedExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, terminalStderr io.Writer) (ExecutionTicket, []string, error) {
-	return prepareResolvedExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, terminalStderr)
-}
-
 func executionIdentityAcquirer(envelope ExecutionEnvelope) preSpawnIdentityAcquirer {
 	if envelope.AcquireIdentity != nil {
 		return identityAcquireFunc(func(ticket ExecutionTicket, _ io.Writer) (CaptureEvidence, error) {
@@ -1130,7 +1118,7 @@ func ArgvResolutionFailed(ticket ExecutionTicket, nonce string) bool {
 func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, argvErr error) error {
 	argvErr = &ArgvResolutionError{Err: argvErr}
 	if ticket.State == ExecutionPending {
-		if _, err := CompareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted"); err != nil {
+		if _, err := CompareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_failed"); err != nil {
 			return errors.Join(argvErr, err)
 		}
 		if ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire {
@@ -1139,71 +1127,58 @@ func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTic
 			})
 			return errors.Join(argvErr, err)
 		}
-		_, err := compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, ExecutionSpawnAttempted, "spawn_failed", nil)
-		return errors.Join(argvErr, err)
 	}
 	if ticket.State == ExecutionAcknowledged {
 		return errors.Join(argvErr, revertExecutionWithProof(root, lease, ticket.Handle, ticket.LaunchNonce, false))
 	}
 	if ticket.State == ExecutionSpawnAttempted {
-		next := ExecutionPending
-		if ticket.Mode == AdapterModeMint {
-			next = ExecutionSpawnAttempted
-		}
-		_, err := compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, next, "spawn_failed", func(ticket *ExecutionTicket) {
-			ticket.ProviderProcess = nil
-			if ticket.Mode == AdapterModeMint {
-				ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = nil, ""
-			}
-		})
-		return errors.Join(argvErr, err)
+		return errors.Join(argvErr, revertExecutionWithProof(root, lease, ticket.Handle, ticket.LaunchNonce, false))
 	}
 	return errors.Join(argvErr, fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State))
 }
 
 func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ExecutionTicket, error) {
-	ticket, _, err := prepareResolvedExecution(root, handle, nonce, envelope, acquirer, hook, terminalStderr)
-	return ticket, err
+	return prepareResolvedExecution(root, handle, nonce, envelope, acquirer, hook, terminalStderr)
 }
 
-func prepareResolvedExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, resolvedArgv []string, returnErr error) {
+func prepareResolvedExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
 	if err != nil {
-		return ticket, resolvedArgv, err
+		return ticket, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, lease.Release()) }()
 	if err := lease.LockHandles(handle); err != nil {
-		return ticket, resolvedArgv, err
+		return ticket, err
 	}
 	ticket, err = LoadExecutionTicket(root, handle)
 	if err != nil {
-		return ticket, resolvedArgv, err
+		return ticket, err
 	}
 	if ticket.LaunchNonce != nonce {
-		return ticket, nil, fmt.Errorf("execution ticket nonce mismatch")
+		return ticket, fmt.Errorf("execution ticket nonce mismatch")
 	}
 	if err := ValidateExecutionEnvelope(root, ticket, envelope); err != nil {
 		if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire && (ticket.State == ExecutionIdentityRequested || ticket.State == ExecutionIdentityAcquired || ticket.State == ExecutionSpawnAttempted) {
-			return ticket, resolvedArgv, errors.Join(err, codexExecutionRecoveryRequired(ticket))
+			return ticket, errors.Join(err, codexExecutionRecoveryRequired(ticket))
 		}
-		return ticket, resolvedArgv, err
+		return ticket, err
 	}
 	resolveStartup := ticket.State != ExecutionPending
 	var resolveErr error
 	if ticket.State == ExecutionPending {
-		resolvedArgv, resolveErr = resolveExecutionArgv(ticket, envelope.Environment, false)
+		_, resolveErr = resolveExecutionArgv(ticket, envelope.Environment, false)
 		if resolveErr != nil {
-			return ticket, nil, failExecutionArgv(root, lease, ticket, resolveErr)
+			return ticket, failExecutionArgv(root, lease, ticket, resolveErr)
 		}
 	}
 	if seat := ticket.seatExecution(); seat != nil {
 		if err := seat.prepare(root, lease, &ticket); err != nil {
-			return ticket, resolvedArgv, err
+			return ticket, err
 		}
 	}
 	if ticket.Backend == LauncherTMux && (ticket.RecoverExitedSeat || activeSeatOpReplaceMatches(root, ticket.Handle, ticket.LaunchNonce)) {
 		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
-			return ticket, resolvedArgv, err
+			return ticket, err
 		}
 	}
 	recordIdentity := envelope.RecordIdentity
@@ -1223,99 +1198,84 @@ func prepareResolvedExecution(root *fsq.DeliveryRoot, handle, nonce string, enve
 		if ticket.PreSpawnAcquire {
 			prepared, err := preparePreSpawnCapture(root, lease, ticket, acquirer, hook, recordIdentity, terminalStderr, func(acquired ExecutionTicket) error {
 				var resolveErr error
-				resolvedArgv, resolveErr = resolveExecutionArgv(acquired, envelope.Environment, resolveStartup)
+				_, resolveErr = resolveExecutionArgv(acquired, envelope.Environment, resolveStartup)
 				if resolveErr != nil {
 					return failExecutionArgv(root, lease, acquired, resolveErr)
 				}
 				return nil
 			})
-			return prepared, resolvedArgv, err
+			return prepared, err
 		}
 		// This process execs the provider in place, so it is the provider process.
 		provider, err := HolderOf(os.Getpid())
 		if err != nil {
-			return ticket, resolvedArgv, fmt.Errorf("identify provider process: %w", err)
+			return ticket, fmt.Errorf("identify provider process: %w", err)
 		}
 		if ticket.State == ExecutionSpawnAttempted && ticket.Provider == AgyProvider && ticket.ConversationID != "" {
 			// A future agy seat backend must refresh its seat holder in this same write.
 			// Rebind only this process or a holder proven dead after a crash.
 			prior := ticket.ProviderProcess
 			if prior == nil {
-				return ticket, resolvedArgv, fmt.Errorf("agy resume replay has no recorded provider process; start a new launch")
+				return ticket, fmt.Errorf("agy resume replay has no recorded provider process; start a new launch")
 			}
 			if !sameProcessHolder(*prior, provider) {
 				if state, detail := InspectHolder(*prior); state != LeaseStale {
-					return ticket, resolvedArgv, fmt.Errorf("agy resume is still owned by process %d (%s); stop it, then retry", prior.PID, detail)
+					return ticket, fmt.Errorf("agy resume is still owned by process %d (%s); stop it, then retry", prior.PID, detail)
 				}
 			}
 			ticket.ProviderProcess = &provider
-			return acknowledgeResolvedAgyResume(root, lease, ticket, resolvedArgv)
+			return acknowledgeAgyResume(root, lease, ticket)
 		}
 		ticket, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = &provider
 		})
 		if err != nil || ticket.Provider != AgyProvider || ticket.ConversationID == "" {
-			return ticket, resolvedArgv, err
+			return ticket, err
 		}
-		return acknowledgeResolvedAgyResume(root, lease, ticket, resolvedArgv)
+		return acknowledgeAgyResume(root, lease, ticket)
 	case AdapterModeMint:
 		if ticket.PiAlias() != "" {
-			return dispatchResolvedPiAlias(root, lease, ticket, resolvedArgv)
+			return dispatchPiAlias(root, lease, ticket)
 		}
 		if ticket.State == ExecutionPending {
 			ticket, err = CompareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted")
 			if err != nil {
-				return ticket, resolvedArgv, err
+				return ticket, err
 			}
 		} else if ticket.State != ExecutionSpawnAttempted {
-			return ticket, resolvedArgv, fmt.Errorf("execution ticket state is %q, want pending", ticket.State)
+			return ticket, fmt.Errorf("execution ticket state is %q, want pending", ticket.State)
 		}
 		record, err := LoadConversation(root, handle)
 		if err != nil {
-			return ticket, resolvedArgv, err
+			return ticket, err
 		}
 		if record.State == CapturePending {
 			if record.LaunchNonce != nonce || !validUUID(ticket.ConversationID) {
-				return ticket, resolvedArgv, fmt.Errorf("pending conversation does not match execution generation")
+				return ticket, fmt.Errorf("pending conversation does not match execution generation")
 			}
 			markMintReady(&record, ticket)
 			if err := WriteConversation(root, lease, record); err != nil {
-				return ticket, resolvedArgv, err
+				return ticket, err
 			}
 		} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
-			return ticket, resolvedArgv, fmt.Errorf("ready conversation does not match execution target")
+			return ticket, fmt.Errorf("ready conversation does not match execution target")
 		}
-		return acknowledgeResolvedExecution(root, lease, handle, resolvedArgv)
+		return acknowledgeProviderExec(root, lease, handle)
 	case AdapterModeUnsupported:
 		// Launch owns no conversation identity for this seat; the process
 		// keeps its own. Starting it is the whole acknowledgement.
 		if ticket.State == ExecutionPending {
 			ticket, err = CompareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted")
 			if err != nil {
-				return ticket, resolvedArgv, err
+				return ticket, err
 			}
 		} else if ticket.State != ExecutionSpawnAttempted {
-			return ticket, resolvedArgv, fmt.Errorf("execution ticket state is %q, want pending", ticket.State)
+			return ticket, fmt.Errorf("execution ticket state is %q, want pending", ticket.State)
 		}
-		return acknowledgeResolvedExecution(root, lease, handle, resolvedArgv)
+		return acknowledgeProviderExec(root, lease, handle)
 	default:
-		return ticket, resolvedArgv, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
+		return ticket, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
 	}
-}
-
-func acknowledgeResolvedExecution(root *fsq.DeliveryRoot, lease *Lease, handle string, argv []string) (ExecutionTicket, []string, error) {
-	ticket, err := acknowledgeProviderExec(root, lease, handle)
-	return ticket, argv, err
-}
-
-func acknowledgeResolvedAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, argv []string) (ExecutionTicket, []string, error) {
-	ticket, err := acknowledgeAgyResume(root, lease, ticket)
-	return ticket, argv, err
-}
-
-func dispatchResolvedPiAlias(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, argv []string) (ExecutionTicket, []string, error) {
-	ticket, err := dispatchPiAlias(root, lease, ticket)
-	return ticket, argv, err
 }
 
 // acceptExecAcknowledgement adds only the fields the wrapper writes at its
@@ -1395,7 +1355,7 @@ func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
 }
 
 func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error, terminalStderr io.Writer, resolveAcquired func(ExecutionTicket) error) (ExecutionTicket, error) {
-	if ticket.State != ExecutionPending && ticket.State != ExecutionIdentityRequested && ticket.State != ExecutionIdentityAcquired && ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
+	if ticket.State != ExecutionPending && ticket.State != ExecutionIdentityRequested && ticket.State != ExecutionIdentityAcquired && ticket.State != ExecutionSpawnAttempted {
 		return ticket, fmt.Errorf("pre-spawn execution state %q cannot prepare", ticket.State)
 	}
 	if ticket.State == ExecutionPending || ticket.State == ExecutionIdentityRequested {
@@ -1731,7 +1691,10 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 	if ticket.State == ExecutionIdentityRequested {
 		return nil, fmt.Errorf("execution identity is not acquired")
 	}
-	if ticket.State != ExecutionPending && ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
+	if ticket.State != ExecutionPending && ticket.State != ExecutionIdentityAcquired && ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
+		return nil, fmt.Errorf("execution is not acknowledged")
+	}
+	if ticket.PreSpawnAcquire && ticket.State == ExecutionPending {
 		return nil, fmt.Errorf("execution is not acknowledged")
 	}
 	return resolveExecutionArgv(ticket, env, true)
@@ -1865,7 +1828,7 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 	return revertExecutionWithProof(root, lease, handle, nonce, true)
 }
 
-// revertExecution reverts while the caller owns the launch lease and handle
+// revertExecutionWithProof reverts while the caller owns the launch lease and handle
 // lock. It never reacquires either lock.
 func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonce string, preserveLauncherProof bool) error {
 	ticket, err := LoadExecutionTicket(root, handle)

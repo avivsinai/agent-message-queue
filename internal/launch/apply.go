@@ -962,7 +962,7 @@ func releaseApplyLease(lease *Lease, root *fsq.DeliveryRoot, result *ApplyResult
 		if evidenceErr != nil {
 			result.Outcome = ApplyOutcomeActionRequired
 			result.ReasonCode = "post_commit_evidence_failed"
-			result.FailureDetail = evidenceErr.Error()
+			result.FailureDetail = errors.Join(releaseErr, evidenceErr).Error()
 			return
 		}
 		result.Evidence = evidence

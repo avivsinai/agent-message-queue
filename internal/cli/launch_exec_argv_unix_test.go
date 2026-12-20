@@ -13,9 +13,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// Regression (#2796 review): an unresolved slot must settle as spawn_failed
-// before provider exec, rather than leaving an unconfirmed execution.
-func TestLaunchExecUnresolvedArgvFailsBeforeAcknowledgement(t *testing.T) {
+// Regression (#2796 review): with no Startup hold, a leftover unsafe slot
+// must be dropped before final argv resolution, never inspected or exec'd.
+func TestLaunchExecWithoutStartupHoldDropsUnsafeLeftoverSlot(t *testing.T) {
 	project := secureTempDirForTest(t)
 	t.Chdir(project)
 	session := filepath.Join(project, "session")
@@ -85,21 +85,20 @@ func TestLaunchExecUnresolvedArgvFailsBeforeAcknowledgement(t *testing.T) {
 	}
 
 	execCalled := false
+	var gotArgv []string
 	oldExec := launchExecProcess
-	launchExecProcess = func(string, []string, []string) error {
+	launchExecProcess = func(_ string, argv []string, _ []string) error {
 		execCalled = true
-		return errors.New("unexpected exec")
+		gotArgv = append([]string(nil), argv...)
+		return errors.New("stop before exec")
 	}
 	t.Cleanup(func() { launchExecProcess = oldExec })
 	err = runLaunchExec([]string{"--root", session, "--handle", "claude", "--nonce", nonce, "--target", provider, "--", provider, "--settings", launch.StartupSignalPlaceholder})
-	if GetExitCode(err) != ExitError || !strings.Contains(err.Error(), "spawn_failed") {
-		t.Fatalf("unresolved argv = %v, want exit 1 spawn_failed", err)
-	}
-	if execCalled {
-		t.Fatal("provider exec was attempted despite unresolved argv")
+	if !execCalled || !strings.Contains(err.Error(), "stop before exec") || strings.Join(gotArgv, " ") != provider {
+		t.Fatalf("dropped startup argv = %q, exec=%v err=%v", gotArgv, execCalled, err)
 	}
 	loaded, err := launch.LoadExecutionTicket(root, "claude")
-	if err != nil || loaded.State != launch.ExecutionSpawnAttempted || loaded.Reason != "spawn_failed" || loaded.ExecutionProcess != nil {
-		t.Fatalf("ticket after unresolved argv = %+v, %v", loaded, err)
+	if err != nil || loaded.State != launch.ExecutionSpawnAttempted || loaded.Reason != "spawn_failed" {
+		t.Fatalf("ticket after exec failure = %+v, %v", loaded, err)
 	}
 }

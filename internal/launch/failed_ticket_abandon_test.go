@@ -5,9 +5,11 @@ package launch
 import (
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Regression (post-merge audit of #2782): an acknowledged mint provider that
+// Regression (#2796 review): an acknowledged mint provider that
 // fails exec must retain the existing plain-rerun and abandon-failed recovery.
 func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
@@ -39,7 +41,7 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 		t.Fatalf("initial replacement = %+v", res)
 	}
 
-	// Exercise the real wrapper failure transition, not a fabricated ticket.
+	// Drive the real acknowledge and provider-exec revert transitions.
 	lease, err := AcquireLease(f.req.Root, nonce)
 	if err != nil {
 		t.Fatal(err)
@@ -72,10 +74,81 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	if err != nil || retained.LaunchNonce != nonce || !FailedSeatTicketAbandonable(retained, nonce) {
 		t.Fatalf("plain rerun discarded failed evidence: %+v, %v", retained, err)
 	}
+	delete(f.panes, "%11")
+	for _, dryRun := range []bool{true, false} {
+		req := f.req
+		req.DryRun = dryRun
+		got := ReplaceSeat(req)
+		if got.ExitCode != 6 || got.Reason != "seat_replace_unfinished" || journalPresent(f.req.Root) {
+			t.Fatalf("plain vanished-pane rerun (dry-run %v) = %+v, journal=%v", dryRun, got, journalPresent(f.req.Root))
+		}
+	}
 	abandon := f.req
 	abandon.AbandonFailed = true
 	abandon.DryRun = true
 	if got := ReplaceSeat(abandon); got.ExitCode != 0 || got.Outcome != "would_abandon_failed" {
 		t.Fatalf("abandon-failed after provider exec failure = %+v", got)
+	}
+}
+
+func journalPresent(root *fsq.DeliveryRoot) bool {
+	_, present, err := loadOptionalJournal(root)
+	return err == nil && present
+}
+
+func failProviderExecForTest(t *testing.T, root *fsq.DeliveryRoot, handle string, seatNonce ...string) {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil || ticket.State != ExecutionPending && ticket.State != ExecutionAcknowledged {
+		t.Fatalf("execution ticket = %+v, %v", ticket, err)
+	}
+	lease, err := AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if ticket.State == ExecutionPending {
+		if _, err := CompareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acknowledgeProviderExec(root, lease, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevertExecution(root, handle, ticket.LaunchNonce); err != nil {
+		t.Fatal(err)
+	}
+	if len(seatNonce) > 0 && ticket.LaunchNonce != seatNonce[0] {
+		lease, err := AcquireLease(root, seatNonce[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lease.LockHandles(handle); err != nil {
+			t.Fatal(err)
+		}
+		ticket, err = LoadExecutionTicket(root, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.LaunchNonce = seatNonce[0]
+		if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+			t.Fatal(err)
+		}
+		conv, err := LoadConversation(root, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv.LaunchNonce = seatNonce[0]
+		if err := WriteConversation(root, lease, conv); err != nil {
+			t.Fatal(err)
+		}
+		if err := lease.Release(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

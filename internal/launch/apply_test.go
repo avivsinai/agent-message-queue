@@ -1099,6 +1099,26 @@ func TestApplyLeaseReleaseFailureKeepsCollectedEvidence(t *testing.T) {
 	}
 }
 
+func TestApplyEvidenceFailureKeepsLeaseReleaseError(t *testing.T) {
+	_, root := openTestRoot(t)
+	lease, err := AcquireLease(root, "abababab-abab-4bab-8bab-abababababab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCollect := collectApplyEvidenceRefs
+	t.Cleanup(func() { collectApplyEvidenceRefs = oldCollect })
+	collectApplyEvidenceRefs = func(*fsq.DeliveryRoot, []string) ([]EvidenceRef, error) {
+		return nil, errors.New("forced evidence failure")
+	}
+	result := ApplyResult{Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted}
+	var returnErr error
+	lease.nonce = "other-nonce"
+	releaseApplyLease(lease, root, &result, &returnErr)
+	if returnErr != nil || result.ReasonCode != "post_commit_evidence_failed" || !strings.Contains(result.FailureDetail, "launch lease is no longer held") || !strings.Contains(result.FailureDetail, "forced evidence failure") {
+		t.Fatalf("release plus evidence failure = %+v, %v", result, returnErr)
+	}
+}
+
 func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
 	request, dependencies, backend, done := committedRunnableApplyFixture(t)
 	adapterFor := dependencies.AdapterFor

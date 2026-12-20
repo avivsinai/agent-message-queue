@@ -82,7 +82,7 @@ func runLaunchExec(args []string) error {
 			return nil, nil
 		},
 	}
-	prepared, _, err := launch.PrepareResolvedExecution(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
+	prepared, err := launch.PrepareExecution(root, *handleFlag, *nonceFlag, envelope)
 	if err != nil {
 		if launch.IsArgvResolutionError(err) {
 			if failed, loadErr := launch.LoadExecutionTicket(root, *handleFlag); loadErr != nil || (!launch.FailedSeatTicketAbandonable(failed, *nonceFlag) && !launch.ArgvResolutionFailed(failed, *nonceFlag)) {
@@ -145,20 +145,18 @@ func runLaunchExec(args []string) error {
 	if !startupHeld {
 		startupSlotsDropped = true
 	}
-	// Pre-ack preparation skips optional startup slots. Resolve them now that
-	// their launch-local files exist, then drop unavailable signal arguments.
+	// A dropped Startup hold also drops its arguments. Never inspect a
+	// launch-local signal path that this launch did not create.
+	if startupSlotsDropped {
+		prepared = dropStartupSignalSlots(prepared)
+	}
 	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
 	if err != nil {
 		failureErr := launch.FailExecutionArgv(root, *handleFlag, *nonceFlag, err)
-		return errors.Join(WithExitCode(ExitError, fmt.Errorf("spawn_failed: %w", err)), failureErr)
-	}
-	if startupSlotsDropped {
-		prepared = dropStartupSignalSlots(prepared)
-		resolvedArgv, err = launch.ResolveExecutionArgv(prepared, environment)
-		if err != nil {
-			failureErr := launch.FailExecutionArgv(root, *handleFlag, *nonceFlag, err)
-			return errors.Join(WithExitCode(ExitError, fmt.Errorf("spawn_failed: %w", err)), failureErr)
+		if failureErr != nil {
+			return errors.Join(ActionRequiredError("record managed launch spawn failure: %v", failureErr), err)
 		}
+		return WithExitCode(ExitError, fmt.Errorf("spawn_failed: %w", err))
 	}
 	if startupHold != nil {
 		if err := startupHold.Close(); err != nil {

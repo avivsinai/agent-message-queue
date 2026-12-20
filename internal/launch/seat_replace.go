@@ -1203,6 +1203,10 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 }
 
 func handleAbsentFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBackend, baseline BindingRecord, paneID string, ticket ExecutionTicket, r SeatReplaceResult) SeatReplaceResult {
+	if FailedSeatTicketAbandonable(ticket, r.SeatGeneration) && !req.AbandonFailed {
+		r.refuse("seat_replace_unfinished", fmt.Sprintf("replacement provider exec failed; run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", req.Session, req.Handle))
+		return r
+	}
 	disposition := SeatSettlementSettleAbsent
 	if req.AbandonFailed {
 		disposition = SeatSettlementAbandon
@@ -1217,16 +1221,12 @@ func FailedSeatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool 
 	return ticket.LaunchNonce == seatNonce && ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed"
 }
 
-func failedSeatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool {
-	return FailedSeatTicketAbandonable(ticket, seatNonce)
-}
-
 func stagedSeatTicketPending(ticket ExecutionTicket, seatNonce string) bool {
 	return ticket.LaunchNonce == seatNonce && ticket.State == ExecutionPending
 }
 
 func seatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool {
-	return stagedSeatTicketPending(ticket, seatNonce) || failedSeatTicketAbandonable(ticket, seatNonce)
+	return stagedSeatTicketPending(ticket, seatNonce) || FailedSeatTicketAbandonable(ticket, seatNonce)
 }
 
 func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, baseline BindingRecord, paneID string, liveDeadView *tmuxSeatView, ticket ExecutionTicket, disposition string, r SeatReplaceResult) SeatReplaceResult {
@@ -1523,7 +1523,7 @@ func refuseFailedSeatWithoutAbandon(req SeatReplaceRequest, op *SeatOpIntent, r 
 		r.refuse("ticket_unverified", err.Error())
 		return true
 	}
-	if !hasTicket || !failedSeatTicketAbandonable(ticket, op.SeatNonce) || req.AbandonFailed {
+	if !hasTicket || !FailedSeatTicketAbandonable(ticket, op.SeatNonce) || req.AbandonFailed {
 		return false
 	}
 	r.refuse("seat_replace_unfinished", fmt.Sprintf("replacement provider exec failed; run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", req.Session, op.Handle))
@@ -1593,10 +1593,6 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 	}
 
 	// Verify target ticket & conversation admissibility on retry (unprogressed or already settled).
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
-		r.refuse("seat_rollback_conflict", err.Error())
-		return r
-	}
 
 	// If target pane is still present (crash between Step 1 and Step 2), verify positive
 	// ownership + fresh vacancy evidence (holders + wake/--stop preflight) before closing it.
@@ -1679,10 +1675,6 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		return r
 	}
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
-		return r
-	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp); err != nil {
-		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
 	if paneStillPresent {
@@ -1768,7 +1760,7 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 		if tErr != nil {
 			r.refuse("ticket_unverified", tErr.Error())
 			return r
-		} else if hasT && failedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+		} else if hasT && FailedSeatTicketAbandonable(curTicket, op.SeatNonce) {
 			r.refuse("seat_replace_unfinished", fmt.Sprintf("replacement provider exec failed; run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", req.Session, op.Handle))
 			return r
 		}
@@ -1903,14 +1895,14 @@ func newSettlingAbsentJournal(req SeatReplaceRequest, baseline BindingRecord, at
 	}, nil
 }
 
-func verifySettlingAbsentArtifactsAdmissible(root *fsq.DeliveryRoot, op *SeatOpIntent) error {
+func verifySettlingAbsentArtifactsAdmissible(root *fsq.DeliveryRoot, op *SeatOpIntent, abandon bool) error {
 	ticket, hasTicket, err := loadOptionalExecutionTicket(root, op.Handle)
 	if err != nil {
 		return err
 	}
 	if hasTicket {
 		stagedPending := stagedSeatTicketPending(ticket, op.SeatNonce)
-		failedAbandon := op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && failedSeatTicketAbandonable(ticket, op.SeatNonce)
+		failedAbandon := abandon && FailedSeatTicketAbandonable(ticket, op.SeatNonce)
 		exactPrior := op.PriorTicket != nil && reflect.DeepEqual(ticket, *op.PriorTicket)
 		if !stagedPending && !failedAbandon && !exactPrior {
 			return fmt.Errorf("ticket for %s is in state %q (nonce %s), not staged, explicitly abandoned, or exact prior snapshot", op.Handle, ticket.State, ticket.LaunchNonce)
@@ -1992,7 +1984,7 @@ func restoreExecutionTicketSnapshot(root *fsq.DeliveryRoot, lease *Lease, handle
 		if !exists {
 			return nil
 		}
-		if !stagedSeatTicketPending(current, seatNonce) && (!abandon || !failedSeatTicketAbandonable(current, seatNonce)) {
+		if !stagedSeatTicketPending(current, seatNonce) && (!abandon || !FailedSeatTicketAbandonable(current, seatNonce)) {
 			return fmt.Errorf("execution ticket for %s progressed beyond staged pending", handle)
 		}
 		return removeExecutionTicketFile(root, handle)
@@ -2000,7 +1992,7 @@ func restoreExecutionTicketSnapshot(root *fsq.DeliveryRoot, lease *Lease, handle
 	if exists && reflect.DeepEqual(current, *prior) {
 		return nil
 	}
-	if exists && !stagedSeatTicketPending(current, seatNonce) && (!abandon || !failedSeatTicketAbandonable(current, seatNonce)) {
+	if exists && !stagedSeatTicketPending(current, seatNonce) && (!abandon || !FailedSeatTicketAbandonable(current, seatNonce)) {
 		return fmt.Errorf("execution ticket for %s progressed beyond staged pending", handle)
 	}
 	return writeExecutionTicketUncheckedNonce(root, lease, *prior)
@@ -2020,7 +2012,7 @@ func unlinkAbandonableSeatTicket(root *fsq.DeliveryRoot, lease *Lease, handle, s
 	if !exists {
 		return nil
 	}
-	if !seatTicketAbandonable(current, seatNonce) || (failedSeatTicketAbandonable(current, seatNonce) && !abandon) {
+	if !seatTicketAbandonable(current, seatNonce) || (FailedSeatTicketAbandonable(current, seatNonce) && !abandon) {
 		return fmt.Errorf("execution ticket for %s progressed beyond failed-seat abandonment", handle)
 	}
 	return removeExecutionTicketFile(root, handle)

@@ -742,6 +742,13 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 					}
 				}
 
+				if abandoned {
+					plain := f.req
+					plain.DryRun = true
+					if res := ReplaceSeat(plain); res.ExitCode != 6 || res.Reason != "seat_replace_unfinished" {
+						t.Fatalf("plain failed replacement = %+v, want explicit abandonment", res)
+					}
+				}
 				dry := f.req
 				dry.DryRun = true
 				dry.AbandonFailed = abandoned
@@ -778,6 +785,36 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 					t.Fatalf("settled binding = %+v, err=%v", settledBinding, err)
 				}
 			})
+		}
+	})
+
+	t.Run("crash_after_settling_journal_plain_rerun_resumes_abandon", func(t *testing.T) {
+		f := newPathBSeatFixture(t, true)
+		f.onNewWindow = func(pane, _, _ string) {
+			f.mu.Lock()
+			delete(f.panes, pane)
+			f.mu.Unlock()
+		}
+		if res := ReplaceSeat(f.req); res.ExitCode != 6 {
+			t.Fatalf("replacement = %+v", res)
+		}
+		failProviderExecForTest(t, f.req.Root, "coder")
+		crash := f.req
+		crash.AbandonFailed = true
+		crash.CrashHook = func(stage string) error {
+			if stage == "seat_settling_journal_written" {
+				return errors.New("crash after Abandon journal")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(crash); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("settling crash = %+v", res)
+		}
+		if res := ReplaceSeat(f.req); res.ExitCode != 0 || res.Outcome != "abandoned_failed" {
+			t.Fatalf("plain Abandon resume = %+v", res)
+		}
+		if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
+			t.Fatalf("resumed Abandon journal: present=%v err=%v", present, err)
 		}
 	})
 

@@ -1061,6 +1061,9 @@ func publishCmuxSeatReplacement(req SeatReplaceRequest, pinned *cmuxPinnedSessio
 
 func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
+	if op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon {
+		req.AbandonFailed = true
+	}
 	r.setBackend(op.Baseline.Backend)
 	r.setBindingGenerations(op.Baseline)
 	r.SeatGeneration = op.SeatNonce
@@ -1295,7 +1298,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 			r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in cmux workspace %s do not match baseline", pinned.workspaceID))
 			return r
 		}
-		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed seat replace for %s: %v", op.Handle, err))
 			} else {
@@ -1461,7 +1464,7 @@ func rollbackCmuxIntentUnderLease(req SeatReplaceRequest, pinned *cmuxPinnedSess
 				shellQuote(req.Root.Base())))
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, req.AbandonFailed); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1499,7 +1502,7 @@ func enterCmuxSettlingAbsentFromMutated(req SeatReplaceRequest, pinned *cmuxPinn
 		r.refuse("binding_changed", "binding changed before settlement")
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1622,7 +1625,7 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1701,7 +1704,7 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.Settlement != nil && liveJournal.SeatOp.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1814,7 +1817,7 @@ func applyCmuxSettlingAbsentSteps(req SeatReplaceRequest, pinned *cmuxPinnedSess
 		return r
 	}
 	if hasTicket {
-		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && failedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && FailedSeatTicketAbandonable(curTicket, op.SeatNonce) {
 			if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r

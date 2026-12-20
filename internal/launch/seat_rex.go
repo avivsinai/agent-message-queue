@@ -1019,6 +1019,9 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 
 func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
+	if op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon {
+		req.AbandonFailed = true
+	}
 	r.setBackend(op.Baseline.Backend)
 	r.setBindingGenerations(op.Baseline)
 	r.SeatGeneration = op.SeatNonce
@@ -1231,7 +1234,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in rex tab %s do not match baseline", windowID))
 			return r
 		}
-		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed seat replace for %s: %v", op.Handle, err))
 			} else {
@@ -1287,7 +1290,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		if req.AbandonFailed && panes[newBlockID].exited {
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 				r.refuse("seat_replace_progressed_evidence", err.Error())
 				return r
 			}
@@ -1369,7 +1372,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 				newBlockID, curTicket.State, newBlockID, req.Session, op.Handle))
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed replacement for %s: %v", op.Handle, err))
 		return r
 	}
@@ -1427,7 +1430,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 		r.refuse("seat_replace_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, req.AbandonFailed); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1465,7 +1468,7 @@ func enterRexSettlingAbsentFromMutated(req SeatReplaceRequest, rexBackend *RexBa
 		r.refuse("binding_changed", "binding changed before settlement")
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1581,7 +1584,7 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1662,7 +1665,7 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.Settlement != nil && liveJournal.SeatOp.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1784,7 +1787,7 @@ func applyRexSettlingAbsentSteps(req SeatReplaceRequest, rexBackend *RexBackend,
 		return r
 	}
 	if hasTicket {
-		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && failedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon && FailedSeatTicketAbandonable(curTicket, op.SeatNonce) {
 			if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
