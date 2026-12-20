@@ -149,6 +149,7 @@ func TestLaunchPhoneLinkResolvesHarnessAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Agents[0].Adapter = "my-helper"
+	cfg.Agents[0].Command[0] = "my-helper"
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		t.Fatal(err)
@@ -173,12 +174,14 @@ func TestLaunchPreservesAttachBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
 	conversationID := phoneConversationID(t, root)
-	attached := binding.Binding{
-		Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached",
-		Holder:         launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"},
-		HarnessSession: conversationID, Transcript: "/tmp/" + conversationID + ".jsonl", BoundAt: "2026-01-02T03:04:05Z",
-		AppServer: binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"},
-	}
+	attached := mailboxsetup.NewBinding(root, "claude")
+	attached.Name = "claude-attached"
+	attached.Harness = "claude"
+	attached.Holder = launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}
+	attached.HarnessSession = conversationID
+	attached.Transcript = "/tmp/" + conversationID + ".jsonl"
+	attached.AppServer = binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"}
+	attached.BoundAt = "2026-01-02T03:04:05Z"
 	detached := attached
 	detached.Name = "claude-detached"
 	if err := binding.WriteNamed(detached); err != nil {
@@ -208,7 +211,13 @@ func TestLaunchPreservesAttachBinding(t *testing.T) {
 func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
-	attached := binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached", HarnessSession: "conversation-a"}
+	attached := mailboxsetup.NewBinding(root, "claude")
+	attached.Name = "claude-attached"
+	attached.Harness = "claude"
+	attached.Holder = launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}
+	attached.HarnessSession = "conversation-a"
+	attached.Transcript = "/tmp/conversation-a.jsonl"
+	attached.AppServer = binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"}
 	if err := binding.WriteNamed(attached); err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +265,13 @@ func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 func TestLaunchFreshCaptureReplacesBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
-	attached := binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached", Harness: "codex", HarnessSession: "conversation-a",
-		Holder: launch.HolderIdentity{PID: 1, ProcessStart: "old-holder"}}
+	attached := mailboxsetup.NewBinding(root, "claude")
+	attached.Name = "claude-attached"
+	attached.Harness = "codex"
+	attached.Holder = launch.HolderIdentity{PID: 1, ProcessStart: "old-holder"}
+	attached.HarnessSession = "conversation-a"
+	attached.Transcript = "/tmp/conversation-a.jsonl"
+	attached.AppServer = binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"}
 	if err := binding.WriteNamed(attached); err != nil {
 		t.Fatal(err)
 	}

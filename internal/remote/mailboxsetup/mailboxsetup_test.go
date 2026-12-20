@@ -33,10 +33,12 @@ func TestLinkHonorsZapAdmission(t *testing.T) {
 			if err := fsq.EnsureRootDirs(root); err != nil {
 				t.Fatal(err)
 			}
-			if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
-				t.Fatal(err)
+			for _, handle := range []string{"agent", "agent-two"} {
+				if err := fsq.EnsureAgentDirs(root, handle); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"agent"}}, false); err != nil {
+			if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"agent", "agent-two"}}, false); err != nil {
 				t.Fatal(err)
 			}
 			machineDir := filepath.Join(home, ".amq", "remote", "machine", "pending")
@@ -65,20 +67,22 @@ func TestLinkHonorsZapAdmission(t *testing.T) {
 			}
 			defer func() { _ = deliveryRoot.Close() }()
 
-			links := Link(deliveryRoot, []Seat{{Handle: "agent"}})
-			if links["agent"].State != test.wantState {
-				t.Fatalf("link = %+v, want %s", links["agent"], test.wantState)
+			links := Link(deliveryRoot, []Seat{{Handle: "agent"}, {Handle: "agent-two"}})
+			for _, handle := range []string{"agent", "agent-two"} {
+				if links[handle].State != test.wantState {
+					t.Fatalf("link %s = %+v, want %s", handle, links[handle], test.wantState)
+				}
 			}
 			roster, err := config.LoadConfig(filepath.Join(root, "meta", "config.json"))
 			if test.paused {
-				if err != nil || len(roster.Agents) != 1 || roster.Agents[0] != "agent" {
+				if err != nil || len(roster.Agents) != 2 || roster.Agents[0] != "agent" || roster.Agents[1] != "agent-two" {
 					t.Fatalf("roster changed: %+v, %v", roster, err)
 				}
-			} else if err != nil || len(roster.Agents) != 2 || roster.Agents[1] != "buzz" {
+			} else if err != nil || len(roster.Agents) != 3 || roster.Agents[2] != "buzz" {
 				t.Fatalf("Buzz was not registered with admission: %+v, %v", roster, err)
 			}
 			all, err := binding.List()
-			wantBindings := 1
+			wantBindings := 2
 			if test.paused {
 				wantBindings = 0
 			}
