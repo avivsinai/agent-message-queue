@@ -304,8 +304,12 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		return result, err
 	}
 	confirmedTrust := preview.confirmedTrust || slices.ContainsFunc(preview.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
-		return action.Kind == launchapi.RequiredActionTrustConfirmation && action.ActionID == q.Item &&
-			q.Option == string(launchapi.DecisionTrustExactSubject) && slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject)
+		if action.Kind != launchapi.RequiredActionTrustConfirmation || action.ActionID != q.Item {
+			return false
+		}
+		// B1: a record created by a signed Start lets every allowed choice
+		// through without a second passkey — Deny must not be harder than Trust.
+		return slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option))
 	})
 	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
 		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: confirmedTrust, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}

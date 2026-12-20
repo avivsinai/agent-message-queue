@@ -48,7 +48,7 @@ func TestTeamCreateChoiceStateMatrix(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					preparedChoices, _, err := teamLaunchChoices(prepared)
+					preparedChoices, err := teamLaunchChoices(prepared)
 					if err != nil || len(preparedChoices) != 1 {
 						t.Fatalf("prepared choices = %+v, error=%v", preparedChoices, err)
 					}

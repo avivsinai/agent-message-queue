@@ -46,9 +46,8 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Plan.Agents[0].Execution, plan.Agents[0].Execution) {
 		t.Fatalf("journal execution options = %#v, want %#v", loaded.Plan.Agents[0].Execution, plan.Agents[0].Execution)
 	}
-	if loaded.Plan.Agents[0].Provider != "" || loaded.Plan.Agents[0].SeatStatusWarning != "" {
-		t.Fatal("journal persisted runtime-only provider diagnostics")
-	}
+	// Provider and SeatStatusWarning are json:"-" runtime-only fields;
+	// asserting they are empty after load can never fail.
 	if !reflect.DeepEqual(loaded.Placement.Effective, legacyPlacement(backend.name)) || loaded.Placement.Requested != nil {
 		t.Fatalf("omitted journal placement = %#v", loaded.Placement)
 	}

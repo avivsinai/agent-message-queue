@@ -91,6 +91,7 @@ type ParticipantV1 struct {
 	Args         []string            `json:"args,omitempty"`
 	Wrapper      *WrapperV1          `json:"wrapper,omitempty"`
 	InitialInput *InitialInputV1     `json:"initial_input,omitempty"`
+	ResumeInput  *InitialInputV1     `json:"resume_input,omitempty"`
 	Cwd          *WorkingDirectoryV1 `json:"cwd,omitempty"`
 	Worktree     *WorktreeV1         `json:"worktree,omitempty"`
 	EnvOverlay   map[string]string   `json:"env_overlay,omitempty"`
@@ -273,6 +274,7 @@ type ParticipantPreviewV1 struct {
 	Provider       string              `json:"provider,omitempty"`
 	Command        *CommandV1          `json:"command,omitempty"`
 	ResumePolicy   ResumePolicy        `json:"resume_policy,omitempty"`
+	ResumeInput    *InitialInputV1     `json:"resume_input,omitempty"`
 	Execution      *ExecutionOptionsV1 `json:"execution,omitempty"`
 	Worktree       *WorktreePreviewV1  `json:"worktree,omitempty"`
 	PlannedOutcome string              `json:"planned_outcome"`

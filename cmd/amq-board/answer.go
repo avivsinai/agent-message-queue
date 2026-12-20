@@ -152,17 +152,9 @@ func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (boar
 	if lookupErr != nil || !found {
 		return board.AnswerResult{}, false
 	}
-	if (q.Action == board.ActionTeamCreate || q.Action == board.ActionTeamCreatePreview) && board.IsTeamCreateBrowserStartPayload(q.Payload) {
-		// An indeterminate saved Start is a result, not a new preview. Its
-		// request fingerprint already matched above; never re-Prepare or
-		// re-Apply it after the confirmation expires or the board restarts.
-		if saved.Result.Indeterminate {
-			result := saved.Result
-			result.ActionID, result.Replayed = saved.ActionID, true
-			return result, true
-		}
-		return board.AnswerResult{}, false
-	}
+	// A browser Start (ActionTeamCreatePreview) fails ownerActionFingerprint
+	// before reaching here; a CLI ActionTeamCreate with a browser payload
+	// fails the fingerprint match inside LookupOwnerAction.
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return board.OwnerLaunchReplay(q, saved)
 	}

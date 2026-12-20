@@ -266,6 +266,7 @@ func TestAuthorityLinesQuotesDaemonReviewer(t *testing.T) {
 	}
 }
 
+// Regression: r2 item 8 — authority lines are fail-closed for unknown providers.
 func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
 	for _, provider := range []string{"", "unknown"} {
 		if _, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: provider}}}); err == nil {
@@ -274,6 +275,7 @@ func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
 	}
 }
 
+// Regression: r2 item 5 — authority lines disclose the committed input digest.
 func TestPlanAuthorityLinesIncludesInitialInput(t *testing.T) {
 	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: ClaudeProvider,
 		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: "sha256:initial"}}}})
@@ -283,6 +285,7 @@ func TestPlanAuthorityLinesIncludesInitialInput(t *testing.T) {
 	}
 }
 
+// Regression: r2 item 6 — the ACP host wrapper is not shown as a seat wrapper.
 func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
 	wrapper := acpHostWrapper("amq-acp")
 	lines := AuthorityLines(ProjectAgentConfig{Handle: "agent", Adapter: ACPProvider, Wrapper: wrapper},

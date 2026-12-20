@@ -193,6 +193,9 @@ func toInternalPrepareParticipant(participant ParticipantV1, provider string, co
 	if participant.InitialInput != nil {
 		result.InitialInput = &internallaunch.PrepareInitialInput{Kind: internallaunch.InitialInputKind(participant.InitialInput.Kind), Text: participant.InitialInput.Text}
 	}
+	if participant.ResumeInput != nil {
+		result.ResumeInput = &internallaunch.PrepareInitialInput{Kind: internallaunch.InitialInputKind(participant.ResumeInput.Kind), Text: participant.ResumeInput.Text}
+	}
 	if participant.Wrapper != nil {
 		result.Wrapper = &internallaunch.Wrapper{Executable: participant.Wrapper.Executable, Args: slices.Clone(participant.Wrapper.Args)}
 	}
@@ -268,6 +271,9 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			Handle: participant.Handle, Runnable: participant.Runnable, Provider: participant.Provider,
 			ResumePolicy: ResumePolicy(participant.ResumePolicy), PlannedOutcome: participant.PlannedOutcome,
 			Worktree: fromInternalWorktree(participant.Worktree),
+		}
+		if participant.ResumeInput != nil {
+			preview.ResumeInput = &InitialInputV1{Kind: InitialInputKindV1(participant.ResumeInput.Kind), Text: participant.ResumeInput.Value}
 		}
 		if participant.Command != nil {
 			preview.Command = &CommandV1{

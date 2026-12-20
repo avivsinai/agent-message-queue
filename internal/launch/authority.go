@@ -65,7 +65,12 @@ func PlanAuthorityLines(plan Plan) ([]string, error) {
 		}
 		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, agent.Provider == ACPProvider)...)
 		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)
-		lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, plannedInitialInput(agent.InitialInput), nil)...)
+		input := plannedInitialInput(agent.InitialInput)
+		if input != nil && (agent.ResumePolicy == ResumeEnabled || agent.ResumePolicy == ResumeFresh) {
+			lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, nil, input)...)
+		} else {
+			lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, input, nil)...)
+		}
 	}
 	return lines, nil
 }

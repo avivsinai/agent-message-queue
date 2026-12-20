@@ -467,6 +467,38 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	}
 }
 
+// Regression: r3 B1 — Deny on a signed-Start record does not require a second passkey.
+func TestTeamNewBrowserSignedStartDenySkipsPasskey(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{}
+	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.Reason != "" || !preview.PasskeyRequired {
+		t.Fatalf("signed Start preview = %+v, result = %+v", preview, result)
+	}
+	applyCalls := 0
+	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+	query := teamNewBrowserStartQuery(t, preview, preview.Request)
+	credential := "credential-one"
+	query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
+	query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+	query.SetSignoffGuard(func(context.Context) error { return nil })
+	started := ownerAnswerWithTeamAuthority(t.Context(), fixture.store, fixture.env, authority)(t.Context(), query)
+	if len(started.Choices) == 0 {
+		t.Fatalf("signed Start returned no choices: %+v", started)
+	}
+	// Deny must not be refused for a missing passkey — the signed Start
+	// already authorized the record. A non-empty Reason is the abort message,
+	// not a refusal.
+	denied := continueTeamNewBrowserChoice(t, authority, fixture, preview, started, string(launchapi.DecisionDeny))
+	if denied.PasskeyRequired {
+		t.Fatalf("Deny on signed-Start record required a passkey: %+v", denied)
+	}
+	if applyCalls != 0 {
+		t.Fatalf("Deny called Apply %d times", applyCalls)
+	}
+}
+
+// Regression: r2 item 6 — a signed Start without a trust question creates the team.
 func TestTeamNewBrowserSignedIndependentTriggersWithoutTrustQuestion(t *testing.T) {
 	for _, test := range []struct {
 		name   string

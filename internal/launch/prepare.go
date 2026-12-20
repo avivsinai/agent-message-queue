@@ -285,6 +285,7 @@ type PrepareParticipant struct {
 	ResumePolicy ResumePolicy
 	Execution    PrepareExecutionOptions
 	InitialInput *PrepareInitialInput
+	ResumeInput  *PrepareInitialInput
 	OnLive       string
 	Wrapper      *Wrapper
 }
@@ -349,6 +350,7 @@ type PreparedParticipant struct {
 	preSpawnAcquire bool
 	Command         *PrepareCommand         `json:"command,omitempty"`
 	ResumePolicy    ResumePolicy            `json:"resume_policy,omitempty"`
+	ResumeInput     *InitialInputRequest    `json:"resume_input,omitempty"`
 	Execution       PrepareExecutionOptions `json:"execution,omitempty"`
 	Worktree        *WorktreePlan           `json:"worktree,omitempty"`
 	PlannedOutcome  string                  `json:"planned_outcome"`
@@ -1186,6 +1188,9 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	prepared := PreparedParticipant{
 		Handle: participant.Handle, Runnable: participant.Runnable, Provider: participant.Provider,
 		ResumePolicy: participant.ResumePolicy, Execution: preparedExecution, PlannedOutcome: "participant_only",
+	}
+	if participant.ResumeInput != nil {
+		prepared.ResumeInput = &InitialInputRequest{Kind: participant.ResumeInput.Kind, Value: participant.ResumeInput.Text, SHA256: initialInputDigest(participant.ResumeInput.Text)}
 	}
 	if participant.OnLive == OnLiveKeep {
 		prepared.OnLive = OnLiveKeep

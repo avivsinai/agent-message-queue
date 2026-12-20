@@ -44,6 +44,7 @@ type teamNewBrowserPreview struct {
 	TrustQuestion      string               `json:"trust_question,omitempty"`
 	TrustRequired      bool                 `json:"trust_required"`
 	PasskeyRequired    bool                 `json:"passkey_required"`
+	Authority          []string             `json:"authority,omitempty"`
 	Seats              []teamNewSeatPreview `json:"seats"`
 }
 
@@ -188,6 +189,7 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 		TrustRequired: slices.ContainsFunc(created.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
 			return action.Kind == launchapi.RequiredActionTrustConfirmation
 		}),
+		Authority:       created.Prepared.Preview.Authority,
 		PasskeyRequired: created.Expected.TrustRequired, Seats: created.Seats}
 	if preview.PasskeyRequired {
 		preview.TrustQuestion = "Create this team only with the exact prepared commands and approval behavior shown. Any change requires a new preview."

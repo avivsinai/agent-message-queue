@@ -344,6 +344,7 @@ func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
 	}
 }
 
+// Regression: r2 item 4 — confirming trust does not consume other launch choices.
 func TestTeamNewConfirmedTrustStillReturnsOtherLaunchChoices(t *testing.T) {
 	fixture, repository, request := teamNewPreviewFixture(t)
 	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {

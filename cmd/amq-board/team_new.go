@@ -424,17 +424,14 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 		if _, err := fmt.Fprintln(writer, "Trust: exact launch subject confirmation required"); err != nil {
 			return err
 		}
+	}
+	if authority := preview.Prepared.Preview.Authority; len(authority) > 0 {
 		if _, err := fmt.Fprintln(writer, "Authority:"); err != nil {
 			return err
 		}
-		for _, action := range preview.Prepared.RequiredActions {
-			if action.Kind != launchapi.RequiredActionTrustConfirmation {
-				continue
-			}
-			for _, line := range action.Authority {
-				if _, err := fmt.Fprintf(writer, "  %s\n", line); err != nil {
-					return err
-				}
+		for _, line := range authority {
+			if _, err := fmt.Fprintf(writer, "  %s\n", line); err != nil {
+				return err
 			}
 		}
 	}
