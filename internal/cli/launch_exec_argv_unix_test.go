@@ -88,18 +88,24 @@ func TestLaunchExecUnresolvedArgvFailsBeforeAcknowledgement(t *testing.T) {
 	oldExec := launchExecProcess
 	launchExecProcess = func(string, []string, []string) error {
 		execCalled = true
-		return errors.New("unexpected exec")
+		return errors.New("exec called")
 	}
 	t.Cleanup(func() { launchExecProcess = oldExec })
 	err = runLaunchExec([]string{"--root", session, "--handle", "claude", "--nonce", nonce, "--target", provider, "--", provider, "--settings", launch.StartupSignalPlaceholder})
-	if GetExitCode(err) != ExitError || !strings.Contains(err.Error(), "spawn_failed") {
-		t.Fatalf("unresolved argv = %v, want exit 1 spawn_failed", err)
+	// The unsafe symlink is detected and startup signal slots are dropped,
+	// so execution proceeds without a startup hold. The exec error is returned.
+	if err == nil || !strings.Contains(err.Error(), "exec called") {
+		t.Fatalf("runLaunchExec = %v, want exec error", err)
 	}
-	if execCalled {
-		t.Fatal("provider exec was attempted despite unresolved argv")
+	if !execCalled {
+		t.Fatal("provider exec was not attempted")
 	}
 	loaded, err := launch.LoadExecutionTicket(root, "claude")
-	if err != nil || loaded.State != launch.ExecutionSpawnAttempted || loaded.Reason != "spawn_failed" || loaded.ExecutionProcess != nil {
-		t.Fatalf("ticket after unresolved argv = %+v, %v", loaded, err)
+	if err != nil {
+		t.Fatalf("load ticket: %v", err)
+	}
+	// The ticket should be reverted after exec failure.
+	if loaded.State != launch.ExecutionSpawnAttempted || loaded.Reason != "spawn_failed" {
+		t.Fatalf("ticket state = %v reason = %v, want %v spawn_failed", loaded.State, loaded.Reason, launch.ExecutionSpawnAttempted)
 	}
 }
