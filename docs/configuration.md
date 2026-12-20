@@ -66,8 +66,11 @@ issue `n: 1` again even if an old mailbox remains.
 
 ### Consultant message peers
 
-When consultants are declared, setup reads `.amqrc` `dispatch.lead`. If that
-is unset, it requires exactly one agent with the explicit `lead` role. Setup
+When consultants are declared, setup uses `.amqrc` `dispatch.lead` when it is
+set. Otherwise the first declared agent is the consultant lead, matching the
+main layout's lead row. A role file named `lead` does not select that position.
+A later seat with `role: "lead"` is refused with an instruction to move it
+first, so an existing project cannot silently reroute consultant mail. Setup
 writes `send_peers` to the root `meta/config.json`:
 
 ```json

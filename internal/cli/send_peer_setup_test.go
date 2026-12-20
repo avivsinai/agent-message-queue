@@ -23,13 +23,13 @@ func isolateSetupAmqrc(t *testing.T) string {
 	return dir
 }
 
-func TestSetupSendPeersUsesExplicitLeadAndClearsRemovedRules(t *testing.T) {
+func TestSetupSendPeersUsesFirstAgentAndClearsRemovedRules(t *testing.T) {
 	isolateSetupAmqrc(t)
 	project := launch.ProjectConfig{
 		DefaultSession: "team",
 		Agents: []launch.ProjectAgentConfig{
-			{Handle: "team-coder"},
 			{Handle: "team-lead", Role: "lead"},
+			{Handle: "team-coder"},
 		},
 		Consultants: []launch.ProjectConsultantConfig{{N: 1}, {N: 2}},
 	}
@@ -78,16 +78,13 @@ func TestSetupSendPeersUsesDispatchLead(t *testing.T) {
 	}
 }
 
-func TestSetupSendPeersRequiresOneExplicitLead(t *testing.T) {
-	isolateSetupAmqrc(t)
-	for _, agents := range [][]launch.ProjectAgentConfig{
-		{{Handle: "team-coder"}},
-		{{Handle: "team-lead-a", Role: "lead"}, {Handle: "team-lead-b", Role: "lead"}},
-	} {
-		project := launch.ProjectConfig{DefaultSession: "team", Agents: agents, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
-		if _, err := setupSendPeers(project, ""); err == nil || !strings.Contains(err.Error(), "lead") {
-			t.Fatalf("agents without exactly one lead: err=%v agents=%+v", err, agents)
-		}
+func TestSetupSendPeersRejectsLeadRoleOutsideFirstSeat(t *testing.T) {
+	project := launch.ProjectConfig{DefaultSession: "team", Agents: []launch.ProjectAgentConfig{
+		{Handle: "team-coder"}, {Handle: "team-lead", Role: "lead"},
+	}, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
+	_, err := setupSendPeers(project, "")
+	if err == nil || !strings.Contains(err.Error(), "move that seat first") {
+		t.Fatalf("non-first lead role error = %v", err)
 	}
 }
 
@@ -98,7 +95,7 @@ func TestSetupSendPeersRejectsInvalidDispatchLead(t *testing.T) {
 	}{
 		{name: "missing", lead: "ghost", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
 		{name: "consultant", lead: "team-consultant-1", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
-		{name: "role mismatch", lead: "other-lead", want: "differs from role lead", agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}},
+		{name: "role mismatch", lead: "other-lead", want: "differs from first declared agent", agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project := launch.ProjectConfig{DefaultSession: "team", Agents: test.agents, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}

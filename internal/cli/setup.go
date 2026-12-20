@@ -1214,25 +1214,24 @@ func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.S
 	if len(project.Consultants) == 0 {
 		return nil, nil
 	}
-	roleLead := ""
-	for _, agent := range project.Agents {
-		if agent.Role != "lead" {
-			continue
+	first := ""
+	if len(project.Agents) != 0 {
+		first = project.Agents[0].Handle
+		for i, agent := range project.Agents {
+			if i > 0 && agent.Role == "lead" {
+				return nil, fmt.Errorf("consultant role lead %q must be the first declared agent; move that seat first", agent.Handle)
+			}
 		}
-		if roleLead != "" {
-			return nil, fmt.Errorf("consultants require no more than one agent with role %q", "lead")
+		if dispatchLead != "" && project.Agents[0].Role == "lead" && dispatchLead != first {
+			return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from first declared agent %q", dispatchLead, first)
 		}
-		roleLead = agent.Handle
-	}
-	if dispatchLead != "" && roleLead != "" && dispatchLead != roleLead {
-		return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from role lead %q", dispatchLead, roleLead)
 	}
 	lead := dispatchLead
 	if lead == "" {
-		lead = roleLead
+		lead = first
 	}
 	if lead == "" {
-		return nil, fmt.Errorf("consultants require .amqrc dispatch.lead or exactly one agent with role %q", "lead")
+		return nil, errors.New("consultants require .amqrc dispatch.lead or a first declared agent")
 	}
 	peers := make(config.SendPeers, len(project.Consultants))
 	for _, consultant := range project.Consultants {

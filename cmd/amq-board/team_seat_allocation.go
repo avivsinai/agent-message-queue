@@ -8,49 +8,43 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-// teamCreateSeatAllocation keeps request order separate from normalized fleet
-// order. Consultants occupy the fleet positions immediately after the lead.
+// teamCreateSeatAllocation binds one canonical request row to its declaration.
 type teamCreateSeatAllocation struct {
 	Seat         board.TeamCreateSeat
-	RequestIndex int
-	FleetIndex   int
 	Handle       string
 	WorktreePath string
 	ConsultantN  int
 }
 
 func allocateTeamCreateSeats(request board.TeamCreateRequest) ([]teamCreateSeatAllocation, error) {
-	if request.SchemaVersion != 2 || len(request.Seats) == 0 || len(request.Seats) > 7 || request.Seats[0].Type != "lead" {
+	if request.SchemaVersion != 2 || len(request.Seats) == 0 || request.Seats[0].Type != "lead" {
 		return nil, errors.New("invalid schema-2 seat allocation")
+	}
+	if len(request.Seats) > board.TeamCreateMaxFollowers+1 {
+		return nil, fmt.Errorf("schema-2 team allows at most %d followers, including consultants", board.TeamCreateMaxFollowers)
 	}
 	allocations := make([]teamCreateSeatAllocation, 0, len(request.Seats))
 	consultants := 0
 	coders := 0
 	for i, seat := range request.Seats {
-		allocation := teamCreateSeatAllocation{Seat: seat, RequestIndex: i}
+		allocation := teamCreateSeatAllocation{Seat: seat}
 		switch {
 		case i == 0 && seat.Type == "lead":
 			allocation.Handle = request.Name + "-lead"
-		case i > 0 && seat.Type == "consultant":
+		case i > 0 && seat.Type == "consultant" && coders == 0:
 			consultants++
 			allocation.ConsultantN = consultants
 			allocation.Handle = fmt.Sprintf("%s-consultant-%d", request.Name, consultants)
-			allocation.FleetIndex = consultants
 		case i > 0 && seat.Type == "coder":
 			coders++
 			allocation.Handle = fmt.Sprintf("%s-%d", request.Name, coders)
 			allocation.WorktreePath = filepath.ToSlash(filepath.Join(".worktrees", fmt.Sprintf("%s-coder-%d", request.Name, coders)))
+		case i > 0 && seat.Type == "consultant":
+			return nil, errors.New("schema-2 seats must be ordered lead, consultants, then coders")
 		default:
 			return nil, errors.New("invalid schema-2 seat allocation")
 		}
 		allocations = append(allocations, allocation)
-	}
-	coderIndex := 0
-	for i := range allocations {
-		if allocations[i].Seat.Type == "coder" {
-			coderIndex++
-			allocations[i].FleetIndex = consultants + coderIndex
-		}
 	}
 	return allocations, nil
 }

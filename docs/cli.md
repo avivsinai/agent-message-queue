@@ -1630,7 +1630,7 @@ Usage:
   amq team defaults --reset
 
 Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
-for multiple saved consultant rows; --consultant none saves no consultants.
+for multiple saved consultant rows.
 ```
 
 ## amq team declare

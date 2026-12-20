@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	newTeamMaxCoders         = 6
+	TeamCreateMaxFollowers   = 6
 	newTeamMissionCharacters = 4000
 	newTeamNameMaxBytes      = 40
 	newTeamClaudeModelID     = "claude-opus-5-5"
@@ -175,8 +175,8 @@ func validateTeamRepository(raw TeamRepository, allowAgy, requireModels bool) (T
 		}
 		root.Models[alias] = model
 	}
-	if len(raw.DefaultCoders) > newTeamMaxCoders {
-		return root, fmt.Errorf("default_coders exceeds %d coders", newTeamMaxCoders)
+	if len(raw.DefaultCoders) > TeamCreateMaxFollowers {
+		return root, fmt.Errorf("default_coders exceeds %d coders", TeamCreateMaxFollowers)
 	}
 	root.DefaultCoders = slices.Clone(raw.DefaultCoders)
 	for _, alias := range raw.DefaultCoders {
@@ -251,7 +251,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 		return repository.Harness == launch.AgyProvider
 	})
 	view := NewTeamView{
-		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
+		Available: len(repositories) > 0, MaxCoders: TeamCreateMaxFollowers,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
 		Repositories: []newTeamRepository{},
 	}

@@ -19,6 +19,14 @@ func TestTeamCreateSchemaTwoReadsConsultant(t *testing.T) {
 	}
 }
 
+func TestTeamCreateSchemaTwoRequiresCanonicalSeatOrder(t *testing.T) {
+	raw := `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"coder","harness":"codex","model":"coder-model"},{"type":"consultant","harness":"pi","model":"consultant-model"}],"launcher":"tmux"}`
+	_, err := DecodeTeamCreatePayload(raw)
+	if err == nil || err.Error() != "schema-2 seats must be ordered lead, consultants, then coders" {
+		t.Fatalf("noncanonical request error = %v", err)
+	}
+}
+
 func TestTeamCreateSchemaTwoRejectsUnavailableSeatTypes(t *testing.T) {
 	for _, test := range []struct {
 		seatType string

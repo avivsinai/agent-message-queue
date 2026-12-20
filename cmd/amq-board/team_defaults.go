@@ -54,7 +54,7 @@ func parseTeamDefaultCoders(value string) ([]board.TeamCreateSeat, error) {
 	countText, rest, found := strings.Cut(value, ":")
 	harness, model, modelFound := strings.Cut(rest, ":")
 	count, err := strconv.Atoi(countText)
-	if !found || !modelFound || err != nil || count < 0 || count > 6 || harness == "" || model == "" {
+	if !found || !modelFound || err != nil || count < 0 || count > board.TeamCreateMaxFollowers || harness == "" || model == "" {
 		return nil, errors.New("expected N:harness:full-model-id with N from 0 to 6")
 	}
 	seats := make([]board.TeamCreateSeat, 0, count)
@@ -65,13 +65,10 @@ func parseTeamDefaultCoders(value string) ([]board.TeamCreateSeat, error) {
 }
 
 func parseTeamConsultants(values []string) ([]board.TeamCreateSeat, error) {
-	if len(values) == 1 && values[0] == "none" {
-		return nil, nil
-	}
 	seats := make([]board.TeamCreateSeat, 0, len(values))
 	for _, value := range values {
 		if value == "none" {
-			return nil, errors.New("none cannot be combined with another consultant")
+			return nil, errors.New("none is only valid for amq team new")
 		}
 		harness, model, err := parseTeamHarnessModel(value, "")
 		if err != nil {
@@ -227,7 +224,7 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 	lead := flags.String("lead", "", "lead as [harness:]full-model-id")
 	coders := flags.String("coders", "", "coders as N:harness:full-model-id")
 	var consultantValues teamNewChoiceList
-	flags.Var(&consultantValues, "consultant", "consultant as harness:full-model-id; repeat or use none")
+	flags.Var(&consultantValues, "consultant", "consultant as harness:full-model-id; repeat for each consultant")
 	launcher := flags.String("launcher", "", "managed launcher")
 	reset := flags.Bool("reset", false, "remove team defaults")
 	if err := flags.Parse(args); err != nil {
@@ -280,8 +277,8 @@ func runTeamDefaults(args []string, stdout io.Writer) error {
 		return exitcode.UsageError("invalid --consultant: %v", err)
 	}
 	defaults := teamDefaults{Launcher: *launcher, Seats: []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}}
-	defaults.Seats = append(defaults.Seats, coderSeats...)
 	defaults.Seats = append(defaults.Seats, consultantSeats...)
+	defaults.Seats = append(defaults.Seats, coderSeats...)
 	if _, err := amqhome.EnsureDir(); err != nil {
 		return err
 	}

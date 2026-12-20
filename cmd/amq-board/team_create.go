@@ -1288,15 +1288,17 @@ const teamLeadQualityBar = `- Idiomatic and best practice for the language, the 
 - Docs: update the README, docs and wiki pages the change affects, in the same change.
 Quality is not optional: a change that misses one of these is not done.`
 
-func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) string {
+func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) (string, error) {
 	brief := request.Mission + "\n\n"
 	var consultantHandles []string
 	if request.SchemaVersion == 2 {
-		if allocations, err := allocateTeamCreateSeats(request); err == nil {
-			for _, allocation := range allocations {
-				if allocation.Seat.Type == "consultant" {
-					consultantHandles = append(consultantHandles, allocation.Handle)
-				}
+		allocations, err := allocateTeamCreateSeats(request)
+		if err != nil {
+			return "", err
+		}
+		for _, allocation := range allocations {
+			if allocation.Seat.Type == "consultant" {
+				consultantHandles = append(consultantHandles, allocation.Handle)
 			}
 		}
 	}
@@ -1313,11 +1315,22 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	} else {
 		brief += "No coordinator was present when this team was created. No upward relay command was included.\n\n"
 	}
-	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule
+	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule, nil
 }
 
 func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
 	root := plan.Repository.ProjectRoot
+	var allocations []teamCreateSeatAllocation
+	if plan.Request.SchemaVersion == 2 {
+		var err error
+		allocations, err = allocateTeamCreateSeats(plan.Request)
+		if err != nil {
+			return team.Record{}, err
+		}
+		if len(plan.Fleet.Agents) != len(allocations) {
+			return team.Record{}, errors.New("team record does not match the allocated fleet")
+		}
+	}
 	lead := plan.Fleet.Agents[0]
 	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
 		SubjectDigest: plan.SubjectDigest, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
@@ -1329,12 +1342,8 @@ func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
 		}
 		return record, nil
 	}
-	allocations, err := allocateTeamCreateSeats(plan.Request)
-	if err != nil {
-		return team.Record{}, err
-	}
-	for _, allocation := range allocations[1:] {
-		agent := plan.Fleet.Agents[allocation.FleetIndex]
+	for i, allocation := range allocations[1:] {
+		agent := plan.Fleet.Agents[i+1]
 		if agent.Handle != allocation.Handle || (allocation.Seat.Type == "consultant") != (agent.LaunchRole == "consultant") {
 			return team.Record{}, errors.New("team record does not match the allocated fleet")
 		}
@@ -1389,7 +1398,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		if operations.exec == nil {
 			operations.exec = execPinnedOwnerAMQ
 		}
-		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", teamLeadBrief(request, plan.Coordinator), operations.exec)
+		brief, err := teamLeadBrief(request, plan.Coordinator)
+		if err != nil {
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "Mission could not be prepared; no message was sent", err)
+		}
+		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", brief, operations.exec)
 		if sent.ID == "" || sent.Thread == "" || sent.Reason != "" {
 			result.CheckThread = sent.CheckThread
 			if result.CheckThread == "" {

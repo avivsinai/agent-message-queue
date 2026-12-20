@@ -178,11 +178,15 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			}
 		}
 	}
-	if options.explicit["consultant"] || len(options.consultants) != 0 {
-		var err error
-		consultantSeats, err = parseTeamConsultants(options.consultants)
-		if err != nil {
-			return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
+	if options.explicit["consultant"] {
+		if len(options.consultants) == 1 && options.consultants[0] == "none" {
+			consultantSeats = nil
+		} else {
+			var err error
+			consultantSeats, err = parseTeamConsultants(options.consultants)
+			if err != nil {
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
+			}
 		}
 	}
 	if options.coders >= 0 && options.coders != len(coderSeats) {
@@ -211,8 +215,8 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			return board.TeamCreateRequest{}, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults")
 		}
 	}
-	seats = append(seats, coderSeats...)
 	seats = append(seats, consultantSeats...)
+	seats = append(seats, coderSeats...)
 	launcher := options.launcher
 	if launcher == "" {
 		launcher = defaults.Launcher
@@ -336,14 +340,10 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	if err != nil || len(allocations) != len(plan.Fleet.Agents) {
 		return expected, nil, errors.New("launch preview allocation does not match the team plan")
 	}
-	byFleet := make([]teamCreateSeatAllocation, len(allocations))
-	for _, allocation := range allocations {
-		byFleet[allocation.FleetIndex] = allocation
-	}
 	for i, participant := range prepared.Preview.Participants {
 		agent := plan.Fleet.Agents[i]
 		detail := detailed.Participants[i]
-		allocation := byFleet[i]
+		allocation := allocations[i]
 		if participant.Handle != agent.Handle || detail.Handle != agent.Handle || allocation.Handle != agent.Handle {
 			return expected, nil, errors.New("launch preview participant does not match the team plan")
 		}
@@ -389,11 +389,7 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer,
 			TerminalOnlyReason: detail.TerminalOnlyReason, BypassArgs: slices.Clone(detail.BypassArgs)})
 	}
-	requestSeats := make([]teamNewSeatPreview, len(seats))
-	for _, allocation := range allocations {
-		requestSeats[allocation.RequestIndex] = seats[allocation.FleetIndex]
-	}
-	return expected, requestSeats, nil
+	return expected, seats, nil
 }
 
 func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepared launchapi.PrepareResultV1, detailed launchapi.PrepareDetails) error {
@@ -497,7 +493,7 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			}
 		}
 		if seat.Type == "consultant" {
-			if _, err := fmt.Fprintf(writer, "  Consultant: advice only by instruction; it can still edit files in %s.\n", preview.ProjectRoot); err != nil {
+			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; it can still edit files in %s.\n", preview.ProjectRoot); err != nil {
 				return err
 			}
 		}

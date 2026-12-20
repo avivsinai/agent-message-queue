@@ -36,7 +36,7 @@ const teamDefaultsHelp = `Usage:
   amq team defaults --reset
 
 Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
-for multiple saved consultant rows; --consultant none saves no consultants.`
+for multiple saved consultant rows.`
 
 func runTeamNew(args []string) error {
 	if len(args) == 1 && isHelp(args[0]) {
