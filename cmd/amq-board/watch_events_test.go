@@ -427,36 +427,23 @@ func TestOwnerMailRequestsSecondPassInsideDebounce(t *testing.T) {
 	var now atomic.Int64
 	now.Store(time.Now().UnixNano())
 	s.now = func() time.Time { return time.Unix(0, now.Load()) }
-	second := make(chan struct{})
-	ordinaryTimer := make(chan struct{})
-	var delay atomic.Int64
-	var passes, timers atomic.Int32
-	var secondWait, ordinaryWait atomic.Int64
-	s.timer = func(wait time.Duration) (<-chan time.Time, func()) {
-		delay.Store(int64(wait))
-		if timers.Add(1) == 4 {
-			ordinaryWait.Store(int64(wait))
-			close(ordinaryTimer)
-		}
-		tick := make(chan time.Time, 1)
-		stopped := make(chan struct{})
-		at := now.Load()
-		go func() {
-			select {
-			case <-time.After(time.Millisecond):
-				tick <- time.Unix(0, at)
-				now.Add(int64(wait))
-			case <-stopped:
-			}
-		}()
-		return tick, func() { close(stopped) }
+	type pendingTimer struct {
+		wait time.Duration
+		tick chan time.Time
 	}
+	armed := make(chan pendingTimer)
+	s.timer = func(wait time.Duration) (<-chan time.Time, func()) {
+		timer := pendingTimer{wait: wait, tick: make(chan time.Time, 1)}
+		armed <- timer
+		return timer.tick, func() {}
+	}
+	second := make(chan struct{})
+	var passes atomic.Int32
 	s.acquire = func(context.Context) (board.Snapshot, error) {
 		if passes.Add(1) == 1 {
 			s.timing.lastEventPass = s.now()
 			watch.changed <- fsq.AgentInboxNew(state.BaseRoot, thread.HumanHandle)
 		} else {
-			secondWait.Store(delay.Load())
 			close(second)
 		}
 		return state, nil
@@ -464,27 +451,40 @@ func TestOwnerMailRequestsSecondPassInsideDebounce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() { done <- s.await(ctx) }()
+	nextTimer := func() pendingTimer {
+		t.Helper()
+		select {
+		case timer := <-armed:
+			return timer
+		case <-time.After(time.Second):
+			cancel()
+			t.Fatal("scheduler did not arm its timer")
+			return pendingTimer{}
+		}
+	}
+	nextTimer() // Initial slow-pass timer; owner mail interrupts it.
+	ownerTimer := nextTimer()
+	if ownerTimer.wait != watchDebounce {
+		cancel()
+		t.Fatalf("owner mail wait = %s, want %s", ownerTimer.wait, watchDebounce)
+	}
+	at := time.Unix(0, now.Add(int64(ownerTimer.wait)))
+	ownerTimer.tick <- at
 	select {
 	case <-second:
 	case <-time.After(time.Second):
 		cancel()
 		t.Fatal("owner mail did not request a second pass")
 	}
+	nextTimer() // The second pass starts another slow-pass timer.
 	watch.changed <- fsq.AgentOutboxSent(state.BaseRoot, thread.HumanHandle)
-	select {
-	case <-ordinaryTimer:
-	case <-time.After(time.Second):
+	ordinaryTimer := nextTimer()
+	if ordinaryTimer.wait <= watchDebounce {
 		cancel()
-		t.Fatal("ordinary event did not request a third pass")
+		t.Fatalf("ordinary event after owner mail retained the fast path: %s", ordinaryTimer.wait)
 	}
 	cancel()
 	<-done
-	if got := time.Duration(secondWait.Load()); got != watchDebounce {
-		t.Fatalf("owner mail wait = %s, want %s", got, watchDebounce)
-	}
-	if got := time.Duration(ordinaryWait.Load()); got <= watchDebounce {
-		t.Fatalf("ordinary event after owner mail retained the fast path: %s", got)
-	}
 }
 
 func TestMembershipChangeRequestsImmediateReopen(t *testing.T) {
