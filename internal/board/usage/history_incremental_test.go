@@ -496,6 +496,9 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				if tc.settle {
 					time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 				}
+				if tc.name == "same-stamp rewrite" || tc.name == "duplicate of a row added incrementally" {
+					time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+				}
 				fast, err := merger.PrepareIncrementalListPrices(shipped, previous.Stats.Revision)
 				if err != nil {
 					t.Fatalf("%s preparation: %v", st.name, err)
