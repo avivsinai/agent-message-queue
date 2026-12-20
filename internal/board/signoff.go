@@ -333,12 +333,17 @@ func SetSignoffUnavailable(model *Model, reason string) {
 				route.ApprovalOption = ""
 				items[index].dialog = &route
 				options := make([]OwnerOption, 0, len(items[index].Options))
-				for _, option := range items[index].Options {
+				optionNumbers := make([]int, 0, len(route.OptionNumbers))
+				for i, option := range items[index].Options {
 					if option.Label == items[index].dialog.ApprovalLabel {
 						continue
 					}
 					options = append(options, option)
+					if i < len(route.OptionNumbers) {
+						optionNumbers = append(optionNumbers, route.OptionNumbers[i])
+					}
 				}
+				route.OptionNumbers = optionNumbers
 				items[index].Options = options
 				items[index].NoAnswer = reason
 			}

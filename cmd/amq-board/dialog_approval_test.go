@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,6 +275,36 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 			}
 			requireDialogRefusedWithoutAnswer(t, f, false)
 		})
+	}
+}
+
+func TestDialogIPv4OnlyRenderedDenyRecordsDenial(t *testing.T) {
+	// Post-merge audit of #2769: the rendered Deny number must survive
+	// removing signed Allow and reach the real dialog answer handler.
+	f := newSignedDialogFixture(t)
+	f.dialogLive.SignoffReason = board.SignoffIPv4OnlyReason
+	f.dialogLive.Refresh(t.Context(), false)
+	pageResponse := httptest.NewRecorder()
+	f.dialogLive.Handler("fixture-write-authority", "localhost:1234").ServeHTTP(pageResponse,
+		httptest.NewRequest(http.MethodGet, "http://localhost:1234/fixture-write-authority/", nil))
+	if pageResponse.Code != http.StatusOK {
+		t.Fatalf("page HTTP %d", pageResponse.Code)
+	}
+	page := pageResponse.Body.String()
+	if strings.Contains(page, `data-dialog-signoff="true"`) {
+		t.Fatal("signed Allow remained on an IPv4-only board")
+	}
+	match := regexp.MustCompile(`<button[^>]*data-dialog-deny="([0-9]+)"`).FindStringSubmatch(page)
+	if len(match) != 2 {
+		t.Fatalf("rendered Deny value = %v", match)
+	}
+	result := f.dialogLive.Dialog(t.Context(), f.request(match[1]))
+	if !result.OK {
+		t.Fatalf("rendered Deny = %+v", result)
+	}
+	record, err := f.store.View(f.id, f.now)
+	if err != nil || record.Status != actiongate.Denied {
+		t.Fatalf("denied record = %+v, %v", record, err)
 	}
 }
 

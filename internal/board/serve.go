@@ -77,9 +77,7 @@ type Live struct {
 	// Dialogs attaches fleet-filtered ordinary agent dialogs to every fresh
 	// read face. Dialog resolves writes through the same fresh projection.
 	Dialogs func(context.Context, *Model, time.Time) error
-	// ApplySignoff runs after every read overlay has attached its cards.
-	// A non-empty reason withholds signed page answers.
-	ApplySignoff  func(*Model, string)
+	// SignoffReason withholds signed page answers after every read overlay.
 	SignoffReason string
 	Dialog        SubmitDialogAnswer
 	DialogSignoff DialogSignoffBinder
@@ -412,8 +410,8 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 			l.Logf("dialog read failed: %v", err)
 		}
 	}
-	if l.ApplySignoff != nil && l.SignoffReason != "" {
-		l.ApplySignoff(&m, l.SignoffReason)
+	if l.SignoffReason != "" {
+		SetSignoffUnavailable(&m, l.SignoffReason)
 	}
 	paneData, err := PaneJSON(m)
 	if err != nil {

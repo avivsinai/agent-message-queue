@@ -353,15 +353,15 @@ func TestLiveDialogSignoffUnavailableAfterOverlays(t *testing.T) {
 			FoldDialogOverlayRevision(model)
 			return nil
 		},
-		ApplySignoff: SetSignoffUnavailable, SignoffReason: SignoffIPv4OnlyReason,
-		WriteToken: "fixture-write-authority",
+		SignoffReason: SignoffIPv4OnlyReason,
+		WriteToken:    "fixture-write-authority",
 	}
 	live.Refresh(t.Context(), false)
 	text := string(live.page)
 	if strings.Contains(text, `data-dialog-signoff="true"`) {
 		t.Error("signed Allow survived sign-off unavailability")
 	}
-	if !strings.Contains(text, `data-dialog-deny="1"`) {
+	if !strings.Contains(text, `data-dialog-deny="3"`) {
 		t.Error("Deny did not survive sign-off unavailability")
 	}
 }

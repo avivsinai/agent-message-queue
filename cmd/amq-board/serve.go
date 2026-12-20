@@ -118,8 +118,7 @@ func runServe(args []string) int {
 			model.Passkey = &status
 			return model
 		},
-		ApplySignoff: board.SetSignoffUnavailable,
-		ReadyBytes:   cache.ready, RequestAcquire: requestFromServe(cache),
+		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
 	if live.AnswerNotice != "" {

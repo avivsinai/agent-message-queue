@@ -50,7 +50,9 @@ authenticator type.
 Registration is refused before consent when the recorded board of this
 project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
 IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
-the same reason before signing and keep their terminal answer commands.
+the same reason before signing and keep their terminal answer commands. On an
+IPv4-only board, a gated permission dialog hides its signed Allow once control
+and keeps Deny available with its original option number.
 
 After consent, one kernel file lock per owner profile serializes changes. A
 second mutation fails fast with `another passkey change is running`. The lock
