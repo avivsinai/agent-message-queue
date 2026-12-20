@@ -50,7 +50,9 @@ authenticator type.
 Registration is refused before consent when the recorded board of this
 project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
 IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
-the same reason before signing and keep their terminal answer commands.
+the same reason before signing and keep their terminal answer commands. On an
+IPv4-only board, a gated permission dialog hides its signed Allow control,
+shows the same reason, and keeps a working Deny.
 
 After consent, one kernel file lock per owner profile serializes changes. A
 second mutation fails fast with `another passkey change is running`. The lock
@@ -102,6 +104,7 @@ reservation. Challenges and verified records expire after 60 seconds. A saved
 launched result replays at any age, including after a board restart. An
 uncertain saved action returns for inspection without another Prepare or
 Apply. Preview expiry and the HMAC gate only a new reservation.
+Prepare runs at challenge, verification, answer, Start, and again before Apply.
 
 `amq-board passkey status [--session NAME] [--json]` is read-only and takes no
 lock. It shows the fingerprint and registration time, or one sanitized status.
@@ -336,9 +339,13 @@ Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
 session root before any lookup, reservation, or write. A marked agent session
 or conflicting root pin gets HTTP 403 before mutation.
 
-One Start confirms setup and the exact initial launch trust subject. The
-browser creates only schema-1 teams. A schema-2 action without the CLI's exact
-preview trust refuses before reservation. Before
+One Start confirms setup and the exact initial launch trust subject. The New
+team form sends schema-1 requests. A schema-2 team starts only with exact
+preview trust: the confirmed browser Start described above (signed when its
+facts require a passkey), or `amq team new`. Any other schema-2 request
+refuses before reservation, and a saved schema-2 action refuses to continue;
+only `amq team new --action-id <id>` resumes it, and a custom mission is given
+again with `--mission`. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
@@ -413,12 +420,13 @@ without creating seats or resending Mission. Inspect the exact session, setup,
 launch journal, outbox, and owner-action record before recovering an
 indeterminate action.
 
-Continue a saved, non-inflight stage by sending the exact original payload with
-the same action ID. A new ID does not continue the attempt: once
-`<hub>/<team>` exists, it is refused as an existing team. Before Mission starts,
-the result names the failed step but has no lead-thread command because that
-thread does not exist yet. `check_thread` appears for launch compensation and
-for `mission-sending` and later stages.
+Continue a saved, non-inflight schema-1 stage by sending the exact original
+payload with the same action ID. Only `amq team new --action-id <id>` continues
+a saved schema-2 action; a resend of its payload refuses. A new ID does not
+continue the attempt: once `<hub>/<team>` exists, it is refused as an existing
+team. Before Mission starts, the result names the failed step but has no
+lead-thread command because that thread does not exist yet. `check_thread`
+appears for launch compensation and for `mission-sending` and later stages.
 
 For an abandoned attempt, first prove that launch Apply and Mission did not
 commit. Then remove the child `<hub>/<team>` (which includes

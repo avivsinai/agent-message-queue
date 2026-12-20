@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,6 +140,7 @@ func signedDialogHTTPPost(handler http.Handler, path string, fields map[string]s
 	req := httptest.NewRequest(http.MethodPost, "http://localhost:1234/fixture-write-authority/"+path, bytes.NewReader(raw))
 	req.Host = "localhost:1234"
 	req.Header.Set("Origin", "http://localhost:1234")
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-AMQ-Write-Token", "fixture-write-authority")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
@@ -273,6 +276,41 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 			}
 			requireDialogRefusedWithoutAnswer(t, f, false)
 		})
+	}
+}
+
+func TestDialogIPv4OnlyRenderedDenyRecordsDenial(t *testing.T) {
+	// #2792 review: removing Allow left Deny carrying Allow's option number.
+	f := newSignedDialogFixture(t)
+	f.dialogLive.SignoffReason = board.SignoffIPv4OnlyReason
+	f.dialogLive.Refresh(t.Context(), false)
+	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
+	pageResponse := httptest.NewRecorder()
+	handler.ServeHTTP(pageResponse,
+		httptest.NewRequest(http.MethodGet, "http://localhost:1234/fixture-write-authority/", nil))
+	if pageResponse.Code != http.StatusOK {
+		t.Fatalf("page HTTP %d", pageResponse.Code)
+	}
+	page := pageResponse.Body.String()
+	if strings.Contains(page, `data-dialog-signoff="true"`) || !strings.Contains(page, board.SignoffIPv4OnlyReason) {
+		t.Fatal("IPv4-only dialog did not hide Allow and show its terminal remedy")
+	}
+	digest := regexp.MustCompile(`data-dialog-digest="([^"]+)"`).FindStringSubmatch(page)
+	match := regexp.MustCompile(`<button[^>]*data-dialog-deny="([0-9]+)"`).FindStringSubmatch(page)
+	if len(digest) != 2 || len(match) != 2 || match[1] != "3" {
+		t.Fatalf("rendered dialog digest = %v, Deny value = %v", digest, match)
+	}
+	response := signedDialogHTTPPost(handler, "actions", map[string]string{
+		"action": board.ActionDialogAnswer, "item": "agent-dialog/" + f.dialogID,
+		"expect": digest[1], "option": match[1],
+	})
+	var result board.AnswerResult
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || !result.OK {
+		t.Fatalf("rendered Deny HTTP %d: %+v (%s)", response.Code, result, response.Body)
+	}
+	record, err := f.store.View(f.id, f.now)
+	if err != nil || record.Status != actiongate.Denied {
+		t.Fatalf("denied record = %+v, %v", record, err)
 	}
 }
 

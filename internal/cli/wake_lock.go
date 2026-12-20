@@ -21,10 +21,11 @@ type (
 )
 
 const (
-	wakeLockFileName      = wakelock.FileName
-	wakeOwnerLockSchema   = wakelock.OwnerSchema
-	wakeOwnerWakeMode     = wakelock.OwnerWakeMode
-	wakeOwnerLockFileMode = wakelock.OwnerFileMode
+	wakeStartupHoldMarkerV1 = wakelock.StartupHoldMarkerV1
+	wakeLockFileName        = wakelock.FileName
+	wakeOwnerLockSchema     = wakelock.OwnerSchema
+	wakeOwnerWakeMode       = wakelock.OwnerWakeMode
+	wakeOwnerLockFileMode   = wakelock.OwnerFileMode
 )
 
 const (

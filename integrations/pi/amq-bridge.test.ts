@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { execFile as realExecFile } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -15,10 +16,18 @@ try {
 	throw new Error("Pi approval tests require @earendil-works/pi-tui. Run npm ci --legacy-peer-deps --ignore-scripts from the repository root.", { cause });
 }
 
-mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
+// tokenGate, when set, holds the start token until it resolves.
+let tokenGate: Promise<void> | null = null;
+mock.method(childProcess, "spawn", (command: string, args: string[], options: { stdio?: unknown }) => {
 	assert.equal(command, "amq");
 	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
-	return JSON.stringify("12345.000000000");
+	assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
+	const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill() {} });
+	void (tokenGate ?? Promise.resolve()).then(() => {
+		child.stdout.emit("data", Buffer.from(JSON.stringify("12345.000000000")));
+		child.emit("close", 0);
+	});
+	return child as unknown as childProcess.ChildProcess;
 });
 
 type ActionGateFixture = {
@@ -286,6 +295,9 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	const register = mod?.registerAmqBridge ?? registerAmqBridge;
 	const bridge = host ? register(pi as never, host(root)) : undefined;
 	if (!host) (mod?.default ?? amqPiBridge)(pi as never);
+	const waitFor = async (cond: () => boolean) => {
+		for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+	};
 	const emit = async (name: string, event: object = {}) => {
 		for (const h of handlers.get(name) ?? []) await h({ type: name, ...event }, ctx);
 	};
@@ -357,8 +369,27 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 				.map((l) => JSON.parse(l));
 		},
 		hasReceipt: (ref: string) => fs.existsSync(path.join(dir, "receipts", `${ref}.json`)),
-		async waitFor(cond: () => boolean) {
-			for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+		waitFor,
+		// activity reads the activity records once until accepts them: a pi
+		// handler only queues its record for the bridge's writer.
+		async activity(until: (rows: Record<string, string>[]) => boolean): Promise<Record<string, string>[]> {
+			const read = () => {
+				let data = "";
+				try {
+					data = fs.readFileSync(path.join(dir, "activity", "pi-session-1.jsonl"), "utf8");
+				} catch {
+					// Not written yet.
+				}
+				return data.split("\n").flatMap((l) => {
+					try {
+						return [JSON.parse(l)];
+					} catch {
+						return [];
+					}
+				});
+			};
+			await waitFor(() => until(read()));
+			return read();
 		},
 		async done() {
 			await emit("session_shutdown", { reason: "quit" });
@@ -673,6 +704,24 @@ test("the startup trust prompt holds the wake doorbell until the session starts"
 	await h.done();
 });
 
+// project_trust must not replace a Startup hold and let the wake type.
+test("project_trust leaves a Startup hold byte-identical", async () => {
+	const h = harness();
+	const store = remoteStore(h.root);
+	const agent = path.join(h.dir, "..", "..");
+	fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
+	const marker = path.join(agent, ".wake.dialog");
+	const startup = `${JSON.stringify({ schema: 1, event: "Startup", harness: "pi", kind: "trust", opened_at: "2026-12-18T00:00:00Z" })}\n`;
+	fs.writeFileSync(marker, startup, { mode: 0o600 });
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		assert.equal(fs.readFileSync(marker, "utf8"), startup);
+	} finally {
+		store.done();
+	}
+	await h.done();
+});
+
 // Bead agent-message-queue-611.60: a relay share pins pi's session id, so the
 // reference bridge publishes it in liveness.
 test("the liveness record carries pi's session id", async () => {
@@ -693,6 +742,8 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 	fs.copyFileSync(path.join(GOLDEN, "receipts", `${ORPHAN}.json`), path.join(h.dir, "receipts", `${ORPHAN}.json`));
 	aged(h.dir, ORPHAN);
 
+	// The start token is read without blocking when the extension loads.
+	await new Promise((r) => setImmediate(r));
 	await h.start();
 	try {
 		// The adapter's request bytes (asserted by the Go golden test),
@@ -1408,28 +1459,80 @@ test("an old adapter's requests are refused with one upgrade notice in pi", asyn
 });
 
 // Pre-merge review: truncating the activity file at a run start dropped the
-// run before it, whose end the session mirror had not read yet.
-test("a run start past the size cap keeps the run before it", async () => {
+// run before it, whose end the session mirror had not read yet. Field
+// profiles of large pi sessions: the synchronous activity append froze typing
+// in pi, so handlers now only queue records, and the writer keeps seq order
+// across the trim.
+test("a run start past the size cap keeps the run before it, in seq order", async () => {
 	const h = harness();
 	await h.start();
+	const file = path.join(h.dir, "activity", "pi-session-1.jsonl");
+	const run = async (tools: number) => {
+		await h.emit("agent_start");
+		const big = "x".repeat(48000);
+		for (let i = 0; i < tools; i++) {
+			await h.emit("tool_execution_end", { toolCallId: `c${i}`, toolName: "read", result: { content: [{ type: "text", text: big }] }, isError: false });
+		}
+		await h.emit("message_end", assistantMessage("answer"));
+		await h.emit("agent_before_settle", { outcome: "completed" });
+		await h.emit("agent_settled", { aborted: false });
+	};
+	await run(1);
+	await run(90);
 	await h.emit("agent_start");
-	const big = "x".repeat(48000);
-	for (let i = 0; i < 90; i++) {
-		await h.emit("tool_execution_end", { toolCallId: `c${i}`, toolName: "read", result: { content: [{ type: "text", text: big }] }, isError: false });
-	}
-	await h.emit("message_end", assistantMessage("first answer"));
-	await h.emit("agent_before_settle", { outcome: "completed" });
-	await h.emit("agent_settled", { aborted: false });
-	await h.emit("agent_start");
+	await h.emit("message_end", userMessage("next"));
+	assert.equal(fs.existsSync(file) ? fs.statSync(file).size : 0, 0, "a pi handler wrote activity on pi's thread");
+	await h.emit("session_shutdown", { reason: "quit" });
 	const lines = fs
-		.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
+		.readFileSync(file, "utf8")
 		.trim()
 		.split("\n")
 		.map((l) => JSON.parse(l));
 	const kinds = lines.map((l) => l.kind);
 	assert.equal(kinds[0], "run_start");
-	assert.deepEqual(kinds.slice(-3), ["assistant", "settled", "run_start"]);
-	assert.notEqual(lines[0].run, lines[lines.length - 1].run);
+	assert.deepEqual(kinds.slice(-4), ["assistant", "settled", "run_start", "user"]);
+	assert.deepEqual(new Set(lines.map((l) => l.run)).size, 2);
+	assert.match(lines[0].run, /-r2$/);
+	assert.deepEqual(lines.map((l) => l.seq - lines[0].seq), lines.map((_, i) => i));
+	await h.done();
+});
+
+// Review of the bridge main-thread change: a stalled activity write held pi's
+// session_shutdown, and so pi's exit, without bound.
+test("a stalled activity write holds session shutdown at most one second and then writes nothing", { timeout: 5000 }, async () => {
+	const h = harness();
+	await h.start();
+	const file = path.join(h.dir, "activity", "pi-session-1.jsonl");
+	const realOpen = nodeFs.promises.open;
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let handleClosed = false;
+	const stalled = mock.method(nodeFs.promises, "open", async (...args: Parameters<typeof realOpen>) => {
+		await gate;
+		const fh = await realOpen(...args);
+		const close = fh.close.bind(fh);
+		fh.close = async () => {
+			await close();
+			handleClosed = true;
+		};
+		return fh;
+	});
+	try {
+		await h.emit("agent_start");
+		await h.emit("message_end", userMessage("hello"));
+		const began = Date.now();
+		await h.emit("session_shutdown", { reason: "quit" });
+		const waited = Date.now() - began;
+		assert.ok(waited >= 900, `session_shutdown returned after ${waited} ms, before its bound`);
+		release();
+		for (let i = 0; i < 100 && !handleClosed; i++) await new Promise((r) => setTimeout(r, 10));
+		assert.ok(handleClosed, "the stalled append did not finish");
+		assert.equal(fs.statSync(file).size, 0, "the closed writer appended after shutdown");
+	} finally {
+		stalled.mock.restore();
+	}
 	await h.done();
 });
 
@@ -1445,11 +1548,7 @@ test("session activity is recorded to activity/<session_id>.jsonl", async () => 
 	await h.emit("turn_end", { turnIndex: 0 });
 	await h.emit("agent_before_settle", { outcome: "completed" });
 	await h.emit("agent_settled", { aborted: false });
-	const lines = fs
-		.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-		.trim()
-		.split("\n")
-		.map((l) => JSON.parse(l));
+	const lines = await h.activity((rows) => rows.at(-1)?.kind === "settled");
 	assert.deepEqual(
 		lines.map((l) => [l.kind, l.text, l.tool, l.status]),
 		[
@@ -1517,12 +1616,8 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 				["completed", "HOST RESULT"],
 			],
 		);
-		const activity = fs
-			.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((l) => JSON.parse(l));
-		assert.equal(activity.find((l) => l.kind === "user").id, REF);
+		const activity = await h.activity((rows) => rows.at(-1)?.kind === "settled");
+		assert.equal(activity.find((l) => l.kind === "user")?.id, REF);
 
 		busy = true;
 		h.publish(OTHER, "second task", h.generation());
@@ -1562,11 +1657,7 @@ test("a host request's ref tags only its own user message", async () => {
 			await h.emit("message_start", userMessage(text));
 			await h.emit("message_end", userMessage(text));
 		}
-		const users = fs
-			.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((l) => JSON.parse(l))
+		const users = (await h.activity((rows) => rows.filter((l) => l.kind === "user").length === 2))
 			.filter((l) => l.kind === "user")
 			.map((l) => [l.text, l.id ?? ""]);
 		assert.deepEqual(users, [
@@ -1762,11 +1853,7 @@ test("a granted task's tool calls ask the person at the terminal until the perso
 
 		await h.emit("message_start", userMessage(h.sent[0].content as string));
 		await h.emit("message_end", userMessage(h.sent[0].content as string));
-		const activity = fs
-			.readFileSync(path.join(h.dir, "activity", "pi-session-1.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line));
+		const activity = await h.activity((rows) => rows.some((row) => row.kind === "user"));
 		assert.deepEqual(activity.filter((row) => row.kind === "user").map((row) => [row.id, row.text]), [[REF, "remote task"]]);
 		h.answer = () => "yes";
 		const input = { command: "ls -la" };
@@ -2154,6 +2241,42 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 	} finally {
 		store.done();
 		await h.done();
+	}
+});
+
+// Lead review of the asynchronous start-token read: doctor skips a
+// gate-dialog record without process_start once liveness carries one, so a
+// record written before the read finished hid the open dialog.
+test("a gate dialog opened before the start token is read records the token", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(hostIdentity, undefined, await freshBridge());
+	tokenGate = null;
+	const store = remoteStore(h.root);
+	try {
+		writeRootGateConfig(h.root, {});
+		h.ctx.mode = "rpc";
+		await h.start();
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval: deploy" };
+		const pending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-token" });
+		const requests = path.join(store.dialogs, "requests");
+		await h.waitFor(() => fs.existsSync(requests) && fs.readdirSync(requests).some((name) => name.endsWith(".json")));
+		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
+		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
+		const gateFile = path.join(h.dir, "gate-dialogs", `${request.prompt_id}.json`);
+		release();
+		await h.waitFor(() => fs.existsSync(gateFile));
+		assert.equal(JSON.parse(fs.readFileSync(gateFile, "utf8")).process_start, "12345.000000000");
+		fs.writeFileSync(
+			path.join(store.dialogs, "answers", file),
+			JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }),
+			{ flag: "wx" },
+		);
+		await pending;
+	} finally {
+		release();
+		await h.done();
+		store.done();
 	}
 });
 

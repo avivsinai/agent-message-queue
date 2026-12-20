@@ -186,6 +186,33 @@ func TestPiBridgeNotReadyHoldAndStaleHeartbeat(t *testing.T) {
 	}
 }
 
+// Review of the unsynced liveness write: power loss can leave bridge.liveness
+// empty, and a seat that restarted as another harness was held for good.
+func TestStaleUnreadableLivenessGivesNoBridgeHold(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	dir := filepath.Join(h.root, "agents", h.cfg.me, "extensions", "pi-bridge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bridge.liveness")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := h.now.Add(-wakePiBridgeOwnerStale - time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := decidePiBridge(readPiBridgeFacts(h.root, h.cfg.me, false, "", nil, nil, nil, h.now)); got.action != piBridgeActionNotApplicable {
+		t.Fatalf("stale empty liveness = %+v, want no bridge hold", got)
+	}
+	if err := os.Chtimes(path, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := decidePiBridge(readPiBridgeFacts(h.root, h.cfg.me, false, "", nil, nil, nil, h.now)); got.action != piBridgeActionUncertainHold || got.branch != "bridge_unreadable" {
+		t.Fatalf("fresh empty liveness = %+v, want the bridge_unreadable hold", got)
+	}
+}
+
 // hgwz (R1): a live pi bridge is never typed into while busy. A rev-9 bridge
 // claims and queues while busy; an older rev-7/8 bridge that refuses busy still
 // holds (never falls back to terminal typing past input_max_hold).

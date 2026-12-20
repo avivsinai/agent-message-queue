@@ -20,10 +20,14 @@ const (
 	codexVersionProbeTimeout = 3 * time.Second
 )
 
-// A nearby release or a different patch is not verified evidence.
-func codexUpdateVersionVerified(version [3]uint64) bool {
-	return version == [3]uint64{0, 145, 0} || version == [3]uint64{0, 161, 0} || version == [3]uint64{0, 163, 0} ||
-		version == [3]uint64{0, 164, 0}
+// codexUpdateCacheRuleSince is the first release with the verified cache rule.
+// Codex shows its update prompt only when update checks are on and the cached
+// latest version is newer and not dismissed (tui/src/update_prompt.rs,
+// tui/src/updates.rs, tui/src/updates_cache.rs).
+var codexUpdateCacheRuleSince = [3]uint64{0, 145, 0}
+
+func codexUpdateCacheRuleApplies(version [3]uint64) bool {
+	return !codexVersionNewer(codexUpdateCacheRuleSince, version)
 }
 
 // codexHookReviewSince is the first codex-cli release whose TUI reviews new
@@ -47,7 +51,7 @@ var codexHookReviewSince = [3]uint64{0, 164, 0}
 // marker. installed is the binary's version, known only when its probe
 // succeeded.
 func codexUpdatePromptRuledOut(installed [3]uint64, known bool) bool {
-	if !known || !codexUpdateVersionVerified(installed) {
+	if !known || !codexUpdateCacheRuleApplies(installed) {
 		return false
 	}
 	codexHome, err := codexHomeDir()
@@ -62,7 +66,7 @@ func codexUpdatePromptRuledOut(installed [3]uint64, known bool) bool {
 // newer than the installed version (update_versions.rs is_newer), or it is
 // the dismissed version. A missing, unparseable, stale or future-dated
 // cache, a version Codex itself cannot order, or an installed version
-// outside the verified releases keeps the hold.
+// before the verified cache rule keeps the hold.
 func codexVersionCacheRulesOutPrompt(codexHome string, installed [3]uint64) bool {
 	raw, err := os.ReadFile(filepath.Join(codexHome, codexVersionFile))
 	if err != nil {
@@ -72,7 +76,7 @@ func codexVersionCacheRulesOutPrompt(codexHome string, installed [3]uint64) bool
 }
 
 func codexCachedVersionRulesOutPrompt(raw []byte, installed [3]uint64, now time.Time) bool {
-	if !codexUpdateVersionVerified(installed) {
+	if !codexUpdateCacheRuleApplies(installed) {
 		return false
 	}
 	var cache struct {

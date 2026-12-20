@@ -417,6 +417,26 @@ func validateSingleStaticArgument(args []string, name string) error {
 	return nil
 }
 
+// ProviderArgsContainBypass reports whether final provider argv contains an
+// exact adapter bypass form. It does not reject other arguments: managed
+// plans append AMQ-owned arguments after the operator's static input.
+func ProviderArgsContainBypass(provider string, args []string) (bool, error) {
+	if provider == ACPProvider {
+		return false, nil
+	}
+	grammar, ok := committedProviderGrammars[provider]
+	if !ok || grammar.bypassArgs == nil {
+		return false, fmt.Errorf("unknown provider %q", provider)
+	}
+	bypassAllowed := grammar.bypassArgs()
+	for i := range args {
+		if staticBypassArgCount(args, i, bypassAllowed) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // PartitionStaticProviderArgs separates ordinary committed arguments from the
 // adapter's explicit operator-bypass arguments. Callers must first validate the
 // complete input with ValidateStaticProviderInput.

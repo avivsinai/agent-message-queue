@@ -157,6 +157,19 @@ func acknowledgeClaudeNativeStartup(dirfd int, dir *wakeAgentDir, marker wakeDia
 	return writeWakeRepairMetadataAt(dirfd, dir, claudeNativeReadyName, "native startup acknowledgement", append(raw, '\n'), claudeNativeMetadataLimit) == nil
 }
 
+// acknowledgeClaudeNativeOperatorClose turns the operator's exact Startup
+// close into the native ready proof for the same session and launch.
+func acknowledgeClaudeNativeOperatorClose(dirfd int, dir *wakeAgentDir, marker wakeDialogMarker) bool {
+	if marker.Launch == nil || marker.SessionID == "" {
+		return false
+	}
+	raw, err := json.Marshal(claudeNativeReady{Schema: 1, SessionID: marker.SessionID, Launch: *marker.Launch})
+	if err != nil {
+		return false
+	}
+	return writeWakeRepairMetadataAt(dirfd, dir, claudeNativeReadyName, "native startup acknowledgement", append(raw, '\n'), claudeNativeMetadataLimit) == nil
+}
+
 // The launch binding allows the positive hook acknowledgement to survive
 // another installed close handler removing the startup marker first.
 func acknowledgeClaudeNativeHook(dirfd int, dir *wakeAgentDir, input wakeDialogHookInput) {
