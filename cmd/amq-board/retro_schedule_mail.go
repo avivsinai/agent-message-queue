@@ -105,15 +105,20 @@ func (c *retroScheduleConfigState) load() board.FileConfig {
 			c.hasRetroMail = true
 		}
 	}
-	if !readFailed || !hadConfig {
+	if !readFailed && !obligationRefused {
 		c.obligationMaxAge = cfg.Board.ObligationMaxAge
 		c.hasObligationMaxAge = true
 	}
 	c.warning = ""
 	switch {
-	case readFailed || obligationRefused:
+	case readFailed:
 		c.warning = retroConfigInitialWarning
 		if hadConfig {
+			c.warning = retroConfigWarning
+		}
+	case obligationRefused:
+		c.warning = retroConfigInitialWarning
+		if c.hasObligationMaxAge {
 			c.warning = retroConfigWarning
 		}
 	case mailRefused:
@@ -123,7 +128,9 @@ func (c *retroScheduleConfigState) load() board.FileConfig {
 		}
 	}
 	c.cfg = cfg
-	c.hasConfig = true
+	if !readFailed {
+		c.hasConfig = true
+	}
 	return c.cfg
 }
 

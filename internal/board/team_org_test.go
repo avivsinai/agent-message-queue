@@ -744,9 +744,6 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(js)
-	if !strings.Contains(source, `"#" + face.html_target`) {
-		t.Fatal("live Team chart does not use the server-provided HTML target")
-	}
 	template, err := os.ReadFile("web/views/team.html")
 	if err != nil {
 		t.Fatal(err)
@@ -844,7 +841,7 @@ const view = {querySelector(selector) {
 }};
 const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"running",waiting_count:0,target:"station-coord",html_target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
   leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}],
-  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:2,target:"inbox-q",html_target:"inbox-q"}],
+  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:2,target:"view-inbox",html_target:"inbox"}],
   coders:Array.from({length:20}, (_,i) => ({session:"alpha",handle:"coder-"+i,model:"pi",state:"working",state_word:"running",waiting_count:0}))}]};
 const encoded = {textContent:JSON.stringify({team_org:model})};
 const context = {window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { return id === "model" ? encoded : null; }}};
@@ -863,6 +860,7 @@ walk(tree, node => {
 });
 if (teams !== 1 || nodes.length !== 23 || links.length !== 2) throw new Error("wrong tree, nodes, or links: " + teams + "/" + nodes.length + "/" + links.length);
 if (links.map(node => node.attrs["data-handle"]).join(",") !== "coord,consultant") throw new Error("wrong keyboard link order");
+if (links[1].attrs.href !== "#inbox") throw new Error("rendered Team target did not use html_target: " + links[1].attrs.href);
 if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("native Tab order was replaced");
 if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
 if (text(tree).indexOf("consultant · gpt — waits for you — 2 questions") < 0) throw new Error("seat line is incomplete");

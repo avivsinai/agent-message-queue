@@ -190,6 +190,13 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 			}
 		})
 	}
+	// Review finding: PR #2767 review found that a refused first value was called last good on the next read.
+	firstObligation := &retroScheduleConfigState{projectDir: project, home: project}
+	firstObligation.load()
+	firstObligation.load()
+	if firstObligation.hasObligationMaxAge || firstObligation.warning != retroConfigInitialWarning {
+		t.Fatalf("repeated initial refusal = has value %t, warning %q", firstObligation.hasObligationMaxAge, firstObligation.warning)
+	}
 }
 
 // Review finding: a seat-pinned board accepted retro/run with HTTP 200 instead of refusing it with 403.
