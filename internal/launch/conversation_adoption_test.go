@@ -106,9 +106,10 @@ func TestAgyNativeConversationAdoptionReachesPendingClaim(t *testing.T) {
 		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
 		TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
 	})
-	if err != nil || ticket.State != ExecutionAcknowledged {
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ExecutionProcess == nil || ticket.LauncherExecutableIdentity == "" || ticket.ProviderProcess == nil {
 		t.Fatalf("agy adopted execution = %#v, %v", ticket, err)
 	}
+	acknowledged := ticket
 	record, err := LoadConversation(request.Root, "claude")
 	if err != nil || record.State != CaptureReady || record.LaunchNonce != ticket.LaunchNonce ||
 		record.Identity != (ConversationIdentity{Provider: AgyProvider, ID: nativeID}) {
@@ -118,12 +119,27 @@ func TestAgyNativeConversationAdoptionReachesPendingClaim(t *testing.T) {
 		t.Fatalf("revert adopted agy exec failure: %v", err)
 	}
 	ticket, err = LoadExecutionTicket(request.Root, "claude")
-	if err != nil || ticket.State != ExecutionPending || ticket.ProviderProcess != nil {
+	if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.Reason != "spawn_failed" ||
+		ticket.ExecutionProcess == nil || *ticket.ExecutionProcess != *acknowledged.ExecutionProcess ||
+		ticket.LauncherExecutableIdentity != acknowledged.LauncherExecutableIdentity ||
+		ticket.ProviderProcess == nil || *ticket.ProviderProcess != *acknowledged.ProviderProcess {
 		t.Fatalf("reverted agy ticket = %#v, %v", ticket, err)
 	}
 	record, err = LoadConversation(request.Root, "claude")
-	if err != nil || record.State != CapturePending || record.Identity != (ConversationIdentity{}) || record.ExecutionEvidence != nil {
+	if err != nil || record.State != CapturePending || record.Reason != CaptureReason("spawn_failed") ||
+		record.Identity != (ConversationIdentity{}) || record.ExecutionEvidence != nil || len(record.EvidenceRefs) != 0 {
 		t.Fatalf("reverted agy record = %#v, %v", record, err)
+	}
+	outcome := ReconcileResult{
+		Outcome:         OutcomeCreated,
+		Backend:         ticket.Backend,
+		Agents:          []AgentReconcileResult{{Handle: "claude", ConversationDisposition: DispositionFresh}},
+		ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "claude", Nonce: ticket.LaunchNonce}}},
+	}
+	ReportExecutionOutcomes(context.Background(), request.Root, &outcome, 50*time.Millisecond)
+	if outcome.AggregateCode != 6 || outcome.Agents[0].Code != 6 || outcome.Agents[0].Reason != "execution_unconfirmed" ||
+		outcome.Agents[0].ConversationDisposition != DispositionDegraded {
+		t.Fatalf("reverted agy execution outcome = %+v aggregate=%d", outcome.Agents[0], outcome.AggregateCode)
 	}
 }
 
