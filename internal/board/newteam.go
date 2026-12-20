@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -22,6 +23,58 @@ var (
 	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 )
+
+// NormalizeTeamName derives the default name from a repository alias and
+// applies the same validation as an explicitly supplied team name.
+func NormalizeTeamName(repositoryName string) (string, error) {
+	var normalized strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(repositoryName) {
+		valid := teamNameRune(r) && r != '-'
+		if !valid {
+			if normalized.Len() == 0 || lastDash {
+				continue
+			}
+			normalized.WriteByte('-')
+			lastDash = true
+			continue
+		}
+		normalized.WriteRune(r)
+		lastDash = false
+	}
+	name := strings.Trim(normalized.String(), "-")
+	if len(name) > newTeamNameMaxBytes {
+		name = strings.Trim(name[:newTeamNameMaxBytes], "-")
+	}
+	if name == "" {
+		return "", fmt.Errorf("cannot derive a team name from repository %q", repositoryName)
+	}
+	if err := ValidateTeamName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// ValidateTeamName checks a normalized team name and identifies reserved aliases.
+func ValidateTeamName(name string) error {
+	if len(name) == 0 || len(name) > newTeamNameMaxBytes {
+		return fmt.Errorf("invalid team name %q", name)
+	}
+	for i, r := range name {
+		valid := teamNameRune(r) && (r != '-' || i > 0 && i < len(name)-1)
+		if !valid {
+			return fmt.Errorf("invalid team name %q", name)
+		}
+	}
+	if name == "collab" || fsq.BaseOwnsDirName(name) {
+		return fmt.Errorf("team name %q is reserved", name)
+	}
+	return nil
+}
+
+func teamNameRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-'
+}
 
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
 // by the server and is deliberately absent from the three New team faces.

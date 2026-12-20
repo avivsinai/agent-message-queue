@@ -23,7 +23,14 @@ const teamNewHelp = `Usage:
   amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
 
 Preview a schema-2 team from a configured Git worktree, then press Enter once
-to create it. --dry-run and --plan stop after the preview and write nothing.
+to create it. Without --name, the repository name is lowercased, characters
+outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
+trimmed, and the result is limited to 40 bytes. The preview shows the derived
+Team name. An explicit --name is never rewritten.
+--harness and --coder-model require at least one coder seat: pass --coders
+greater than 0 when there are no saved coder defaults, saved defaults are
+lead-only, or --coders 0 would remove every coder.
+--dry-run and --plan stop after the preview and write nothing.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
