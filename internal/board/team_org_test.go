@@ -228,6 +228,7 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	}
 	org.Root.WaitingCount = 1
 	org.Root.Target = inboxAnchor("q1")
+	org.Root.HTMLTarget = org.Root.Target
 	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
 	page.Reset()
 	if err := WriteHTML(&page, m, ""); err != nil {
