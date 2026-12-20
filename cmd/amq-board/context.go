@@ -23,53 +23,6 @@ import (
 
 var errAMQContextChanged = errors.New("AMQ context or root identity changed; restart required")
 
-type boardCommandRunner interface {
-	board.Runner
-	boardEnvironment() []string
-	boardInitialActor() string
-	pinBoardContext(boardContext, []string, func(context.Context) error) board.Runner
-	validateBoard(context.Context) error
-	boardAMQExecutable() string
-	boardVersionMatches(context.Context) bool
-}
-
-func (r execRunner) boardEnvironment() []string { return r.amqEnv }
-
-func (r execRunner) boardInitialActor() string { return r.initialActor }
-
-func (r execRunner) validateBoard(ctx context.Context) error {
-	if r.amqValidate == nil {
-		return errors.New("board command validation is unavailable")
-	}
-	return r.amqValidate(ctx)
-}
-
-func (r execRunner) boardAMQExecutable() string { return r.amqExe }
-
-func (r execRunner) boardVersionMatches(ctx context.Context) bool {
-	return validateTeamNewSiblingVersion(ctx, r.amqExe) == nil
-}
-
-func (r execRunner) pinBoardContext(initial boardContext, environ []string, validate func(context.Context) error) board.Runner {
-	if !r.actorCaptured {
-		r.initialActor = initial.Me
-		r.actorCaptured = true
-	}
-	pin := map[string]string{sessionpin.EnvRoot: initial.Root, sessionpin.EnvRootID: initial.RootID, sessionpin.EnvBaseRoot: initial.BaseRoot, sessionpin.EnvBaseRootID: initial.BaseRootID, sessionpin.EnvSession: initial.Session, sessionpin.EnvMe: initial.Me}
-	r.amqEnv = []string{}
-	for _, entry := range environ {
-		key, _, _ := strings.Cut(entry, "=")
-		if _, replace := pin[key]; !replace {
-			r.amqEnv = append(r.amqEnv, entry)
-		}
-	}
-	for key, value := range pin {
-		r.amqEnv = append(r.amqEnv, key+"="+value)
-	}
-	r.amqValidate = validate
-	return r
-}
-
 type boardContext struct {
 	Root       string `json:"root"`
 	RootID     string `json:"root_id"`
@@ -180,17 +133,32 @@ func resolveBoardSelectionGuardedWithHost(ctx context.Context, env board.Env, se
 	if err != nil {
 		return board.Store{}, env, err
 	}
-	runner, ok := env.Run.(boardCommandRunner)
+	runner, ok := env.Run.(execRunner)
 	if !ok {
-		return board.Store{}, env, errors.New("board context requires a pinned command runner")
+		return board.Store{}, env, errors.New("board context requires the production command runner")
 	}
-	environ := runner.boardEnvironment()
+	environ := runner.amqEnv
 	if environ == nil {
 		environ = os.Environ()
 	}
 	initialEnviron := append([]string(nil), environ...)
 	if err := verifyWorkingDirProject(env.Dir, initialEnviron, selectRoute, initial); err != nil {
 		return board.Store{}, env, err
+	}
+	if !runner.actorCaptured {
+		runner.initialActor = initial.Me
+		runner.actorCaptured = true
+	}
+	pin := map[string]string{sessionpin.EnvRoot: initial.Root, sessionpin.EnvRootID: initial.RootID, sessionpin.EnvBaseRoot: initial.BaseRoot, sessionpin.EnvBaseRootID: initial.BaseRootID, sessionpin.EnvSession: initial.Session, sessionpin.EnvMe: initial.Me}
+	runner.amqEnv = []string{}
+	for _, entry := range environ {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, replace := pin[key]; !replace {
+			runner.amqEnv = append(runner.amqEnv, entry)
+		}
+	}
+	for key, value := range pin {
+		runner.amqEnv = append(runner.amqEnv, key+"="+value)
 	}
 	pinned := env
 	pinned.Run = runner
@@ -218,7 +186,8 @@ func resolveBoardSelectionGuardedWithHost(ctx context.Context, env board.Env, se
 		return nil
 	}
 	store, err := board.NewStore(initial.BaseRoot, initial.BaseRootID, host)
-	pinned.Run = runner.pinBoardContext(initial, environ, validate)
+	runner.amqValidate = validate
+	pinned.Run = runner
 	return store, pinned, err
 }
 

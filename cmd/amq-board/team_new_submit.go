@@ -272,11 +272,7 @@ func previewSavedTeamCreate(ctx context.Context, store board.Store, env board.En
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	runner, ok := pinned.Run.(boardCommandRunner)
-	if !ok {
-		return teamNewPreview{}, errors.New("team creation requires a pinned command runner")
-	}
-	if err := runner.validateBoard(ctx); err != nil {
+	if err := pinned.Run.(execRunner).amqValidate(ctx); err != nil {
 		return teamNewPreview{}, err
 	}
 	prepareRequest, err := teamPrepareRequest(plan, store, pinned)
@@ -306,10 +302,9 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		return result, err
 	}
 	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
-		apply: apply, exec: preview.execute, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
+		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
-		runner, ok := env.Run.(boardCommandRunner)
-		return ok && runner.boardVersionMatches(ctx)
+		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
 	var result board.AnswerResult
 	err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {

@@ -668,12 +668,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	if board.OwnerActionExpired(q.ActionID, env.Now()) {
 		return teamIndeterminate(result, store, request, "action-lookup", "action id is older than the retention window; inspect the saved action before retrying", nil)
 	}
-	runner, runnerOK := env.Run.(boardCommandRunner)
-	if !runnerOK {
-		result.Reason = "team creation requires a pinned command runner"
-		return result
-	}
-	if err := runner.validateBoard(ctx); err != nil {
+	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
 			result.Reason = amqChanged
 		} else {
@@ -700,7 +695,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	}
 	launcher, err := teamSetupPreflight(ctx, pinned, plan)
 	if err != nil {
-		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, teamCreateAMQExecutable(env.Run))
+		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
 		reason := "team setup preflight failed: no configured managed launcher or usable project root; inspect the board log"
 		if errors.Is(err, errTeamProjectRootConflict) {
 			reason = errTeamProjectRootConflict.Error()
@@ -909,7 +904,7 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	}
 	preview, launcher, err := prepareTeamSetup(ctx, env, plan)
 	if err != nil {
-		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, teamCreateAMQExecutable(env.Run))
+		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
 		return teamCreateFailure(result, teamSetupPreview, "team setup preview failed; inspect the board log", cause)
 	}
 	if launcher != plan.Launcher {
@@ -954,16 +949,8 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 }
 
-func teamCreateAMQExecutable(run board.Runner) string {
-	runner, ok := run.(boardCommandRunner)
-	if !ok {
-		return ""
-	}
-	return runner.boardAMQExecutable()
-}
-
 func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (launchapi.PrepareRequestV1, error) {
-	amqExecutable := teamCreateAMQExecutable(env.Run)
+	amqExecutable := env.Run.(execRunner).amqExe
 	if !filepath.IsAbs(amqExecutable) {
 		return launchapi.PrepareRequestV1{}, errors.New("managed AMQ executable is unavailable")
 	}

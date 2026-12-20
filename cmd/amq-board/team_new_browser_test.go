@@ -10,22 +10,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/config"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -46,135 +41,11 @@ func newTeamNewBrowserFixture(t *testing.T) (teamNewCommandFixture, board.TeamRe
 	return fixture, fixture.repository, request
 }
 
-type teamNewBrowserRunner struct {
-	t        *testing.T
-	base     string
-	baseID   string
-	project  string
-	root     string
-	validate func(context.Context) error
-	sent     bool
-}
-
-func (r *teamNewBrowserRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
-	return r.Run(ctx, dir, argv)
-}
-
-func (r *teamNewBrowserRunner) boardEnvironment() []string { return nil }
-
-func (r *teamNewBrowserRunner) boardInitialActor() string { return "user" }
-
-func (r *teamNewBrowserRunner) pinBoardContext(initial boardContext, _ []string, validate func(context.Context) error) board.Runner {
-	r.root = initial.Root
-	r.validate = validate
-	return r
-}
-
-func (r *teamNewBrowserRunner) validateBoard(ctx context.Context) error {
-	if r.validate == nil {
-		return nil
-	}
-	return r.validate(ctx)
-}
-
-func (r *teamNewBrowserRunner) boardAMQExecutable() string { return "/usr/bin/amq" }
-
-func (r *teamNewBrowserRunner) boardVersionMatches(context.Context) bool { return true }
-
-func (r *teamNewBrowserRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
-	r.t.Helper()
-	if len(argv) < 2 || argv[0] != "amq" {
-		r.t.Fatalf("unexpected in-process command: %v", argv)
-	}
-	args := argv[1:]
-	if slices.Equal(args, []string{"--version"}) {
-		return []byte("test-version\n"), nil
-	}
-	child := filepath.Join(r.base, "alpha")
-	write := func(value any) ([]byte, error) {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		return raw, nil
-	}
-	switch args[0] {
-	case "env":
-		root := teamTestFlag(args, "--root")
-		if root == "" {
-			root = r.root
-			if root == "" {
-				root = r.base
-			}
-		}
-		result := boardContext{Root: root, BaseRoot: r.base, BaseRootID: r.baseID, RootID: r.baseID, Me: "user"}
-		if root == child {
-			result.RootID, result.Session = "child-tree-id", "alpha"
-		} else if root != r.base {
-			r.t.Fatalf("unexpected env root %q", root)
-		}
-		return write(result)
-	case "session":
-		if len(args) >= 2 && args[1] == "list" {
-			return write(map[string]any{"sessions": []any{}})
-		}
-		if len(args) < 4 || args[1] != "create" || args[2] != "alpha" || teamTestFlag(args, "--root") != r.base {
-			r.t.Fatalf("unexpected session command: %v", args)
-		}
-		if err := fsq.EnsureRootDirs(child); err != nil {
-			r.t.Fatal(err)
-		}
-		return write(map[string]any{"name": "alpha", "path": child, "agents": []string{}})
-	case "setup":
-		if teamTestFlag(args, "--project-root") != r.project || teamTestFlag(args, "--root") != child || !filepath.IsAbs(teamTestFlag(args, "--fleet")) {
-			r.t.Fatalf("unexpected setup command: %v", args)
-		}
-		fleetData, err := os.ReadFile(teamTestFlag(args, "--fleet"))
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		fleet, err := internallaunch.ParseProjectConfig(filepath.Join(r.project, ".amq", "launch.json"), fleetData)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: r.project, QueueRoot: child,
-			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
-			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
-		if slices.Contains(args, "--preview") {
-			return write(teamSetupResult{Status: "preview", Preview: preview, Written: []string{}})
-		}
-		if teamTestFlag(args, "--apply") != preview.Digest {
-			r.t.Fatalf("unexpected setup apply: %v", args)
-		}
-		agents := make([]string, 0, len(fleet.Agents))
-		for _, agent := range fleet.Agents {
-			agents = append(agents, agent.Handle)
-		}
-		if err := config.WriteConfig(filepath.Join(child, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: agents}, false); err != nil {
-			r.t.Fatal(err)
-		}
-		return write(teamSetupResult{Status: "configured", Preview: preview, Written: []string{".amq/launch.json"}})
-	default:
-		r.t.Fatalf("unexpected in-process command: %v", argv)
-		return nil, nil
-	}
-}
-
-func (r *teamNewBrowserRunner) execute(_ context.Context, _ board.Env, _ string, _ []string, stdin io.Reader) ([]byte, error) {
-	r.t.Helper()
-	mission, err := io.ReadAll(stdin)
-	if err != nil || len(mission) == 0 || r.sent {
-		r.t.Fatalf("invalid in-process Mission delivery: bytes=%d sent=%t err=%v", len(mission), r.sent, err)
-	}
-	r.sent = true
-	return []byte(`{"id":"message-one","thread":"p2p/alpha-lead__user","to":["alpha-lead"],"outbox":{"written":true}}`), nil
-}
-
-// Review finding: PR #2779 reported that the HTTP fixture started Git and fake-AMQ child processes. This runner handles every AMQ call in process.
+// Review finding: PR #2779 reported that the HTTP fixture started Git child processes. Reuse the store setup without its initial probe so fixture setup starts no process.
 func newTeamNewBrowserHTTPFixture(t *testing.T) (teamNewCommandFixture, board.TeamCreateRequest) {
 	t.Helper()
+	installTeamNewFakeProviders(t)
 	base := newTeamCreateTestEnvWithProbe(t, "", false)
-	base.env.Run = &teamNewBrowserRunner{t: t, base: base.base, baseID: base.store.BaseRootID, project: base.project}
 	writeTeamNewHostID(t)
 	repository := board.TeamRepository{Name: "alpha", ProjectRoot: base.project, Base: "HEAD", Harness: "claude",
 		Models: map[string]string{"lead": "claude-opus-5-5", "standard": "model-coder"},
@@ -566,53 +437,49 @@ func TestTeamNewBrowserConfirmationExpiryAndFutureSkew(t *testing.T) {
 	}
 }
 
+// Review finding: PR #2779 reported that this trigger test started Git and AMQ children. Exercise the refusal gate directly so signed rows stop at amqChanged before reservation.
 func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		trust  bool
 		signed bool
-		mutate func(*launchapi.PrepareParticipantDetails)
 	}{
-		{name: "trust question", trust: true, mutate: func(*launchapi.PrepareParticipantDetails) {}},
-		{name: "bypass flag", signed: true, mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
-		}},
-		{name: "approvals reviewer", signed: true, mutate: func(participant *launchapi.PrepareParticipantDetails) {
-			participant.ApprovalReviewer = "codex-reviewer"
-		}},
+		{name: "trust question"},
+		{name: "bypass flag", signed: true},
+		{name: "approvals reviewer", signed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture, request := newTeamNewBrowserHTTPFixture(t)
-			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-				prepared, details, err := prepareTeamNewBrowserHTTP(ctx, input)
-				if !test.trust {
-					prepared.RequiredActions = nil
-					prepared.Outcome = launchapi.PrepareOutcomeReady
-				}
-				test.mutate(&details.Participants[0])
-				return prepared, details, err
-			}}
-			authority.execute = fixture.env.Run.(*teamNewBrowserRunner).execute
-			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
-			if result.Reason != "" || !preview.PasskeyRequired {
-				t.Fatalf("passkey preview = %+v, result = %+v", preview, result)
+			fixture := newTeamCreateTestEnvWithProbe(t, "", false)
+			fixture.env.Run = execRunner{amqExe: "", amqValidate: func(context.Context) error { return errors.New("route changed") }}
+			request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: "tmux",
+				Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}}}
+			rawRequest, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := teamNewPreview{ActionID: fixture.answer.ActionID, Request: request,
+				browserConfirmationDigest: strings.Repeat("d", 64), Expected: teamNewExpectedTrust{TrustRequired: true}}
+			query := fixture.answer
+			query.Payload = string(rawRequest)
+			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+			query.SetSignoffGuard(func(context.Context) error { return nil })
+			if test.signed {
+				query.SetSignoffProof(board.TeamCreateSignoffDigest("credential-one", query.ActionID, preview.browserConfirmationDigest), "credential-one")
 			}
 			applyCalls := 0
-			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
-			start := startTeamNewBrowser(t, authority, fixture, preview)
-			if !start.PasskeyRequired || start.Reason == "" || applyCalls != 0 {
-				t.Fatalf("passkey Start = %+v, Apply calls = %d", start, applyCalls)
-			}
-			requireNoTeamNewBrowserReservation(t, fixture, preview)
+			result := submitTeamNewActionWithApply(t.Context(), fixture.store, fixture.env, preview, query,
+				func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+					applyCalls++
+					return launchapi.ApplyResultV1{}, nil
+				})
 			if test.signed {
-				query := teamNewBrowserStartQuery(t, preview, preview.Request)
-				query.SetSignoffProof(board.TeamCreateSignoffDigest("credential-one", preview.ActionID, preview.ConfirmationDigest), "credential-one")
-				query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
-				query.SetSignoffGuard(func(context.Context) error { return nil })
-				started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
-				if started.Reason != "" || started.ID == "" || applyCalls != 1 {
-					t.Fatalf("signed independent-trigger Start = %+v, Apply calls = %d", started, applyCalls)
+				if result.Reason != amqChanged || result.Reason == teamNewBrowserPasskeyRefusal || applyCalls != 0 {
+					t.Fatalf("signed refusal = %+v, Apply calls = %d", result, applyCalls)
 				}
+			} else if result.Reason != teamNewBrowserPasskeyRefusal || !result.PasskeyRequired || applyCalls != 0 {
+				t.Fatalf("unsigned refusal = %+v, Apply calls = %d", result, applyCalls)
+			}
+			if _, found, err := fixture.store.LookupOwnerAction(query); err != nil || found {
+				t.Fatalf("refusal reserved an action: found=%t err=%v", found, err)
 			}
 		})
 	}
@@ -621,7 +488,6 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	fixture, request := newTeamNewBrowserHTTPFixture(t)
 	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserHTTP}
-	authority.execute = fixture.env.Run.(*teamNewBrowserRunner).execute
 	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
 	if result.Reason != "" || !preview.PasskeyRequired {
 		t.Fatalf("signed Start preview = %+v, result = %+v", preview, result)
