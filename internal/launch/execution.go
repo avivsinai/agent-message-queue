@@ -123,8 +123,11 @@ type ExecutionTicket struct {
 	Wrapper                    *Wrapper `json:"wrapper,omitempty"`
 	WrapperExecutableIdentity  string   `json:"wrapper_executable_identity,omitempty"`
 
-	TargetArgv     []string                    `json:"target_argv"`
-	DynamicArgv    []DynamicArg                `json:"dynamic_argv,omitempty"`
+	TargetArgv  []string     `json:"target_argv"`
+	DynamicArgv []DynamicArg `json:"dynamic_argv,omitempty"`
+	// ResolvedArgv is in memory only. PrepareExecution resolves it before
+	// durable acknowledgement; it is never part of the execution ticket.
+	ResolvedArgv   []string                    `json:"-"`
 	InitialInput   *PlannedInitialInput        `json:"initial_input,omitempty"`
 	DeclaredInputs *DeclaredConversationInputs `json:"declared_inputs,omitempty"`
 	TargetEnv      map[string]string           `json:"target_env,omitempty"`
@@ -1082,6 +1085,21 @@ func executionIdentityAcquirer(envelope ExecutionEnvelope) preSpawnIdentityAcqui
 	return systemPreSpawnIdentityAcquirer{}
 }
 
+// ArgvResolutionError reports that the provider could not be started because
+// a declared dynamic argv slot could not be resolved. No provider exec ran.
+type ArgvResolutionError struct{ Err error }
+
+func (err *ArgvResolutionError) Error() string { return "spawn_failed: " + err.Err.Error() }
+func (err *ArgvResolutionError) Unwrap() error { return err.Err }
+
+// IsArgvResolutionError identifies the terminal pre-acknowledgement argv
+// failure for CLI exit-code mapping without classifying other preparation
+// refusals as provider spawn failures.
+func IsArgvResolutionError(err error) bool {
+	var resolutionErr *ArgvResolutionError
+	return errors.As(err, &resolutionErr)
+}
+
 func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
 	if err != nil {
@@ -1098,12 +1116,27 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	if ticket.LaunchNonce != nonce {
 		return ticket, fmt.Errorf("execution ticket nonce mismatch")
 	}
+	resolvedArgv := ticket.ResolvedArgv
+	defer func() { ticket.ResolvedArgv = resolvedArgv }()
 	if err := ValidateExecutionEnvelope(root, ticket, envelope); err != nil {
 		if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire && (ticket.State == ExecutionIdentityRequested || ticket.State == ExecutionIdentityAcquired || ticket.State == ExecutionSpawnAttempted) {
 			return ticket, errors.Join(err, codexExecutionRecoveryRequired(ticket))
 		}
 		return ticket, err
 	}
+	var resolveErr error
+	if ticket.State == ExecutionPending {
+		resolvedArgv, resolveErr = ResolveExecutionArgv(ticket, envelope.Environment)
+		if resolveErr != nil {
+			if ticket.Mode == AdapterModeMint {
+				revertErr := revertExecution(root, lease, handle, nonce)
+				return ticket, errors.Join(&ArgvResolutionError{Err: resolveErr}, revertErr)
+			}
+			return ticket, resolveErr
+		}
+	}
+	ticket.ResolvedArgv = resolvedArgv
+	resolvedArgv = slices.Clone(resolvedArgv)
 	if seat := ticket.seatExecution(); seat != nil {
 		if err := seat.prepare(root, lease, &ticket); err != nil {
 			return ticket, err
@@ -1129,7 +1162,24 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	switch ticket.Mode {
 	case AdapterModeCapture:
 		if ticket.PreSpawnAcquire {
-			return preparePreSpawnCapture(root, lease, ticket, acquirer, hook, recordIdentity, terminalStderr)
+			return preparePreSpawnCapture(root, lease, ticket, acquirer, hook, recordIdentity, terminalStderr, func(acquired ExecutionTicket) error {
+				if len(resolvedArgv) == 0 {
+					var resolveErr error
+					resolvedArgv, resolveErr = ResolveExecutionArgv(acquired, envelope.Environment)
+					if resolveErr != nil {
+						return resolveErr
+					}
+				}
+				for _, dynamic := range acquired.DynamicArgv {
+					if dynamic.Kind == DynamicArgConversationID && acquired.TargetArgv[dynamic.Index] == preSpawnConversationPlaceholder {
+						if !validUUID(acquired.ConversationID) {
+							return fmt.Errorf("conversation identity is not acquired")
+						}
+						resolvedArgv[dynamic.Index] = acquired.ConversationID
+					}
+				}
+				return nil
+			})
 		}
 		// This process execs the provider in place, so it is the provider process.
 		provider, err := HolderOf(os.Getpid())
@@ -1279,7 +1329,7 @@ func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
 	record.PiSession = nil
 }
 
-func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error, terminalStderr io.Writer) (ExecutionTicket, error) {
+func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error, terminalStderr io.Writer, resolveAcquired func(ExecutionTicket) error) (ExecutionTicket, error) {
 	if ticket.State == ExecutionPending || ticket.State == ExecutionIdentityRequested {
 		evidence, refID, found, err := findProviderCaptureEvidence(root, ticket.Provider, ticket.Handle, ticket.LaunchNonce, ticket.ProviderVersion)
 		if err != nil {
@@ -1368,8 +1418,8 @@ func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket Executi
 			return ticket, err
 		}
 	}
-	if ticket.State != ExecutionAcknowledged {
-		return ticket, fmt.Errorf("execution ticket state is %q, want acknowledged", ticket.State)
+	if err := resolveAcquired(ticket); err != nil {
+		return ticket, err
 	}
 	return ticket, nil
 }
@@ -1607,15 +1657,14 @@ func callPrepareExecutionHook(hook prepareExecutionHook, stage string) error {
 	return hook(stage)
 }
 
-// ResolveExecutionArgv replaces only declared dynamic slots after the ticket
-// has durably acquired their values; Codex identity slots take their values
-// from env, the environment the provider runs with. Static argv remains
-// byte-identical.
+// ResolveExecutionArgv replaces declared dynamic slots after their values
+// are available. A pre-spawn conversation placeholder is retained until
+// identity acquisition; no such ticket is acknowledged at that point.
 func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error) {
 	if err := ticket.Validate(); err != nil {
 		return nil, err
 	}
-	if ticket.PreSpawnAcquire && ticket.State != ExecutionAcknowledged {
+	if ticket.PreSpawnAcquire && ticket.State == ExecutionIdentityRequested {
 		return nil, fmt.Errorf("pre-spawn execution identity is not acknowledged")
 	}
 	argv := append([]string(nil), ticket.TargetArgv...)
@@ -1625,6 +1674,9 @@ func ResolveExecutionArgv(ticket ExecutionTicket, env []string) ([]string, error
 		case DynamicArgLaunchNonce:
 			argv[dynamic.Index] = ticket.LaunchNonce
 		case DynamicArgConversationID:
+			if ticket.State == ExecutionPending && ticket.TargetArgv[dynamic.Index] == preSpawnConversationPlaceholder {
+				continue
+			}
 			if !validUUID(ticket.ConversationID) {
 				return nil, fmt.Errorf("conversation identity is not acquired")
 			}
@@ -1723,6 +1775,12 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 	if err := lease.LockHandles(handle); err != nil {
 		return err
 	}
+	return revertExecution(root, lease, handle, nonce)
+}
+
+// revertExecution reverts while the caller owns the launch lease and handle
+// lock. It never reacquires either lock.
+func revertExecution(root *fsq.DeliveryRoot, lease *Lease, handle, nonce string) error {
 	ticket, err := LoadExecutionTicket(root, handle)
 	if err != nil || ticket.LaunchNonce != nonce {
 		if err != nil {
@@ -1744,7 +1802,12 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 			}
 		}
 		process, identity := ticket.ExecutionProcess, ticket.LauncherExecutableIdentity
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
+		from := ExecutionAcknowledged
+		if ticket.State == ExecutionPending {
+			// Argv resolution fails before acknowledgement; no exec happened.
+			from = ExecutionPending
+		}
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
 			ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = process, identity
 		})
 		return err

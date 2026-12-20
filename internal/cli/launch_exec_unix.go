@@ -84,6 +84,9 @@ func runLaunchExec(args []string) error {
 	}
 	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {
+		if launch.IsArgvResolutionError(err) {
+			return WithExitCode(ExitError, err)
+		}
 		return ActionRequiredError("refusing managed launch execution: %v", err)
 	}
 	if prepared.PiAlias() != "" {
@@ -138,10 +141,16 @@ func runLaunchExec(args []string) error {
 	if !startupHeld {
 		prepared = dropStartupSignalSlots(prepared)
 	}
-	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
-	if err != nil {
-		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
+	resolvedArgv := prepared.ResolvedArgv
+	if len(resolvedArgv) != len(prepared.TargetArgv) {
+		// Startup fallback removed an optional signal slot after preparation.
+		// Re-resolve that changed argv before the provider exec.
+		var err error
+		resolvedArgv, err = launch.ResolveExecutionArgv(prepared, environment)
+		if err != nil {
+			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+			return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
+		}
 	}
 	if startupHold != nil {
 		if err := startupHold.Close(); err != nil {

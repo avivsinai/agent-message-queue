@@ -561,7 +561,11 @@ func seedCodexDaemonTicket(t *testing.T, fixture executionFixture, nonce string,
 	if err := WriteConversation(fixture.root, lease, ConversationRecord{Version: ConversationVersion, Handle: "codex", State: CapturePending, ProviderVersion: CodexDaemonMinimumVersion, LaunchNonce: nonce}); err != nil {
 		t.Fatal(err)
 	}
-	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: provider, TargetArgv: plan.Argv}
+	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: provider, TargetArgv: plan.Argv, Environment: executionTestIdentity(fixture.session, fixture.project, plan.Handle)}
+}
+
+func executionTestIdentity(session, project, handle string) []string {
+	return []string{"AM_ROOT=" + session, "AM_BASE_ROOT=" + project, "AM_SESSION=", "AM_ME=" + handle, "AM_ROOT_ID=root", "AM_BASE_ROOT_ID=base"}
 }
 
 func TestPrepareCursorFailsClosedOnTamperedAcquisitionEvidence(t *testing.T) {
@@ -719,6 +723,7 @@ func seedPendingCodexNotifyExecution(t *testing.T, fixture executionFixture, non
 	}
 	ticket, err = PrepareExecution(fixture.root, "codex", nonce, ExecutionEnvelope{
 		Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider, TargetArgv: ticket.TargetArgv,
+		Environment: executionTestIdentity(fixture.session, fixture.project, "codex"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1157,6 +1162,7 @@ func TestGhosttyReplanPreservesAcknowledgedDaemonTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := LoadExecutionTicket(fixture.root, ticket.Handle)
+	prepared.ResolvedArgv = nil
 	if err != nil || !reflect.DeepEqual(after, prepared) {
 		t.Fatalf("lost daemon progress: %+v, %v", after, err)
 	}
@@ -1197,6 +1203,7 @@ func TestReconcileRollbackPreservesAcquiredCodexTicket(t *testing.T) {
 				t.Fatal("expected failed replan")
 			}
 			after, err := LoadExecutionTicket(fixture.root, ticket.Handle)
+			prepared.ResolvedArgv = nil
 			if err != nil || !reflect.DeepEqual(after, prepared) {
 				t.Fatalf("rollback changed acquired ticket: %#v, %v", after, err)
 			}
@@ -1272,6 +1279,7 @@ func TestCompletedCodexTicketCanBeReplannedAfterExecutableReplacement(t *testing
 				}
 			}
 			historical, err := LoadExecutionTicket(fixture.root, ticket.Handle)
+			prepared.ResolvedArgv = nil
 			if err != nil || !reflect.DeepEqual(historical, prepared) {
 				t.Fatalf("historical ticket unreadable: %#v, %v", historical, err)
 			}
