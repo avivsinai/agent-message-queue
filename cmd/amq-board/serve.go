@@ -108,7 +108,7 @@ func runServe(args []string) int {
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
 	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
 	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
-	host, signoffReason := "", ""
+	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
@@ -116,12 +116,10 @@ func runServe(args []string) int {
 			model := build(ctx, cfg, force)
 			status := passkeyStatus
 			model.Passkey = &status
-			if signoffReason != "" {
-				board.SetSignoffUnavailable(&model, signoffReason)
-			}
 			return model
 		},
-		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
+		ApplySignoff: board.SetSignoffUnavailable,
+		ReadyBytes:   cache.ready, RequestAcquire: requestFromServe(cache),
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
 	if live.AnswerNotice != "" {
@@ -250,7 +248,7 @@ func runServe(args []string) int {
 		}
 	}
 	if v6 == nil {
-		signoffReason = board.SignoffIPv4OnlyReason
+		live.SignoffReason = board.SignoffIPv4OnlyReason
 	}
 	live.ReadRequests()
 	live.Refresh(ctx, false)
