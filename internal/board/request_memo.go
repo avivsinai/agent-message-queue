@@ -1,8 +1,6 @@
 package board
 
 import (
-	"errors"
-	"os"
 	"sync"
 	"time"
 )
@@ -69,7 +67,7 @@ func (m *RequestMemo) messageEnvelope(s Snapshot, key string) Message {
 		return message
 	}
 	message, err := s.messageEnvelopeResult(key)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return message
 	}
 	if m.envelopes == nil {
