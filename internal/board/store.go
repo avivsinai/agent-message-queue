@@ -1570,14 +1570,37 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 		files = append(files, fsq.StateFile{Name: filepath.Join(filepath.Base(s.Dir), "evidence", name), Data: b, Perm: 0o600})
 		used += int64(len(b))
 	}
-	if len(files) > 0 {
-		if err := fsq.WriteStateFiles(filepath.Dir(s.Dir), files); err != nil {
+	batchCommitted := false
+	defer func() {
+		// A failed chunk can leave visible evidence names. The next pass must
+		// sync their directory even when every referenced blob is already present.
+		if !batchCommitted {
+			_ = fsq.SyncDir(dir)
+		}
+	}()
+	for len(files) > 0 {
+		if err := ctx.Err(); err != nil {
 			return written, err
 		}
-		for _, file := range files {
+		if err := s.safeDirectory(); err != nil {
+			return written, err
+		}
+		if err := s.validateIdentity(ctx); err != nil {
+			return written, err
+		}
+		chunk := files
+		if len(chunk) > 1024 {
+			chunk = chunk[:1024]
+		}
+		if err := fsq.WriteStateFiles(filepath.Dir(s.Dir), chunk); err != nil {
+			return written, err
+		}
+		for _, file := range chunk {
 			written[filepath.Base(file.Name)] = true
 		}
+		files = files[len(chunk):]
 	}
+	batchCommitted = true
 	if err := fsq.SyncDir(dir); err != nil {
 		return written, err
 	}
