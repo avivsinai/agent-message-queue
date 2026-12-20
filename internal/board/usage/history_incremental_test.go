@@ -29,7 +29,6 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		name   string
 		change func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord)
 		fast   bool
-		settle bool
 		// restoreMtime rewrites this record's current mtime back to its
 		// pre-change value while leaving the other record changed.
 		restoreMtime string
