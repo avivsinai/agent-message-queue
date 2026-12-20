@@ -209,9 +209,9 @@ func codexExactOpenRollout(ctx context.Context, pids []int, rootPID int, session
 	for _, pid := range pids {
 		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
 		if err != nil {
-			// A vanished or unreadable tool child does not erase the provider's
-			// rollout evidence. The launch root remains mandatory.
-			if pid != rootPID && (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)) {
+			// An unreadable tool child does not erase the provider's rollout
+			// evidence. The launch root remains mandatory.
+			if pid != rootPID && errors.Is(err, os.ErrPermission) {
 				continue
 			}
 			return "", identity, err

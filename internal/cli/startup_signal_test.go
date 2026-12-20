@@ -642,6 +642,7 @@ func testCodexEmbeddedDescendant(t *testing.T, path string, marker wakeDialogMar
 	readyFile := filepath.Join(fixture, "ready")
 	helperReady := filepath.Join(fixture, "helper-ready")
 	helperStderr := filepath.Join(fixture, "helper-stderr")
+	blockedPIDFile := filepath.Join(fixture, "blocked.pid")
 	script := `trap 'kill "$rolloutChild" "$blockedChild" 2>/dev/null; wait "$rolloutChild" "$blockedChild" 2>/dev/null' TERM INT EXIT
 		/bin/sh -c 'exec 3<"$1"; echo ready > "$2"; exec sleep 30 <&3' sh "$1" "$2" &
 		rolloutChild=$!
@@ -650,10 +651,11 @@ func testCodexEmbeddedDescendant(t *testing.T, path string, marker wakeDialogMar
 	if nonDumpable {
 		script += `AMQ_TEST_CODEX_NONDUMPABLE=1 "$4" -test.run='^TestCodexNonDumpableStartupHelper$' > "$5" 2> "$6" &
 		blockedChild=$!
+		echo "$blockedChild" > "$7"
 `
 	}
 	script += `wait "$rolloutChild"`
-	root := exec.Command("/bin/sh", "-c", script, "sh", path, readyFile, pidFile, os.Args[0], helperReady, helperStderr)
+	root := exec.Command("/bin/sh", "-c", script, "sh", path, readyFile, pidFile, os.Args[0], helperReady, helperStderr, blockedPIDFile)
 	var rootStderr bytes.Buffer
 	root.Stderr = &rootStderr
 	if err := root.Start(); err != nil {
@@ -677,6 +679,22 @@ func testCodexEmbeddedDescendant(t *testing.T, path string, marker wakeDialogMar
 			t.Fatalf("descendant fixture was not ready: pid=%q ready=%q helper-ready=%q stderr=%q helper-stderr=%q", rawPID, ready, blockedReady, rootStderr.String(), helperError)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if nonDumpable {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read a non-dumpable child's descriptors, so permission denial is unavailable")
+		}
+		rawPID, err := os.ReadFile(blockedPIDFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockedPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+		if err != nil || blockedPID <= 0 {
+			t.Fatalf("non-dumpable helper pid = %q, %v", rawPID, err)
+		}
+		if _, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(blockedPID), "fd")); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("non-dumpable helper descriptor error = %v, want permission denied", err)
+		}
 	}
 	parentHolder, err := launch.HolderOf(root.Process.Pid)
 	if err != nil {
