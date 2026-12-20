@@ -319,7 +319,10 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 	}
 	p.NeedsLook = teamNeedsLookCount(m)
-	p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween = BuildInboxBetween(m.Requests.Recent, now)
+	betweenRequests := make([]Request, 0, len(m.Requests.Recent)+len(m.Requests.Undated))
+	betweenRequests = append(betweenRequests, m.Requests.Recent...)
+	betweenRequests = append(betweenRequests, m.Requests.Undated...)
+	p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween = buildInboxBetween(betweenRequests, now)
 	p.BetweenOpen, p.BetweenReplied, p.BetweenClosed, p.BetweenUnknown = len(p.OpenBetween), len(p.RepliedBetween), len(p.ClosedBetween), len(p.UnknownBetween)
 	for _, rows := range [][]InboxBetweenRow{p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween} {
 		for i := range rows {
@@ -452,6 +455,13 @@ func formatConfiguredDuration(raw string) string {
 func (p pageInbox) link(id string) string {
 	if anchor := inboxAnchor(id); p.shown[anchor] {
 		return anchor
+	}
+	return "view-inbox"
+}
+
+func (p pageInbox) htmlLink(id string) string {
+	if link := p.link(id); link != "view-inbox" {
+		return link
 	}
 	return "inbox"
 }

@@ -23,9 +23,6 @@ const (
 	folderRecentScanLimit    = 256
 )
 
-// folderBrowserGitProbe is a test-only fault-injection seam. Production never replaces it.
-var folderBrowserGitProbe = folderBrowserGit
-
 var folderMacOSPrivateFolders = map[string]bool{
 	"Desktop": true, "Documents": true, "Downloads": true,
 	"Movies": true, "Music": true, "Pictures": true,
@@ -100,7 +97,11 @@ func (l *Live) handleFolderBrowser(w http.ResponseWriter, r *http.Request, host 
 	defer func() { _ = directory.Close() }()
 	folders, truncated, err := readFolderBrowserEntries(r, root, rel, directory, prefix)
 	if err != nil {
-		writeFolderBrowserError(w, http.StatusForbidden, "folder cannot be read")
+		if r.Context().Err() != nil {
+			writeFolderBrowserError(w, http.StatusRequestTimeout, "folder read cancelled")
+		} else {
+			writeFolderBrowserError(w, http.StatusForbidden, "folder cannot be read")
+		}
 		return
 	}
 	response := map[string]any{
@@ -202,8 +203,7 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 		}
 		for _, entry := range entries {
 			if scanned >= folderBrowserScanLimit {
-				sortFolderBrowserEntries(folders)
-				return folders, true, nil
+				return truncateFolderBrowserEntries(folders), true, nil
 			}
 			scanned++
 			name := entry.Name()
@@ -211,14 +211,10 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 				rel == "." && strings.EqualFold(name, "Library") || !folderBrowserPrefix(name, prefix) {
 				continue
 			}
-			if len(folders) >= folderBrowserResultLimit {
-				sortFolderBrowserEntries(folders)
-				return folders, true, nil
-			}
 			child := path.Join(rel, name)
 			git := false
 			if rel != "." || !folderMacOSPrivateFolders[name] {
-				git = folderBrowserGitProbe(root, child)
+				git = folderBrowserGit(root, child)
 			}
 			folders = append(folders, map[string]any{
 				"name": name, "path": folderBrowserDisplayPath(child), "git": git,
@@ -228,8 +224,16 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 			break
 		}
 	}
+	if len(folders) > folderBrowserResultLimit {
+		return truncateFolderBrowserEntries(folders), true, nil
+	}
 	sortFolderBrowserEntries(folders)
 	return folders, false, nil
+}
+
+func truncateFolderBrowserEntries(folders []map[string]any) []map[string]any {
+	sortFolderBrowserEntries(folders)
+	return folders[:min(len(folders), folderBrowserResultLimit)]
 }
 
 func sortFolderBrowserEntries(folders []map[string]any) {
@@ -428,7 +432,7 @@ func folderBrowserInsideHome(home, projectRoot string) bool {
 
 func folderRepositoryGit(root *os.Root, rel string) bool {
 	for {
-		if folderBrowserGitProbe(root, rel) {
+		if folderBrowserGit(root, rel) {
 			return true
 		}
 		if rel == "." {

@@ -24,8 +24,8 @@ type retroScheduleResult struct {
 type retroScheduleCompute func(context.Context, time.Time) (retroDocument, error)
 
 type retroScheduleMailbox interface {
-	// HasSlot checks new, current, and archived owner mailbox messages and
-	// returns when ctx ends.
+	// HasSlot checks new and current owner mailbox messages and returns when
+	// ctx ends.
 	HasSlot(context.Context, string) (bool, error)
 	// SendRetro sends "Your 2-week retro is ready" with the slot label.
 	SendRetro(context.Context, string) error
@@ -110,6 +110,9 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 			state.LastFailure = &failure
 		}
 		result.Error = runErr.Error()
+		if result.View == nil && state.Result != nil {
+			result.View = state.Result.View
+		}
 		state.Result = &result
 		if completeErr := s.store.complete(claim, state, nil); completeErr != nil {
 			return state, true, errors.Join(runErr, completeErr)

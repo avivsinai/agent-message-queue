@@ -2132,7 +2132,7 @@ theme choice.
 The optional `pages` and `landing_view` keys control the view registry. For example,
 `{"pages":["inbox","flow","orders"],"landing_view":"inbox"}`
 renders only those three HTML pages, in that flat navigation order, and
-lands on Inbox. `landing_view` must name a listed HTML view. The old `nav_layout`
+lands on Inbox. `landing_view` must name a listed HTML view. The `nav_layout`
 key is ignored as an unknown key, with no warning or stored behavior. Retired
 `pages` and `landing_view` IDs migrate with one warning per file: `home`,
 `decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;

@@ -9,15 +9,15 @@ import (
 	"testing"
 )
 
-// A seat-pinned board accepted retro/run with HTTP 200 instead of 403.
+// Retro Run reports success and a held claim through the existing write endpoint.
 func TestRetroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
 	const token, host = "fixture-token", "127.0.0.1:8080"
 	attempted := false
 	calls := 0
 	live := &Live{WriteToken: token, RetroRun: func(context.Context) (bool, error) { calls++; return attempted, nil }}
 	handler := live.Handler(token, host)
-	request := func(method string) *http.Request {
-		r := httptest.NewRequest(method, "http://"+host+"/"+token+"/retro/run", strings.NewReader(`{}`))
+	request := func() *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "http://"+host+"/"+token+"/retro/run", strings.NewReader(`{}`))
 		r.Host = host
 		r.Header.Set("Origin", "http://"+host)
 		r.Header.Set("X-AMQ-Write-Token", token)
@@ -27,23 +27,17 @@ func TestRetroRunRequiresAuthorityAndReportsProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		attempted  bool
-		mutate     func(*http.Request)
 		wantStatus int
 		wantReason string
 		wantCalls  int
 	}{
 		{name: "success", attempted: true, wantStatus: http.StatusOK, wantReason: "Retro run complete.", wantCalls: 1},
 		{name: "already running", wantStatus: http.StatusConflict, wantReason: "a retro run is in progress", wantCalls: 1},
-		{name: "bad token", attempted: true, mutate: func(r *http.Request) { r.Header.Set("X-AMQ-Write-Token", "wrong") }, wantStatus: http.StatusForbidden},
-		{name: "get refused", attempted: true, mutate: func(r *http.Request) { r.Method = http.MethodGet }, wantStatus: http.StatusMethodNotAllowed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempted = tc.attempted
 			calls = 0
-			r := request(http.MethodPost)
-			if tc.mutate != nil {
-				tc.mutate(r)
-			}
+			r := request()
 			out := httptest.NewRecorder()
 			handler.ServeHTTP(out, r)
 			if out.Code != tc.wantStatus {

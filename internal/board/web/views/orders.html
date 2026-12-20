@@ -62,7 +62,7 @@
     <div class="list" data-permission-empty hidden><div class="empty"><h2>No tool permissions match.</h2><p>Pick All to see every decided pattern.</p></div></div>
     <div class="list">{{range .Items}}<article class="row" data-permission-kind="{{.Answer}}">
       <p class="rule-text">{{.Pattern}}</p>
-      <p class="row-meta"><span class="state-tag{{if eq .Answer "blocked"}} is-warn{{else if eq .Answer "rule"}} is-good{{end}}">{{if eq .Answer "rule"}}Rule written{{else if eq .Answer "remembered"}}Remembered{{else}}Blocked{{end}}</span><span class="risk-tag">Risk: {{.Risk}}</span><span>Project: {{.Project}}</span><span>Last seen <time datetime="{{.LastSeen}}">{{.LastSeen}}</time></span></p>
+      <p class="row-meta"><span class="state-tag{{if eq .Answer "blocked"}} is-warn{{else if eq .Answer "rule"}} is-good{{end}}">{{if eq .Answer "rule"}}Rule written{{else if eq .Answer "remembered"}}Remembered{{else}}Blocked{{end}}</span><span class="risk-tag">Risk: {{.Risk}}</span><span>Project: {{.Project}}</span><span>Last seen <time datetime="{{.LastSeenAt}}">{{.LastSeenText}}</time></span></p>
       {{with .Forget}}<div class="actions"><button type="button" class="btn ghost small copy" data-command="{{.Command}}">Copy forget command</button><details class="more"><summary>Details</summary><div class="more-body">{{template "cmd" .}}</div></details></div>{{end}}
     </article>{{else}}<div class="empty"><h2>No tool permissions yet.</h2><p>Agents ask in your Inbox the first time they need a kind of command.</p></div>{{end}}</div>
   </section>{{end}}

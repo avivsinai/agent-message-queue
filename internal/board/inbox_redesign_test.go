@@ -29,11 +29,14 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 		return request
 	}
 	m.Requests.Recent = []Request{request("open", true, nil), request("replied", true, []string{"answer"}), request("unknown", false, nil)}
+	undated := request("undated-between", true, nil)
+	undated.Message.Created = ""
+	m.Requests.Undated = []Request{undated}
 	page := buildInboxHTMLPage(m, "", map[string]bool{"teams": true, "work": true})
 	if page.Oldest != "4 h" {
 		t.Fatalf("oldest = %q, want the oldest dated item", page.Oldest)
 	}
-	if page.MailUnread != 5 || page.BetweenOpen != 1 || page.BetweenReplied != 1 || page.BetweenUnknown != 1 {
+	if page.MailUnread != 5 || page.BetweenOpen != 2 || page.BetweenReplied != 1 || page.BetweenUnknown != 1 {
 		t.Fatalf("tab counts = mail %d, open %d, replied %d, unknown %d", page.MailUnread, page.BetweenOpen, page.BetweenReplied, page.BetweenUnknown)
 	}
 	counts := map[string]int{}
@@ -54,7 +57,7 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 		`href="#inbox"`, `href="#inbox/mail"`, `href="#inbox/answered"`, `href="#inbox/between"`,
 		`data-inbox-panel="waiting"`, `data-inbox-panel="mail"`, `data-inbox-panel="answered"`, `data-inbox-panel="between"`,
 		`data-inbox-kind="decision"`, `data-inbox-kind="approval"`, `data-inbox-kind="review"`, `data-inbox-kind="question"`,
-		"No reply yet", "Reply observed", "Replies not assessed", "amq thread", "5 new", "teams are open",
+		"No reply yet", "Reply observed", "Replies not assessed", "subject undated-between", "time unknown", "amq thread", "5 new", "teams are open",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox lacks %q", want)

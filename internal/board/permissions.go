@@ -57,18 +57,12 @@ type ToolPermissions struct {
 	Errors []ToolPermissionError        `json:"errors,omitempty"`
 }
 
-// Filter returns one answer view without changing the complete model.
-func (s *ToolPermissions) Filter(answer ToolPermissionAnswer) []ToolPermission {
-	if s == nil {
-		return nil
-	}
-	out := make([]ToolPermission, 0, len(s.Items))
-	for _, item := range s.Items {
-		if answer == ToolPermissionAll || item.Answer == answer {
-			out = append(out, item)
-		}
-	}
-	return out
+func (p ToolPermission) LastSeenAt() string {
+	return p.LastSeen.UTC().Format(time.RFC3339)
+}
+
+func (p ToolPermission) LastSeenText() string {
+	return clockWords(p.LastSeen)
 }
 
 type toolPermissionRoot struct {

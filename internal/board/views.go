@@ -62,7 +62,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "flow", Title: "Work", route: "work", nav: primaryNav,
-		page:   func(p *pageData, m Model) any { return buildFlowPage(m, m.GeneratedAt, p.live, p.Inbox.link) },
+		page:   func(p *pageData, m Model) any { return buildFlowPage(m, m.GeneratedAt, p.live, p.Inbox.htmlLink) },
 		text:   func(b *strings.Builder, m Model) { writeFlow(b, m, m.GeneratedAt) },
 		fields: flowViewFields,
 	},

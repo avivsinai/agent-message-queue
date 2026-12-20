@@ -265,6 +265,14 @@ func TestRetroSchedulerRunNowLeavesAnchorAndSendsNoMail(t *testing.T) {
 	if len(mail.sent()) != 0 || state.Result == nil || !state.Result.Manual || !state.Result.RanAt.Equal(now) {
 		t.Fatalf("RunNow mail = %v, result = %+v", mail.sent(), state.Result)
 	}
+	// Review finding: a failed manual Run replaced the last good result.
+	scheduler.compute = func(context.Context, time.Time) (retroDocument, error) {
+		return retroDocument{}, errors.New("manual compute failed")
+	}
+	state, attempted, err = scheduler.RunNow(context.Background(), now.Add(time.Hour), time.UTC)
+	if !attempted || err == nil || state.Result == nil || state.Result.View == nil || state.Result.View.Requests != 1 || state.Result.Error != "manual compute failed" {
+		t.Fatalf("failed RunNow lost the last good view: %+v, attempted %t, err %v", state.Result, attempted, err)
+	}
 }
 
 type retroScheduleBlockingMail struct {

@@ -64,4 +64,11 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 			t.Errorf("Teams List lacks %q", want)
 		}
 	}
+	collisionRows, _ := buildTeamListRows(Model{Stations: []Station{
+		{Session: "a-b", Handle: "c", State: StationWorking},
+		{Session: "a", Handle: "b-c", State: StationWorking},
+	}}, &TeamOrgPage{})
+	if len(collisionRows) != 2 || collisionRows[0].ID == collisionRows[1].ID {
+		t.Fatalf("ambiguous session/handle pairs share a DOM id: %+v", collisionRows)
+	}
 }

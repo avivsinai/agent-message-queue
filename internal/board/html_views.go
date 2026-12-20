@@ -78,7 +78,7 @@ func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink 
 	for _, card := range limited {
 		historical[card.ID] = card
 	}
-	for _, row := range BuildWorkDone(Model{Historical: limited}) {
+	for _, row := range buildWorkDone(Model{Historical: limited}) {
 		f.Done = append(f.Done, pageWorkDoneRow{WorkDoneRow: row, Strip: buildStrip(historical[row.ID], now, live)})
 	}
 	cards := m.FlowCards()

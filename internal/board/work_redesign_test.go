@@ -31,6 +31,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", ">2</strong> through AMQ", ">1</strong> left in chat",
 		`data-retro-run`, "Tool permissions", "git push", "Rule written", "amq permissions forget p1",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
+		`datetime="` + now.Format(time.RFC3339) + `">` + clockWords(now) + `</time>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Work page lacks %q", want)

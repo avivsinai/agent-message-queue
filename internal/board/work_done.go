@@ -2,6 +2,7 @@ package board
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -33,9 +34,9 @@ func (r WorkDoneRow) TeamLink() string {
 	return "#" + teamSessionID(r.Session)
 }
 
-// BuildWorkDone projects historical cards by finish time, then last update,
+// buildWorkDone projects historical cards by finish time, then last update,
 // newest first. ID ascending breaks ties. Missing times remain zero.
-func BuildWorkDone(m Model) []WorkDoneRow {
+func buildWorkDone(m Model) []WorkDoneRow {
 	rows := make([]WorkDoneRow, 0, len(m.Historical))
 	for _, card := range m.Historical {
 		finished, finishedAt := workDoneFinished(card)
@@ -92,7 +93,11 @@ func workDoneFinished(card Card) (string, time.Time) {
 		}
 		return "Done", time.Time{}
 	}
-	return card.HistoryStatus, time.Time{}
+	state := strings.TrimPrefix(card.HistoryStatus, "recorded ")
+	if state == "" {
+		return "State not recorded", time.Time{}
+	}
+	return "Last recorded: " + state, time.Time{}
 }
 
 func workDoneLink(card Card) string {

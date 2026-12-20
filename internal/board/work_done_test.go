@@ -28,7 +28,7 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 			wantState: "not reported", wantFinished: "No longer tracked"},
 		// Review finding: hidden historical cards keep their recorded state label.
 		{name: "recorded state", card: Card{ID: "bead:demo-recorded", HistoryStatus: "recorded active", UpdatedAt: at},
-			wantState: "recorded active", wantFinished: "recorded active"},
+			wantState: "recorded active", wantFinished: "Last recorded: active"},
 		// Review finding: completed work without a close time is Done, not Shipped.
 		{name: "completion time unknown", card: Card{ID: "bead:demo-no-close-time", HistoryStatus: "completed", UpdatedAt: at,
 			Items: []Item{{Ref: Ref{Kind: RefBead, ID: "demo-no-close-time"}, State: StateDone}}},
@@ -41,7 +41,7 @@ func TestBuildWorkDoneFinishedStates(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			rows := BuildWorkDone(Model{Historical: []Card{test.card}})
+			rows := buildWorkDone(Model{Historical: []Card{test.card}})
 			if len(rows) != 1 {
 				t.Fatalf("rows = %d, want 1", len(rows))
 			}
@@ -97,7 +97,7 @@ func TestBuildWorkDoneOrderingAndMissingData(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			rows := BuildWorkDone(Model{Historical: test.cards})
+			rows := buildWorkDone(Model{Historical: test.cards})
 			if len(rows) != len(test.wantIDs) {
 				t.Fatalf("rows = %d, want %d", len(rows), len(test.wantIDs))
 			}

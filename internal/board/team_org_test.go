@@ -548,6 +548,7 @@ func TestTeamOrgWaitingWithoutInboxDoesNotOpenFloor(t *testing.T) {
 	}
 }
 
+// Review finding: an HTML route rename changed the machine TeamOrg fallback target.
 func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
@@ -586,7 +587,7 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	}}
 	snapshot.fillTeam(&m)
 	org := m.TeamPage.Org
-	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "inbox" {
+	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "view-inbox" {
 		t.Fatalf("root question or bounded Inbox link = %+v", org)
 	}
 	for _, team := range m.TeamPage.Sessions {

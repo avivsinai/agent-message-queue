@@ -111,18 +111,6 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 		t.Fatalf("parent = %#v", payload["parent"])
 	}
 
-	configured := filepath.Join(home, "configured")
-	if err := os.MkdirAll(filepath.Join(configured, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	live.model.Config.TeamRoots = []TeamRepository{{Name: "configured", ProjectRoot: configured}}
-	original := folderBrowserGitProbe
-	defer func() { folderBrowserGitProbe = original }()
-	probed := []string{}
-	folderBrowserGitProbe = func(root *os.Root, rel string) bool {
-		probed = append(probed, rel)
-		return original(root, rel)
-	}
 	status, payload, _ = folderBrowserRequest(t, live, home, "~/code", "sto", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("completion status = %d", status)
@@ -130,11 +118,6 @@ func TestFolderBrowserListsOnlyFoldersAndCompletesPrefix(t *testing.T) {
 	items := folderObjects(t, payload, "folders")
 	if len(items) != 1 || items[0]["path"] != "~/code/storefront" {
 		t.Fatalf("prefix completion = %#v", items)
-	}
-	for _, rel := range probed {
-		if strings.Split(rel, "/")[0] == "configured" {
-			t.Fatalf("prefix request rebuilt recent repositories: %v", probed)
-		}
 	}
 }
 
@@ -146,15 +129,12 @@ func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	live := &Live{WriteToken: "write-token", model: Model{Config: Config{TeamRoots: []TeamRepository{{Name: "documents", ProjectRoot: filepath.Join(home, "Documents")}}}}}
-	original := folderBrowserGitProbe
-	defer func() { folderBrowserGitProbe = original }()
-	folderBrowserGitProbe = func(_ *os.Root, rel string) bool {
-		if folderMacOSPrivateFolders[strings.Split(rel, "/")[0]] {
-			t.Errorf("probed privacy-guarded path %q", rel)
+	for _, path := range []string{"Desktop/.git", "proj/.git"} {
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0o700); err != nil {
+			t.Fatal(err)
 		}
-		return false
 	}
+	live := &Live{WriteToken: "write-token", model: Model{Config: Config{TeamRoots: []TeamRepository{{Name: "documents", ProjectRoot: filepath.Join(home, "Documents")}}}}}
 	status, payload, body := folderBrowserRequest(t, live, home, "~", "", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("home status = %d, body = %s", status, body)
@@ -162,6 +142,18 @@ func TestFolderBrowserHomeSkipsMacOSPrivacyProbes(t *testing.T) {
 	items := folderObjects(t, payload, "repositories")
 	if len(items) != 1 || items[0]["git"] != nil {
 		t.Fatalf("unprobed privacy root claimed Git status: %#v", items)
+	}
+	for _, folder := range folderObjects(t, payload, "folders") {
+		switch folder["name"] {
+		case "Desktop":
+			if folder["git"] != false {
+				t.Fatalf("private top-level folder probed for Git: %#v", folder)
+			}
+		case "proj":
+			if folder["git"] != true {
+				t.Fatalf("ordinary repository not marked Git: %#v", folder)
+			}
+		}
 	}
 }
 
@@ -182,8 +174,8 @@ func TestFolderBrowserResultLimitIsExact(t *testing.T) {
 	if status != http.StatusOK || len(folderObjects(t, payload, "folders")) != folderBrowserResultLimit || payload["truncated"] != true {
 		t.Fatalf("201-folder response = %#v", payload)
 	}
-	if names := folderStrings(t, payload, "folders", "name"); !slices.IsSorted(names) {
-		t.Fatalf("truncated folders are unsorted: %v", names)
+	if names := folderStrings(t, payload, "folders", "name"); !slices.IsSorted(names) || names[0] != "f000" || names[len(names)-1] != "f199" {
+		t.Fatalf("truncated folders are not the first 200 sorted names: %v", names)
 	}
 	if err := os.Remove(filepath.Join(parent, fmt.Sprintf("f%03d", folderBrowserResultLimit))); err != nil {
 		t.Fatal(err)
@@ -395,7 +387,7 @@ func (c *folderCancelContext) Err() error {
 }
 
 // Review finding: cancellation stops owner-action reads during the scan.
-func TestFolderBrowserRecentScanStopsOnCancellation(t *testing.T) {
+func TestFolderBrowserReadsStopOnCancellation(t *testing.T) {
 	state := t.TempDir()
 	for index := 0; index < 8; index++ {
 		writeFolderTeamAction(t, state, fmt.Sprintf("A-%08x-%012x", index+1, index+1), filepath.Join("/home", "recent"), time.Date(2026, 12, 19, 6, 30, 0, 0, time.UTC))
@@ -404,6 +396,20 @@ func TestFolderBrowserRecentScanStopsOnCancellation(t *testing.T) {
 	teams, err := readFolderRecentTeams(ctx, state)
 	if !errors.Is(err, context.Canceled) || len(teams) >= 8 {
 		t.Fatalf("cancelled scan returned %d teams, %v", len(teams), err)
+	}
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "code"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:1234/read/folders?path=~%2Fcode&prefix=x", nil).WithContext(cancelCtx)
+	req.Header.Set("X-AMQ-Write-Token", "write-token")
+	response := httptest.NewRecorder()
+	(&Live{WriteToken: "write-token"}).handleFolderBrowser(response, req, "localhost:1234")
+	if response.Code != http.StatusRequestTimeout {
+		t.Fatalf("cancelled directory read status = %d, want 408", response.Code)
 	}
 }
 

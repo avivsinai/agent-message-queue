@@ -28,11 +28,11 @@ type InboxBetweenRow struct {
 	key        string
 }
 
-// BuildInboxBetween partitions requests by exact per-recipient reply evidence.
+// buildInboxBetween partitions requests by exact per-recipient reply evidence.
 // Direct replies take precedence over closure. Expiry and unassessed history
 // stay unknown rather than claiming closure. Within each
 // partition, newest requests come first, with message keys breaking ties.
-func BuildInboxBetween(requests []Request, now time.Time) (open, replied, closed, unknown []InboxBetweenRow) {
+func buildInboxBetween(requests []Request, now time.Time) (open, replied, closed, unknown []InboxBetweenRow) {
 	open, replied, closed, unknown = []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}, []InboxBetweenRow{}
 	for _, request := range requests {
 		message := request.Message
@@ -71,7 +71,7 @@ func BuildInboxBetween(requests []Request, now time.Time) (open, replied, closed
 		}
 		if !request.ReplyBy.IsZero() {
 			row.Deadline = clockWords(request.ReplyBy)
-			row.DeadlineAt = request.ReplyBy.Format(time.RFC3339)
+			row.DeadlineAt = request.ReplyBy.UTC().Format(time.RFC3339)
 			row.DeadlineIn = deadlineDistance(request.ReplyBy, now)
 			row.Overdue = request.ReplyBy.Before(now)
 		}

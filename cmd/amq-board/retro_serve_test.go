@@ -201,7 +201,7 @@ func TestServeLoadSyncsAndRendersStoredRetro(t *testing.T) {
 	store, initial := retroServeStore(t)
 	mail := &retroScheduleFakeMail{labels: map[string]bool{}}
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial,
-		retroEnabled: true, retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
+		retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
 	model := cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() {})
 	if model.Retro == nil || model.Retro.View == nil || model.Retro.View.Requests != 1 || !model.RetroRunEnabled {
 		t.Fatalf("served Retro = %+v", model.Retro)
@@ -212,5 +212,16 @@ func TestServeLoadSyncsAndRendersStoredRetro(t *testing.T) {
 	}
 	if len(mail.sent()) != 1 {
 		t.Fatalf("scheduled mail = %v, want one slot", mail.sent())
+	}
+	// Review finding: a corrupt claim was only logged and disappeared from Work > Retro.
+	claim := retroScheduleClaim{Schema: "unsupported", Token: "bad", ClaimedAt: time.Now()}
+	if err := writeRetroScheduleJSON(newRetroScheduleStore(store.Dir).claimPath(), claim); err != nil {
+		t.Fatal(err)
+	}
+	cache = &serveSnapshot{store: &store, now: func() time.Time { return time.Now().AddDate(0, 0, 14) }, generation: initial.Generation, state: initial,
+		retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
+	model = cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() {})
+	if model.Retro == nil || model.Retro.View == nil || model.Retro.View.Requests != 1 || !strings.Contains(model.Retro.Error, "Retro schedule did not run") {
+		t.Fatalf("Retro with corrupt claim = %+v", model.Retro)
 	}
 }

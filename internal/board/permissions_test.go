@@ -139,10 +139,6 @@ func TestAttachToolPermissionsProjectsRootsAnswersAndInbox(t *testing.T) {
 		set.Counts[ToolPermissionRemembered] != 1 || set.Counts[ToolPermissionBlocked] != 1 {
 		t.Fatalf("answer counts = %+v", set.Counts)
 	}
-	if len(set.Filter(ToolPermissionRuleWritten)) != 2 || len(set.Filter(ToolPermissionRemembered)) != 1 ||
-		len(set.Filter(ToolPermissionBlocked)) != 1 || len(set.Filter(ToolPermissionAll)) != 4 {
-		t.Fatalf("filters did not select the decided answers: %+v", set.Items)
-	}
 	if set.Items[0].Project != "beta" || set.Items[0].Answer != ToolPermissionRemembered || set.Items[0].Source != "both" {
 		t.Fatalf("newest row = %+v", set.Items[0])
 	}

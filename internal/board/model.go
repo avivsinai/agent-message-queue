@@ -191,8 +191,8 @@ type Model struct {
 	// and attributed opinions, outside task and work counts.
 	Orders   []StandingOrder `json:"orders"`
 	Requests RequestView     `json:"requests"`
-	// Retro is the stored schedule result. It is loaded without running the
-	// scheduler and never changes machine-readable views.
+	// Retro is the stored schedule result. Static HTML only loads it; serve
+	// syncs the schedule first. It never changes machine-readable views.
 	Retro           *RetroScheduleData `json:"-"`
 	RetroRunEnabled bool               `json:"-"`
 	// Projects is optional companion data attached by a bound store after

@@ -270,7 +270,7 @@ func buildPageOwnerInbox(inbox Inbox, now time.Time) pageOwnerInbox {
 		if !item.Blocking {
 			continue
 		}
-		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Link: "#" + rendered.link(item.ID)})
+		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Link: "#" + rendered.htmlLink(item.ID)})
 	}
 	return out
 }

@@ -173,7 +173,7 @@ func TestBuildInboxBetween(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			open, replied, closed, unknown := BuildInboxBetween(test.requests, inboxBetweenNow)
+			open, replied, closed, unknown := buildInboxBetween(test.requests, inboxBetweenNow)
 			got := inboxBetweenWant{open: inboxBetweenIDs(open), replied: inboxBetweenIDs(replied), closed: inboxBetweenIDs(closed), unknown: inboxBetweenIDs(unknown)}
 			if !slices.Equal(got.open, test.want.open) || !slices.Equal(got.replied, test.want.replied) || !slices.Equal(got.closed, test.want.closed) || !slices.Equal(got.unknown, test.want.unknown) {
 				t.Fatalf("partitions = %+v, want %+v", got, test.want)
