@@ -792,7 +792,7 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, false, true, &result, new(bool))
+				_, _, _, _, err = chooseReconcileBackend(&req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, false, true, &result, new(bool))
 			}
 			if operation == "focus" && err != nil {
 				t.Fatalf("focus returned general error instead of structured action required: %v", err)
