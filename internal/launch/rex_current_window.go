@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 )
 
 // rexSharesTab reports whether the layout lives in the tab of the pane that
@@ -70,7 +72,8 @@ func (s *SeatOpIntent) rexReplaceHadNoEffect(inv rexInventory, id string, bound,
 
 // rebindCloseLauncherRefusal refuses a current_window rebind whose target is
 // one of the panes the close owns. The create must never resolve a launcher
-// after that pane has gone.
+// after that pane has gone. When the target launcher is not a Rex pane, the
+// inherited REX_BLOCK identifies an enclosing Rex pane or proves none exists.
 func rebindCloseLauncherRefusal(placement Placement, binding BindingRecord) error {
 	if placement.Target != PlacementTargetCurrentWindow || placement.LauncherPane == "" || binding.Backend != LauncherRex {
 		return nil
@@ -79,11 +82,18 @@ func rebindCloseLauncherRefusal(placement Placement, binding BindingRecord) erro
 	if err != nil {
 		return err
 	}
-	launcher, err := parseRexID(placement.LauncherPane, "block")
+	launcher := placement.LauncherPane
+	if _, err := parseRexID(launcher, "block"); err != nil {
+		launcher = strings.TrimSpace(os.Getenv("REX_BLOCK"))
+	}
+	launcher, err = parseRexID(launcher, "block")
 	if err != nil {
 		return err
 	}
 	if !slices.Contains(owned, launcher) {
+		if launcher != placement.LauncherPane && os.Getenv("REX_BLOCK") == "" {
+			return errors.New("the launcher cannot prove it is outside the layout that --rebind closes; run the rebind from a pane outside that layout")
+		}
 		return nil
 	}
 	return errors.New("the launcher pane belongs to the layout that --rebind closes; launch again from a pane outside the team")
