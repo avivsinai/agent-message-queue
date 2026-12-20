@@ -283,7 +283,7 @@ func TestDialogIPv4OnlyRenderedDenyRecordsDenial(t *testing.T) {
 	// #2792 review: removing Allow left Deny carrying Allow's option number.
 	f := newSignedDialogFixture(t)
 	f.dialogLive.SignoffReason = board.SignoffIPv4OnlyReason
-	f.dialogLive.Refresh(t.Context(), false)
+	f.dialogLive.Refresh(t.Context())
 	handler := f.dialogLive.Handler("fixture-write-authority", "localhost:1234")
 	pageResponse := httptest.NewRecorder()
 	handler.ServeHTTP(pageResponse,
