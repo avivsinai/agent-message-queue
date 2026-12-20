@@ -751,6 +751,67 @@ func TestLaunchSeatAddAdvancesGeneration(t *testing.T) {
 	}
 }
 
+// Review finding: PR #2770 feedback: the printed retry repeated the old generation and could not finish.
+func TestLaunchSeatAddPrintedRetryUsesCurrentGeneration(t *testing.T) {
+	project, _ := prepareSeatAddCLI(t)
+	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude", generation: binding.EffectiveGeneration(), json: true}
+	preview, err := executeLaunchSeatAdd(launchSeatAddOptions{session: options.session, handle: options.handle, adapter: options.adapter, generation: options.generation, dry: true, json: true})
+	if err != nil || preview.DeclarationDigest == "" {
+		t.Fatalf("retry preview = %+v, error=%v", preview, err)
+	}
+	stateDir, err := launchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := launch.OpenSessionTrustStore(stateDir, project, "", sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Replace(launch.TrustRecord{SemanticDigest: preview.DeclarationDigest}); err != nil {
+		t.Fatal(err)
+	}
+	launchIsTerminal = func() bool { return false }
+	seatAddReconcileCrashHook = func(stage string) error {
+		if stage == "binding_written" {
+			return errors.New("injected crash after binding write")
+		}
+		return nil
+	}
+	t.Cleanup(func() { seatAddReconcileCrashHook = nil })
+	first, firstErr := executeLaunchSeatAdd(options)
+	if firstErr == nil || !first.DeclarationWritten || first.RetryCommand == "" {
+		t.Fatalf("binding crash = %+v, error=%v", first, firstErr)
+	}
+	parts := strings.Fields(first.RetryCommand)
+	if len(parts) < 3 || parts[0] != "amq" || parts[1] != "launch" {
+		t.Fatalf("invalid retry command %q", first.RetryCommand)
+	}
+	seatAddReconcileCrashHook = nil
+	output, stderr, retryErr := captureEnvOutput(t, func() error { return runLaunch(parts[2:]) })
+	var retry launchSeatAddResult
+	if err := json.Unmarshal([]byte(output), &retry); err != nil || retryErr != nil || retry.ExitCode != 0 || retry.DeclarationWritten || retry.RetryCommand != "" {
+		t.Fatalf("printed retry = %s, stderr=%s, error=%v, result=%+v, decode=%v", output, stderr, retryErr, retry, err)
+	}
+	after, err := launch.LoadBinding(root)
+	if err != nil || retry.Generation != after.EffectiveGeneration() {
+		t.Fatalf("retry generation = %q, binding = %+v, error=%v", retry.Generation, after, err)
+	}
+}
+
 // text and JSON must report failures without add or would-add success text.
 func TestLaunchSeatAddMissingBindingReturnsErrorResult(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")

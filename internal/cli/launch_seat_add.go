@@ -351,7 +351,9 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 			return err
 		}
 		request.Config = reloaded
-		result.RetryCommand = seatAddRetryCommand(options)
+		if result.DeclarationWritten {
+			result.RetryCommand = seatAddRetryCommand(options)
+		}
 		rosterRoot := pinned.Base()
 		if _, statErr := pinned.Stat("meta/config.json"); errors.Is(statErr, os.ErrNotExist) {
 			rosterRoot = filepath.Dir(rosterRoot)
