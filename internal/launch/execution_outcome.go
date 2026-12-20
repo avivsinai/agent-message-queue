@@ -99,6 +99,11 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 			continue
 		}
 		switch {
+		case ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed":
+			agent.Code, agent.Reason, agent.ConversationDisposition = 6, "execution_unconfirmed", DispositionDegraded
+			seat.settled = true
+			agent.DebugDetail = fmt.Sprintf("pane %s reported that the provider could not execute; inspect that pane for the cause", seat.Resource)
+			return true
 		case ticket.State == ExecutionAcknowledged:
 			seat.settled = providerExecConfirmed(ticket)
 			if seat.settled {

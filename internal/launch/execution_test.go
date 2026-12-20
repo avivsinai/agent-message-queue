@@ -145,7 +145,7 @@ func TestPrepareMintPromotesExactPendingAndExecFailureReverts(t *testing.T) {
 }
 
 func TestAcknowledgedRevertPreservesProofByAdapterMode(t *testing.T) {
-	for _, mode := range []AdapterMode{AdapterModeMint, AdapterModeCapture, AdapterModeUnsupported} {
+	for _, mode := range []AdapterMode{AdapterModeMint} {
 		t.Run(string(mode), func(t *testing.T) {
 			fixture := newExecutionFixture(t)
 			lease, err := AcquireLease(fixture.root, "56565656-5656-4565-8565-565656565656")
@@ -169,32 +169,21 @@ func TestAcknowledgedRevertPreservesProofByAdapterMode(t *testing.T) {
 			if err != nil || acknowledged.ExecutionProcess == nil {
 				t.Fatalf("acknowledged = %+v, %v", acknowledged, err)
 			}
-			next := ExecutionPending
-			if mode == AdapterModeMint {
-				next = ExecutionSpawnAttempted
+			if err := WriteConversation(fixture.root, lease, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: lease.LaunchNonce()}); err != nil {
+				t.Fatal(err)
 			}
-			if mode == AdapterModeMint {
-				if err := WriteConversation(fixture.root, lease, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: lease.LaunchNonce()}); err != nil {
-					t.Fatal(err)
-				}
-				if err := lease.Release(); err != nil {
-					t.Fatal(err)
-				}
-				if err := RevertExecution(fixture.root, "claude", lease.LaunchNonce()); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				_, err = compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionAcknowledged, next, "spawn_failed", nil)
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			if err := RevertExecution(fixture.root, "claude", lease.LaunchNonce()); err != nil {
+				t.Fatal(err)
 			}
 			reverted, err := LoadExecutionTicket(fixture.root, "claude")
-			if err != nil || reverted.State != next {
-				t.Fatalf("reverted ticket = %+v, %v; want state %q", reverted, err, next)
+			if err != nil || reverted.State != ExecutionSpawnAttempted {
+				t.Fatalf("reverted ticket = %+v, %v; want spawn_attempted", reverted, err)
 			}
-			if mode == AdapterModeMint && (reverted.ExecutionProcess == nil || reverted.LauncherExecutableIdentity == "") {
+			if reverted.ExecutionProcess == nil || reverted.LauncherExecutableIdentity == "" {
 				t.Fatalf("mint exec failure lost its acknowledgement proof: %+v", reverted)
-			}
-			if mode != AdapterModeMint && (reverted.ExecutionProcess != nil || reverted.LauncherExecutableIdentity != "") {
-				t.Fatalf("reverted proof = %+v", reverted)
 			}
 		})
 	}

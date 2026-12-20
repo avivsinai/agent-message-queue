@@ -345,7 +345,7 @@ int main(int argc, char **argv) {
 	stdout, stderr, launchErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
 	var result launch.ReconcileResult
 	if err := json.Unmarshal(stdout, &result); err != nil {
-		t.Fatalf("launch JSON = %s: %v (stderr %s)", stdout, err, stderr)
+		t.Fatalf("launch JSON = %s: %v (stderr %s, launch error %v)", stdout, err, stderr, launchErr)
 	}
 	var exitErr *exec.ExitError
 	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() == 0 ||
