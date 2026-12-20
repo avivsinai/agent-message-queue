@@ -1342,6 +1342,17 @@ change. It never mints a fallback ID and never rewrites the saved conversation
 record. The replacement has fresh execution authority, nonces, ticket, and
 terminal holder; the saved conversation is evidence, not execution authority.
 
+A model-only replacement with `--stop` can stop a live Pi seat through the
+same revision-11 bridge used by `launch close --stop`. The exact session
+generation, a 15-second deadline, an idle TUI, an empty editor, and no open
+extension prompt are required. The bridge checks these facts again immediately
+before shutdown, so a wake that starts a turn refuses with `busy` and does not
+signal Pi. After the native stop, replacement requires a dead bound pane and a
+stale lease for every previous holder; otherwise it returns
+`stop_indeterminate` without continuing to a new generation. Other live
+providers, and ordinary close or replacement without this exact model-resume
+request, retain their existing refusals.
+
 The command and provider remain identical. Only the provider's normal model
 argument and agy reasoning effort may differ. Codex also permits its normal
 `-c model_reasoning_effort=...` argument. Config, permission, wrapper,

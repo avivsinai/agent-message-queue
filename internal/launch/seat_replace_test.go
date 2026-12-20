@@ -28,6 +28,15 @@ func (seatReplaceClaudeAdapter) Capabilities(context.Context) AdapterCapabilitie
 	}
 }
 
+type seatReplacePiAdapter struct{ *PiAdapter }
+
+func (seatReplacePiAdapter) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{
+		Provider: PiProvider, Mode: AdapterModeMint,
+		Available: true, Fresh: true, Resume: true, ProviderVersion: "1.2.0",
+	}
+}
+
 type seatReplaceFixture struct {
 	t               *testing.T
 	req             SeatReplaceRequest
@@ -595,6 +604,107 @@ func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 				t.Fatalf("new execution ticket = %+v, err=%v", ticket, err)
 			}
 		})
+	}
+}
+
+// Review finding: live Pi model replacement had no native conditional-stop
+// path even though the existing close command already proved that path.
+func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
+	f.req.Handle = "coder"
+	providerBin := filepath.Join(filepath.Dir(f.req.AMQPath), "pi")
+	if err := os.WriteFile(providerBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(providerBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.req.Adapters[PiProvider] = seatReplacePiAdapter{NewPiAdapter(PiProvider)}
+	for i := range f.req.Config.Agents {
+		if f.req.Config.Agents[i].Handle == "coder" {
+			f.req.Config.Agents[i].Adapter = PiProvider
+			f.req.Config.Agents[i].Command = []string{PiProvider, "--model", "old"}
+		}
+	}
+	lease, err := AcquireLease(f.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Provider, ticket.ProviderVersion = PiProvider, "1.2.0"
+	ticket.ProviderExecutable, ticket.ProviderExecutableIdentity, err = canonicalFile(providerBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TargetArgv = []string{ticket.ProviderExecutable, "--model", "old", "--session-id", ticket.ConversationID}
+	ticket.DynamicArgv = []DynamicArg{{Index: 4, Kind: DynamicArgConversationID}}
+	if err := WriteExecutionTicket(f.req.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Identity.Provider = PiProvider
+	if err := WriteConversation(f.req.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	declaration := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["pi","--model","old"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(declarationPath, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalCfg := f.req.Config
+	originalCfg.Agents = slices.Clone(originalCfg.Agents)
+	for i := range originalCfg.Agents {
+		originalCfg.Agents[i].Command = slices.Clone(originalCfg.Agents[i].Command)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "provider/new-model", f.req.Config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Model, f.req.ModelEdit, f.req.Config, f.req.DeclarationPath = "provider/new-model", &edit, updated, declarationPath
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return originalCfg, nil }
+	f.req.KeepConversation, f.req.Stop = true, true
+	planned, stopped := false, false
+	previousInspect := inspectProcess
+	defaultRespawn := f.onRespawn
+	f.onRespawn = func(pane, nonce string) string {
+		inspectProcess = previousInspect
+		return defaultRespawn(pane, nonce)
+	}
+	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		planned = true
+		request.Targets[0].StopState = "still_running"
+		return removeStopSeatPlan{apply: func(targets []LayoutCloseTarget, _ func() error) (string, string, error) {
+			stopped = true
+			targets[0].StopState, targets[0].WakeState = "stopped", "retired"
+			pane := f.panes["%11"]
+			pane.dead, pane.deadTime, pane.panePID = true, "12345", 0
+			inspectProcess = func(pid int) processInfo {
+				if pid == 2147483645 {
+					return processInfo{PID: pid, Running: false}
+				}
+				return previousInspect(pid)
+			}
+			return "", "", nil
+		}}, "", "", nil
+	}
+	result := ReplaceSeat(f.req)
+	if !planned || !stopped || result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.StopState != "stopped" ||
+		result.Model != "provider/new-model" || !result.DeclarationReplaced || result.Target.ConversationDisposition != string(DispositionResumed) {
+		why := result.Reason
+		if result.Remedy != nil {
+			why = *result.Remedy
+		}
+		t.Fatalf("native Pi model stop = %+v, planned=%t, stopped=%t, detail=%s", result, planned, stopped, why)
 	}
 }
 

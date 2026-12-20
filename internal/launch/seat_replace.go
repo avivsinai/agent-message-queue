@@ -102,6 +102,12 @@ type SeatReplaceResult struct {
 	declarationEdit     *ModelDeclarationEdit
 }
 
+// nativeModelStop admits only the existing Pi bridge conditional-shutdown path.
+// Model-only validation and trust still run before the stop plan executes.
+func (req SeatReplaceRequest) nativeModelStop(ticket ExecutionTicket) bool {
+	return req.Stop && req.KeepConversation && req.ModelEdit != nil && ticket.Provider == PiProvider
+}
+
 func newSeatReplaceResult(req SeatReplaceRequest) SeatReplaceResult {
 	r := SeatReplaceResult{
 		Schema:            SeatSchema,
@@ -548,8 +554,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 
-	// Verify target seat is exited (live seats refused in Slice 1).
-	if !view.dead {
+	// Live seats stay refused except for the existing native model-stop path.
+	if !view.dead && !req.nativeModelStop(priorTicket) {
 		reason := "seat_live_or_unverified"
 		if req.Stop && hasPriorTicket {
 			reason = StopLiveSeatReason(priorTicket.Provider)
@@ -568,7 +574,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			if state == LeaseStale {
 				continue
 			}
-			if state == LeaseValid {
+			if state == LeaseValid && !req.nativeModelStop(priorTicket) {
 				reason := "seat_live_or_unverified"
 				if req.Stop {
 					reason = StopLiveSeatReason(priorTicket.Provider)
@@ -577,6 +583,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				r.Target.StopState = "still_running"
 				r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before replacing", req.Handle, why))
 				return r
+			}
+			if state == LeaseValid {
+				continue
 			}
 			r.Target.StopState = "unknown"
 			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", req.Handle, why))
@@ -779,6 +788,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			return nil
 		}
 		_, wakeReason, wakeErr := stopPlan.Apply(stopCtx, stopTargets, checkState)
+		r.Target.StopState = stopTargets[0].StopState
 		r.Target.WakeState = stopTargets[0].WakeState
 		if wakeErr != nil {
 			if wakeReason == "" {
@@ -786,6 +796,21 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			}
 			r.refuse(wakeReason, wakeErr.Error())
 			return r
+		}
+		if req.nativeModelStop(priorTicket) {
+			view, viewErr = tmuxBackend.seatView(req.Context, paneID)
+			if viewErr != nil || !view.dead || view.handle != req.Handle || view.layout != binding.LaunchNonce || strconv.Itoa(view.serverPID) != parseTmuxEpoch(binding) {
+				r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove the retained pane exited", req.Handle))
+				return r
+			}
+			for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
+				if holder != nil {
+					if state, why := InspectHolder(*holder); state != LeaseStale {
+						r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove process exit (%s)", req.Handle, why))
+						return r
+					}
+				}
+			}
 		}
 	}
 

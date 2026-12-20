@@ -24,21 +24,22 @@ import (
 )
 
 const (
-	ActionSendHandle     = "send.handle"
-	ActionChangeModel    = "model.change.request"
-	ActionRemoveCoder    = "team.coder.remove.request"
-	ActionCloseSession   = "close.session"
-	ActionResumeSession  = "resume.session"
-	ActionDispatchAssign = "dispatch.assign"
-	ActionDispatchReopen = "dispatch.reopen"
-	ActionDispatchMove   = "dispatch.move"
-	ActionDispatchFinish = "dispatch.finish"
-	ActionGateDeny       = "gate.deny"
-	ActionDialogAnswer   = "dialog.answer"
-	ActionPermlearnBlock = "permlearn.block"
-	ActionPermlearnWrite = "permlearn.write"
-	ActionStartAway      = "away.start"
-	ActionReturnAway     = "away.return"
+	ActionSendHandle         = "send.handle"
+	ActionChangeModel        = "model.change.request"
+	ActionChangeModelExecute = "model.change.execute"
+	ActionRemoveCoder        = "team.coder.remove.request"
+	ActionCloseSession       = "close.session"
+	ActionResumeSession      = "resume.session"
+	ActionDispatchAssign     = "dispatch.assign"
+	ActionDispatchReopen     = "dispatch.reopen"
+	ActionDispatchMove       = "dispatch.move"
+	ActionDispatchFinish     = "dispatch.finish"
+	ActionGateDeny           = "gate.deny"
+	ActionDialogAnswer       = "dialog.answer"
+	ActionPermlearnBlock     = "permlearn.block"
+	ActionPermlearnWrite     = "permlearn.write"
+	ActionStartAway          = "away.start"
+	ActionReturnAway         = "away.return"
 
 	ActionInstructionAccept = "instruction.accept"
 	ActionInstructionDone   = "instruction.done"
@@ -524,7 +525,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"], Context: rawContext}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
-	if q.Action != ActionChangeModel && emptyOptional {
+	if q.Action != ActionChangeModel && q.Action != ActionChangeModelExecute && emptyOptional {
 		return AnswerRequest{}, false
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
@@ -580,6 +581,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, err == nil && request.SchemaVersion == teamCreateSchemaVersionTwo
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
+	case ActionChangeModelExecute:
+		return q, validModelChangeExecutionShape(q)
 	case ActionRemoveCoder:
 		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:

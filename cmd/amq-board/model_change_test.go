@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -72,6 +75,141 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 	return f
+}
+
+// Review finding: the board model-change gap sent a lead question instead of
+// running the existing replacement command once.
+func TestOwnerModelReplacementRunsAtMostOnce(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     launch.SeatReplaceResult
+		commandErr error
+		wantState  string
+		wantReason string
+		wantID     string
+		wantModel  string
+		removeTeam bool
+	}{
+		{name: "replacement commits and replays", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
+			Outcome: "replaced", Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "sg-2", DeclarationReplaced: true,
+			Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}, wantState: board.OwnerActionDone, wantID: "sg-2", wantModel: "fast"},
+		{name: "definite refusal commits and replays", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
+			Outcome: "refused", ExitCode: 1, Reason: "seat_busy", Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 1"), wantState: board.OwnerActionRefused, wantReason: "seat_busy", wantModel: "opus"},
+		{name: "uncertain stop stays pending", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
+			Outcome: "action_required", ExitCode: 6, Reason: "stop_indeterminate", Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 6"), wantState: board.OwnerActionPending, wantReason: "stop_indeterminate", wantModel: "opus"},
+		{name: "team update failure stays pending", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
+			Outcome: "replaced", Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "sg-2", DeclarationReplaced: true,
+			Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}, removeTeam: true,
+			wantState: board.OwnerActionPending, wantReason: "seat replacement succeeded but the team model declaration could not be updated:"},
+	}
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newModelChangeFixture(t)
+			request := board.AnswerRequest{Action: board.ActionChangeModelExecute, ActionID: modelChangeTestID(fmt.Sprintf("%012d", i)),
+				Session: "source", Handle: "source-1", Model: "fast", CurrentModel: "opus", Kind: "execute"}
+			calls := 0
+			exec := func(_ context.Context, _ board.Env, _ string, argv []string, _ io.Reader) ([]byte, error) {
+				calls++
+				want := []string{"amq", "launch", "seat", "replace", "--session", "source", "--handle", "source-1", "--model", "fast", "--keep-conversation", "--stop", "--wait", "15s", "--json"}
+				if !slices.Equal(argv, want) {
+					t.Fatalf("argv = %v, want %v", argv, want)
+				}
+				if test.removeTeam {
+					if err := os.Remove(filepath.Join(f.store.BaseRoot, "extensions", "amq-team", "teams", "source.json")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				raw, err := json.Marshal(test.result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw, test.commandErr
+			}
+			state, err := f.store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := runOwnerActionWithExec(t.Context(), f.store, f.env, state, request, ownerModelReplacementSpec(), exec, func(context.Context) bool { return true })
+			if calls != 1 || len(ownerModelInbox(t, f)) != 0 || !strings.HasPrefix(result.Reason, test.wantReason) || result.ID != test.wantID {
+				t.Fatalf("result = %+v, calls = %d, lead messages = %d", result, calls, len(ownerModelInbox(t, f)))
+			}
+			if test.wantState == board.OwnerActionPending && !result.Indeterminate {
+				t.Fatal("uncertain stop did not return indeterminate")
+			}
+			if !test.removeTeam {
+				records, err := team.List(f.store.BaseRoot)
+				if err != nil || len(records) != 1 || records[0].Coders[0].Model != test.wantModel {
+					t.Fatalf("team model after replacement = %+v, want %q, err = %v", records, test.wantModel, err)
+				}
+			}
+			saved, found, err := f.store.ReadOwnerAction(request.ActionID)
+			if err != nil || !found || saved.State != test.wantState {
+				t.Fatalf("saved = %+v, found = %v, err = %v", saved, found, err)
+			}
+			replacement, ok := board.DecodeOwnerModelReplacement(saved.Payload)
+			if !ok || replacement.Handle != "source-1" || replacement.Model != "fast" {
+				t.Fatalf("replacement payload = %+v, ok = %v", replacement, ok)
+			}
+			replay := runOwnerActionWithExec(t.Context(), f.store, f.env, state, request, ownerModelReplacementSpec(), exec, func(context.Context) bool { return true })
+			if calls != 1 || !replay.Replayed && test.wantState != board.OwnerActionPending {
+				t.Fatalf("replay = %+v, calls = %d", replay, calls)
+			}
+			if test.wantState == board.OwnerActionPending && !replay.Indeterminate {
+				t.Fatal("pending replacement retried or reported success")
+			}
+		})
+	}
+}
+
+func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
+	f := newModelChangeFixture(t)
+	configDir := filepath.Join(f.projectDir, ".amq")
+	if err := os.MkdirAll(filepath.Join(configDir, "roles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := []byte(`{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume"}`)
+	for _, name := range []string{"lead", "coder"} {
+		if err := os.WriteFile(filepath.Join(configDir, "roles", name+".json"), role, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config, _ := json.Marshal(map[string]any{"schema": 1, "default_session": "source", "agents": []map[string]any{{"handle": "source-lead", "role": "lead"}, {"handle": "source-1", "role": "coder"}}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherCommands}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.local.json"), local, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := modelChangeTestID("333333333333")
+	body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus"}`, id)
+	response := f.serve(f.request(body))
+	if response.Code != http.StatusConflict {
+		t.Fatalf("replacement without a saved conversation: HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Reason == "" || result.Indeterminate {
+		t.Fatalf("replacement result: %+v, %v", result, err)
+	}
+	if len(ownerModelInbox(t, f)) != 0 {
+		t.Fatal("replacement sent a lead question")
+	}
+	records, err := team.List(f.store.BaseRoot)
+	if err != nil || len(records) != 1 || records[0].Coders[0].Model != "opus" {
+		t.Fatalf("refused replacement changed the team declaration: %+v, %v", records, err)
+	}
+	saved, found, err := f.store.ReadOwnerAction(id)
+	if err != nil || !found || saved.State != board.OwnerActionRefused || saved.ModelChange != nil || len(saved.Payload) == 0 {
+		t.Fatalf("saved replacement: %+v, %v, %v", saved, found, err)
+	}
+	replay := f.serve(f.request(body))
+	var replayed board.AnswerResult
+	if err := json.Unmarshal(replay.Body.Bytes(), &replayed); err != nil || replay.Code != http.StatusConflict || !replayed.Replayed || replayed.Reason != result.Reason {
+		t.Fatalf("replay: HTTP %d, %+v, %v", replay.Code, replayed, err)
+	}
+	if len(ownerModelInbox(t, f)) != 0 {
+		t.Fatal("replayed replacement sent a lead question")
+	}
 }
 
 func TestOwnerModelChangeSendsAndReplays(t *testing.T) {

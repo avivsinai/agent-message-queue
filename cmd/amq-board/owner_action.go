@@ -34,6 +34,7 @@ type ownerActionOutcome struct {
 	state    string
 	terminal bool
 	commit   bool
+	payload  json.RawMessage
 }
 
 // ownerActionSpec defines one allowlisted owner-action kind executed through
@@ -67,6 +68,12 @@ func execPinnedOwnerAMQ(ctx context.Context, pinned board.Env, dir string, argv 
 // allowlistedOwnerArgv verifies that an owner action executes only a fixed,
 // non-shell AMQ subcommand acting as the reserved human owner (--me user).
 func allowlistedOwnerArgv(argv []string) bool {
+	if len(argv) == 15 && argv[0] == "amq" && argv[1] == "launch" && argv[2] == "seat" && argv[3] == "replace" &&
+		argv[4] == "--session" && argv[5] != "" && argv[6] == "--handle" && argv[7] != "" &&
+		argv[8] == "--model" && argv[9] != "" && argv[10] == "--keep-conversation" && argv[11] == "--stop" &&
+		argv[12] == "--wait" && argv[13] == "15s" && argv[14] == "--json" {
+		return true
+	}
 	if len(argv) < 4 || argv[0] != "amq" {
 		return false
 	}
@@ -238,7 +245,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 			return refuse("owner instructions are unavailable")
 		}
 	}
-	if q.Action == board.ActionChangeModel {
+	if q.Action == board.ActionChangeModel || q.Action == board.ActionChangeModelExecute {
 		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 		if !recovering {
 			if _, err := board.SelectView(ctx, "coders", state, &projection, false); err != nil {
@@ -360,7 +367,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		outcome = spec.interpret(q, plan, raw, cmdErr)
 	}
 	if outcome.commit {
-		if err := store.CommitOwnerAction(q, board.OwnerActionPending, outcome.state, outcome.result, nil, outcome.terminal); err != nil {
+		if err := store.CommitOwnerAction(q, board.OwnerActionPending, outcome.state, outcome.result, outcome.payload, outcome.terminal); err != nil {
 			return uncertainAt(plan.root, plan.thread, "action completed but its result could not be saved")
 		}
 		return outcome.result

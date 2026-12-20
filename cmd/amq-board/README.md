@@ -882,7 +882,7 @@ unavailable.
 With authenticated browser write authority, a coder's row in Team → Agents
 offers `Change model`. Unknown roles, coordinators, leads and teams without one
 declared lead have no controls. The narrow-card layout stacks the selector and
-its `Ask to set the model` button without dropping access on a phone.
+its `Change model` button without dropping access on a phone.
 
 A declared coder row also offers `Ask to remove <handle>`. This sends a fixed
 question to the current team lead. The lead must stop the seat and confirm in
@@ -914,29 +914,37 @@ an action. An open team record supplies the displayed current alias through
 applies. A missing, closed or changed declaration refuses with HTTP 409 before
 a journal reservation exists.
 
-The action updates only that seat's `Seat.Model` through `team.EnsureRecord`,
-which appends the change to `team.ModelAt` history. The old model remains in
-force before the change time. Clearing a model is not offered. A known local
-write failure saves a terminal refusal, not an indeterminate delivery. The
-action then sends one lead question with literal stdin and a fixed action-ID
-marker. It does not restart the seat or change the running provider.
+The action runs one `amq launch seat replace --session <session> --handle
+<handle> --model <alias> --keep-conversation --stop --wait 15s --json`. It does
+not send the lead a model-change question. After a confirmed replacement, it
+updates only that seat's `Seat.Model` through `team.EnsureRecord`, which
+appends the change to `team.ModelAt` history. The old model remains in force
+before the change time. Clearing a model is not offered. A definite refusal
+leaves the team record unchanged. If the seat replaced but the team record
+update failed, the action stays indeterminate and never retries blindly.
 
-A matching saved outbox report shows `Requested <alias> from <lead>`; a replay
-does not send another question. If the declaration is already in history but
-the journal is pending, an identical retry reads the exact local thread. The
-matching action marker completes the saved result without a new history entry
-or message. If its history ends at the target and no matching marker exists,
-retry sends only the missing notification. Other pending states remain unknown;
-there is no blind duplicate execution. A declaration change is not proof that
-the provider's reported model IDs changed.
+A live Pi seat uses the existing native conditional stop: exact generation,
+idle TUI, empty editor, no extension prompt, and a fresh recheck immediately
+before shutdown. A wake that starts a turn refuses without stopping Pi. The
+replacement also requires a dead old pane and stale old-holder leases before
+it resumes the saved conversation. Other live providers keep their existing
+refusals; exited supported seats use the ordinary exact-ID resume path.
 
-The owner's durable journal preserves the request fingerprint and checked
-scope, never owner prose. Changed reuse of an action ID is refused.
-Pending or ambiguous delivery shows `Result unknown; inspect saved thread`.
-Its saved status shows `Answer arrives in thread <thread>` with only the AMQ
-thread ID, never a local command or base-root path. Corrupt journal state
-disables new requests and reports that model requests were not read. Static
-HTML has no model-change forms or execution authority.
+A committed result shows `Replaced with <alias>; conversation resumed`; an
+identical replay does not run the command again. A definite refusal also
+replays without another command. A pending or ambiguous replacement stays
+indeterminate and never retries blindly. A declaration change is not proof
+that the provider's reported model IDs changed.
+
+The owner's durable journal preserves the request fingerprint, checked scope,
+and replacement payload, never owner prose. Changed reuse of an action ID is
+refused. Pending or ambiguous replacement shows `Result unknown; inspect the
+seat and replacement journal`. Legacy `model.change.request` journals remain
+readable and retain their original lead-question behavior. Released readers
+ignore replacement records because they use the existing generic payload with
+no legacy `model_change` field. Corrupt journal state disables new requests
+and reports that model requests were not read. Static HTML has no model-change
+forms or execution authority.
 
 ## Cost
 

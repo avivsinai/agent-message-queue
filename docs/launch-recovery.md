@@ -311,6 +311,14 @@ retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
 
+`amq launch seat replace --keep-conversation --model <alias> --stop` reuses
+that native Pi stop for a model-only replacement. The bridge rechecks idle,
+generation, editor, and prompt state before shutdown. Replacement then proves
+the old pane dead and every old holder's lease stale before resuming the saved
+conversation. A newly busy seat returns `busy`; uncertain stop evidence returns
+`stop_indeterminate`. This does not enable live stops for other providers or
+for ordinary model-independent replacement.
+
 Add `--remove-worktrees` to audit the exact working directories in the closed
 seats' execution tickets after the close and lease release succeed. A linked
 worktree is considered only when the audit proves it merged into origin's

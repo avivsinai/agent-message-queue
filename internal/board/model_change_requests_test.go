@@ -15,6 +15,15 @@ func TestModelChangeDecoderAndAliasValidation(t *testing.T) {
 	if !ValidateModelChange(valid) {
 		t.Fatal("a fixed-form change was rejected")
 	}
+	execution := valid
+	execution.Action, execution.Kind = ActionChangeModelExecute, "execute"
+	if !ValidateModelChangeExecution(execution) {
+		t.Fatal("a fixed-form replacement was rejected")
+	}
+	execution.Payload = `{"operation":"seat_replace"}`
+	if ValidateModelChangeExecution(execution) {
+		t.Fatal("the browser supplied its own execution payload")
+	}
 	control := valid
 	control.Model = "fast\n"
 	if ValidateModelChange(control) {
@@ -77,6 +86,38 @@ func TestModelChangeJournalChecksRecipientAndSeparatesRequestFromModel(t *testin
 	}
 	if strings.Contains(string(raw), q.Text) {
 		t.Fatal("the request journal persisted the optional owner note")
+	}
+}
+
+// Review finding: execution records must remain readable without changing the
+// released model-request reader's journal contract.
+func TestModelReplacementJournalUsesGenericPayload(t *testing.T) {
+	store := Store{BaseRoot: "/authenticated/base", Dir: t.TempDir()}
+	q := AnswerRequest{Action: ActionChangeModelExecute, ActionID: ownerSendStoreActionID("112233445566"), Session: "team-one", Handle: "coder", Kind: "execute", Model: "fast", CurrentModel: "opus"}
+	payload, err := json.Marshal(OwnerModelReplacement{Operation: OwnerModelReplacementOperation, Session: q.Session, Handle: q.Handle, Model: q.Model, CurrentModel: q.CurrentModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Payload = string(payload)
+	if _, replay, err := store.ReserveOwnerAction(q, OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve: %v %v", err, replay)
+	}
+	result := AnswerResult{ActionID: q.ActionID, ID: "sg-2", Recipient: q.Handle}
+	if err := store.CommitOwnerAction(q, OwnerActionPending, OwnerActionDone, result, payload, true); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || record.ModelChange != nil {
+		t.Fatalf("execution record changed released-reader shape: %+v %v %v", record, found, err)
+	}
+	requests, err := store.readModelChanges()
+	if err != nil || len(requests) != 1 || requests[0].State != "replaced" || requests[0].Model != "fast" {
+		t.Fatalf("read replacement: %+v %v", requests, err)
+	}
+	rows := []CoderRow{{Session: q.Session, Handle: q.Handle}}
+	attachModelRequests(rows, requests)
+	if rows[0].ModelRequest == nil || rows[0].ModelRequest.State != "replaced" {
+		t.Fatalf("replacement did not attach to its coder: %+v", rows[0])
 	}
 }
 
@@ -169,7 +210,7 @@ func TestModelChangeRequestVisibilityAndJournalFailure(t *testing.T) {
 	if !strings.Contains(page, `data-write-token="fixture-authority"`) || strings.Count(page, `class="coders-change-form"`) != 5 {
 		t.Fatalf("declared model choices did not produce only authenticated team controls: %d", strings.Count(page, `class="coders-change-form"`))
 	}
-	if strings.Count(page, `data-model-change-open type="button"`) != 6 || !strings.Contains(page, "Ask to set the model") {
+	if strings.Count(page, `data-model-change-open type="button"`) != 6 || !strings.Contains(page, ">Change model</button>") {
 		t.Fatalf("toggle availability or reference label is wrong: %d", strings.Count(page, `data-model-change-open type="button"`))
 	}
 	if !strings.Contains(page, "New model for coder-five") || !strings.Contains(page, "The team declaration has no other model for this seat.") {

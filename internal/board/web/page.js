@@ -1023,7 +1023,7 @@
       button.setAttribute("aria-busy", "true");
       form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
       var requested = target.value;
-      var payload = {action: "model.change.request", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "question", model: target.value};
+      var payload = {action: "model.change.execute", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "execute", model: target.value};
       if (form.dataset.session) { payload.session = form.dataset.session; }
       if (form.dataset.currentModel) { payload.current_model = form.dataset.currentModel; }
       report("Sending request…", false);
@@ -1032,7 +1032,7 @@
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.id) {
           form.dataset.delivery = "sent";
-          report("Requested " + requested + " from " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". Model changes require new declared and reported model facts.", false);
+          report("Replaced with " + requested + " for " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". The saved conversation resumed; reported model IDs confirm the running model.", false);
           delete form.dataset.actionId;
           delete form.dataset.draft;
           clearModel(form);
