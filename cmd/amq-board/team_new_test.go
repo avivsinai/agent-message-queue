@@ -122,6 +122,13 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	if exitcode.GetExitCode(err) != 2 || err.Error() != wantReservedError {
 		t.Fatalf("reserved derived name error = %v, want %q", err, wantReservedError)
 	}
+	// Review finding on #2791: a repository aliased threads derived a team
+	// (session) name the queue owns.
+	const wantThreadsError = `team name "threads" is reserved; pass --name`
+	_, err = teamNewRequest(teamNewOptions{coders: -1}, defaults, true, board.TeamRepository{Name: "threads"})
+	if exitcode.GetExitCode(err) != 2 || err.Error() != wantThreadsError {
+		t.Fatalf("reserved session name error = %v, want %q", err, wantThreadsError)
+	}
 	// Review finding: --coders 0 with saved coder defaults said "require
 	// --coders" although --coders was given.
 	_, err = teamNewRequest(teamNewOptions{coders: 0, harness: "codex"}, defaults, true, repository)
