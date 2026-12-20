@@ -140,8 +140,8 @@ type DeliveryOptions struct {
 	// MirrorPeerSession delivers a cross-project send from a session root to
 	// the peer's session of the same name.
 	MirrorPeerSession bool
-	// SourceBaseRoot is the validated explicit --from-session base. It proves
-	// same-base routing for a custom base without requiring an ancestor .amqrc.
+	// SourceBaseRoot is a validated source base. It proves same-base routing
+	// for a base or direct child without requiring an ancestor .amqrc.
 	SourceBaseRoot string
 }
 
@@ -207,7 +207,7 @@ func (w Walker) PlanDelivery(sourceRoot, targetProject, targetSession string, op
 		}
 		plan.TargetSession = normalized
 		baseRoot, known := w.ClassifyRootWithEvidence(sourceRoot)
-		if baseRoot == "" && !known && w.IsSessionRootUnderBase(sourceRoot, opts.SourceBaseRoot) {
+		if baseRoot == "" && !known && w.isBaseOrSessionRoot(sourceRoot, opts.SourceBaseRoot) {
 			baseRoot = w.ResolveRoot(opts.SourceBaseRoot)
 		}
 		if baseRoot == "" {

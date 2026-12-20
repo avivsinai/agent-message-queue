@@ -1,0 +1,368 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+)
+
+func writeCLIStandingOrderBundle(t *testing.T, bundle instruction.ImportBundle) (string, string) {
+	t.Helper()
+	data, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "orders.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, instruction.Digest(string(data))
+}
+
+func syntheticStandingOrderBundle() instruction.ImportBundle {
+	raw := `{"source":"synthetic"}`
+	return instruction.ImportBundle{
+		Schema: instruction.ImportSchemaV2,
+		Source: instruction.ImportSource{System: "example", Snapshot: "source-1", ExportedAt: "2026-01-02T03:04:05Z"},
+		Records: []instruction.ImportRecord{{
+			Kind: instruction.ImportKindStandingOrder, LegacyID: "S7", Number: 7,
+			CreatedAt: "2026-01-01T00:00:00Z", RecordKind: instruction.TypeStandingOrder, State: "active",
+			Words: "Keep every diff tested.", Scope: "role:lead",
+			SourceRecord: raw, SourceRecordSHA256: instruction.Digest(raw),
+		}},
+	}
+}
+
+func newCLIStandingOrderRoot(t *testing.T) string {
+	t.Helper()
+	root := newCLIImportRoot(t)
+	configureSendTestRoot(t, root, "user", "synthetic-lead", "synthetic-coder")
+	for _, seat := range []string{"synthetic-lead", "synthetic-coder"} {
+		if err := fsq.EnsureAgentDirs(root, seat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRulesChangeIdentity(t, root, "synthetic-lead", "lead")
+	writeRulesChangeIdentity(t, root, "synthetic-coder", "coder")
+	return root
+}
+
+func standingOrderInboxMessages(t *testing.T, root, seat string) int {
+	t.Helper()
+	count := 0
+	for _, message := range rulesChangeInboxMessages(t, root, seat) {
+		if message.Header.Thread == "standing-orders" {
+			count++
+		}
+	}
+	return count
+}
+
+func runCLIStandingOrderImport(t *testing.T, root, bundlePath, digest string, dryRun bool) {
+	t.Helper()
+	args := []string{"import", "--root", root, "--from", bundlePath, "--expect-sha256", digest, "--json"}
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	var runErr error
+	_, stderr := captureOutput(t, func() error {
+		runErr = runInstruction(args)
+		return runErr
+	})
+	if runErr != nil {
+		t.Fatalf("standing-order import: %v, stderr %q", runErr, stderr)
+	}
+}
+
+func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+
+	bundle.Source.Snapshot = "source-2"
+	bundle.Records[0].State = "withdrawn"
+	bundle.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
+	closedPath, closedDigest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, closedPath, closedDigest, false)
+	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 2 {
+		t.Fatalf("notices after withdrawal = %d, want add and withdrawal", got)
+	}
+	read, err := readStandingOrders(root, "synthetic-lead", "", time.Now(), false)
+	if err != nil || len(read.orders) != 0 {
+		t.Fatalf("orders after withdrawal = %#v, %v", read.orders, err)
+	}
+	messages := rulesChangeInboxMessages(t, root, "synthetic-lead")
+	withdrawals := 0
+	for _, message := range messages {
+		if message.Header.Thread == "standing-orders" && message.Header.Subject == "Standing order withdrawn" {
+			withdrawals++
+			if message.Header.Notify != "passive" || message.Header.Priority != "low" || len(message.Header.Refs) != 1 {
+				t.Fatalf("withdrawal notice = %#v", message)
+			}
+		}
+	}
+	if withdrawals != 1 {
+		t.Fatalf("withdrawal notices = %d, want 1", withdrawals)
+	}
+	beforeReplay := cliImportFileList(t, root)
+	runCLIStandingOrderImport(t, root, closedPath, closedDigest, false)
+	if after := cliImportFileList(t, root); after != beforeReplay || standingOrderInboxMessages(t, root, "synthetic-lead") != 2 {
+		t.Fatal("withdrawal replay created a file or duplicate notice")
+	}
+
+	fresh := newCLIStandingOrderRoot(t)
+	runCLIStandingOrderImport(t, fresh, closedPath, closedDigest, false)
+	if got := standingOrderInboxMessages(t, fresh, "synthetic-lead"); got != 0 {
+		t.Fatalf("fresh closed history notices = %d, want 0", got)
+	}
+}
+
+func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	root := reopenCLIImportRoot(t, rootPath)
+	plan, err := instruction.PlanImport(root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignments, err := instruction.ImportAssignments(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := instruction.ImportObservedMaxima(plan)
+	if err := displayid.Reserve(root, digest, assignments, observed); err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.CommitImport(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := displayid.ImportBatch(root, digest, assignments, observed); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 0 {
+		t.Fatal("crash fixture delivered an addition notice")
+	}
+	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 1 {
+		t.Fatalf("resumed addition notices = %d, want 1", got)
+	}
+
+	bundle.Source.Snapshot = "source-2"
+	bundle.Records[0].State = "withdrawn"
+	bundle.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
+	closedPath, closedDigest := writeCLIStandingOrderBundle(t, bundle)
+	root = reopenCLIImportRoot(t, rootPath)
+	closedPlan, err := instruction.PlanImport(root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAssignments, err := instruction.ImportAssignments(closedPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := displayid.Reserve(root, closedDigest, closedAssignments, instruction.ImportObservedMaxima(closedPlan)); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := deliverStandingOrderNotices(rootPath, closedPlan, bundle, "withdraw"); err != nil {
+		t.Fatal(err)
+	}
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 2 {
+		t.Fatalf("pre-commit withdrawal notices = %d, want 2 total", got)
+	}
+	runCLIStandingOrderImport(t, rootPath, closedPath, closedDigest, false)
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 2 {
+		t.Fatalf("resumed withdrawal notices = %d, want 2 total", got)
+	}
+	read, err := readStandingOrders(rootPath, "synthetic-lead", "", time.Now(), false)
+	if err != nil || len(read.orders) != 0 {
+		t.Fatalf("orders after resumed withdrawal = %#v, %v", read.orders, err)
+	}
+}
+
+func TestStandingOrderImportSessionScopeDeliversOnlyToNamedSession(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIStandingOrderRoot(t)
+	_, stderr := captureOutput(t, func() error {
+		return runSession([]string{"create", "alpha", "--root", root, "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("session create stderr = %q", stderr)
+	}
+	sessionRoot := filepath.Join(root, "alpha")
+	configureSendTestRoot(t, sessionRoot, "user", "synthetic-alpha")
+	if err := fsq.EnsureAgentDirs(sessionRoot, "synthetic-alpha"); err != nil {
+		t.Fatal(err)
+	}
+	writeRulesChangeIdentity(t, sessionRoot, "synthetic-alpha", "lead")
+	bundle := syntheticStandingOrderBundle()
+	bundle.Records[0].Scope = "session:alpha"
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	if got := standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha"); got != 1 {
+		t.Fatalf("session notices = %d, want 1", got)
+	}
+	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 0 {
+		t.Fatalf("base notices = %d, want 0", got)
+	}
+	setOptionalEnv(t, envBaseRoot, root, true)
+	read, err := readStandingOrders(sessionRoot, "synthetic-alpha", "alpha", time.Now(), false)
+	if err != nil || len(read.orders) != 1 || read.orders[0].AudienceSession != "alpha" {
+		t.Fatalf("session SessionStart orders = %#v, %v", read.orders, err)
+	}
+	setOptionalEnv(t, envBaseRoot, "", false)
+	beforeReplay := cliImportFileList(t, root)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	if after := cliImportFileList(t, root); after != beforeReplay || standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha") != 1 {
+		t.Fatal("session replay created a file or duplicate notice")
+	}
+}
+
+func TestStandingOrderImportSourceOnlyRecordsAdvanceNumberingWithoutDelivery(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundle.Records[0].Gate = "synthetic.gate"
+	project := bundle.Records[0]
+	project.LegacyID, project.Number, project.Scope, project.Gate = "S8", 8, "project:example", ""
+	bundle.Records = append(bundle.Records, project)
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, "user"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("source-only owner messages = %v, %v", entries, err)
+	}
+	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 0 {
+		t.Fatalf("source-only notices = %d, want 0", got)
+	}
+	beforeReplay := cliImportFileList(t, root)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	if after := cliImportFileList(t, root); after != beforeReplay {
+		t.Fatal("source-only replay changed the root")
+	}
+
+	sent := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "user", "--allow-self",
+		"--kind", "decision", "--thread", "standing-orders", "--labels", "standing-order", "--body", "native after skipped IDs", "--json")
+	stdout, _, err := runDisplayInstruction(t, "show", "S9", "--root", root, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var show struct {
+		Record struct {
+			MessageID string `json:"message_id"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil || show.Record.MessageID != sent["id"] {
+		t.Fatalf("next native standing order = %s, sent %v", stdout, sent["id"])
+	}
+}
+
+func TestInstructionImportActivatesCurrentStandingOrderWithoutDuplicateReplay(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+
+	ordinaryBefore := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "synthetic-lead",
+		"--kind", "status", "--notify", "passive", "--body", "ordinary before", "--json")
+	beforeID, _ := ordinaryBefore["id"].(string)
+	if strings.Contains(beforeID, "_import_") {
+		t.Fatalf("ordinary send ID changed: %q", beforeID)
+	}
+	beforeDryRun := cliImportFileList(t, root)
+	var dryRun struct {
+		Counts  map[string]int `json:"counts"`
+		Records []struct {
+			Scope        string `json:"scope"`
+			Disposition  string `json:"disposition"`
+			NoticeCount  int    `json:"notice_count"`
+			CanonicalID  string `json:"canonical_id"`
+			WithdrawalID string `json:"withdrawal_id"`
+		} `json:"records"`
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"import", "--root", root, "--from", bundlePath, "--expect-sha256", digest, "--dry-run", "--json"})
+	})
+	if stderr != "" || json.Unmarshal([]byte(stdout), &dryRun) != nil {
+		t.Fatalf("dry-run = %s, stderr %q", stdout, stderr)
+	}
+	if dryRun.Counts["notices"] != 1 || len(dryRun.Records) != 1 || dryRun.Records[0].Scope != "role:lead" ||
+		dryRun.Records[0].Disposition != "active" || dryRun.Records[0].NoticeCount != 1 || dryRun.Records[0].CanonicalID == "" {
+		t.Fatalf("dry-run result = %#v", dryRun)
+	}
+	if after := cliImportFileList(t, root); after != beforeDryRun {
+		t.Fatal("dry-run changed the root")
+	}
+
+	var runErr error
+	stdout, stderr = captureOutput(t, func() error {
+		runErr = runInstruction([]string{"import", "--root", root, "--from", bundlePath, "--expect-sha256", digest, "--json"})
+		return runErr
+	})
+	if runErr != nil {
+		t.Fatalf("import: %v, stderr %q", runErr, stderr)
+	}
+	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 1 {
+		t.Fatalf("lead standing notices = %d, want 1", got)
+	}
+	if got := standingOrderInboxMessages(t, root, "synthetic-coder"); got != 0 {
+		t.Fatalf("coder standing notices = %d, want 0", got)
+	}
+	messages := rulesChangeInboxMessages(t, root, "synthetic-lead")
+	var noticeFound bool
+	for _, message := range messages {
+		if message.Header.Thread != "standing-orders" {
+			continue
+		}
+		noticeFound = true
+		if message.Header.Notify != "passive" || message.Header.Priority != "low" || message.Header.Kind != "status" || message.Body != "Keep every diff tested.\n" {
+			t.Fatalf("notice = %#v", message)
+		}
+	}
+	if !noticeFound {
+		t.Fatal("standing-order notice is missing")
+	}
+	read, err := readStandingOrders(root, "synthetic-lead", "", time.Now(), false)
+	if err != nil || len(read.orders) != 1 || read.orders[0].Body != "Keep every diff tested.\n" {
+		t.Fatalf("SessionStart orders = %#v, %v", read.orders, err)
+	}
+
+	beforeReplay := cliImportFileList(t, root)
+	_, stderr = captureOutput(t, func() error {
+		runErr = runInstruction([]string{"import", "--root", root, "--from", bundlePath, "--expect-sha256", digest, "--json"})
+		return runErr
+	})
+	if runErr != nil {
+		t.Fatalf("replay: %v, stderr %q", runErr, stderr)
+	}
+	if after := cliImportFileList(t, root); after != beforeReplay || standingOrderInboxMessages(t, root, "synthetic-lead") != 1 {
+		t.Fatal("replay created a file or duplicate notice")
+	}
+	ordinaryAfter := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "synthetic-lead",
+		"--kind", "status", "--notify", "passive", "--body", "ordinary after", "--json")
+	afterID, _ := ordinaryAfter["id"].(string)
+	if strings.Contains(afterID, "_import_") || afterID == beforeID {
+		t.Fatalf("ordinary IDs after import = before %q, after %q", beforeID, afterID)
+	}
+}

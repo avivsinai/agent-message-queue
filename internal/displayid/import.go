@@ -31,7 +31,7 @@ type assignmentIdentity struct {
 
 // Reserve marks one complete import bundle pending before any canonical
 // record is committed. Native allocation defers until completion.
-func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment) error {
+func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, observed map[Kind]uint64) error {
 	digest, err := importDigest(digest)
 	if err != nil {
 		return err
@@ -45,7 +45,8 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment) er
 		if err != nil {
 			return err
 		}
-		if !doc.ImportPending && assignmentsPresent(doc, assignments) {
+		mergeObservedMaxima(maxima, observed)
+		if !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) {
 			return nil
 		}
 		if doc.ImportPending {
@@ -73,7 +74,7 @@ func assignmentsPresent(doc writerDocument, assignments []Assignment) bool {
 
 // ImportBatch validates the pending digest and commits aliases, counters, and
 // pending=false in one rename.
-func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment) error {
+func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment, observed map[Kind]uint64) error {
 	digest, err := importDigest(digest)
 	if err != nil {
 		return err
@@ -83,7 +84,7 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		if err != nil {
 			return err
 		}
-		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) {
+		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) {
 			return nil
 		}
 		if !found || !doc.ImportPending || doc.ImportBatch == nil {
@@ -96,6 +97,7 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		if err != nil {
 			return err
 		}
+		mergeObservedMaxima(maxima, observed)
 		if !equalMaxima(doc.ImportBatch.Max, maxima) {
 			return errorf("collision", "import_batch_mismatch", "%s", digest)
 		}
@@ -114,6 +116,23 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		doc.ImportBatch = nil
 		return writeImportWriter(base, raw, doc)
 	})
+}
+
+func observedCovered(next map[string]uint64, observed map[Kind]uint64) bool {
+	for kind, number := range observed {
+		if next[string(kind)] <= number {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeObservedMaxima(maxima, observed map[Kind]uint64) {
+	for kind, number := range observed {
+		if (kind == KindOwnerRecord || kind == KindStandingOrder) && number > maxima[kind] {
+			maxima[kind] = number
+		}
+	}
 }
 
 func importDigest(value string) (string, error) {

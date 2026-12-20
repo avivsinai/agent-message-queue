@@ -40,7 +40,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 }
 
 func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMessage, deliver func(outgoingMessage) error) error {
-	return planSendStep(args, afterBodyRead, deliver == nil, true, func(m outgoingMessage) error {
+	return planSendStep(args, afterBodyRead, deliver == nil, true, "", func(m outgoingMessage) error {
 		if outer != nil {
 			if outer.admission == nil || !os.SameFile(outer.deliveryFS.FileInfo(), m.deliveryFS.FileInfo()) || !os.SameFile(outer.sourceFS.FileInfo(), m.sourceFS.FileInfo()) {
 				return ContextMismatchError("dispatch queue changed")
@@ -54,7 +54,7 @@ func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMes
 
 // planSendStep keeps both capabilities open so a multi-leg operation can
 // admit all its routes together before acquiring any domain locks.
-func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, deliver func(outgoingMessage) error) error {
+func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, sourceBaseRoot string, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -309,7 +309,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		}
 	}
 	sourceProject := ""
-	fromSessionBase := ""
+	fromSessionBase := sourceBaseRoot
 	if fromSession != "" {
 		if targetProject != "" {
 			return UsageError("--from-session is not supported with --project")

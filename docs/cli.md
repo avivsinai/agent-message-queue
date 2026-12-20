@@ -2073,9 +2073,9 @@ $ amq instruction import --help
 Usage:
   amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]
 
-Validate or import inert owner history into the base root.
-The owner terminal and exact bundle digest are required. Imported records remain unverified history.
-Without --dry-run, canonical records commit before their aliases. Rerun the same bundle after an interrupted import.
+Validate or import owner history and standing orders into the base root.
+The owner terminal and exact bundle digest are required. Imported owner records remain unverified history; active standing orders are advisory.
+Without --dry-run, canonical records commit before their aliases and targeted passive notices. Rerun the same bundle after an interrupted import.
 
 Options:
   -dry-run

@@ -40,17 +40,17 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := Digest(encodeImportBundle(t, bundle))
-	if err := displayid.Reserve(clean.root, digest, assignments); err != nil {
+	if err := displayid.Reserve(clean.root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitImport(clean.root, plan); err != nil {
 		t.Fatal(err)
 	}
-	if err := displayid.ImportBatch(clean.root, digest, assignments); err != nil {
+	if err := displayid.ImportBatch(clean.root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := displayid.Reserve(crashed.root, digest, assignments); err != nil {
+	if err := displayid.Reserve(crashed.root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitImport(crashed.root, plan); err != nil {
@@ -64,13 +64,13 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := displayid.Reserve(crashed.root, digest, resumedAssignments); err != nil {
+	if err := displayid.Reserve(crashed.root, digest, resumedAssignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitImport(crashed.root, resumed); err != nil {
 		t.Fatal(err)
 	}
-	if err := displayid.ImportBatch(crashed.root, digest, resumedAssignments); err != nil {
+	if err := displayid.ImportBatch(crashed.root, digest, resumedAssignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := importCommittedFiles(t, crashed.root), importCommittedFiles(t, clean.root); !reflect.DeepEqual(got, want) {

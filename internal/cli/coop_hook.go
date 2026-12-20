@@ -271,6 +271,10 @@ type standingOrderRead struct {
 const standingOrderCacheScanMargin = 5 * time.Minute
 
 func readStandingOrders(root, me, session string, now time.Time, writeCache bool) (standingOrderRead, error) {
+	return readStandingOrdersScan(root, me, session, now, writeCache, false)
+}
+
+func readStandingOrdersScan(root, me, session string, now time.Time, writeCache, fullScan bool) (standingOrderRead, error) {
 	base := root
 	if pinned := strings.TrimSpace(os.Getenv(envBaseRoot)); filepath.IsAbs(pinned) {
 		pinned = absPath(filepath.Clean(pinned))
@@ -295,7 +299,7 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 	cutoff := time.Time{}
 	var previousScan time.Time
 	var cached []thread.Entry
-	if cache.loaded && cache.scannedAt != "" {
+	if cache.loaded && cache.scannedAt != "" && !fullScan {
 		previousScan, _ = time.Parse(time.RFC3339Nano, cache.scannedAt)
 		if !now.Before(previousScan) {
 			cutoff = previousScan.Add(-standingOrderCacheScanMargin)

@@ -97,20 +97,20 @@ func TestReserveCompletedBatchIsNoOp(t *testing.T) {
 	root := writerRoot(t)
 	digest := strings.Repeat("a", 64)
 	assignments := []Assignment{{Kind: KindOwnerRecord, Number: 1, Target: Target{Root: "base", ID: testMessageID}}}
-	if err := Reserve(root, digest, assignments); err != nil {
+	if err := Reserve(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := ImportBatch(root, digest, assignments); err != nil {
+	if err := ImportBatch(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := readWriterBytes(t, root)
-	if err := Reserve(root, digest, assignments); err != nil {
+	if err := Reserve(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
 		t.Fatalf("completed rerun rewrote sidecar at reserve:\nbefore %s\nafter  %s", before, after)
 	}
-	if err := ImportBatch(root, digest, assignments); err != nil {
+	if err := ImportBatch(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {

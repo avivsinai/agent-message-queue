@@ -442,6 +442,43 @@ receipt, wake, phone post, promise alert, floor notice, digest entry, or
 Requests row. Board actions and native lifecycle writes refuse it. A later
 owner action must create separate native evidence.
 
+### Standing-order records
+
+A bundle record with `kind: "standing_order"` keeps its S number and uses
+`record_kind: "standing_order"`, state `active`, `withdrawn`, or `replaced`,
+and scope `all`, `role:<name>`, or `session:<name>`. A replaced record names
+its successor in the same bundle. Its exact words, timestamps, source record,
+and digest remain in the bundle and the dry-run or result JSON. AMQ does not
+persist a new source-metadata field.
+
+Supported records use the native standing-order shape: an owner decision in
+`standing-orders`, the `standing-order` label, and the existing role or session
+audience context. Withdrawals use `standing-order-withdrawn` and `refs`.
+S aliases target the canonical order. Current native readers therefore read
+active orders, replacements, and withdrawals without a format migration.
+
+The explicit owner import command authorizes advisory delivery only. Matching
+seats receive low-priority passive status notices and see the exact order in
+their next SessionStart. There is no wake, phone post, request, receipt,
+reminder, promotion, or execution permission. Fresh closed history sends no
+notice. A later snapshot withdraws an order activated by an earlier import.
+
+Records with a nonempty `gate` or a `project:<key>` scope stay source-only:
+no message, alias, notice, or authority is created. Their S numbers still
+advance the counter so later native orders cannot collide with them. Source
+fields never prove owner authority.
+
+Deterministic message IDs make canonical writes and per-recipient notices
+resumable without duplicates. A later snapshot with identical facts is a
+no-op; changed stored facts are a conflict. A full cache rebuild after an
+import keeps orders with historical timestamps visible to SessionStart.
+
+The bundle additions are `kind: "standing_order"`, `scope`, and `gate`.
+Dry-run and result records add `scope`, `disposition` (`active`, `history`, or
+`source_only`), `withdrawal_id`, and `notice_count`. The result's `counts`
+adds `source_only` and `notices`. These are the only machine-readable output
+additions.
+
 ## Promises and due times
 
 A promise belongs to one promoted instruction and its assignee, the doer. Its
