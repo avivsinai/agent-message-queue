@@ -244,8 +244,8 @@ user file. With no roots, New team prints this command form.
 native Windows terminal supervision is not a contract; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
 
-`amq team defaults` saves owner-only lead, coder, consultant, and launcher defaults in
-`~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
+`amq team defaults` saves owner-only lead, coder, consultant, and launcher
+defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current configured Git
 worktree, prints one schema-2 launch preview, and asks for Enter once before
 creation. `--dry-run` stops without writes and `--plan` prints the preview as
 JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`. The token
@@ -269,8 +269,9 @@ lead, consultants, then coders. Other request orders are refused. Each
 consultant runs in the project root without a worktree. The preview states
 `Consultant: the lead is instructed to request advice only; the consultant can
 still edit files in <root>.` The lead sends design questions over AMQ and
-treats answers as advice, not approvals. Mission goes only to the lead. Team records keep followers in
-canonical order with `role: "consultant"`; a consultant is never a coder.
+treats answers as advice, not approvals. Mission goes only to the lead. Team
+records keep followers in canonical order with `role: "consultant"`; a
+consultant is never a coder.
 Schema-1 browser actions are unchanged. The New team form has no consultant
 control. Browser Preview and Start refuse consultant rows with `the New team
 form cannot add consultants; use amq team new --consultant`.

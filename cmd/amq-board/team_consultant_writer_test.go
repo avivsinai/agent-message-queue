@@ -129,7 +129,7 @@ func TestTeamNewRequestReplacesAndClearsConsultants(t *testing.T) {
 	if err != nil || len(got.Seats) != 3 || got.Seats[1].Type != "coder" || got.Seats[2].Type != "coder" {
 		t.Fatalf("cleared request = %+v, err=%v", got, err)
 	}
-	// Review finding: pre-merge review of this change found the mixed none/value error text ambiguous.
+	// Review finding: PR #2793 review found the mixed none/value error text ambiguous; team new now names the invalid combination.
 	_, err = teamNewRequest(teamNewOptions{coders: -1, consultants: teamNewChoiceList{"none", "claude:x"}, explicit: map[string]bool{"consultant": true}}, defaults, true, consultantWriterRepository(t.TempDir()))
 	if err == nil || !strings.Contains(err.Error(), "none cannot be combined with another consultant") {
 		t.Fatalf("mixed none error = %v", err)
