@@ -450,8 +450,8 @@ func formatConfiguredDuration(raw string) string {
 	return strings.Join(words, " ")
 }
 
-// link is the machine TeamOrg target: the item's row when the default Inbox
-// shows it, else the registered Inbox view ID.
+// link supplies TeamOrg machine targets and htmlLink targets for Flow and
+// notices: the item's row when shown, else the registered Inbox view ID.
 func (p pageInbox) link(id string) string {
 	if anchor := inboxAnchor(id); p.shown[anchor] {
 		return anchor

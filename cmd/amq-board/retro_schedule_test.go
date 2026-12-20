@@ -56,7 +56,7 @@ func retroScheduleTestScheduler(store retroScheduleStore, mail retroScheduleMail
 			return retroDocument{RetroView: board.RetroView{Since: now.Add(-14 * 24 * time.Hour), Requests: 1, Seats: []board.RetroSeat{}}}, nil
 		}
 	}
-	return &retroScheduler{store: store, compute: compute, mail: mail}
+	return &retroScheduler{store: store, compute: compute, mail: mail, config: &retroScheduleConfigState{projectDir: store.dir}}
 }
 
 func retroSchedulerForFixture(store board.Store) *retroScheduler {

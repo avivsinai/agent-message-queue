@@ -63,66 +63,78 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 const (
 	retroMailConfigWarning        = "Retro mail configuration was refused; keeping the last good retro_mail value."
 	retroMailInitialConfigWarning = "Retro mail configuration was refused; retro_mail is off until a valid value is read."
+	retroConfigWarning            = "Retro configuration was refused; keeping the last good Retro values."
+	retroConfigInitialWarning     = "Retro configuration was refused; using default Retro values until a valid configuration is read."
 )
 
 // retroScheduleConfigState calls are serialized by the owner: serve holds c.mu,
 // sync uses one goroutine, and manual Run owns a separate instance.
 type retroScheduleConfigState struct {
-	projectDir   string
-	retroMail    bool
-	hasRetroMail bool
-	warning      string
+	projectDir          string
+	cfg                 board.FileConfig
+	hasConfig           bool
+	retroMail           bool
+	hasRetroMail        bool
+	obligationMaxAge    string
+	hasObligationMaxAge bool
+	warning             string
 }
 
-func (c *retroScheduleConfigState) load() (board.FileConfig, error) {
-	cfg, err := loadRetroScheduleConfig(c.projectDir)
-	if err != nil {
-		return cfg, err
+func (c *retroScheduleConfigState) load() board.FileConfig {
+	cfg, _ := loadConfig(c.projectDir)
+	readFailed := cfg.ReadFailed
+	mailRefused := slices.Contains(cfg.RejectedKeys, "retro_mail")
+	obligationRefused := slices.Contains(cfg.RejectedKeys, "obligation_max_age")
+	hadConfig := c.hasConfig
+	switch {
+	case readFailed && hadConfig:
+		cfg = c.cfg
+	case readFailed:
+		cfg.Board.RetroMail = false
+		c.retroMail = false
+	default:
+		if obligationRefused && c.hasObligationMaxAge {
+			cfg.Board.ObligationMaxAge = c.obligationMaxAge
+		}
+		if mailRefused {
+			cfg.Board.RetroMail = c.retroMail
+		} else {
+			c.retroMail = cfg.Board.RetroMail
+			c.hasRetroMail = true
+		}
 	}
-	if slices.Contains(cfg.RejectedKeys, "retro_mail") {
+	if !readFailed || !hadConfig {
+		c.obligationMaxAge = cfg.Board.ObligationMaxAge
+		c.hasObligationMaxAge = true
+	}
+	c.warning = ""
+	switch {
+	case readFailed || obligationRefused:
+		c.warning = retroConfigInitialWarning
+		if hadConfig {
+			c.warning = retroConfigWarning
+		}
+	case mailRefused:
 		c.warning = retroMailInitialConfigWarning
 		if c.hasRetroMail {
 			c.warning = retroMailConfigWarning
 		}
-	} else {
-		c.retroMail = cfg.Board.RetroMail
-		c.hasRetroMail = true
-		c.warning = ""
 	}
-	return cfg, nil
+	c.cfg = cfg
+	c.hasConfig = true
+	return c.cfg
 }
 
 func (c *retroScheduleConfigState) mailEnabled(context.Context) (bool, error) {
-	_, err := c.load()
-	return c.retroMail, err
+	return c.retroMail, nil
 }
 
 func (s *retroScheduler) configWarning() string {
-	if s.config == nil {
-		return ""
-	}
 	return s.config.warning
 }
 
 func (s *retroScheduler) applyConfigWarning(page *board.RetroScheduleData) {
 	page.Warning = s.configWarning()
-}
-
-func loadRetroScheduleConfig(projectDir string) (board.FileConfig, error) {
-	cfg, _ := loadConfig(projectDir)
-	if cfg.ReadFailed {
-		return cfg, errors.New("board configuration could not be read")
-	}
-	var refused []string
-	for _, key := range cfg.RejectedKeys {
-		if key == "obligation_max_age" {
-			refused = append(refused, key)
-		}
-	}
-	if len(refused) > 0 {
-		return cfg, fmt.Errorf("retro configuration keys refused: %s", strings.Join(refused, ", "))
-	}
-	return cfg, nil
 }
 
 func newProductionRetroScheduler(store board.Store, projectDir string, runner retroScheduleRunner) *retroScheduler {
@@ -135,11 +147,7 @@ func newProductionRetroScheduler(store board.Store, projectDir string, runner re
 			if err != nil {
 				return retroDocument{}, err
 			}
-			cfg, err := config.load()
-			if err != nil {
-				return retroDocument{}, err
-			}
-			return retroScheduleView(state, cfg, now)
+			return retroScheduleView(state, config.cfg, now)
 		},
 		mail: retroScheduleCLIMailbox{root: store.BaseRoot, dir: store.Dir, run: runner, notifier: func(ctx context.Context) (string, error) {
 			state, err := store.ReadContext(ctx)

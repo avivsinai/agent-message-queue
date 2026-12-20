@@ -25,13 +25,13 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.
 	for _, want := range []string{
 		`href="#work"`, `href="#work/done"`, `href="#work/retro"`,
 		`data-work-panel="board"`, `data-work-panel="done"`, `data-work-panel="retro"`,
 		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", ">2</strong> through AMQ", ">1</strong> left in chat",
 		`data-retro-run`, "Tool permissions", "git push", "Rule written", "amq permissions forget p1",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
+		// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.
 		`datetime="` + now.Format(time.RFC3339) + `">` + clockWords(now) + `</time>`,
 	} {
 		if !strings.Contains(html, want) {

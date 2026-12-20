@@ -42,11 +42,6 @@ type retroScheduler struct {
 // Sync computes only the latest due scheduled slot. Views call store.Load
 // directly; this method is for the sync/serve loop only.
 func (s *retroScheduler) Sync(ctx context.Context, now time.Time, zone *time.Location) (retroScheduleState, bool, error) {
-	if s.config != nil {
-		if _, err := s.config.load(); err != nil {
-			return retroScheduleState{}, false, err
-		}
-	}
 	return s.run(ctx, now, zone, false)
 }
 
@@ -56,6 +51,7 @@ func (s *retroScheduler) RunNow(ctx context.Context, now time.Time, zone *time.L
 }
 
 func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Location, manual bool) (retroScheduleState, bool, error) {
+	s.config.load()
 	if zone == nil {
 		zone = time.Local
 	}

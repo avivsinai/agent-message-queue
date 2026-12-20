@@ -595,8 +595,8 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Review finding: PR #2767 review found that Teams Open Inbox used the machine view ID as an HTML fragment.
-	if !strings.Contains(html.String(), `href="#inbox">Open Inbox</a>`) || strings.Contains(html.String(), `href="#view-inbox"`) {
-		t.Fatal("Teams Open Inbox does not target the rendered Inbox route")
+	if !strings.Contains(html.String(), `href="#inbox">Open Inbox</a>`) || !strings.Contains(html.String(), `"html_target":"inbox"`) || strings.Contains(html.String(), `href="#view-inbox"`) {
+		t.Fatal("Teams Open Inbox lacks the rendered and JSON HTML targets")
 	}
 	for _, team := range m.TeamPage.Sessions {
 		if team.Session == "beta" && team.Conversation.WaitingForOwner {
@@ -743,6 +743,9 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(js)
+	if !strings.Contains(source, `"#" + face.html_target`) {
+		t.Fatal("live Team chart does not use the server-provided HTML target")
+	}
 	template, err := os.ReadFile("web/views/team.html")
 	if err != nil {
 		t.Fatal(err)

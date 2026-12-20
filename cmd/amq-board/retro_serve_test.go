@@ -109,7 +109,7 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 		t.Fatalf("opt-in Retro mail = %v, want one slot", mail.sent())
 	}
 	// Review finding: PR #2767 review found that a refused retro_mail edit blocked every run instead of keeping the last good value.
-	if err := os.WriteFile(configPath, []byte(`{"retro_mail":"yes","liveness_window":"720h"}`), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte(`{"retro_mail":"yes","obligation_max_age":"0","liveness_window":"720h"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fourth := third.AddDate(0, 0, 14)
@@ -130,8 +130,9 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 		t.Fatal("refused retro_mail edit has no visible Retro warning")
 	}
 	firstRead := &retroScheduleConfigState{projectDir: project}
-	if _, err := firstRead.load(); err != nil || firstRead.warning != retroMailInitialConfigWarning {
-		t.Fatalf("initial refused retro_mail warning = %q, err %v", firstRead.warning, err)
+	firstRead.load()
+	if firstRead.warning != retroMailInitialConfigWarning {
+		t.Fatalf("initial refused retro_mail warning = %q", firstRead.warning)
 	}
 	_, attempted, err = scheduler.RunNow(context.Background(), fourth.Add(time.Hour), time.UTC)
 	if !attempted || err != nil || len(mail.sent()) != 2 {
@@ -148,19 +149,27 @@ func TestProductionRetroUsesCurrentStateAndProjectConfig(t *testing.T) {
 	if len(runner.calls) != 1 || !strings.Contains(strings.Join(runner.calls[0], " "), "--me fresh-notifier") {
 		t.Fatalf("runtime notifier argv = %v", runner.calls)
 	}
-	if err := os.WriteFile(configPath, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, attempted, err = scheduler.RunNow(context.Background(), third.Add(time.Hour), time.UTC)
-	if !attempted || err == nil {
-		t.Fatalf("broken project config run = attempted %t, %v", attempted, err)
-	}
-	if err := os.WriteFile(configPath, []byte(`{"obligation_max_age":"later"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, attempted, err = scheduler.RunNow(context.Background(), third.Add(2*time.Hour), time.UTC)
-	if !attempted || err == nil || !strings.Contains(err.Error(), "obligation_max_age") {
-		t.Fatalf("invalid Retro duration run = attempted %t, %v", attempted, err)
+	for _, test := range []struct {
+		name     string
+		contents string
+	}{
+		{name: "unreadable config", contents: "{"},
+		{name: "invalid obligation", contents: `{"obligation_max_age":"later","liveness_window":"720h"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(configPath, []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, attempted, err = scheduler.RunNow(context.Background(), fourth.Add(time.Hour), time.UTC)
+			if !attempted || err != nil || result.Result == nil || result.Result.View == nil ||
+				scheduler.config.cfg.Board.ObligationMaxAge != "0" || scheduler.config.warning != retroConfigWarning {
+				t.Fatalf("refused config run = %+v, attempted %t, err %v, config %+v, warning %q", result.Result, attempted, err, scheduler.config.cfg.Board, scheduler.config.warning)
+			}
+			_, attempted, err = scheduler.Sync(context.Background(), fourth.Add(time.Hour), time.UTC)
+			if attempted || err != nil || scheduler.config.warning != retroConfigWarning {
+				t.Fatalf("not-due Sync with refused config = attempted %t, err %v, warning %q", attempted, err, scheduler.config.warning)
+			}
+		})
 	}
 }
 

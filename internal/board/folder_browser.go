@@ -203,7 +203,7 @@ func readFolderBrowserEntries(r *http.Request, root *os.Root, rel string, direct
 		}
 		for _, entry := range entries {
 			if scanned >= folderBrowserScanLimit {
-				folders, err := finalizeFolderBrowserEntries(r.Context(), root, rel, folders)
+				folders, err = finalizeFolderBrowserEntries(r.Context(), root, rel, folders)
 				return folders, true, err
 			}
 			scanned++

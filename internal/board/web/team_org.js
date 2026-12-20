@@ -41,7 +41,7 @@
     node.append(text, button);
     if (face.target) {
       var target = element("a", "team-org-target", waiting(face) ? "Inbox" : "Floor");
-      target.setAttribute("href", "#" + face.target);
+      target.setAttribute("href", "#" + face.html_target);
       target.setAttribute("data-handle", face.handle);
       target.setAttribute("data-session", face.session);
       node.append(target);

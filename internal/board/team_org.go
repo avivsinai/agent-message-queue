@@ -37,15 +37,13 @@ type TeamOrgNode struct {
 	WaitingCount int    `json:"waiting_count"`
 	PromptNote   string `json:"prompt_note"`
 	Target       string `json:"target,omitempty"`
+	HTMLTarget   string `json:"html_target,omitempty"`
 	teamName     string
 	questions    []TeamOwnerQuestion
 }
 
 func (node TeamOrgNode) TeamName() string               { return node.teamName }
 func (node TeamOrgNode) Questions() []TeamOwnerQuestion { return node.questions }
-func (node TeamOrgNode) HTMLTarget() string {
-	return inboxHTMLTarget(node.Target)
-}
 
 type teamOrgSeatKey struct {
 	session string
@@ -249,6 +247,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 			}
 		}
 	}
+	node.HTMLTarget = inboxHTMLTarget(node.Target)
 	return node
 }
 
