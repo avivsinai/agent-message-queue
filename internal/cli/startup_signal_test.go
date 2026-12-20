@@ -515,6 +515,7 @@ func TestCodexStableDescendantRollouts(t *testing.T) {
 		read          func(context.Context, int) ([]codexOpenRollout, error)
 		inspect       func(int) wakeProcessInfo
 		want          []codexOpenRollout
+		wantError     bool
 	}{
 		{
 			name:          "exiting descendant does not hide owner rollout",
@@ -544,7 +545,24 @@ func TestCodexStableDescendantRollouts(t *testing.T) {
 			want: []codexOpenRollout{ownerRollout},
 		},
 		{
-			name:          "reused pid loses ancestry",
+			name:          "live descendant read failure remains fatal",
+			secondParents: map[int]int{launchPID: 1, ownerPID: launchPID, otherPID: launchPID},
+			read: func(_ context.Context, pid int) ([]codexOpenRollout, error) {
+				if pid == ownerPID {
+					return []codexOpenRollout{ownerRollout}, nil
+				}
+				if pid == otherPID {
+					return nil, os.ErrPermission
+				}
+				return nil, nil
+			},
+			inspect: func(pid int) wakeProcessInfo {
+				return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", BootID: "boot"}
+			},
+			wantError: true,
+		},
+		{
+			name:          "reused pid loses identity and ancestry",
 			secondParents: map[int]int{launchPID: 1, ownerPID: 1},
 			read: func(_ context.Context, pid int) ([]codexOpenRollout, error) {
 				if pid == ownerPID {
@@ -552,9 +570,18 @@ func TestCodexStableDescendantRollouts(t *testing.T) {
 				}
 				return nil, nil
 			},
-			inspect: func(pid int) wakeProcessInfo {
-				return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", BootID: "boot"}
-			},
+			inspect: func() func(int) wakeProcessInfo {
+				ownerInspections := 0
+				return func(pid int) wakeProcessInfo {
+					if pid == ownerPID {
+						ownerInspections++
+						if ownerInspections > 1 {
+							return wakeProcessInfo{PID: pid, Running: true, StartToken: "replacement", BootID: "boot"}
+						}
+					}
+					return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", BootID: "boot"}
+				}
+			}(),
 		},
 	}
 	for _, test := range tests {
@@ -570,6 +597,12 @@ func TestCodexStableDescendantRollouts(t *testing.T) {
 			codexOpenRolloutsForDiscovery = test.read
 			inspectCodexNamingProcess = test.inspect
 			got, err := codexStableDescendantRollouts(context.Background(), launchPID)
+			if test.wantError {
+				if err == nil {
+					t.Fatal("live holder descriptor failure was ignored")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -577,6 +610,37 @@ func TestCodexStableDescendantRollouts(t *testing.T) {
 				t.Fatalf("stable rollouts = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+// PR 2804 r2: reparenting does not make a live stable holder unrelated.
+func TestCodexOtherHolderSurvivesReparenting(t *testing.T) {
+	oldParents, oldRollouts, oldInspect := codexProcessParentsForDiscovery, codexOpenRolloutsForDiscovery, inspectCodexNamingProcess
+	t.Cleanup(func() {
+		codexProcessParentsForDiscovery, codexOpenRolloutsForDiscovery, inspectCodexNamingProcess = oldParents, oldRollouts, oldInspect
+	})
+	const holderPID = 43
+	held := codexOpenRollout{HolderPID: holderPID, Path: "/work/rollout.jsonl", Identity: codexFileIdentity{Device: 1, Inode: 2}}
+	parentCalls := 0
+	codexProcessParentsForDiscovery = func(context.Context) (map[int]int, error) {
+		parentCalls++
+		if parentCalls == 1 {
+			return map[int]int{holderPID: 100}, nil
+		}
+		return map[int]int{holderPID: 1}, nil
+	}
+	codexOpenRolloutsForDiscovery = func(context.Context, int) ([]codexOpenRollout, error) {
+		return []codexOpenRollout{held}, nil
+	}
+	inspectCodexNamingProcess = func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", BootID: "boot"}
+	}
+	got, err := codexStableProcessRollouts(context.Background(), 0, []int{holderPID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []codexOpenRollout{held}) {
+		t.Fatalf("stable other-holder rollouts = %#v, want %#v", got, held)
 	}
 }
 

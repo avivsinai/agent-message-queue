@@ -375,11 +375,12 @@ func codexStableProcessIdentity(pid int, before wakeProcessInfo) (bool, error) {
 	if !after.Running && after.InspectError == nil {
 		return false, nil
 	}
+	if after.InspectError == nil && after.StartToken != "" && after.BootID != "" &&
+		(after.StartToken != before.StartToken || after.BootID != before.BootID) {
+		return false, nil
+	}
 	if after.InspectError != nil || after.StartToken == "" || after.BootID == "" {
 		return false, errCodexThreadNotReady
-	}
-	if !after.Running || after.StartToken != before.StartToken || after.BootID != before.BootID {
-		return false, nil
 	}
 	return true, nil
 }
@@ -395,7 +396,10 @@ func codexReadRolloutsAfterInspection(ctx context.Context, pid int, before wakeP
 		}
 		return nil, readErr
 	}
-	if identityErr != nil || !stable {
+	if identityErr != nil {
+		return nil, identityErr
+	}
+	if !stable {
 		return nil, nil
 	}
 	return rollouts, nil
@@ -406,7 +410,7 @@ func codexStableDescendantRollouts(ctx context.Context, rootPID int) ([]codexOpe
 }
 
 // codexStableProcessRollouts requires ancestry only for a launch-owned scan.
-// Other-holder scans require the candidate's parent to remain unchanged.
+// Other-holder scans retain stable holders even if the parent reparents them.
 func codexStableProcessRollouts(ctx context.Context, rootPID int, pids []int, requireDescendant bool) ([]codexOpenRollout, error) {
 	parents, err := codexProcessParentsForDiscovery(ctx)
 	if err != nil {
@@ -425,8 +429,14 @@ func codexStableProcessRollouts(ctx context.Context, rootPID int, pids []int, re
 	var observed []observedProcess
 	for _, pid := range pids {
 		before := inspectCodexNamingProcess(pid)
-		if !before.Running || before.InspectError != nil || before.StartToken == "" || before.BootID == "" {
+		if !before.Running && before.InspectError == nil {
 			continue
+		}
+		if before.InspectError != nil || before.StartToken == "" || before.BootID == "" {
+			if before.InspectError != nil {
+				return nil, fmt.Errorf("inspect rollout holder %d before descriptor read: %w", pid, before.InspectError)
+			}
+			return nil, fmt.Errorf("rollout holder %d identity unavailable before descriptor read", pid)
 		}
 		rollouts, readErr := codexReadRolloutsAfterInspection(ctx, pid, before)
 		if readErr != nil {
@@ -441,10 +451,11 @@ func codexStableProcessRollouts(ctx context.Context, rootPID int, pids []int, re
 	}
 	var stable []codexOpenRollout
 	for _, process := range observed {
-		oldParent, existed := parents[process.pid]
-		newParent, exists := afterParents[process.pid]
-		if existed != exists || (existed && oldParent != newParent) {
-			continue
+		if process.pid != rootPID {
+			afterParent, present := afterParents[process.pid]
+			if requireDescendant && (!present || afterParent != parents[process.pid]) {
+				continue
+			}
 		}
 		if requireDescendant && !codexPIDDescendsFrom(process.pid, rootPID, afterParents) {
 			continue
