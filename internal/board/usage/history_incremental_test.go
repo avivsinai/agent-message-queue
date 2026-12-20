@@ -16,10 +16,7 @@ import (
 	edge "github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// TestHistoryIncrementalMatchesFullView protects the incremental contract: the
-// view an incremental pass publishes is byte-identical to a fresh full merge.
-// Each step also states whether preparation must take the incremental path, so
-// a row cannot pass only because preparation refused.
+// historyIdentityCountingStore counts record reads without changing identities.
 type historyIdentityCountingStore struct {
 	edge.HistoryPersistence
 	loads int
@@ -34,6 +31,10 @@ func (s *historyIdentityCountingStore) LoadRecord(path string) (edge.HistoryReco
 	return s.HistoryPersistence.LoadRecord(path)
 }
 
+// TestHistoryIncrementalMatchesFullView protects the incremental contract: the
+// view an incremental pass publishes is byte-identical to a fresh full merge.
+// Each step also states whether preparation must take the incremental path, so
+// a row cannot pass only because preparation refused.
 func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 	at := time.Date(2026, 12, 16, 10, 20, 0, 0, time.UTC).UnixNano()
 	row := func(hash uint64, at int64, line int64, input int64) edge.HistoryRow {
