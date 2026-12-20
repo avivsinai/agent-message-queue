@@ -854,7 +854,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, foreignJournal, attachSafe, &result, &outcomeReported)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(&request, lease, planned, binding, hasBinding, foreignJournal, attachSafe, &result, &outcomeReported)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -2148,7 +2148,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -2158,7 +2158,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		selected = binding.Backend
 	}
 	if selected == LauncherAuto {
-		preferred, _, _, ok, err := selectPreferredBackend(request)
+		preferred, _, _, ok, err := selectPreferredBackend(*request)
 		if err != nil {
 			return "", nil, DetectResult{}, false, err
 		}
@@ -2210,7 +2210,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
 		if !foreign {
-			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
+			adopted, evidence, err := adoptRestartedLayout(*request, lease, boundBackend, boundDetect, binding, selected)
 			if err != nil {
 				return selected, backend, detect, false, err
 			}
@@ -2285,7 +2285,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
 		}
 		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
-			request: request, lease: lease, planned: planned, binding: binding,
+			request: *request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
 			*outcomeReported = true
@@ -2293,7 +2293,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		return selected, backend, detect, false, nil
 	case InspectPresent:
 		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
-			request: request, lease: lease, planned: planned, binding: binding,
+			request: *request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
 			*outcomeReported = true
@@ -2319,7 +2319,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				if len(handles) > 0 {
 					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
 				} else {
-					result.Remedy = liveJoinRemedy(request, binding)
+					result.Remedy = liveJoinRemedy(*request, binding)
 				}
 				return selected, backend, detect, false, nil
 			}
@@ -2348,14 +2348,19 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			result.Outcome, result.Reason = OutcomeActionRequired, "present_binding_incompatible"
 			return selected, backend, detect, false, nil
 		}
-		// The new launcher must be able to place the layout before the running
-		// one is closed for it.
-		if _, placementErr := admitCreatePlacement(request, selected, backend); placementErr != nil {
+		// Resolve the launcher once, before close. In particular, do not probe a
+		// current_window launcher again after its old layout has closed.
+		placement, placementErr := admitCreatePlacement(*request, selected, backend)
+		if placementErr == nil && placement != nil {
+			placementErr = rebindCloseLauncherRefusal(*placement, binding)
+		}
+		if placementErr != nil {
 			markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
 			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
 			result.Backend, result.Detail = selected, placementErr.Error()
 			return selected, backend, detect, false, nil
 		}
+		request.Placement = placement
 		disposition, confirmed, err := request.ConfirmRebind(binding, false)
 		if err != nil {
 			return selected, backend, detect, false, err
@@ -2381,7 +2386,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
 		if requested == LauncherAuto {
-			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(request)
+			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(*request)
 			if err != nil {
 				return selected, backend, detect, false, err
 			}

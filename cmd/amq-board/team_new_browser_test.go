@@ -78,15 +78,19 @@ func startTeamNewBrowser(t *testing.T, authority *teamNewBrowserAuthority, fixtu
 	return startTeamNewBrowserRequest(t, authority, fixture, preview, preview.Request)
 }
 
-func startTeamNewBrowserRequest(t *testing.T, authority *teamNewBrowserAuthority, fixture teamNewCommandFixture, preview teamNewBrowserPreview, request string) board.AnswerResult {
+func teamNewBrowserStartQuery(t *testing.T, preview teamNewBrowserPreview, request string) board.AnswerRequest {
 	t.Helper()
 	payload, err := json.Marshal(board.TeamCreateBrowserStart{Version: 1, ActionID: preview.ActionID, PreviewedAt: preview.PreviewedAt,
 		ConfirmationDigest: preview.ConfirmationDigest, Request: request})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return authority.start(t.Context(), fixture.store, fixture.env, fixture.state, board.AnswerRequest{Action: board.ActionTeamCreate,
-		ActionID: preview.ActionID, Payload: string(payload)})
+	return board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload)}
+}
+
+func startTeamNewBrowserRequest(t *testing.T, authority *teamNewBrowserAuthority, fixture teamNewCommandFixture, preview teamNewBrowserPreview, request string) board.AnswerResult {
+	t.Helper()
+	return authority.start(t.Context(), fixture.store, fixture.env, fixture.state, teamNewBrowserStartQuery(t, preview, request))
 }
 
 func requireNoTeamNewBrowserReservation(t *testing.T, fixture teamNewCommandFixture, preview teamNewBrowserPreview) {
@@ -390,12 +394,156 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 			if result.Reason != "" || !preview.PasskeyRequired {
 				t.Fatalf("passkey preview = %+v, result = %+v", preview, result)
 			}
+			applyCalls := 0
+			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
 			start := startTeamNewBrowser(t, authority, fixture, preview)
-			if !start.PasskeyRequired || start.Reason == "" {
-				t.Fatalf("passkey Start = %+v", start)
+			if !start.PasskeyRequired || start.Reason == "" || applyCalls != 0 {
+				t.Fatalf("passkey Start = %+v, Apply calls = %d", start, applyCalls)
 			}
 			requireNoTeamNewBrowserReservation(t, fixture, preview)
 		})
+	}
+}
+
+func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{}
+	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.Reason != "" || !preview.PasskeyRequired {
+		t.Fatalf("signed Start preview = %+v, result = %+v", preview, result)
+	}
+	applyCalls := 0
+	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+	query := teamNewBrowserStartQuery(t, preview, preview.Request)
+	credential := "credential-one"
+	query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
+	query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+	query.SetSignoffGuard(func(context.Context) error { return nil })
+	started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+	if started.Reason != "" || started.ID == "" || applyCalls != 1 {
+		t.Fatalf("signed Start = %+v, Apply calls = %d", started, applyCalls)
+	}
+	replayed := startTeamNewBrowser(t, authority, fixture, preview)
+	if replayed.Reason != "" || replayed.ID != started.ID || applyCalls != 1 {
+		t.Fatalf("unsigned saved replay = %+v, Apply calls = %d", replayed, applyCalls)
+	}
+}
+
+func TestTeamNewBrowserSignedIndependentTriggersWithoutTrustQuestion(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*launchapi.PrepareParticipantDetails)
+	}{
+		{name: "bypass", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+			participant.BypassArgs = []string{"--dangerously-skip-permissions"}
+		}},
+		{name: "approvals reviewer", mutate: func(participant *launchapi.PrepareParticipantDetails) {
+			participant.ApprovalReviewer = "codex-reviewer"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+				prepared, details, err := launchapi.PrepareDetailed(ctx, input)
+				prepared.RequiredActions = nil
+				test.mutate(&details.Participants[0])
+				return prepared, details, err
+			}}
+			preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+			if result.Reason != "" || !preview.PasskeyRequired {
+				t.Fatalf("%s preview = %+v, result = %+v", test.name, preview, result)
+			}
+			applyCalls := 0
+			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+			query := teamNewBrowserStartQuery(t, preview, preview.Request)
+			credential := "credential-one"
+			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
+			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+			query.SetSignoffGuard(func(context.Context) error { return nil })
+			started := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+			if started.Reason != "" || started.ID == "" || applyCalls != 1 {
+				t.Fatalf("signed %s Start = %+v, Apply calls = %d", test.name, started, applyCalls)
+			}
+		})
+	}
+}
+
+func TestTeamNewBrowserInvalidAssertionsRefuseBeforeReserve(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		proof func(board.AnswerRequest, teamNewBrowserPreview, string) board.AnswerRequest
+	}{
+		{name: "wrong digest", proof: func(query board.AnswerRequest, _ teamNewBrowserPreview, credential string) board.AnswerRequest {
+			query.SetSignoffProof(strings.Repeat("0", 64), credential)
+			return query
+		}},
+		{name: "other action", proof: func(query board.AnswerRequest, preview teamNewBrowserPreview, credential string) board.AnswerRequest {
+			otherActionID := preview.ActionID[:len(preview.ActionID)-1] + "0"
+			if otherActionID == preview.ActionID {
+				otherActionID = preview.ActionID[:len(preview.ActionID)-1] + "1"
+			}
+			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, otherActionID, preview.ConfirmationDigest), credential)
+			return query
+		}},
+		{name: "expired", proof: func(query board.AnswerRequest, preview teamNewBrowserPreview, credential string) board.AnswerRequest {
+			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
+			query.SetSignoffDeadline(time.Unix(1, 0))
+			return query
+		}},
+		{name: "key changed", proof: func(query board.AnswerRequest, preview teamNewBrowserPreview, credential string) board.AnswerRequest {
+			query.SetSignoffProof(board.TeamCreateSignoffDigest(credential, preview.ActionID, preview.ConfirmationDigest), credential)
+			query.SetSignoffGuard(func(context.Context) error { return errors.New("registered passkey changed") })
+			return query
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _, request := newTeamNewBrowserFixture(t)
+			authority := &teamNewBrowserAuthority{}
+			preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+			applyCalls := 0
+			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+			query := teamNewBrowserStartQuery(t, preview, preview.Request)
+			query.SetSignoffDeadline(fixture.env.Now().Add(time.Minute))
+			query.SetSignoffGuard(func(context.Context) error { return nil })
+			query = test.proof(query, preview, "credential-one")
+			result := authority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
+			if result.Reason == "" || !result.PasskeyRequired || applyCalls != 0 {
+				t.Fatalf("invalid assertion Start = %+v, Apply calls = %d", result, applyCalls)
+			}
+			requireNoTeamNewBrowserReservation(t, fixture, preview)
+		})
+	}
+}
+
+func TestTeamNewBrowserSignoffDigestVerifiesConfirmation(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{}
+	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+	query := teamNewBrowserStartQuery(t, preview, preview.Request)
+	digest, err := authority.signoffDigest(t.Context(), fixture.store, fixture.env, query, "credential-one")
+	want := board.TeamCreateSignoffDigest("credential-one", preview.ActionID, preview.ConfirmationDigest)
+	if err != nil || digest != want {
+		t.Fatalf("challenge digest = %q, want %q, error = %v", digest, want, err)
+	}
+	changed := preview
+	changed.ConfirmationDigest = strings.Repeat("0", 64)
+	if _, err := authority.signoffDigest(t.Context(), fixture.store, fixture.env, teamNewBrowserStartQuery(t, changed, changed.Request), "credential-one"); err == nil {
+		t.Fatal("changed confirmation received a challenge digest")
+	}
+	now := fixture.env.Now().Add(16 * time.Minute)
+	fixture.env.Now = func() time.Time { return now }
+	if _, err := authority.signoffDigest(t.Context(), fixture.store, fixture.env, query, "credential-one"); err == nil {
+		t.Fatal("expired confirmation received a challenge digest")
+	}
+}
+
+func TestTeamNewBrowserSignoffDigestRefusesWhenPasskeyNotRequired(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
+	_, err := authority.signoffDigest(t.Context(), fixture.store, fixture.env, teamNewBrowserStartQuery(t, preview, preview.Request), "credential-one")
+	if err == nil {
+		t.Fatal("passkey-free confirmation received a challenge digest")
 	}
 }
 
