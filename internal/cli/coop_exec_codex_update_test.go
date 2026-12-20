@@ -20,6 +20,8 @@ func TestCodexVersionCacheDecidesTheUpdatePrompt(t *testing.T) {
 	}{
 		{"newer", "0.164.0", "", [3]uint64{0, 163, 0}, false},
 		{"current", "0.163.0", "", [3]uint64{0, 163, 0}, true},
+		// Review finding: a user report on Codex 0.179.0 found that the verified-version allowlist kept a same-version fresh cache from ruling out the update prompt.
+		{"current 0.179.0", "0.179.0", "", [3]uint64{0, 179, 0}, true},
 		{"dismissed", "0.164.0", "0.164.0", [3]uint64{0, 163, 0}, true},
 		{"unverified installed version", "0.162.0", "", [3]uint64{0, 162, 0}, false},
 	} {

@@ -20,10 +20,15 @@ const (
 	codexVersionProbeTimeout = 3 * time.Second
 )
 
-// A nearby release or a different patch is not verified evidence.
+// A nearby release or a different patch is not verified evidence. The update
+// decision is unchanged at rust-v0.164.0 and rust-v0.179.0:
+// update_prompt.rs:51-60 and :53-61 respectively delegates to
+// get_upgrade_version_for_popup; updates.rs:27-57 and :150-166 at both tags
+// requires enabled checks, a newer cached version, and no matching dismissal;
+// update_versions.rs:1-7 at both tags implements is_newer.
 func codexUpdateVersionVerified(version [3]uint64) bool {
 	return version == [3]uint64{0, 145, 0} || version == [3]uint64{0, 161, 0} || version == [3]uint64{0, 163, 0} ||
-		version == [3]uint64{0, 164, 0}
+		version == [3]uint64{0, 164, 0} || version == [3]uint64{0, 179, 0}
 }
 
 // codexHookReviewSince is the first codex-cli release whose TUI reviews new
