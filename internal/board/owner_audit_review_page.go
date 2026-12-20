@@ -12,7 +12,7 @@ var ownerAuditReviewTemplate = template.Must(template.New("owner-audit-review").
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Subject}}</title><style>{{.CSS}}</style></head><body>
 <main class="review-sheet">
-<nav class="review-nav" aria-label="Board"><a href="./#view-inbox">Back to Inbox</a></nav>
+<nav class="review-nav" aria-label="Board"><a href="./#inbox">Back to Inbox</a></nav>
 <article><h1>{{.Subject}}</h1><p class="review-meta">{{if .From}}From {{.From}} · {{end}}{{if .Kind}}{{.Kind}}{{end}}{{if .Created}} <time datetime="{{.CreatedAt}}">{{.Created}}</time>{{end}}</p>
 <pre id="review-body" class="review-body">{{.Body}}</pre></article></main></body></html>`))
 

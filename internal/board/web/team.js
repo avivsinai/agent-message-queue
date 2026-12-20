@@ -54,8 +54,8 @@
       chip.hidden = !selected || chip.dataset.teamState !== selected.id;
     });
     var primary = document.querySelector("[data-primary-team]");
-    if (primary) { primary.setAttribute("href", selected ? "#" + selected.id : "#view-team"); }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-view-link="team"]'), function (link) {
+    if (primary) { primary.setAttribute("href", selected ? "#" + selected.id : "#teams"); }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-view-link="teams"]'), function (link) {
       if (selected && decodedFragment(link.getAttribute("href")) === "#" + selected.id) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
@@ -112,7 +112,7 @@
       if (text) { text.classList.toggle("clamped", !summary.parentElement.open); }
     }, true);
     // The page root also publishes data-view. Only its section has teams.
-    var selected = document.querySelector('section[data-view="team"]');
+    var selected = document.querySelector('section[data-view="teams"]');
     if (selected) { restore(selected); }
   }
   if (document.readyState === "loading") {

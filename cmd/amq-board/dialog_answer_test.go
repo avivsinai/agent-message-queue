@@ -87,10 +87,10 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 	}
 	live := &board.Live{WriteToken: "fixture-write-authority", Dialogs: dialogCards, Dialog: ownerDialog(t.Context(), store, env, nil, dialogCards), Now: env.Now, Ctx: t.Context(),
 		Load: func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-		Build: func(ctx context.Context, _ board.FileConfig, _ bool) board.Model {
+		Build: func(ctx context.Context, _ board.FileConfig) board.Model {
 			return build(ctx)
 		}, Logf: func(string, ...any) {}}
-	live.Refresh(t.Context(), false)
+	live.Refresh(t.Context())
 	live.ReadRequests()
 	handler := live.Handler("read", actionHost)
 	page := httptest.NewRecorder()

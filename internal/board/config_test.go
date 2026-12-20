@@ -76,27 +76,30 @@ func TestLoadConfigRefusals(t *testing.T) {
 				}
 			}
 		}},
-		{"unknown page is refused", `{"liveness_window":"5m","pages":["home","mystery"]}`, oneBadKeyChecks("pages")},
-		{"duplicate page is refused", `{"liveness_window":"5m","pages":["home","home"]}`, oneBadKeyChecks("pages")},
+		{"unknown page is refused", `{"liveness_window":"5m","pages":["inbox","mystery"]}`, oneBadKeyChecks("pages")},
+		{"duplicate page is refused", `{"liveness_window":"5m","pages":["inbox","inbox"]}`, oneBadKeyChecks("pages")},
 		{"empty page set is refused", `{"liveness_window":"5m","pages":[]}`, oneBadKeyChecks("pages")},
 		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
 		{"CLI-only landing is refused", `{"liveness_window":"5m","landing_view":"next"}`, oneBadKeyChecks("landing_view")},
-		{"landing must be listed", `{"liveness_window":"5m","pages":["home"],"landing_view":"inbox"}`, oneBadKeyChecks("landing_view")},
-		{"navigation layout is validated", `{"liveness_window":"5m","nav_layout":"rail"}`, oneBadKeyChecks("nav_layout")},
-		{"valid page selection", `{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+		{"landing must be listed", `{"liveness_window":"5m","pages":["inbox"],"landing_view":"flow"}`, oneBadKeyChecks("landing_view")},
+		{"navigation layout is ignored", `{"liveness_window":"5m","nav_layout":"rail"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if len(warnings) != 0 {
+				t.Fatalf("retired nav_layout warned: %v", warnings)
+			}
+		}},
+		{"valid page selection", `{"pages":["flow","orders","inbox"],"landing_view":"flow","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if len(warnings) != 0 {
 				t.Fatalf("valid page settings warned: %v", warnings)
 			}
-			if strings.Join(cfg.Board.Pages, ",") != "home,decisions,inbox" || cfg.Board.LandingView != "home" {
+			if strings.Join(cfg.Board.Pages, ",") != "flow,orders,inbox" || cfg.Board.LandingView != "flow" {
 				t.Fatalf("page settings = %+v", cfg.Board)
 			}
 		}},
-		{"display title and appearance apply", `{"title":"Team board","appearance":"light"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
-			if cfg.Board.DisplayTitle != "Team board" || cfg.Board.Appearance != "light" || len(warnings) != 0 {
+		{"display title applies", `{"title":"Team board"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.DisplayTitle != "Team board" || len(warnings) != 0 {
 				t.Fatalf("display settings = %+v, warnings = %v", cfg.Board, warnings)
 			}
 		}},
-		{"appearance is validated", `{"liveness_window":"5m","appearance":"blue"}`, oneBadKeyChecks("appearance")},
 		{"title rejects a newline", `{"liveness_window":"5m","title":"a\nb"}`, oneBadKeyChecks("title")},
 		{"title rejects more than 80 characters", `{"liveness_window":"5m","title":"` + strings.Repeat("x", 81) + `"}`, oneBadKeyChecks("title")},
 		{"title rejects display controls", `{"liveness_window":"5m","title":"a\u202eb"}`, oneBadKeyChecks("title")},
@@ -146,10 +149,10 @@ func TestLoadConfigDisplaySettingsAreUserOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, warnings := LoadConfig(user, project)
-	if cfg.Board.DisplayTitle != "User board" || cfg.Board.Appearance != "" {
+	if cfg.Board.DisplayTitle != "User board" {
 		t.Fatalf("project display settings replaced user values: %+v", cfg.Board)
 	}
-	if len(warnings) != 2 || !strings.Contains(warnings[0], "title may be set only in the user file") || !strings.Contains(warnings[1], "appearance may be set only in the user file") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "title may be set only in the user file") {
 		t.Fatalf("project display warnings = %v", warnings)
 	}
 }
@@ -190,23 +193,48 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 	}
 }
 
+// A retired HTML page ID made the loader reject the whole page list.
+func TestLoadConfigMapsRetiredPages(t *testing.T) {
+	for _, test := range []struct {
+		name, body, pages, landing string
+		mail                       bool
+	}{
+		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,flow,cost,status", landing: "inbox", mail: true},
+		{name: "owner instructions", body: `{"pages":["inbox","instructions","orders"],"landing_view":"instructions"}`, pages: "inbox,orders", landing: "orders"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(path, "")
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "retired page IDs") {
+				t.Fatalf("migration warnings = %v", warnings)
+			}
+			if strings.Join(cfg.Board.Pages, ",") != test.pages || cfg.Board.LandingView != test.landing || cfg.Board.RetroMail != test.mail {
+				t.Fatalf("migrated config = %+v", cfg.Board)
+			}
+		})
+	}
+}
+
 // Page-selection review: a project page list must not invalidate or blame
 // a landing view inherited from the user configuration.
 func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
 	dir := t.TempDir()
 	userPath := filepath.Join(dir, "user.json")
 	projectPath := filepath.Join(dir, "project.json")
-	if err := os.WriteFile(userPath, []byte(`{"pages":["home"],"landing_view":"home"}`), 0o600); err != nil {
+	if err := os.WriteFile(userPath, []byte(`{"pages":["flow"],"landing_view":"flow"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(projectPath, []byte(`{"pages":["decisions"]}`), 0o600); err != nil {
+	if err := os.WriteFile(projectPath, []byte(`{"pages":["inbox"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, warnings := LoadConfig(userPath, projectPath)
 	if len(warnings) != 1 || !strings.Contains(warnings[0], projectPath) || !strings.Contains(warnings[0], `"pages"`) {
 		t.Fatalf("project pages warning = %v", warnings)
 	}
-	if strings.Join(cfg.Board.Pages, ",") != "home" || cfg.Board.LandingView != "home" {
+	if strings.Join(cfg.Board.Pages, ",") != "flow" || cfg.Board.LandingView != "flow" {
 		t.Fatalf("user selection was not preserved: %+v", cfg.Board)
 	}
 }
@@ -218,15 +246,15 @@ func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
 		name, project string
 		keys          []string
 	}{
-		{name: "unlisted landing", project: `{"landing_view":"flow"}`, keys: []string{"landing_view"}},
+		{name: "unlisted landing", project: `{"landing_view":"team"}`, keys: []string{"landing_view"}},
 		{name: "unknown landing", project: `{"landing_view":"mystery"}`, keys: []string{"landing_view"}},
-		{name: "compound change", project: `{"pages":["decisions"],"landing_view":"mystery"}`, keys: []string{"pages", "landing_view"}},
+		{name: "compound change", project: `{"pages":["inbox"],"landing_view":"mystery"}`, keys: []string{"pages", "landing_view"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			userPath := filepath.Join(dir, "user.json")
 			projectPath := filepath.Join(dir, "project.json")
-			if err := os.WriteFile(userPath, []byte(`{"pages":["home"],"landing_view":"home"}`), 0o600); err != nil {
+			if err := os.WriteFile(userPath, []byte(`{"pages":["flow"],"landing_view":"flow"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(projectPath, []byte(tc.project), 0o600); err != nil {
@@ -241,7 +269,7 @@ func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
 					t.Errorf("warnings = %v, want key %s", warnings, key)
 				}
 			}
-			if strings.Join(cfg.Board.Pages, ",") != "home" || cfg.Board.LandingView != "home" {
+			if strings.Join(cfg.Board.Pages, ",") != "flow" || cfg.Board.LandingView != "flow" {
 				t.Fatalf("user selection was not preserved: %+v", cfg.Board)
 			}
 		})

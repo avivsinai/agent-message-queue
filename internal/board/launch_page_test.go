@@ -52,8 +52,9 @@ const requests = [], saved = [], removed = [], stored = new Map();
 const context = {writeToken:"token", say(){}, saySync(){},
   confirmedAt:Date.now(), freshnessWindow:60, storageKey:"test",
   document:{querySelectorAll(){return [row];}, createElement(){return button();}},
+  check(automatic){context.checkAutomatic=automatic; context.confirmationMessage=output.textContent; return Promise.resolve();},
   window:{sessionStorage:{getItem(k){return stored.get(k) || null;},setItem(k,v){stored.set(k,v);saved.push([k,v]);},removeItem(k){stored.delete(k);removed.push(k);}},location:{reload(){throw new Error("test stopped before reload");}}},
-  async fetch(url, init) { if (url === "refresh") { context.refreshMessage = output.textContent; return {ok:false}; } requests.push({url, init}); return {ok:true, json:async() => context.reply}; }
+  async fetch(url, init) { requests.push({url, init}); return {ok:true, json:async() => context.reply}; }
 };
 context.globalThis = context;
 vm.createContext(context);
@@ -75,7 +76,7 @@ vm.runInContext(SCRIPT, context);
   await reopen.handlers.click();
   body = JSON.parse(requests[1].init.body);
   if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Resume payload");
-  if (!/Resume confirmed/.test(context.refreshMessage) || !/Click Refresh/.test(output.textContent)) throw new Error("Resume result used the Close label or lost the refresh instruction");
+  if (context.checkAutomatic !== false || !/Resume confirmed/.test(context.confirmationMessage) || !/publication arrives/.test(output.textContent)) throw new Error("Resume result used the Close label or skipped the normal update check");
   if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Resume did not clear the saved close request without Ask rendered");
   stored.set("test:close-ask:vacant", "A-00000003-0123456789ab");
   row.dataset.closeOutcome = "already_closed";

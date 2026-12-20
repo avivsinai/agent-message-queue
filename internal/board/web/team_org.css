@@ -76,11 +76,17 @@
 .team-org-canvas-hint { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
 .team-org-stage { transform-origin: 0 0; }
 .team-org-edges { display: none; }
+.team-list { min-width: 0; }
+.team-list .filters { margin-bottom: 12px; }
+.team-list [data-team-list-row] { cursor: pointer; }
+.team-list [data-team-list-row]:has(button[aria-expanded="true"]) { background: var(--teal-wash); }
+.team-list .cell-sub { display: block; margin-top: 3px; }
 @media screen and (min-width: 601px) {
   .team-org-workspace.is-panel-open { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,360px); align-items: start; gap: 16px; }
   .team-org-workspace.is-panel-open .team-detail { max-height: clamp(420px,65vh,760px); overflow: auto; }
   .team-org[data-team-org-enhanced="true"] .team-org-controls { display: flex; }
   .team-org[data-team-org-enhanced="true"].is-canvas .team-org-canvas-hint { display: block; }
+  .team-org.is-list .team-org-canvas-frame { display: none; }
   .team-org.is-canvas .team-org-canvas-frame { position: relative; height: clamp(420px,65vh,760px); overflow: hidden; overflow: clip; touch-action: none; background: var(--surface); cursor: grab; }
   .team-org.is-canvas .team-org-canvas-frame.is-dragging { cursor: grabbing; user-select: none; }
   .team-org.is-canvas .team-org-stage { position: absolute; left: 0; top: 0; }
@@ -109,10 +115,11 @@
   .team-org.is-canvas .team-org-consultants > ul { display: flex; flex-direction: column; flex-wrap: nowrap; }
 }
 @media screen and (max-width: 600px) {
+  .team-list { display: none !important; }
   .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
 }
 @media print {
-  .team-org-controls, .team-org-canvas-hint, .team-org-edges { display: none !important; }
+  .team-org-controls, .team-org-canvas-hint, .team-org-edges, .team-list { display: none !important; }
   .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
   .team-org-workspace, .team-detail:not([hidden]) { display: block !important; }
   .team-detail-bar { display: none; }

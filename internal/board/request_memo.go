@@ -32,6 +32,9 @@ func (s Snapshot) requestIndexFor(m *RequestMemo) requestIndex {
 	m.reset(s.Generation)
 	if m.index == nil {
 		x := newRequestIndex(s)
+		if err := s.EvidenceError(); err != nil {
+			return x
+		}
 		x.s = Snapshot{} // The caller supplies the current read context on each projection.
 		m.index = &x
 	}
@@ -90,6 +93,9 @@ func (m *RequestMemo) request(x requestIndex, key string, now time.Time) Request
 	r, ok := m.requests[key]
 	if !ok {
 		r = x.request(key, now)
+		if err := x.s.EvidenceError(); err != nil {
+			return r
+		}
 		m.requests[key] = r
 	}
 	r.Age = requestAge(r.Message, now)
@@ -107,17 +113,20 @@ func requestAge(m Message, now time.Time) string {
 	return RequestUndated
 }
 
-func (m *RequestMemo) digest(generation uint64, key string, compute func() string) string {
-	if m == nil || generation == 0 {
+func (m *RequestMemo) digest(s Snapshot, key string, compute func() string) string {
+	if m == nil || s.Generation == 0 {
 		return compute()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.reset(generation)
+	m.reset(s.Generation)
 	if got, ok := m.digests[key]; ok {
 		return got
 	}
 	got := compute()
+	if err := s.EvidenceError(); err != nil {
+		return got
+	}
 	m.digests[key] = got
 	return got
 }

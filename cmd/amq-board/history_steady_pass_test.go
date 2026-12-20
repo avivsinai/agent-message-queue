@@ -11,7 +11,9 @@ import (
 	"time"
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage/collect"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -25,6 +27,10 @@ type steadyCountingStore struct {
 func (s *steadyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
 	s.recordLoads++
 	return s.HistoryViewPersistence.LoadRecord(path)
+}
+
+func (s *steadyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	return s.HistoryViewPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
 }
 
 func (s *steadyCountingStore) SaveHistoryViewStream(w func(io.Writer) error) ([32]byte, error) {
@@ -86,6 +92,12 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	fx := edge.Effects{Clock: func() time.Time { return at }, Command: func(context.Context, edge.Command) edge.CommandReply { return edge.CommandReply{} },
 		Store: root, History: boardusage.NewHistoryDecoder()}
 	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	req := limitsRequest(cfg, serveLimitsDeadline)
+	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
+	collect.Run(context.Background(), req, fx)
+	// Model the field interval between collection and the first merge. Without
+	// it, every just-written record is inside the mandatory reread window.
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	publisher := &historyPublisher{}
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
