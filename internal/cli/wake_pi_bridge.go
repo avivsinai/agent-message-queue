@@ -466,6 +466,23 @@ func formatPiBridgeReason(branch string, live wakePiBridgeLiveness, proof string
 	return fmt.Sprintf("branch=%s, heartbeat_age=%s, owner_proof=%s", branch, formatPiBridgeHeartbeatAge(live), proof)
 }
 
+// wakePiBridgeOwnerStale is how long a liveness record keeps its mailbox
+// after its last write. It must match OWNER_STALE_MS in the bridge
+// (integrations/pi/amq-bridge.ts), which takes over a record this old.
+const wakePiBridgeOwnerStale = 60 * time.Second
+
+// unreadablePiBridgeLiveness classifies a liveness record that cannot be read
+// or parsed. A live bridge rewrites its record every 2 seconds, and a
+// readable record this old already reads as not live, so an unreadable one
+// older than wakePiBridgeOwnerStale reads as absent too. A younger one may be
+// a live bridge's and stays unreadable.
+func unreadablePiBridgeLiveness(age time.Duration, detail string) wakePiBridgeLiveness {
+	if age >= wakePiBridgeOwnerStale {
+		return wakePiBridgeLiveness{State: piBridgeLivenessAbsent, Age: age, Detail: "bridge.liveness unreadable past the owner-stale window: " + detail}
+	}
+	return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: detail}
+}
+
 // inspectWakePiBridgeLiveness reads agents/<me>/extensions/pi-bridge/
 // bridge.liveness and classifies its exact state, age, and revision.
 func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBridgeLiveness {
@@ -488,7 +505,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
+		return unreadablePiBridgeLiveness(age, err.Error())
 	}
 	var rec struct {
 		Protocol          string          `json:"protocol"`
@@ -507,7 +524,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		} `json:"queued_doorbell"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
+		return unreadablePiBridgeLiveness(age, err.Error())
 	}
 	out := wakePiBridgeLiveness{
 		PID:              rec.PID,

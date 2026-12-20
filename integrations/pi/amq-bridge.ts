@@ -77,8 +77,12 @@ const HEARTBEAT_MS = 2000;
 // a record that is older, not live, or absent, and a request is closed
 // uncertain as an orphan only when its last event is older. It is far longer
 // than the adapter's 5-second staleness, so a stalled owner keeps its
-// mailbox and its running request.
+// mailbox and its running request. The wake's wakePiBridgeOwnerStale
+// (internal/cli/wake_pi_bridge.go) must match it.
 const OWNER_STALE_MS = 60_000;
+// SHUTDOWN_FLUSH_MS bounds how long session_shutdown waits for queued
+// activity records.
+const SHUTDOWN_FLUSH_MS = 1000;
 const POLL_MS = 200; // the adapter waits 2 s for a receipt after it publishes a request
 // A poll lists requests/ only when the directory changed, and in any case
 // every RECONCILE_MS. A listing within COARSE_MTIME_MS of the directory's
@@ -179,7 +183,6 @@ type Bridge = {
 	upgrade: string;
 	ctx: ExtensionContext;
 	generation: string;
-	processStart?: string;
 	// captureObservers owns helpers waiting for consent. Teardown kills them
 	// before owner words can cross the bridge-to-helper boundary.
 	captureObservers: Set<childProcess.ChildProcess>;
@@ -253,8 +256,10 @@ type Bridge = {
 	// runOutcome is the open run's last agent_before_settle outcome.
 	runOutcome: string;
 	// runStartAt is the byte offset in the activity file where the last
-	// run_start record was written, -1 before the first.
+	// run_start record was written, -1 before the first. Only the activity
+	// writer reads and sets it.
 	runStartAt: number;
+	activity: ActivityWriter;
 	// requestUser identifies the in-flight request whose own user
 	// message started and has not ended yet: the first user message, after
 	// the hand-off, whose text is the request's text.
@@ -707,6 +712,7 @@ export default function amqPiBridge(pi: ExtensionAPI): void {
 // its own identity, delivery, or upgrade remedy; without options this is
 // the plain extension.
 export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = {}): AmqBridge {
+	void readProcessStart();
 	// The guard does not use the mailbox: these handlers read only the arms,
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
@@ -1067,8 +1073,26 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				bridge.doorbell.turn = "";
 			}
 		}
+		// pi awaits the returned promise, so queued activity records reach
+		// the file before pi exits. The wait is bounded: a stalled filesystem
+		// cannot hold pi's exit or session switch for more than
+		// SHUTDOWN_FLUSH_MS. Then the writer closes and drops the records
+		// still queued.
+		const w = bridge?.activity;
 		bridge = null;
 		session = null;
+		if (!w) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			w.flushed,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(() => {
+					w.closed = true;
+					resolve();
+				}, SHUTDOWN_FLUSH_MS);
+				timer.unref();
+			}),
+		]).finally(() => clearTimeout(timer));
 	});
 
 	// active is the in-flight request whose outcome is still open and that
@@ -1276,10 +1300,18 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (!open) return Promise.resolve(undefined);
 		const { dir, id, options: opts, openedAt } = open;
 		ownDialogs++;
-		if (gateOwner && promptId) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+		let settled = false;
+		if (gateOwner && promptId) {
+			// The record names this process's start token, so it waits for the
+			// token read, which its timeout bounds. A dialog that closed, or a
+			// bridge that stopped serving, in the meantime writes no record.
+			if (processStartDone) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+			else void readProcessStart().then(() => {
+				if (!settled && bridge === owner) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+			});
+		}
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
-			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | null = null;
 			let wait = POLL_MS;
 			const finish = (answer: AmqDialogAnswer | undefined) => {
@@ -1392,7 +1424,6 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		upgrade: options.upgrade ?? "",
 		ctx,
 		generation,
-		processStart: readProcessStart(),
 		captureObservers: new Set(),
 		surface: ctx.mode,
 		// Restore emits no model_select; an already selected model is the
@@ -1428,6 +1459,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		runs: 0,
 		runOutcome: "",
 		runStartAt: -1,
+		activity: { steps: [], running: false, flushed: Promise.resolve(), closed: false },
 		requestUser: null,
 	};
 	writeLiveness(b, true);
@@ -1435,7 +1467,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 	const beat = setInterval(() => {
 		if (!owns(b)) return;
 		writeLiveness(b, true);
-		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running");
+		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running", false);
 	}, HEARTBEAT_MS);
 	const poll = setInterval(() => {
 		if (!owns(b)) return;
@@ -1865,8 +1897,11 @@ function writeUrgentSteerObservation(root: string, generation: string, cohort: s
 // doorbell's turn begins, phase ended when it completes. Best effort: the
 // wake's ask hold governs a missing or stale attestation, and a running
 // attestation names the generation and pid that own it, so a replacement
-// pi process is never held by an old record.
-function writeDoorbellTurn(b: Bridge, attempt: string, phase: string): void {
+// pi process is never held by an old record. The write of a phase syncs its
+// directory; a refresh of an unchanged running phase (durable false) does
+// not, because readers compare its pid and generation with a live heartbeat,
+// which a crash ends.
+function writeDoorbellTurn(b: Bridge, attempt: string, phase: string, durable = true): void {
 	const out = path.join(b.dir, "doorbell");
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
@@ -1883,7 +1918,7 @@ function writeDoorbellTurn(b: Bridge, attempt: string, phase: string): void {
 	try {
 		fs.writeFileSync(tmp, body);
 		fs.renameSync(tmp, path.join(out, `${attempt}.turn.json`));
-		syncDir(out);
+		if (durable) syncDir(out);
 	} catch {
 		// Best effort: the wake's ask hold governs when evidence is unreadable.
 		try {
@@ -2283,26 +2318,71 @@ function linkNew(dir: string, file: string, body: string): void {
 	}
 }
 
-function readProcessStart(): string | undefined {
-	try {
-		const output = childProcess.execFileSync("amq", ["coop", "parent-start", "--json"], {
-			encoding: "utf8", timeout: 1000, maxBuffer: 1024, stdio: ["ignore", "pipe", "ignore"],
+// processStart is the native start token of this pi process. It does not
+// change while the process runs, so it is read once, when the extension
+// loads, without blocking pi. Until the read finishes, and when it fails,
+// it is undefined and liveness omits process_start. processStartRead
+// settles when the read finished, failed or timed out; it never rejects.
+let processStart: string | undefined;
+let processStartDone = false;
+let processStartRead: Promise<void> | null = null;
+
+function readProcessStart(): Promise<void> {
+	processStartRead ??= new Promise<void>((resolve) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const chunks: Buffer[] = [];
+		let size = 0;
+		const done = (output?: string) => {
+			if (processStartDone) return;
+			processStartDone = true;
+			clearTimeout(timer);
+			try {
+				const token: unknown = output === undefined ? undefined : JSON.parse(output);
+				if (typeof token === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(token)) processStart = token;
+			} catch {
+				// A bridge can still publish a heartbeat without the optional token.
+			}
+			resolve();
+		};
+		let child: childProcess.ChildProcess;
+		try {
+			// stderr is ignored, so no diagnostic output can crowd out the token.
+			child = childProcess.spawn("amq", ["coop", "parent-start", "--json"], { stdio: ["ignore", "pipe", "ignore"] });
+		} catch {
+			return done();
+		}
+		timer = setTimeout(() => {
+			child.kill();
+			done();
+		}, 1000);
+		timer.unref();
+		child.stdout?.on("data", (chunk: Buffer) => {
+			size += chunk.length;
+			if (size > 1024) {
+				child.kill();
+				return done();
+			}
+			chunks.push(chunk);
 		});
-		const token: unknown = JSON.parse(output);
-		if (typeof token === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(token)) return token;
-	} catch {
-		// A bridge can still publish a heartbeat without the optional token.
-	}
-	return undefined;
+		child.on("error", () => done());
+		child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined));
+	});
+	return processStartRead;
 }
 
+// writeLiveness replaces bridge.liveness atomically. The record is not
+// fsynced, so after power loss the rename can leave an empty or torn record.
+// The wake holds typed doorbells on such a record while it is younger than
+// OWNER_STALE_MS and reads it as absent once it is older; a restarted pi
+// bridge takes it over then. The rename stays synchronous, so no earlier
+// write can land after the last.
 function writeLiveness(b: Bridge, live: boolean): void {
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
 		live,
 		at: new Date().toISOString(),
 		pid: process.pid,
-		process_start: b.processStart,
+		process_start: processStart,
 		surface: b.surface,
 		session_generation: b.generation,
 		bridge_revision: BRIDGE_REVISION,
@@ -2325,7 +2405,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		upgrade: b.upgrade || undefined,
 	});
 	try {
-		const tmp = writeTemp(b.dir, body);
+		const tmp = writeTemp(b.dir, body, false);
 		fs.renameSync(tmp, path.join(b.dir, "bridge.liveness"));
 	} catch {
 		// The next heartbeat retries; a missed beat reads as stale, never live.
@@ -2413,23 +2493,18 @@ function appendEvent(dir: string, ref: string, fields: EventFields): boolean {
 	if (fields.error) ev.error = truncateUtf8(fields.error, MAX_EVENT_TEXT);
 	if (fields.reason) ev.reason = fields.reason;
 	ev.at = new Date().toISOString();
-	return appendLine(path.join(dir, "events", `${ref}.jsonl`), `${JSON.stringify(ev)}\n`, 0);
+	return appendLine(path.join(dir, "events", `${ref}.jsonl`), `${JSON.stringify(ev)}\n`);
 }
 
 // appendLine appends one fsynced line and reports whether it is durable. A
-// file already past maxSize (when set) is truncated first: the history is
-// not evidence. A line written into an empty file is durable only once the
-// directory entry is synced too, because the file may be new.
-function appendLine(file: string, line: string, maxSize: number): boolean {
+// line written into an empty file is durable only once the directory entry
+// is synced too, because the file may be new.
+function appendLine(file: string, line: string): boolean {
 	let fd: number | undefined;
 	try {
 		fd = fs.openSync(file, "a+", 0o600);
-		let size = fs.fstatSync(fd).size;
+		const size = fs.fstatSync(fd).size;
 		const empty = size === 0;
-		if (maxSize > 0 && size > maxSize) {
-			fs.ftruncateSync(fd, 0);
-			size = 0;
-		}
 		const last = Buffer.alloc(1);
 		if (size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) writeAll(fd, "\n");
 		writeAll(fd, line);
@@ -2479,9 +2554,21 @@ function sessionFileOf(ctx: ExtensionContext): string {
 
 type ActivityFields = { kind: string; id?: string; text?: string; tool?: string; status?: string };
 
-// appendActivity appends one record to activity/<session_id>.jsonl. The
-// stream is best effort and never affects a request: a failed append drops
-// the record.
+// ActivityWriter is a bridge's one ordered writer of its activity stream. A
+// pi event handler only queues; the writer runs at most one fs.promises
+// operation at a time, appends the lines queued together in one write, and
+// runs a run start's trim as a step between them, so the file keeps the
+// order of seq. The stream is best effort and is not fsynced: a failed
+// append drops its lines, and a crash can lose the last ones. flushed
+// settles when the queue is empty; it never rejects.
+type ActivityStep = { file: string; line: string } | { file: string; trim: true };
+// closed is set when session_shutdown stops waiting for the writer. The
+// writer then drops its queue and changes no file, so it cannot append to or
+// trim a session file that a reloaded bridge writes.
+type ActivityWriter = { steps: ActivityStep[]; running: boolean; flushed: Promise<void>; closed: boolean };
+
+// appendActivity queues one record for activity/<session_id>.jsonl. The
+// stream never affects a request.
 function appendActivity(b: Bridge, f: ActivityFields): void {
 	if (!b.sessionId) return;
 	const rec: Record<string, string | number> = { protocol: PROTOCOL, seq: ++b.seq, at: new Date().toISOString(), session: b.sessionId, turn: b.turn };
@@ -2492,18 +2579,88 @@ function appendActivity(b: Bridge, f: ActivityFields): void {
 	if (f.tool) rec.tool = f.tool;
 	if (f.status) rec.status = f.status;
 	const file = path.join(b.dir, "activity", `${b.sessionId}.jsonl`);
-	if (f.kind === "run_start") b.runStartAt = keepLastRun(file, b.runStartAt);
-	appendLine(file, `${JSON.stringify(rec)}\n`, MAX_ACTIVITY_FILE_HARD);
+	const w = b.activity;
+	if (f.kind === "run_start") w.steps.push({ file, trim: true });
+	w.steps.push({ file, line: `${JSON.stringify(rec)}\n` });
+	if (w.running) return;
+	w.running = true;
+	w.flushed = writeActivity(b, w);
+}
+
+async function writeActivity(b: Bridge, w: ActivityWriter): Promise<void> {
+	try {
+		for (let step = w.steps.shift(); step; step = w.steps.shift()) {
+			if (w.closed) {
+				w.steps.length = 0;
+				break;
+			}
+			if ("trim" in step) {
+				b.runStartAt = await keepLastRun(w, step.file, b.runStartAt);
+				continue;
+			}
+			let text = step.line;
+			while (w.steps.length > 0) {
+				const next = w.steps[0];
+				if ("trim" in next || next.file !== step.file) break;
+				text += next.line;
+				w.steps.shift();
+			}
+			await appendActivityLines(w, step.file, text);
+		}
+	} finally {
+		// Set in the same step that found the queue empty, so a record queued
+		// after it starts a new run of the writer.
+		w.running = false;
+	}
+}
+
+// appendActivityLines appends whole lines in one write. A file already past
+// MAX_ACTIVITY_FILE_HARD is truncated first: the history is not evidence. A
+// trailing fragment without a newline is closed first, so the lines parse.
+// Nothing is written once the writer is closed.
+async function appendActivityLines(w: ActivityWriter, file: string, text: string): Promise<void> {
+	let fh: fs.promises.FileHandle | undefined;
+	try {
+		fh = await fs.promises.open(file, "a+", 0o600);
+		let size = (await fh.stat()).size;
+		if (w.closed) return;
+		if (size > MAX_ACTIVITY_FILE_HARD) {
+			await fh.truncate(0);
+			size = 0;
+		}
+		if (size > 0) {
+			const last = Buffer.alloc(1);
+			if ((await fh.read(last, 0, 1, size - 1)).bytesRead === 1 && last[0] !== 0x0a) text = `\n${text}`;
+		}
+		if (w.closed) return;
+		// The batch goes in one write call when the OS takes it whole;
+		// FileHandle.writeFile would split it into 512 KiB writes.
+		const buf = Buffer.from(text, "utf8");
+		for (let off = 0; off < buf.length; ) {
+			const { bytesWritten } = await fh.write(buf, off, buf.length - off);
+			if (bytesWritten <= 0) throw new Error("short write");
+			off += bytesWritten;
+		}
+	} catch {
+		// The lines are dropped.
+	} finally {
+		try {
+			await fh?.close();
+		} catch {
+			// Nothing more to release.
+		}
+	}
 }
 
 // keepLastRun replaces an activity file past MAX_ACTIVITY_FILE with its bytes
 // from offset from on (the last run, which has settled), through a renamed
 // temporary file, so a reader sees either the old file or the new one. It
-// returns the file's size, where the next record starts.
-function keepLastRun(file: string, from: number): number {
+// returns the file's size, where the next record starts. It changes no file
+// once the writer is closed.
+async function keepLastRun(w: ActivityWriter, file: string, from: number): Promise<number> {
 	let size: number;
 	try {
-		size = fs.statSync(file).size;
+		size = (await fs.promises.stat(file)).size;
 	} catch {
 		return 0;
 	}
@@ -2511,24 +2668,20 @@ function keepLastRun(file: string, from: number): number {
 	const tail = Buffer.alloc(from >= 0 && from < size ? size - from : 0);
 	const tmp = `${file}.tmp`;
 	try {
-		const fd = fs.openSync(file, "r");
+		const fh = await fs.promises.open(file, "r");
 		try {
-			if (tail.length > 0 && fs.readSync(fd, tail, 0, tail.length, from) !== tail.length) throw new Error("short read");
+			if (tail.length > 0 && (await fh.read(tail, 0, tail.length, from)).bytesRead !== tail.length) throw new Error("short read");
 		} finally {
-			fs.closeSync(fd);
+			await fh.close();
 		}
-		const out = fs.openSync(tmp, "w", 0o600);
-		try {
-			if (tail.length > 0) writeAll(out, tail.toString("utf8"));
-			fs.fsyncSync(out);
-		} finally {
-			fs.closeSync(out);
-		}
-		fs.renameSync(tmp, file);
+		if (w.closed) return size;
+		await fs.promises.writeFile(tmp, tail, { mode: 0o600 });
+		if (w.closed) throw new Error("writer closed");
+		await fs.promises.rename(tmp, file);
 		return tail.length;
 	} catch {
 		try {
-			fs.unlinkSync(tmp);
+			await fs.promises.unlink(tmp);
 		} catch {
 			// Nothing was left behind.
 		}
@@ -2582,7 +2735,7 @@ function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 		// inside the doorbell's work is not its end: refresh the running
 		// attestation and end it only when the run settles.
 		if (b.doorbell.turn && !b.doorbell.agentEnded) {
-			writeDoorbellTurn(b, b.doorbell.turn, "running");
+			writeDoorbellTurn(b, b.doorbell.turn, "running", false);
 		}
 		b.turn = "";
 	});
@@ -2640,15 +2793,16 @@ function truncateUtf8(s: string, max: number): string {
 	return buf.subarray(0, end).toString("utf8");
 }
 
-// writeTemp writes body whole to a new fsynced temporary file in dir and
-// returns its path; on failure it leaves no file.
-function writeTemp(dir: string, body: string): string {
+// writeTemp writes body whole to a new temporary file in dir and returns its
+// path; on failure it leaves no file. The file is fsynced unless durable is
+// false, for a record that needs an atomic replace but not durability.
+function writeTemp(dir: string, body: string, durable = true): string {
 	const tmp = path.join(dir, `.tmp-${process.pid}-${randomUUID()}`);
 	const fd = fs.openSync(tmp, "wx", 0o600);
 	let whole = false;
 	try {
 		writeAll(fd, body);
-		fs.fsyncSync(fd);
+		if (durable) fs.fsyncSync(fd);
 		whole = true;
 	} finally {
 		fs.closeSync(fd);
@@ -2714,7 +2868,7 @@ function openAdvisoryGateDialog(b: Bridge | null, promptId: string, dialogId: st
 		dialog_id: dialogId,
 		opened_at: openedAt.replace(/\.\d{3}Z$/, "Z"),
 		pid: process.pid,
-		process_start: b.processStart || undefined,
+		process_start: processStart || undefined,
 		session_generation: b.generation,
 		root: b.identity.root,
 		handle: b.identity.handle,
