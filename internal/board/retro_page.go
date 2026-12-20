@@ -80,7 +80,7 @@ func buildRetroPage(m Model, now time.Time, zone *time.Location) pageRetro {
 		year, month, day := local.Date()
 		next := time.Date(year, month, day+7-int(local.Weekday()), 6, 30, 0, 0, zone)
 		if next.After(now) {
-			page.Next = clockWords(next)
+			page.Next = clockWords(next.In(zone))
 		}
 	}
 	page.Error = m.Retro.Error
