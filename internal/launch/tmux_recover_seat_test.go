@@ -576,6 +576,21 @@ func TestRecoveryCodexProofRunsBeforeRespawn(t *testing.T) {
 	}
 }
 
+// Review finding: The managed Codex recovery design keeps a plain operational refusal on its existing remedy instead of offering fresh replacement.
+func TestRecoveryCodexOperationalErrorKeepsRemedy(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			return "", errors.New("previous wake is alive")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || f.result.Remedy != "" || len(f.dispatches) != 0 {
+		t.Fatalf("operational refusal = %+v proceed=%t dispatches=%v error=%v", f.result, proceed, f.dispatches, err)
+	}
+}
+
 // Review finding: Real embedded Codex execution stays spawn_attempted; tmux must close and confirm recovery without a synthetic acknowledgement.
 func TestCodexRecoverySucceedsWithPrepareExecutionState(t *testing.T) {
 	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)

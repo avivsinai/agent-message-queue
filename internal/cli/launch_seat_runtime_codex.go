@@ -114,7 +114,15 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	if err != nil {
 		return proof, fmt.Errorf("resolve Codex resume argv: %w", err)
 	}
-	if len(argv) == 0 || argv[0] != ticket.ProviderExecutable {
+	if len(argv) == 0 {
+		return proof, errors.New("codex argv does not match the ticket")
+	}
+	provider, providerErr := launch.ManagedProvider(argv[0])
+	argvExecutable, err := canonicalCodexRecoveryPath(argv[0])
+	providerExecutable, err2 := canonicalCodexRecoveryPath(ticket.ProviderExecutable)
+	// Argv keeps the selected symlink. A package upgrade that removes or
+	// changes its canonical target refuses recovery and needs explicit relaunch.
+	if providerErr != nil || provider != launch.CodexProvider || err != nil || err2 != nil || argvExecutable != providerExecutable {
 		return proof, errors.New("codex argv does not match the ticket")
 	}
 	conversationSlots := 0

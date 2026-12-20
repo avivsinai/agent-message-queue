@@ -133,8 +133,8 @@ func writeCodexRolloutCLI(t *testing.T, threadID, cwd string) {
 }
 
 type codexNotifySeedOptions struct {
-	nonce, conversationID, home string
-	defaultHome                 bool
+	nonce, conversationID, home  string
+	defaultHome, providerSymlink bool
 }
 
 func seedCodexNotifyCLI(t *testing.T, providerVersion string) (string, *fsq.DeliveryRoot, string) {
@@ -177,6 +177,15 @@ func seedCodexNotifyCLIWithOptions(t *testing.T, providerVersion string, options
 	provider := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(provider, []byte("provider"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if options.providerSymlink {
+		target := provider + "-real"
+		if err := os.Rename(provider, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, provider); err != nil {
+			t.Fatal(err)
+		}
 	}
 	nonce := options.nonce
 	if nonce == "" {

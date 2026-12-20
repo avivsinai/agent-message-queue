@@ -45,6 +45,7 @@ type codexRecoverySeed struct {
 	home, declaredHome    string
 	rolloutCwd            string
 	defaultHome           bool
+	providerSymlink       bool
 }
 
 func newCodexRecoveryHome(t *testing.T) string {
@@ -67,7 +68,7 @@ func newCodexRecoveryTicket(t *testing.T, seed codexRecoverySeed) (launch.Execut
 		declaredHome = seed.home
 	}
 	session, root, _ := seedCodexNotifyCLIWithOptions(t, "0.179.0", codexNotifySeedOptions{
-		nonce: seed.nonce, conversationID: seed.conversationID, home: declaredHome, defaultHome: seed.defaultHome,
+		nonce: seed.nonce, conversationID: seed.conversationID, home: declaredHome, defaultHome: seed.defaultHome, providerSymlink: seed.providerSymlink,
 	})
 	ticket, err := launch.LoadExecutionTicket(root, "codex")
 	if err != nil {
@@ -142,7 +143,7 @@ func holdCodexRecoveryLock(t *testing.T, home string, check func() error) {
 // Review finding: Real embedded Codex execution stays spawn_attempted; closed and replacement proof must use the process PrepareExecution recorded.
 func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	home := newCodexRecoveryHome(t)
-	closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home})
+	closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home, providerSymlink: true})
 	if err := proveCodexExited(closed); err != nil {
 		t.Fatalf("fresh closed-seat proof: %v", err)
 	}
