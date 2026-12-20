@@ -12,6 +12,7 @@ options not repeated here.
 - [amq init](#amq-init)
 - [amq setup](#amq-setup)
 - [amq launch](#amq-launch)
+- [amq restore](#amq-restore)
 - [amq team](#amq-team)
 - [amq send](#amq-send)
 - [amq list](#amq-list)
@@ -138,6 +139,7 @@ Commands:
   init         Initialize the queue root and agent mailboxes
   setup        Configure project launch and session defaults
   launch       Launch or resume a configured AMQ session
+  restore      Restore eligible launch sessions after a reboot
   team         Record existing and managed teams
   send         Send a message
   list         List inbox messages
@@ -316,6 +318,23 @@ Subcommands:
   close  Close a vacant managed layout and release its binding.
   resume  Reopen eligible layouts after a reboot.
   seat  Replace or remove one exited tmux seat of a managed launch.
+```
+
+## amq restore
+
+```text
+$ amq restore --help
+Usage:
+  amq restore [--dry-run] [--json]
+
+Restore sessions after a proven host reboot and report per-seat readiness with --all.
+Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
+
+Options:
+  -dry-run
+        Report eligibility without launching sessions
+  -json
+        Emit per-session results
 ```
 
 ## amq team

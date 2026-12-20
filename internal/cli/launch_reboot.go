@@ -29,6 +29,24 @@ type registeredResume struct {
 	targets []resumeSeatTarget
 }
 
+func launchResumeUsage(fs *flag.FlagSet, usageLine string) func() {
+	return usageWithFlags(fs, usageLine, "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.")
+}
+
+func runRestore(args []string) error {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.Bool("dry-run", false, "Report eligibility without launching sessions")
+	fs.Bool("json", false, "Emit per-session results")
+	usage := launchResumeUsage(fs, "amq restore [--dry-run] [--json]")
+	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return UsageError("restore accepts no positional arguments")
+	}
+	return runLaunchResumeAll(append([]string{"--all"}, args...))
+}
+
 func runLaunchResumeAll(args []string) error {
 	fs := flag.NewFlagSet("launch resume", flag.ContinueOnError)
 	all := fs.Bool("all", false, "Inspect all registered launch roots and current-project sessions")
@@ -36,7 +54,7 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.")
+	usage := launchResumeUsage(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}

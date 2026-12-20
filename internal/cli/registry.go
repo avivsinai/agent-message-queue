@@ -40,6 +40,7 @@ func init() {
 		{Name: "init", Summary: "Initialize the queue root and agent mailboxes", Handler: runInit},
 		{Name: "setup", Summary: "Configure project launch and session defaults", Handler: runSetup},
 		{Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch},
+		{Name: "restore", Summary: "Restore eligible launch sessions after a reboot", Handler: runRestore},
 		{
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			Children: []CommandInfo{
