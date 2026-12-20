@@ -474,11 +474,12 @@ advance the counter so later native orders cannot collide with them. Source
 fields never prove owner authority.
 
 Deterministic message IDs make canonical writes and per-recipient notices
-resumable without duplicates. One reserved import timestamp supplies the ID
-time for the bundle and its notices. Historical `created` values are normalized
-to UTC RFC3339Nano and remain separate from ID time, so incremental caches see
-new files. A later snapshot with identical facts is a no-op; changed stored
-facts are a conflict.
+resumable without duplicates. The reservation timestamp distinguishes fresh
+closed history from a later withdrawal. Each run gives new files a current ID
+time, including a delayed resume; existing files keep their IDs through stable
+suffixes. Historical `created` values are normalized to UTC RFC3339Nano and
+remain separate from ID time, so incremental caches see new files. A later
+snapshot with identical facts is a no-op; changed stored facts are a conflict.
 
 The bundle additions are `kind: "standing_order"`, `scope`, and `gate`.
 Dry-run and result records add `scope`, `disposition` (`active`, `history`, or

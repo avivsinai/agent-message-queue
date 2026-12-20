@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -87,6 +88,34 @@ func TestStandingOrderImportLaterSnapshotWithdrawsEarlierActivation(t *testing.T
 	_, lifecycle, err = Project(fresh.root, "", freshPlan.Records[0].CanonicalID)
 	if err != nil || lifecycle.State != StateWithdrawn {
 		t.Fatalf("fresh closed lifecycle = %#v, %v", lifecycle, err)
+	}
+}
+
+func TestStandingOrderImportFreshClosedCrashStaysSilent(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testStandingOrderBundle()
+	bundle.Records[0].State = "withdrawn"
+	bundle.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
+	reservedAt := time.Now().UTC()
+	plan, err := PlanImportAt(fixture.root, bundle, reservedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := plan.Records[0]
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	if err := writeStandingOrderImportMessage(fixture.root, dir, record.message.Header.ID, record.data); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: a fresh closed import must stay silent when only its first write completes.
+	resumed, err := PlanImportAt(fixture.root, bundle, reservedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Records[0].noticeAction != "" {
+		t.Fatalf("fresh closed resume notice = %q", resumed.Records[0].noticeAction)
+	}
+	if err := CommitImport(fixture.root, resumed); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -206,7 +235,7 @@ func TestPlanImportStandingOrderUsesNativeOrderShape(t *testing.T) {
 	}
 	record := plan.Records[0]
 	message := record.message.Header
-	if message.ID != CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, importStamp.Format(time.RFC3339Nano)) ||
+	if !strings.HasSuffix(message.ID, importSuffix(bundle.Source.System, bundle.Records[0], importRoleRecord)) ||
 		message.From != thread.HumanHandle || !slices.Equal(message.To, []string{thread.HumanHandle}) ||
 		message.Thread != "standing-orders" || message.Kind != format.KindDecision || message.Notify != format.NotifyPassive || message.Priority != format.PriorityNormal {
 		t.Fatalf("native order header = %#v", message)

@@ -211,7 +211,7 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 	}
 }
 
-func TestStandingOrderImportResumesReservedIDTime(t *testing.T) {
+func TestStandingOrderImportLateResumeUsesCurrentIDTime(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
 	rootPath := newCLIStandingOrderRoot(t)
@@ -219,7 +219,7 @@ func TestStandingOrderImportResumesReservedIDTime(t *testing.T) {
 	bundle.Records[0].CreatedAt = "2026-01-01T02:00:00+02:00"
 	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
 	root := reopenCLIImportRoot(t, rootPath)
-	reservedAt := time.Now().UTC()
+	reservedAt := time.Now().Add(-10 * time.Minute).UTC()
 	plan, err := instruction.PlanImportAt(root, bundle, reservedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -228,25 +228,42 @@ func TestStandingOrderImportResumesReservedIDTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Review finding: a concurrent reader could restore a cache that pruned historical IDs.
 	if err := displayid.Reserve(root, digest, assignments, instruction.ImportObservedMaxima(plan), reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
-	canonicalID := plan.Records[0].CanonicalID
-	stored, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(rootPath, "user"), canonicalID+".md"))
-	if err != nil {
+	// Review finding: a late resume reused an ID older than the incremental cache cutoff.
+	if _, err := readStandingOrders(rootPath, "synthetic-lead", "", time.Now(), true); err != nil {
 		t.Fatal(err)
 	}
-	idTime, ok := format.IDTime(canonicalID + ".md")
-	if !ok || !idTime.Equal(reservedAt.Truncate(time.Millisecond)) {
-		t.Fatalf("canonical ID time = %v, %v; reserved %v", idTime, ok, reservedAt)
+	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
+	read, err := readStandingOrders(rootPath, "synthetic-lead", "", time.Now(), false)
+	if err != nil || len(read.orders) != 1 || read.orders[0].Body != "Keep every diff tested.\n" {
+		t.Fatalf("orders after late resume = %#v, %v", read.orders, err)
 	}
-	if stored.Header.Created != "2026-01-01T00:00:00Z" {
-		t.Fatalf("historical Created = %q", stored.Header.Created)
+	entries := mustReadDir(t, fsq.AgentOutboxSent(rootPath, "user"))
+	found := false
+	for _, entry := range entries {
+		stored, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(rootPath, "user"), entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.Header.Kind != format.KindDecision {
+			continue
+		}
+		found = true
+		idTime, ok := format.IDTime(entry.Name())
+		if !ok || !idTime.After(reservedAt.Add(5*time.Minute)) {
+			t.Fatalf("resumed ID time = %v, %v; reserved %v", idTime, ok, reservedAt)
+		}
+		if stored.Header.Created != "2026-01-01T00:00:00Z" {
+			t.Fatalf("historical Created = %q", stored.Header.Created)
+		}
+	}
+	if !found {
+		t.Fatal("resumed canonical order is missing")
 	}
 }
 

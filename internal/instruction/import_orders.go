@@ -372,11 +372,11 @@ func writeStandingOrderImportMessage(root *fsq.DeliveryRoot, dir, id string, dat
 	return nil
 }
 
-func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64, importStamp time.Time) (ImportPlanRecord, error) {
+func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64, reservedStamp, writeStamp time.Time) (ImportPlanRecord, error) {
 	planned := ImportPlanRecord{LegacyID: record.LegacyID, RecordKind: record.RecordKind, State: record.State,
 		Words: record.Words, Scope: record.Scope, source: bundle.Source, record: record}
 	if record.Gate != "" || strings.HasPrefix(record.Scope, "project:") {
-		id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, importStamp)
+		id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, writeStamp)
 		if _, exists := state.raw[id]; exists {
 			return ImportPlanRecord{}, fmt.Errorf("%w: source-only %s already has a native order", ErrImportConflict, record.LegacyID)
 		}
@@ -387,7 +387,7 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 	if record.State == "active" {
 		planned.Disposition = "active"
 	}
-	message, data, withdrawal, withdrawalData, err := standingOrderImportMessages(bundle, record, predecessors, state, importStamp)
+	message, data, withdrawal, withdrawalData, err := standingOrderImportMessages(bundle, record, predecessors, state, writeStamp)
 	if err != nil {
 		return ImportPlanRecord{}, err
 	}
@@ -418,8 +418,11 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 		planned.noticeAction = "add"
 	} else if exists && withdrawal != nil {
 		orderStamp, _, _ := strings.Cut(message.Header.ID, "_import_")
-		withdrawalStamp, _, _ := strings.Cut(withdrawal.Header.ID, "_import_")
-		if orderStamp != withdrawalStamp {
+		orderTime, err := time.Parse(fsq.IDStampLayout, orderStamp)
+		if err != nil {
+			return ImportPlanRecord{}, err
+		}
+		if orderTime.Before(reservedStamp.Truncate(time.Millisecond)) {
 			planned.noticeAction = "withdraw"
 		}
 	}

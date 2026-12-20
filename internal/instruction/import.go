@@ -235,10 +235,11 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 	return PlanImportAt(root, bundle, time.Now().UTC())
 }
 
-// PlanImportAt uses importStamp for new standing-order and notice IDs. The
-// caller reserves that timestamp before the first write so a replay can reuse it.
-func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, importStamp time.Time) (ImportPlan, error) {
-	if importStamp.IsZero() {
+// PlanImportAt uses reservedStamp to distinguish fresh closed history from a
+// later withdrawal. New files get the current run's ID time; existing files keep
+// their IDs through their stable suffixes.
+func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, reservedStamp time.Time) (ImportPlan, error) {
+	if reservedStamp.IsZero() {
 		return ImportPlan{}, errors.New("standing-order import timestamp is required")
 	}
 	if err := validateImportBundle(bundle, time.Now()); err != nil {
@@ -270,9 +271,10 @@ func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, importStamp time.
 		standingPredecessors = standingOrderImportPredecessors(bundle)
 	}
 	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
+	writeStamp := time.Now().UTC()
 	for _, record := range bundle.Records {
 		if record.Kind == ImportKindStandingOrder {
-			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors, importStamp)
+			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors, reservedStamp, writeStamp)
 			if err != nil {
 				return ImportPlan{}, err
 			}
