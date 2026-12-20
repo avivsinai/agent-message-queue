@@ -41,7 +41,7 @@ func newTeamNewBrowserFixture(t *testing.T) (teamNewCommandFixture, board.TeamRe
 	return fixture, fixture.repository, request
 }
 
-// Review finding: PR #2779 reported that the HTTP fixture started Git child processes. Reuse the store setup without its initial probe so fixture setup starts no process.
+// Store setup without the version probe; commands still run through the exec fixture.
 func newTeamNewBrowserHTTPFixture(t *testing.T) (teamNewCommandFixture, board.TeamCreateRequest) {
 	t.Helper()
 	installTeamNewFakeProviders(t)
@@ -437,15 +437,14 @@ func TestTeamNewBrowserConfirmationExpiryAndFutureSkew(t *testing.T) {
 	}
 }
 
-// Review finding: PR #2779 reported that this trigger test started Git and AMQ children. Exercise the refusal gate directly so signed rows stop at amqChanged before reservation.
+// The passkey gate refuses an unsigned request and accepts an exact signed proof before route validation. Neither path reserves or starts a process.
 func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		signed bool
 	}{
-		{name: "trust question"},
-		{name: "bypass flag", signed: true},
-		{name: "approvals reviewer", signed: true},
+		{name: "unsigned proof refused"},
+		{name: "signed proof passes gate", signed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newTeamCreateTestEnvWithProbe(t, "", false)
@@ -472,7 +471,7 @@ func TestTeamNewBrowserPasskeyTriggersFailClosedBeforeReserve(t *testing.T) {
 					return launchapi.ApplyResultV1{}, nil
 				})
 			if test.signed {
-				if result.Reason != amqChanged || result.Reason == teamNewBrowserPasskeyRefusal || applyCalls != 0 {
+				if result.Reason != amqChanged || applyCalls != 0 {
 					t.Fatalf("signed refusal = %+v, Apply calls = %d", result, applyCalls)
 				}
 			} else if result.Reason != teamNewBrowserPasskeyRefusal || !result.PasskeyRequired || applyCalls != 0 {
