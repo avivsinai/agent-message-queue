@@ -361,9 +361,14 @@ func readStandingOrdersScan(root, me, session string, now time.Time, writeCache,
 			cache.scannedAt = scanStarted.Format(time.RFC3339Nano)
 		}
 		cache.Store(thread.ScanResult{Entries: entries})
-	} else if writeCache && !cache.loaded {
+	} else if writeCache && (!cache.loaded || fullScan) {
 		// An owner action leaves an unadvanced baseline after an incomplete
-		// first scan. Seats then rescan fully and report unread files.
+		// scan. Seats then rescan fully and report unread files. An import
+		// also resets an existing baseline: its historical IDs can predate
+		// the incremental cutoff even though their files are new.
+		if fullScan {
+			cache.scannedAt = ""
+		}
 		cache.forceWrite = true
 		cache.Store(thread.ScanResult{Entries: entries})
 	}

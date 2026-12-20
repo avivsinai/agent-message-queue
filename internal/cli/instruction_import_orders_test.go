@@ -88,6 +88,13 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 	bundle := syntheticStandingOrderBundle()
 	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
 	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	// Review finding: released-reader proof pruned a new historical withdrawal at the incremental cache cutoff.
+	time.Sleep(1100 * time.Millisecond)
+	cacheTime := time.Now()
+	active, err := readStandingOrders(root, "synthetic-lead", "", cacheTime, false)
+	if err != nil || len(active.orders) != 1 {
+		t.Fatalf("active orders before withdrawal = %#v, %v", active.orders, err)
+	}
 
 	bundle.Source.Snapshot = "source-2"
 	bundle.Records[0].State = "withdrawn"
@@ -97,7 +104,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 2 {
 		t.Fatalf("notices after withdrawal = %d, want add and withdrawal", got)
 	}
-	read, err := readStandingOrders(root, "synthetic-lead", "", time.Now(), false)
+	read, err := readStandingOrders(root, "synthetic-lead", "", cacheTime, false)
 	if err != nil || len(read.orders) != 0 {
 		t.Fatalf("orders after withdrawal = %#v, %v", read.orders, err)
 	}

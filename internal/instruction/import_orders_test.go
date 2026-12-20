@@ -50,6 +50,9 @@ func TestStandingOrderImportLaterSnapshotWithdrawsEarlierActivation(t *testing.T
 	closed.Records = append([]ImportRecord(nil), bundle.Records...)
 	closed.Records[0].State = "withdrawn"
 	closed.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
+	// Lifecycle changes alter opaque source metadata, not native message identity.
+	closed.Records[0].SourceRecord = `{"source":"synthetic","state":"withdrawn"}`
+	closed.Records[0].SourceRecordSHA256 = Digest(closed.Records[0].SourceRecord)
 	withdrawalPlan, err := PlanImport(fixture.root, closed)
 	if err != nil {
 		t.Fatal(err)
