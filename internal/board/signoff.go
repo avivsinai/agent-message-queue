@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -330,21 +331,23 @@ func SetSignoffUnavailable(model *Model, reason string) {
 			}
 			if items[index].dialog != nil && items[index].dialog.Permission && items[index].dialog.ApprovalOption != "" {
 				route := *items[index].dialog
+				approvalOption := route.ApprovalOption
+				options := slices.Clone(items[index].Options)
+				optionNumbers := slices.Clone(route.OptionNumbers)
 				route.ApprovalOption = ""
-				items[index].dialog = &route
-				options := make([]OwnerOption, 0, len(items[index].Options))
-				optionNumbers := make([]int, 0, len(route.OptionNumbers))
-				for i, option := range items[index].Options {
-					if option.Label == items[index].dialog.ApprovalLabel {
-						continue
-					}
-					options = append(options, option)
-					if i < len(route.OptionNumbers) {
-						optionNumbers = append(optionNumbers, route.OptionNumbers[i])
+				if len(options) != len(optionNumbers) {
+					options, optionNumbers = nil, nil
+				} else {
+					for i := len(options) - 1; i >= 0; i-- {
+						if strconv.Itoa(optionNumbers[i]) == approvalOption {
+							options = slices.Delete(options, i, i+1)
+							optionNumbers = slices.Delete(optionNumbers, i, i+1)
+						}
 					}
 				}
-				route.OptionNumbers = optionNumbers
 				items[index].Options = options
+				route.OptionNumbers = optionNumbers
+				items[index].dialog = &route
 				items[index].NoAnswer = reason
 			}
 			if items[index].permissionLearning {

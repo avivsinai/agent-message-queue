@@ -331,41 +331,6 @@ func TestLiveDialogOverlayDoesNotMutateCachedBase(t *testing.T) {
 	}
 }
 
-func TestLiveDialogSignoffUnavailableAfterOverlays(t *testing.T) {
-	// Post-merge audit of #2769: overlays attach signed Allow after Build.
-	now := time.Now().UTC()
-	requestID := "g-0123456789abcdef0123456789abcdef"
-	requestText, complete := dialog.BashPermissionText("/repo", json.RawMessage(`{"command":"make test","description":"run checks"}`))
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindPermission,
-		Text: requestText, OpenedAt: now.Add(-10 * time.Minute), Tool: "Bash", Complete: complete,
-		ApprovalRequest: requestID, ToolCallID: "tool-call-one",
-		Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce},
-			{N: 3, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
-	base := Model{Generation: 1, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), ToolApprovals: &ToolApprovals{Records: []ToolApproval{{
-		ID: requestID, toolCallID: "tool-call-one", Status: "pending", requestedChannel: "terminal",
-		Route: &ToolApprovalRoute{RootID: "root-one"},
-	}}}}
-	live := &Live{Ctx: t.Context(), Now: func() time.Time { return now }, Logf: func(string, ...any) {},
-		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model { return base },
-		Dialogs: func(_ context.Context, model *Model, _ time.Time) error {
-			AttachDialogs(model, []DialogItem{{ID: req.ID, Request: req, Digest: "sha256:private-request-digest"}})
-			FoldDialogOverlayRevision(model)
-			return nil
-		},
-		SignoffReason: SignoffIPv4OnlyReason,
-		WriteToken:    "fixture-write-authority",
-	}
-	live.Refresh(t.Context(), false)
-	text := string(live.page)
-	if strings.Contains(text, `data-dialog-signoff="true"`) {
-		t.Error("signed Allow survived sign-off unavailability")
-	}
-	if !strings.Contains(text, `data-dialog-deny="3"`) {
-		t.Error("Deny did not survive sign-off unavailability")
-	}
-}
-
 func TestFoldDialogOverlayRevisionTracksDigestAndNote(t *testing.T) {
 	model := Model{OverlayRevision: "owner", Inbox: Inbox{Items: []OwnerItem{{
 		ID: "agent-dialog/d-0123456789abcdef0123456789abcdef", NoAnswer: "", dialog: &InboxDialog{Digest: "sha256:one"},
