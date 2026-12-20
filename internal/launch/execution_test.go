@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -869,9 +871,10 @@ func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
-	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil {
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ExecutionProcess == nil || ticket.LauncherExecutableIdentity == "" || ticket.ProviderProcess == nil {
 		t.Fatalf("agy resume ticket = %#v, %v", ticket, err)
 	}
+	acknowledged := ticket
 	afterAcknowledge, err := os.ReadFile(recordPath)
 	if err != nil || !bytes.Equal(afterAcknowledge, before) {
 		t.Fatalf("ordinary agy resume rewrote its older ready record: %v", err)
@@ -880,12 +883,26 @@ func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
 		t.Fatalf("revert agy resume exec failure: %v", err)
 	}
 	ticket, err = LoadExecutionTicket(fixture.root, "agy")
-	if err != nil || ticket.State != ExecutionPending || ticket.ProviderProcess != nil {
+	if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.Reason != "spawn_failed" ||
+		ticket.ExecutionProcess == nil || *ticket.ExecutionProcess != *acknowledged.ExecutionProcess ||
+		ticket.LauncherExecutableIdentity != acknowledged.LauncherExecutableIdentity ||
+		ticket.ProviderProcess == nil || *ticket.ProviderProcess != *acknowledged.ProviderProcess {
 		t.Fatalf("reverted agy resume ticket = %#v, %v", ticket, err)
 	}
 	afterRevert, err := os.ReadFile(recordPath)
 	if err != nil || !bytes.Equal(afterRevert, before) {
 		t.Fatalf("agy exec-failure revert rewrote its older ready record: %v", err)
+	}
+	outcome := ReconcileResult{
+		Outcome:         OutcomeCreated,
+		Backend:         ticket.Backend,
+		Agents:          []AgentReconcileResult{{Handle: "agy", ConversationDisposition: DispositionFresh}},
+		ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "agy", Nonce: nonce}}},
+	}
+	ReportExecutionOutcomes(context.Background(), fixture.root, &outcome, 50*time.Millisecond)
+	if outcome.AggregateCode != 6 || outcome.Agents[0].Code != 6 || outcome.Agents[0].Reason != "execution_unconfirmed" ||
+		outcome.Agents[0].ConversationDisposition != DispositionDegraded {
+		t.Fatalf("reverted agy resume execution outcome = %+v aggregate=%d", outcome.Agents[0], outcome.AggregateCode)
 	}
 }
 
