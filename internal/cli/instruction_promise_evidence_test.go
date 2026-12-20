@@ -119,8 +119,8 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	runDeliveryEvidenceGit(t, repo, "merge", "--quiet", "--no-ff", "merge-side", "-m", "merge delivery\n\nDelivers: "+id)
 
 	t.Chdir(repo)
-	// Review finding: PR 2794 review: the documented default --repo . failed
-	// before the workspace resolved it to an absolute path.
+	// Review finding: PR 2794 review B1 found the documented default --repo .
+	// failed before the workspace resolved it to an absolute path.
 	rows, err := runDeliveryEvidenceList(t, root, "")
 	if err != nil {
 		t.Fatal(err)
@@ -169,8 +169,8 @@ func TestInstructionPromiseEvidenceKeepsOlderStandingDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Review finding: PR 2794 review: a reverted newer delivery hid an older
-	// standing delivery because the instruction was marked seen too soon.
+	// Review finding: PR 2794 review S2 found a reverted newer delivery hid an
+	// older standing delivery because the instruction was marked seen too soon.
 	if len(rows) != 1 || rows[0].Commit != older || rows[0].InstructionID != id {
 		t.Fatalf("standing delivery after newer revert = %#v", rows)
 	}
@@ -210,8 +210,8 @@ func TestInstructionPromiseEvidenceReadsAllDeliveryTrailers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Review finding: PR 2794 review: evidence stopped after the first matching
-	// trailer although close accepted either instruction trailer.
+	// Review finding: PR 2794 review S1 found evidence stopped after the first
+	// matching trailer although close accepted either instruction trailer.
 	if len(rows) != 2 {
 		t.Fatalf("multi-trailer evidence = %#v", rows)
 	}
@@ -226,8 +226,8 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	root, id, current := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
 	sha := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
-	// Review finding: PR 2794 review: explicit default-valued --repo/--base
-	// flags bypassed the --delivers requirement.
+	// Review finding: PR 2794 review B2 found explicit default-valued
+	// --repo/--base flags bypassed the --delivers requirement.
 	for _, extra := range [][]string{{"--repo", repo}, {"--base", "other"}, {"--repo", ".", "--base", "main"}} {
 		args := []string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
 			"--reason", "manual proof", "--json", id, "1"}
