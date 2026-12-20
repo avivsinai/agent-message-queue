@@ -153,6 +153,18 @@ type ImportPlanRecord struct {
 // It is empty for OR records, source-only records, and closed fresh history.
 func (r ImportPlanRecord) NoticeAction() string { return r.noticeAction }
 
+// NoticeTimestamp returns the reserved ID timestamp shared by this record's
+// notices. It is separate from the historical Created timestamp.
+func (r ImportPlanRecord) NoticeTimestamp() time.Time {
+	id := r.CanonicalID
+	if r.noticeAction == "withdraw" {
+		id = r.WithdrawalID
+	}
+	stamp, _, _ := strings.Cut(id, "_import_")
+	parsed, _ := time.Parse(fsq.IDStampLayout, stamp)
+	return parsed.UTC()
+}
+
 // ReadImportDigest authenticates the exact bundle selected by the owner
 // before any queue root is opened or any source semantics are accepted.
 func ReadImportDigest(r io.Reader, expectedSHA256 string) (ImportBundle, error) {
@@ -220,6 +232,15 @@ func importSuffix(system string, record ImportRecord, role string) string {
 // PlanImport validates the full bundle and compares existing stored facts.
 // It takes no locks and writes no files, cache entries, or reservations.
 func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error) {
+	return PlanImportAt(root, bundle, time.Now().UTC())
+}
+
+// PlanImportAt uses importStamp for new standing-order and notice IDs. The
+// caller reserves that timestamp before the first write so a replay can reuse it.
+func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, importStamp time.Time) (ImportPlan, error) {
+	if importStamp.IsZero() {
+		return ImportPlan{}, errors.New("standing-order import timestamp is required")
+	}
 	if err := validateImportBundle(bundle, time.Now()); err != nil {
 		return ImportPlan{}, err
 	}
@@ -251,7 +272,7 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
 	for _, record := range bundle.Records {
 		if record.Kind == ImportKindStandingOrder {
-			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors)
+			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors, importStamp)
 			if err != nil {
 				return ImportPlan{}, err
 			}

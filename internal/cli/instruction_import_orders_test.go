@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
@@ -141,7 +142,8 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 	bundle := syntheticStandingOrderBundle()
 	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
 	root := reopenCLIImportRoot(t, rootPath)
-	plan, err := instruction.PlanImport(root, bundle)
+	importStamp := time.Now().UTC()
+	plan, err := instruction.PlanImportAt(root, bundle, importStamp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +152,7 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed := instruction.ImportObservedMaxima(plan)
-	if err := displayid.Reserve(root, digest, assignments, observed); err != nil {
+	if err := displayid.Reserve(root, digest, assignments, observed, importStamp); err != nil {
 		t.Fatal(err)
 	}
 	if err := instruction.CommitImport(root, plan); err != nil {
@@ -175,7 +177,8 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 	bundle.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
 	closedPath, closedDigest := writeCLIStandingOrderBundle(t, bundle)
 	root = reopenCLIImportRoot(t, rootPath)
-	closedPlan, err := instruction.PlanImport(root, bundle)
+	closedStamp := time.Now().UTC()
+	closedPlan, err := instruction.PlanImportAt(root, bundle, closedStamp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,17 +186,20 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := displayid.Reserve(root, closedDigest, closedAssignments, instruction.ImportObservedMaxima(closedPlan)); err != nil {
+	if err := displayid.Reserve(root, closedDigest, closedAssignments, instruction.ImportObservedMaxima(closedPlan), closedStamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.CommitImport(root, closedPlan); err != nil {
+		t.Fatal(err)
+	}
+	if err := displayid.ImportBatch(root, closedDigest, closedAssignments, instruction.ImportObservedMaxima(closedPlan)); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := deliverStandingOrderNotices(rootPath, closedPlan, bundle, "withdraw"); err != nil {
-		t.Fatal(err)
-	}
-	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 2 {
-		t.Fatalf("pre-commit withdrawal notices = %d, want 2 total", got)
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 1 {
+		t.Fatalf("committed withdrawal delivered early = %d, want only the addition", got)
 	}
 	runCLIStandingOrderImport(t, rootPath, closedPath, closedDigest, false)
 	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 2 {
@@ -203,6 +209,75 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 	if err != nil || len(read.orders) != 0 {
 		t.Fatalf("orders after resumed withdrawal = %#v, %v", read.orders, err)
 	}
+}
+
+func TestStandingOrderImportResumesReservedIDTime(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundle.Records[0].CreatedAt = "2026-01-01T02:00:00+02:00"
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	root := reopenCLIImportRoot(t, rootPath)
+	reservedAt := time.Now().UTC()
+	plan, err := instruction.PlanImportAt(root, bundle, reservedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignments, err := instruction.ImportAssignments(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: a concurrent reader could restore a cache that pruned historical IDs.
+	if err := displayid.Reserve(root, digest, assignments, instruction.ImportObservedMaxima(plan), reservedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
+	canonicalID := plan.Records[0].CanonicalID
+	stored, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(rootPath, "user"), canonicalID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idTime, ok := format.IDTime(canonicalID + ".md")
+	if !ok || !idTime.Equal(reservedAt.Truncate(time.Millisecond)) {
+		t.Fatalf("canonical ID time = %v, %v; reserved %v", idTime, ok, reservedAt)
+	}
+	if stored.Header.Created != "2026-01-01T00:00:00Z" {
+		t.Fatalf("historical Created = %q", stored.Header.Created)
+	}
+}
+
+func TestStandingOrderImportSuccessorNoticeReferencesPredecessor(t *testing.T) {
+	root := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	previous := bundle.Records[0]
+	previous.State, previous.SuccessorLegacyID, previous.ClosedAt = "replaced", "S8", "2026-01-02T00:00:00Z"
+	successor := bundle.Records[0]
+	successor.LegacyID, successor.Number = "S8", 8
+	successor.Words = "Keep every diff and its tests."
+	bundle.Records = []instruction.ImportRecord{previous, successor}
+	queue := reopenCLIImportRoot(t, root)
+	defer func() { _ = queue.Close() }()
+	plan, err := instruction.PlanImportAt(queue, bundle, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices, err := planStandingOrderNotices(root, plan, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, notice := range notices {
+		if notice.recordIndex == 1 && notice.action == "add" {
+			if len(notice.message.Header.Refs) != 1 || notice.message.Header.Refs[0] != plan.Records[0].CanonicalID {
+				t.Fatalf("successor notice refs = %#v", notice.message.Header.Refs)
+			}
+			return
+		}
+	}
+	t.Fatal("successor notice is missing")
 }
 
 func TestStandingOrderImportSessionScopeDeliversOnlyToNamedSession(t *testing.T) {
@@ -241,6 +316,27 @@ func TestStandingOrderImportSessionScopeDeliversOnlyToNamedSession(t *testing.T)
 	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
 	if after := cliImportFileList(t, root); after != beforeReplay || standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha") != 1 {
 		t.Fatal("session replay created a file or duplicate notice")
+	}
+}
+
+func TestStandingOrderImportMissingSessionWritesWithoutNotices(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundle.Records[0].Scope = "session:missing"
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 0 {
+		t.Fatalf("missing-session notices = %d, want 0", got)
+	}
+	entries := mustReadDir(t, fsq.AgentOutboxSent(root, "user"))
+	if len(entries) != 1 {
+		t.Fatalf("missing-session canonical writes = %d, want 1", len(entries))
+	}
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(root, "user"), entries[0].Name()))
+	if err != nil || message.Header.Context["order_audience_session"] != "missing" {
+		t.Fatalf("missing-session order = %#v, %v", message.Header.Context, err)
 	}
 }
 

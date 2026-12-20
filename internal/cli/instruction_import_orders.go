@@ -46,9 +46,17 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 		return nil, err
 	}
 	sourceRecords := map[string]instruction.ImportRecord{}
+	canonicalIDs := map[string]string{}
+	for _, record := range plan.Records {
+		canonicalIDs[record.LegacyID] = record.CanonicalID
+	}
+	predecessorIDs := map[string]string{}
 	for _, record := range bundle.Records {
 		if record.Kind == instruction.ImportKindStandingOrder {
 			sourceRecords[record.LegacyID] = record
+			if record.SuccessorLegacyID != "" {
+				predecessorIDs[record.SuccessorLegacyID] = canonicalIDs[record.LegacyID]
+			}
 		}
 	}
 	var notices []standingOrderNotice
@@ -61,12 +69,12 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 		if !found {
 			return nil, fmt.Errorf("standing-order plan %s has no source record", record.LegacyID)
 		}
-		targets, err := standingOrderNoticeTargets(roster, record.Scope)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", record.LegacyID, err)
-		}
+		targets := standingOrderNoticeTargets(roster, record.Scope)
 		createdAt := sourceRecord.CreatedAt
 		subject, body, refs, role := "Standing order", sourceRecord.Words, []string(nil), "add"
+		if predecessor := predecessorIDs[record.LegacyID]; predecessor != "" {
+			refs = []string{predecessor}
+		}
 		if action == "withdraw" {
 			createdAt = sourceRecord.ClosedAt
 			subject = "Standing order withdrawn"
@@ -75,7 +83,7 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 			role = "withdraw"
 		}
 		for _, target := range targets {
-			id := instruction.CanonicalImportID(bundle.Source.System, sourceRecord, "notice/"+role+"/"+target.session+"/"+target.handle, createdAt)
+			id := instruction.CanonicalImportID(bundle.Source.System, sourceRecord, "notice/"+role+"/"+target.session+"/"+target.handle, record.NoticeTimestamp().Format(time.RFC3339Nano))
 			created, err := time.Parse(time.RFC3339Nano, createdAt)
 			if err != nil {
 				return nil, err
@@ -171,23 +179,16 @@ func standingOrderImportAgentHandles(root string) ([]string, error) {
 	return handles, nil
 }
 
-func standingOrderNoticeTargets(roster []standingOrderRosterSeat, scope string) ([]standingOrderRosterSeat, error) {
+func standingOrderNoticeTargets(roster []standingOrderRosterSeat, scope string) []standingOrderRosterSeat {
 	kind, value, _ := strings.Cut(scope, ":")
-	foundSession := kind != "session"
 	var targets []standingOrderRosterSeat
 	for _, seat := range roster {
-		if kind == "session" && seat.session == value {
-			foundSession = true
-		}
 		if scope != "all" && ((kind == "role" && seat.role != value) || (kind == "session" && seat.session != value)) {
 			continue
 		}
 		targets = append(targets, seat)
 	}
-	if !foundSession {
-		return nil, fmt.Errorf("session %q is not in the current roster", value)
-	}
-	return targets, nil
+	return targets
 }
 
 func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle, action string) error {

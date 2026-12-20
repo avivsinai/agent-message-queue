@@ -340,8 +340,9 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	}
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
-			MirrorPeerSession: true,
-			SourceBaseRoot:    fromSessionBase,
+			MirrorPeerSession:   true,
+			SourceBaseRoot:      fromSessionBase,
+			AllowSourceBaseRoot: sourceBaseRoot != "",
 		})
 		if err != nil {
 			return routeRefusal(err)

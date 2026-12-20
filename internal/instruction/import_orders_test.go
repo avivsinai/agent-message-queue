@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -68,7 +69,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsEarlierActivation(t *testing.T
 		t.Fatalf("withdrawn lifecycle = %#v, %v", lifecycle, err)
 	}
 	withdrawnReplay, err := PlanImport(fixture.root, closed)
-	if err != nil || withdrawnReplay.Created != 0 || withdrawnReplay.Skipped != 1 || withdrawnReplay.Records[0].noticeAction != "" {
+	if err != nil || withdrawnReplay.Created != 0 || withdrawnReplay.Skipped != 1 || withdrawnReplay.Records[0].noticeAction != "withdraw" {
 		t.Fatalf("withdrawn replay = %#v, %v", withdrawnReplay, err)
 	}
 
@@ -83,7 +84,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsEarlierActivation(t *testing.T
 	if err := CommitImport(fresh.root, freshPlan); err != nil {
 		t.Fatal(err)
 	}
-	_, lifecycle, err = Project(fresh.root, "", canonicalID)
+	_, lifecycle, err = Project(fresh.root, "", freshPlan.Records[0].CanonicalID)
 	if err != nil || lifecycle.State != StateWithdrawn {
 		t.Fatalf("fresh closed lifecycle = %#v, %v", lifecycle, err)
 	}
@@ -195,7 +196,8 @@ func TestStandingOrderImportChangedFactsConflict(t *testing.T) {
 func TestPlanImportStandingOrderUsesNativeOrderShape(t *testing.T) {
 	fixture := newImportFixture(t)
 	bundle := testStandingOrderBundle()
-	plan, err := PlanImport(fixture.root, bundle)
+	importStamp := time.Now().UTC()
+	plan, err := PlanImportAt(fixture.root, bundle, importStamp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +206,7 @@ func TestPlanImportStandingOrderUsesNativeOrderShape(t *testing.T) {
 	}
 	record := plan.Records[0]
 	message := record.message.Header
-	if message.ID != CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, bundle.Records[0].CreatedAt) ||
+	if message.ID != CanonicalImportID(bundle.Source.System, bundle.Records[0], importRoleRecord, importStamp.Format(time.RFC3339Nano)) ||
 		message.From != thread.HumanHandle || !slices.Equal(message.To, []string{thread.HumanHandle}) ||
 		message.Thread != "standing-orders" || message.Kind != format.KindDecision || message.Notify != format.NotifyPassive || message.Priority != format.PriorityNormal {
 		t.Fatalf("native order header = %#v", message)

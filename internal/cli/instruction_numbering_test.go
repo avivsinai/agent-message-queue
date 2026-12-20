@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -151,7 +152,7 @@ func TestImportPendingSendWarnsOnce(t *testing.T) {
 	}
 	root := openDeliveryRootForCLITest(t, rootPath)
 	assignments := []displayid.Assignment{{Kind: displayid.KindOwnerRecord, Number: 1, Target: displayid.Target{Root: "base", ID: "imported"}}}
-	if err := displayid.Reserve(root, strings.Repeat("a", 64), assignments, nil); err != nil {
+	if err := displayid.Reserve(root, strings.Repeat("a", 64), assignments, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	var sendErr error

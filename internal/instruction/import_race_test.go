@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -40,7 +41,8 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := Digest(encodeImportBundle(t, bundle))
-	if err := displayid.Reserve(clean.root, digest, assignments, nil); err != nil {
+	reservedAt := time.Now().UTC()
+	if err := displayid.Reserve(clean.root, digest, assignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitImport(clean.root, plan); err != nil {
@@ -50,7 +52,7 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := displayid.Reserve(crashed.root, digest, assignments, nil); err != nil {
+	if err := displayid.Reserve(crashed.root, digest, assignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitImport(crashed.root, plan); err != nil {
@@ -64,7 +66,7 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := displayid.Reserve(crashed.root, digest, resumedAssignments, nil); err != nil {
+	if err := displayid.Reserve(crashed.root, digest, resumedAssignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitImport(crashed.root, resumed); err != nil {

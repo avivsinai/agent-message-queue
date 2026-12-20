@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -97,14 +98,15 @@ func TestReserveCompletedBatchIsNoOp(t *testing.T) {
 	root := writerRoot(t)
 	digest := strings.Repeat("a", 64)
 	assignments := []Assignment{{Kind: KindOwnerRecord, Number: 1, Target: Target{Root: "base", ID: testMessageID}}}
-	if err := Reserve(root, digest, assignments, nil); err != nil {
+	reservedAt := time.Now().UTC()
+	if err := Reserve(root, digest, assignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := ImportBatch(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := readWriterBytes(t, root)
-	if err := Reserve(root, digest, assignments, nil); err != nil {
+	if err := Reserve(root, digest, assignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {

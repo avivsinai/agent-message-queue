@@ -418,7 +418,8 @@ queue files, caches, locks, aliases, or reservations.
 
 A real import reserves the exact digest and maxima, commits canonical records,
 then writes aliases and clears the reservation in one atomic sidecar write.
-This starts numbering on an existing root. The next native number is the
+Targeted standing-order notices follow those commits. This starts numbering
+on an existing root. The next native number is the
 highest imported number plus one. Rerun the same bundle after an interrupted
 import: committed messages and aliases are idempotent, and the numbers do not
 change.
@@ -456,12 +457,16 @@ Supported records use the native standing-order shape: an owner decision in
 audience context. Withdrawals use `standing-order-withdrawn` and `refs`.
 S aliases target the canonical order. Current native readers therefore read
 active orders, replacements, and withdrawals without a format migration.
+Canonical owner copies are outbox-only. Unlike an interactive self-send, the
+import creates no owner inbox copy or unread owner mail.
 
-The explicit owner import command authorizes advisory delivery only. Matching
-seats receive low-priority passive status notices and see the exact order in
-their next SessionStart. There is no wake, phone post, request, receipt,
-reminder, promotion, or execution permission. Fresh closed history sends no
-notice. A later snapshot withdraws an order activated by an earlier import.
+The explicit owner import command authorizes advisory delivery only. Each
+matching seat receives its own low-priority passive status notice and sees the
+exact order in its next SessionStart. A successor's notice references its
+predecessor. There is no wake, phone post, request, receipt, reminder,
+promotion, or execution permission. Fresh closed history sends no notice. A
+later snapshot withdraws an order activated by an earlier import. A session
+scope absent from the current roster writes the order with zero notices.
 
 Records with a nonempty `gate` or a `project:<key>` scope stay source-only:
 no message, alias, notice, or authority is created. Their S numbers still
@@ -469,9 +474,11 @@ advance the counter so later native orders cannot collide with them. Source
 fields never prove owner authority.
 
 Deterministic message IDs make canonical writes and per-recipient notices
-resumable without duplicates. A later snapshot with identical facts is a
-no-op; changed stored facts are a conflict. A full cache rebuild after an
-import keeps orders with historical timestamps visible to SessionStart.
+resumable without duplicates. One reserved import timestamp supplies the ID
+time for the bundle and its notices. Historical `created` values are normalized
+to UTC RFC3339Nano and remain separate from ID time, so incremental caches see
+new files. A later snapshot with identical facts is a no-op; changed stored
+facts are a conflict.
 
 The bundle additions are `kind: "standing_order"`, `scope`, and `gate`.
 Dry-run and result records add `scope`, `disposition` (`active`, `history`, or

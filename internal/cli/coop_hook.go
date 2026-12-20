@@ -271,10 +271,6 @@ type standingOrderRead struct {
 const standingOrderCacheScanMargin = 5 * time.Minute
 
 func readStandingOrders(root, me, session string, now time.Time, writeCache bool) (standingOrderRead, error) {
-	return readStandingOrdersScan(root, me, session, now, writeCache, false)
-}
-
-func readStandingOrdersScan(root, me, session string, now time.Time, writeCache, fullScan bool) (standingOrderRead, error) {
 	base := root
 	if pinned := strings.TrimSpace(os.Getenv(envBaseRoot)); filepath.IsAbs(pinned) {
 		pinned = absPath(filepath.Clean(pinned))
@@ -299,7 +295,7 @@ func readStandingOrdersScan(root, me, session string, now time.Time, writeCache,
 	cutoff := time.Time{}
 	var previousScan time.Time
 	var cached []thread.Entry
-	if cache.loaded && cache.scannedAt != "" && !fullScan {
+	if cache.loaded && cache.scannedAt != "" {
 		previousScan, _ = time.Parse(time.RFC3339Nano, cache.scannedAt)
 		if !now.Before(previousScan) {
 			cutoff = previousScan.Add(-standingOrderCacheScanMargin)
@@ -361,14 +357,9 @@ func readStandingOrdersScan(root, me, session string, now time.Time, writeCache,
 			cache.scannedAt = scanStarted.Format(time.RFC3339Nano)
 		}
 		cache.Store(thread.ScanResult{Entries: entries})
-	} else if writeCache && (!cache.loaded || fullScan) {
+	} else if writeCache && !cache.loaded {
 		// An owner action leaves an unadvanced baseline after an incomplete
-		// scan. Seats then rescan fully and report unread files. An import
-		// also resets an existing baseline: its historical IDs can predate
-		// the incremental cutoff even though their files are new.
-		if fullScan {
-			cache.scannedAt = ""
-		}
+		// first scan. Seats then rescan fully and report unread files.
 		cache.forceWrite = true
 		cache.Store(thread.ScanResult{Entries: entries})
 	}

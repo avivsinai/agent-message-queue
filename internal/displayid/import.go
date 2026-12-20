@@ -29,13 +29,39 @@ type assignmentIdentity struct {
 	number uint64
 }
 
+// ImportTime returns the fixed ID timestamp of a pending bundle. A new or
+// completed bundle gets a candidate time; completed records reuse their stored
+// ID timestamps during import planning.
+func ImportTime(base *fsq.DeliveryRoot, digest string) (time.Time, error) {
+	digest, err := importDigest(digest)
+	if err != nil {
+		return time.Time{}, err
+	}
+	doc, _, _, err := readImportWriter(base, true)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if doc.ImportPending && doc.ImportBatch != nil && doc.ImportBatch.ReservedAt != "" && doc.ImportBatch.SHA256 == digest {
+		reserved, err := time.Parse(time.RFC3339Nano, doc.ImportBatch.ReservedAt)
+		if err != nil {
+			return time.Time{}, errorf("unavailable", "invalid_import_time", "%s", doc.ImportBatch.ReservedAt)
+		}
+		return reserved.UTC(), nil
+	}
+	return time.Now().UTC(), nil
+}
+
 // Reserve marks one complete import bundle pending before any canonical
 // record is committed. Native allocation defers until completion.
-func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, observed map[Kind]uint64) error {
+func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, observed map[Kind]uint64, reservedAt time.Time) error {
 	digest, err := importDigest(digest)
 	if err != nil {
 		return err
 	}
+	if reservedAt.IsZero() {
+		return errorf("malformed", "invalid_import_time", "zero timestamp")
+	}
+	reservedAt = reservedAt.UTC()
 	return withAliasLock(base, func() error {
 		doc, raw, _, err := readImportWriter(base, true)
 		if err != nil {
@@ -50,14 +76,14 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, ob
 			return nil
 		}
 		if doc.ImportPending {
-			if doc.ImportBatch != nil && doc.ImportBatch.SHA256 == digest && equalMaxima(doc.ImportBatch.Max, maxima) {
+			if doc.ImportBatch != nil && doc.ImportBatch.SHA256 == digest && equalMaxima(doc.ImportBatch.Max, maxima) && doc.ImportBatch.ReservedAt == reservedAt.Format(time.RFC3339Nano) {
 				return nil
 			}
 			return errorf("unavailable", "import_pending", "%s", SidecarPath)
 		}
 		advanceNext(&doc, maxima)
 		doc.ImportPending = true
-		doc.ImportBatch = &importBatchState{SHA256: digest, Max: maxStrings(maxima), ReservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		doc.ImportBatch = &importBatchState{SHA256: digest, Max: maxStrings(maxima), ReservedAt: reservedAt.Format(time.RFC3339Nano)}
 		return writeImportWriter(base, raw, doc)
 	})
 }

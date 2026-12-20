@@ -25,6 +25,7 @@ type standingOrderImportState struct {
 	raw           map[string][]byte
 	withdrawalRaw map[string][]byte
 	withdrawn     map[string]bool
+	imported      map[string]string
 }
 
 func standingOrderAliasNumber(alias string) (uint64, bool) {
@@ -189,7 +190,14 @@ func standingOrderImportRecordByNumber(bundle ImportBundle, number uint64) Impor
 	return ImportRecord{}
 }
 
-func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, predecessors map[uint64]uint64) (format.Message, []byte, *format.Message, []byte, error) {
+func standingOrderImportMessageID(state standingOrderImportState, system string, record ImportRecord, role string, importStamp time.Time) string {
+	if id := state.imported[importSuffix(system, record, role)]; id != "" {
+		return id
+	}
+	return CanonicalImportID(system, record, role, importStamp.UTC().Format(time.RFC3339Nano))
+}
+
+func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, predecessors map[uint64]uint64, state standingOrderImportState, importStamp time.Time) (format.Message, []byte, *format.Message, []byte, error) {
 	context := map[string]any{}
 	if role, found := strings.CutPrefix(record.Scope, "role:"); found {
 		context["order_audience_role"] = role
@@ -199,16 +207,20 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 	if len(context) == 0 {
 		context = nil
 	}
-	id := CanonicalImportID(bundle.Source.System, record, importRoleRecord, record.CreatedAt)
+	id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, importStamp)
+	created, err := time.Parse(time.RFC3339Nano, record.CreatedAt)
+	if err != nil {
+		return format.Message{}, nil, nil, nil, err
+	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{thread.HumanHandle},
-		Thread: "standing-orders", Created: record.CreatedAt, Notify: format.NotifyPassive,
+		Thread: "standing-orders", Created: created.UTC().Format(time.RFC3339Nano), Notify: format.NotifyPassive,
 		Priority: format.PriorityNormal, Kind: format.KindDecision, Labels: []string{"standing-order"}, Context: context,
 	}, Body: record.Words}
 	number, _ := importRecordNumber(record)
 	if predecessor, found := predecessors[number]; found && record.State == "active" {
 		previous := standingOrderImportRecordByNumber(bundle, predecessor)
-		message.Header.Refs = []string{CanonicalImportID(bundle.Source.System, previous, importRoleRecord, previous.CreatedAt)}
+		message.Header.Refs = []string{standingOrderImportMessageID(state, bundle.Source.System, previous, importRoleRecord, importStamp)}
 	}
 	data, err := message.Marshal()
 	if err != nil {
@@ -220,10 +232,14 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 	if record.State == "active" {
 		return message, data, nil, nil, nil
 	}
-	withdrawalID := CanonicalImportID(bundle.Source.System, record, importRoleWithdrawal, record.ClosedAt)
+	withdrawalID := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleWithdrawal, importStamp)
+	closed, err := time.Parse(time.RFC3339Nano, record.ClosedAt)
+	if err != nil {
+		return format.Message{}, nil, nil, nil, err
+	}
 	withdrawal := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: withdrawalID, From: thread.HumanHandle, To: []string{thread.HumanHandle},
-		Thread: "standing-orders", Created: record.ClosedAt, Refs: []string{id}, Notify: format.NotifyPassive,
+		Thread: "standing-orders", Created: closed.UTC().Format(time.RFC3339Nano), Refs: []string{id}, Notify: format.NotifyPassive,
 		Priority: format.PriorityNormal, Kind: format.KindDecision, Labels: []string{"standing-order-withdrawn"},
 	}, Body: "Standing order withdrawn."}
 	withdrawalData, err := withdrawal.Marshal()
@@ -237,7 +253,7 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 }
 
 func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportState, error) {
-	state := standingOrderImportState{raw: map[string][]byte{}, withdrawalRaw: map[string][]byte{}, withdrawn: map[string]bool{}}
+	state := standingOrderImportState{raw: map[string][]byte{}, withdrawalRaw: map[string][]byte{}, withdrawn: map[string]bool{}, imported: map[string]string{}}
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if err != nil {
@@ -260,6 +276,13 @@ func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportSt
 		}
 		if message.Header.ID+".md" != entry.Name() {
 			return state, fmt.Errorf("standing-order message ID changed while being read")
+		}
+		if _, suffix, found := strings.Cut(message.Header.ID, "_import_"); found {
+			suffix = "_import_" + suffix
+			if previous := state.imported[suffix]; previous != "" && previous != message.Header.ID {
+				return state, fmt.Errorf("standing-order import identity %s has multiple timestamps", suffix)
+			}
+			state.imported[suffix] = message.Header.ID
 		}
 		if hasLabel(message.Header.Labels, "standing-order-withdrawn") {
 			state.withdrawalRaw[message.Header.ID] = data
@@ -294,7 +317,7 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 		if record.record.Kind != ImportKindStandingOrder {
 			continue
 		}
-		id := CanonicalImportID(record.source.System, record.record, importRoleRecord, record.record.CreatedAt)
+		id := record.message.Header.ID
 		stored, exists := state.raw[id]
 		if record.Disposition == "source_only" {
 			if exists {
@@ -349,11 +372,11 @@ func writeStandingOrderImportMessage(root *fsq.DeliveryRoot, dir, id string, dat
 	return nil
 }
 
-func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64) (ImportPlanRecord, error) {
+func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64, importStamp time.Time) (ImportPlanRecord, error) {
 	planned := ImportPlanRecord{LegacyID: record.LegacyID, RecordKind: record.RecordKind, State: record.State,
 		Words: record.Words, Scope: record.Scope, source: bundle.Source, record: record}
 	if record.Gate != "" || strings.HasPrefix(record.Scope, "project:") {
-		id := CanonicalImportID(bundle.Source.System, record, importRoleRecord, record.CreatedAt)
+		id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, importStamp)
 		if _, exists := state.raw[id]; exists {
 			return ImportPlanRecord{}, fmt.Errorf("%w: source-only %s already has a native order", ErrImportConflict, record.LegacyID)
 		}
@@ -364,7 +387,7 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 	if record.State == "active" {
 		planned.Disposition = "active"
 	}
-	message, data, withdrawal, withdrawalData, err := standingOrderImportMessages(bundle, record, predecessors)
+	message, data, withdrawal, withdrawalData, err := standingOrderImportMessages(bundle, record, predecessors, state, importStamp)
 	if err != nil {
 		return ImportPlanRecord{}, err
 	}
@@ -393,8 +416,12 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 	}
 	if record.State == "active" {
 		planned.noticeAction = "add"
-	} else if exists && !withdrawn {
-		planned.noticeAction = "withdraw"
+	} else if exists && withdrawal != nil {
+		orderStamp, _, _ := strings.Cut(message.Header.ID, "_import_")
+		withdrawalStamp, _, _ := strings.Cut(withdrawal.Header.ID, "_import_")
+		if orderStamp != withdrawalStamp {
+			planned.noticeAction = "withdraw"
+		}
 	}
 	return planned, nil
 }

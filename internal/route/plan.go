@@ -143,6 +143,9 @@ type DeliveryOptions struct {
 	// SourceBaseRoot is a validated source base. It proves same-base routing
 	// for a base or direct child without requiring an ancestor .amqrc.
 	SourceBaseRoot string
+	// AllowSourceBaseRoot permits the owner-history import path to send from
+	// the base itself. Ordinary send leaves this false.
+	AllowSourceBaseRoot bool
 }
 
 // PlanDelivery plans where a send from sourceRoot to targetProject and
@@ -207,7 +210,8 @@ func (w Walker) PlanDelivery(sourceRoot, targetProject, targetSession string, op
 		}
 		plan.TargetSession = normalized
 		baseRoot, known := w.ClassifyRootWithEvidence(sourceRoot)
-		if baseRoot == "" && !known && w.isBaseOrSessionRoot(sourceRoot, opts.SourceBaseRoot) {
+		importBase := opts.AllowSourceBaseRoot && w.isBaseOrSessionRoot(sourceRoot, opts.SourceBaseRoot)
+		if baseRoot == "" && !known && (w.IsSessionRootUnderBase(sourceRoot, opts.SourceBaseRoot) || importBase) {
 			baseRoot = w.ResolveRoot(opts.SourceBaseRoot)
 		}
 		if baseRoot == "" {

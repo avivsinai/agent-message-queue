@@ -56,7 +56,11 @@ func runInstructionImport(args []string) error {
 	if err := validateKnownHandlesDeliveryRoot(root, common.Strict, common.Me); err != nil {
 		return err
 	}
-	plan, err := instruction.PlanImport(root, bundle)
+	importStamp, err := displayid.ImportTime(root, *expectSHA256)
+	if err != nil {
+		return err
+	}
+	plan, err := instruction.PlanImportAt(root, bundle, importStamp)
 	if err != nil {
 		return err
 	}
@@ -84,23 +88,15 @@ func runInstructionImport(args []string) error {
 		}
 		defer release()
 		observed := instruction.ImportObservedMaxima(plan)
-		if err := displayid.Reserve(root, *expectSHA256, assignments, observed); err != nil {
+		if err := displayid.Reserve(root, *expectSHA256, assignments, observed, importStamp); err != nil {
 			return ActionRequiredError("reserve owner-history import: %v", err)
-		}
-		release()
-		if err := deliverStandingOrderNotices(rootPath, plan, bundle, "withdraw"); err != nil {
-			return ActionRequiredError("deliver standing-order withdrawals; rerun the same bundle to resume: %v", err)
-		}
-		admission, err = admitZapGate(root.Base())
-		if err != nil {
-			return err
 		}
 		if err := instruction.CommitImport(root, plan); err != nil {
 			return ActionRequiredError("commit owner-history records; rerun the same bundle to resume: %v", err)
 		}
 		for _, record := range plan.Records {
 			if record.RecordKind == instruction.TypeStandingOrder && record.Disposition != "source_only" {
-				if _, err := readStandingOrdersScan(rootPath, common.Me, "", time.Now(), true, true); err != nil {
+				if _, err := readStandingOrders(rootPath, common.Me, "", time.Now(), true); err != nil {
 					return ActionRequiredError("refresh standing-order history; rerun the same bundle to resume: %v", err)
 				}
 				break
@@ -110,6 +106,9 @@ func runInstructionImport(args []string) error {
 			return ActionRequiredError("commit owner-history aliases; rerun the same bundle to resume: %v", err)
 		}
 		release()
+		if err := deliverStandingOrderNotices(rootPath, plan, bundle, "withdraw"); err != nil {
+			return ActionRequiredError("deliver standing-order withdrawals; rerun the same bundle to resume: %v", err)
+		}
 		if err := deliverStandingOrderNotices(rootPath, plan, bundle, "add"); err != nil {
 			return ActionRequiredError("deliver standing orders; rerun the same bundle to resume: %v", err)
 		}
