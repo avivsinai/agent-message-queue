@@ -65,7 +65,9 @@ type NotifyPlan struct {
 	Config            Config
 	Published         *Snapshot
 	Obligations       *ObligationState
-	Now               func() time.Time
+	// Memo retains the immutable request graph across quiet floor ticks.
+	Memo *RequestMemo
+	Now  func() time.Time
 	// DiskFree reads the current queue-root volume. nil names no disk cause.
 	DiskFree  DiskFreeFunc
 	Projected func(Snapshot, time.Time) Model
@@ -171,7 +173,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if plan.Projected != nil {
 				report.Model = plan.Projected(state, now)
 			} else if plan.Obligations != nil {
-				report.Model = state.ProjectCheckWith(plan.Config, now, plan.Store.Freshness(), plan.Obligations)
+				report.Model = state.ProjectCheckCached(plan.Config, now, plan.Store.Freshness(), plan.Obligations, plan.Memo)
 			} else {
 				report.Model = state.ProjectCheck(plan.Config, now, plan.Store.Freshness())
 			}

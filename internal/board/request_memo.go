@@ -11,6 +11,7 @@ import (
 type RequestMemo struct {
 	mu         sync.Mutex
 	generation uint64
+	envelopes  map[string]Message
 	digests    map[string]string
 	index      *requestIndex
 	requests   map[string]Request
@@ -51,8 +52,26 @@ func (m *RequestMemo) reset(generation uint64) {
 		m.generation = generation
 		m.digests = map[string]string{}
 		m.index = nil
+		m.envelopes = nil
 		m.requests = map[string]Request{}
 	}
+}
+
+// messageEnvelope retains verified evidence for the floor's notice joins.
+// Full projections never use this path: the floor notice index owns it.
+func (m *RequestMemo) messageEnvelope(s Snapshot, key string) Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reset(s.Generation)
+	if message, ok := m.envelopes[key]; ok {
+		return message
+	}
+	message := s.messageEnvelope(key)
+	if m.envelopes == nil {
+		m.envelopes = map[string]Message{}
+	}
+	m.envelopes[key] = message
+	return message
 }
 
 func (m *RequestMemo) request(x requestIndex, key string, now time.Time) Request {
