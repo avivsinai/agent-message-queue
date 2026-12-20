@@ -562,11 +562,28 @@ func (state setupState) preview() (setupPreview, error) {
 		Explanations:       append([]string(nil), state.explanations...),
 		Changes:            append(make([]setupChange, 0, len(state.changes)), state.changes...),
 	}
-	var err error
-	preview.Authority, err = setupAuthorityLines(preview.Agents)
-	if err != nil {
-		return setupPreview{}, err
+	authorityAgents := slices.Clone(preview.Agents)
+	for i := range authorityAgents {
+		if authorityAgents[i].Adapter != "" {
+			authorityAgents[i].Adapter = setupAdapterIdentity(authorityAgents[i].Adapter)
+		}
+		if len(authorityAgents[i].Command) == 0 || authorityAgents[i].Adapter == launch.ACPProvider {
+			continue
+		}
+		provider := authorityAgents[i].Adapter
+		if provider == "" {
+			var err error
+			provider, err = launch.ManagedProvider(authorityAgents[i].Command[0])
+			if err != nil {
+				return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+			}
+		}
+		if _, _, err := launch.PartitionStaticProviderArgs(provider, authorityAgents[i].Command[1:]); err != nil {
+			return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+		}
 	}
+	preview.Authority = projectAuthorityLines(launch.ProjectConfig{Agents: authorityAgents})
+	var err error
 	digest, err := setupPreviewDigest(preview)
 	if err != nil {
 		return setupPreview{}, err
@@ -679,35 +696,6 @@ func printSetupPreview(preview setupPreview) error {
 		}
 	}
 	return writeStdout("\nApproval digest: %s\n", preview.Digest)
-}
-
-func setupAuthorityLines(agents []launch.ProjectAgentConfig) ([]string, error) {
-	plan := launch.Plan{Version: launch.PlanVersion, Agents: make([]launch.AgentPlan, 0, len(agents))}
-	for _, agent := range agents {
-		if len(agent.Command) == 0 {
-			continue
-		}
-		provider := agent.Adapter
-		if provider == "" {
-			provider, _ = launch.ManagedProvider(agent.Command[0])
-		} else {
-			provider = setupAdapterIdentity(provider)
-		}
-		argv := slices.Clone(agent.Command)
-		if provider != launch.ACPProvider {
-			_, bypass, err := launch.PartitionStaticProviderArgs(provider, agent.Command[1:])
-			if err != nil {
-				return nil, ActionRequiredError("authority for %s: %v", agent.Handle, err)
-			}
-			argv = append([]string{agent.Command[0]}, bypass...)
-		}
-		plan.Agents = append(plan.Agents, launch.AgentPlan{Handle: agent.Handle, Provider: provider, Argv: argv, Wrapper: agent.Wrapper})
-	}
-	lines, err := launch.PlanAuthorityLines(plan)
-	if err != nil {
-		return nil, ActionRequiredError("setup authority preview: %v", err)
-	}
-	return lines, nil
 }
 
 // setupSeatFields describes a seat with every field the JSON preview holds

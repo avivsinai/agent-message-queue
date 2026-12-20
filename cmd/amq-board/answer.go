@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -33,6 +34,10 @@ func ownerAnswerNotice(env board.Env) string {
 }
 
 func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.SubmitAnswer {
+	return ownerAnswerWithTeamAuthority(ctx, store, env, &teamNewBrowserAuthority{})
+}
+
+func ownerAnswerWithTeamAuthority(ctx context.Context, store board.Store, env board.Env, browserTeams *teamNewBrowserAuthority) board.SubmitAnswer {
 	installedVersion := func(ctx context.Context) string {
 		out, err := env.Run.Run(ctx, env.Dir, []string{"amq", "--version"})
 		if err != nil {
@@ -43,6 +48,14 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+		if q.Action == board.ActionTeamCreatePreview || (q.Action == board.ActionTeamCreate && board.IsTeamCreateBrowserStartPayload(q.Payload)) {
+			ctx, cancel := context.WithTimeout(ctx, answerTimeout)
+			defer cancel()
+			if q.Action == board.ActionTeamCreatePreview {
+				return browserTeams.previewWithSnapshot(ctx, store, env, q)
+			}
+			return browserTeams.startWithProof(ctx, store, env, q)
+		}
 		if result, done := ownerAnswerPreflight(store, env, q); done {
 			return result
 		}
@@ -117,6 +130,9 @@ func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
 }
 
 func savedResultPrecedesOwnerProof(action string) bool {
+	if action == board.ActionTeamCreate || action == board.ActionTeamCreatePreview {
+		return true
+	}
 	if action == board.ActionCloseSession || action == board.ActionResumeSession {
 		return true
 	}
@@ -134,6 +150,17 @@ func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (boar
 		return result, true
 	}
 	if lookupErr != nil || !found {
+		return board.AnswerResult{}, false
+	}
+	if (q.Action == board.ActionTeamCreate || q.Action == board.ActionTeamCreatePreview) && board.IsTeamCreateBrowserStartPayload(q.Payload) {
+		// An indeterminate saved Start is a result, not a new preview. Its
+		// request fingerprint already matched above; never re-Prepare or
+		// re-Apply it after the confirmation expires or the board restarts.
+		if saved.Result.Indeterminate {
+			result := saved.Result
+			result.ActionID, result.Replayed = saved.ActionID, true
+			return result, true
+		}
 		return board.AnswerResult{}, false
 	}
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
@@ -247,7 +274,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 	}
 	if q.Action == board.ActionPermlearnBlock || q.Action == board.ActionPermlearnWrite {
-		return submitPermlearnDecision(ctx, store, env, state, q, versionMatches)
+		return submitPermlearnDecision(ctx, store, env, state, q, claude.ApplyLearningAutoAllow, versionMatches)
 	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {

@@ -198,6 +198,9 @@ func TestTeamNewRealSubmitRefusesBinaryDriftBeforeApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This fixture models a fresh terminal confirmation after repairing the
+	// executable; it does not carry a choice on the saved pre-choice action.
+	resumed.confirmedTrust = true
 	result = submitTeamNewActionWithApply(t.Context(), fixture.store, fixture.env, resumed, q, fakeTeamNewCommittedApply(resumed.Plan, &applyCalls))
 	if result.Reason != "" || result.Indeterminate || result.ID == "" || applyCalls != 1 {
 		t.Fatalf("remedy result = %+v, apply calls = %d", result, applyCalls)
@@ -297,7 +300,6 @@ func TestTeamNewZeroFlagsOneEnterSubmitsExactPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if confirms != 1 || refreshes != 1 || protects != 1 || submits != 1 || !strings.Contains(stdout.String(), "Team alpha launched") || !strings.Contains(stdout.String(), "Ctrl-C and SIGHUP are ignored until 2030-01-02") {
-
 		t.Fatalf("calls=%d/%d/%d/%d output=%q", confirms, refreshes, protects, submits, stdout.String())
 	}
 }
@@ -339,6 +341,54 @@ func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
 				t.Fatalf("completed action: found=%t state=%q terminal=%t err=%v", found, record.State, record.Terminal, err)
 			}
 		})
+	}
+}
+
+func TestTeamNewConfirmedTrustStillReturnsOtherLaunchChoices(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
+		prepared.Outcome = launchapi.PrepareOutcomeActionRequired
+		prepared.RequiredActions = []launchapi.RequiredActionV1{
+			{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+				AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}},
+			{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
+				AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}},
+		}
+		return prepared, detailed, err
+	}
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.confirmedTrust = true
+	preview.afterCommit, preview.afterUndo = nil, nil
+	payload, err := json.Marshal(preview.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload)}
+	if _, found, err := fixture.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve found=%t err=%v", found, err)
+	}
+	applyCalls := 0
+	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
+	operations.expectedTrust = &preview.Expected
+	operations.confirmedTrust = preview.confirmedTrust
+	operations.prepareDetailed = prepare
+	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
+	if len(result.Choices) != 1 || result.Choices[0].Kind != string(launchapi.RequiredActionUnsupportedCapability) || applyCalls != 0 {
+		t.Fatalf("confirmed trust choices = %+v, applies = %d", result, applyCalls)
+	}
+	record, found, err := fixture.store.LookupOwnerAction(q)
+	if err != nil || !found || record.State != teamLaunchPrepared || record.Terminal {
+		t.Fatalf("saved non-trust choice = %+v, found=%t, err=%v", record, found, err)
+	}
+	var saved teamCreatePlan
+	if err := json.Unmarshal(record.Payload, &saved); err != nil || len(saved.Decisions) != 1 || saved.Decisions[0].ActionID != preview.Prepared.RequiredActions[0].ActionID {
+		t.Fatalf("saved decisions = %+v, err=%v", saved.Decisions, err)
 	}
 }
 

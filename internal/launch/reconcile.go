@@ -2355,6 +2355,14 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			result.Outcome, result.Reason = OutcomeActionRequired, "present_binding_incompatible"
 			return selected, backend, detect, false, nil
 		}
+		// The new launcher must be able to place the layout before the running
+		// one is closed for it.
+		if _, placementErr := admitCreatePlacement(request, selected, backend); placementErr != nil {
+			markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
+			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
+			result.Backend, result.Detail = selected, placementErr.Error()
+			return selected, backend, detect, false, nil
+		}
 		disposition, confirmed, err := request.ConfirmRebind(binding, false)
 		if err != nil {
 			return selected, backend, detect, false, err

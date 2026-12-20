@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,23 @@ type Entry struct {
 	// Current is true when the handle's current marker names this process.
 	Current bool
 }
+
+// CurrentRoot selects current markers for exact root and handle identities.
+type CurrentRoot struct {
+	Root    string
+	RootID  string
+	Handles []string
+}
+
+// ReadError identifies the kind of exec-store file that could not be read.
+// Other readable entries remain available to the caller.
+type ReadError struct {
+	Kind string
+	err  error
+}
+
+func (e *ReadError) Error() string { return "exec store " + e.Kind + " unreadable" }
+func (e *ReadError) Unwrap() error { return e.err }
 
 const (
 	schema   = 1
@@ -115,19 +133,132 @@ func List() ([]Entry, error) {
 		if !ok {
 			continue
 		}
-		var r Record
-		info, err := readStrict(filepath.Join(dir, "records", name.Name()), &r)
-		if err != nil || r.check() != nil || processKey(r) != key {
+		entry, ok := readEntry(dir, key)
+		if !ok {
 			continue
 		}
-		entry := Entry{Record: r, RecordedAt: info.ModTime()}
 		var cur currentRecord
-		if err := readCurrent(dir, r, &cur); err == nil {
+		if err := readCurrent(dir, entry.Record, &cur); err == nil {
 			entry.Current = cur.Process == key
 		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+// ListCurrentFor reads only markers for the supplied roots and handles, then
+// only the records those markers name. Unrelated roots are never opened.
+// Current and legacy marker precedence stays identical to List.
+func ListCurrentFor(roots []CurrentRoot) ([]Entry, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	return listCurrent(roots)
+}
+
+func listCurrent(roots []CurrentRoot) ([]Entry, error) {
+	dir, err := storeDir(false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	candidates := make(map[string]bool)
+	var readErr error
+	rememberError := func(kind string, err error) {
+		if readErr == nil {
+			readErr = &ReadError{Kind: kind, err: err}
+		}
+	}
+	readMarker := func(path string) {
+		var cur currentRecord
+		if _, err := readStrict(path, &cur); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("marker", err)
+			}
+			return
+		}
+		if cur.Schema != schema || !validProcessKey(cur.Process) {
+			rememberError("marker", fmt.Errorf("invalid current exec marker"))
+			return
+		}
+		candidates[cur.Process] = true
+	}
+	for _, root := range roots {
+		for _, handle := range root.Handles {
+			record := Record{Root: root.Root, RootID: root.RootID, Me: handle}
+			readMarker(filepath.Join(dir, "current", currentKey(record)+".json"))
+			readMarker(filepath.Join(dir, "current", legacyCurrentKey(record)+".json"))
+		}
+	}
+	keys := make([]string, 0, len(candidates))
+	for key := range candidates {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	entries := make([]Entry, 0, len(keys))
+	for _, key := range keys {
+		entry, err := readEntryStrict(dir, key)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("record", err)
+			}
+			continue
+		}
+		if !matchesCurrentRoot(entry.Record, roots) {
+			continue
+		}
+		var cur currentRecord
+		if err := readCurrent(dir, entry.Record, &cur); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("current", err)
+			}
+			continue
+		}
+		if cur.Process != key {
+			continue
+		}
+		entry.Current = true
+		entries = append(entries, entry)
+	}
+	return entries, readErr
+}
+
+func matchesCurrentRoot(record Record, roots []CurrentRoot) bool {
+	for _, root := range roots {
+		if fsq.PersistedTreeKey(record.Root, record.RootID) != fsq.PersistedTreeKey(root.Root, root.RootID) {
+			continue
+		}
+		for _, handle := range root.Handles {
+			if record.Me == handle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func readEntry(dir, key string) (Entry, bool) {
+	entry, err := readEntryStrict(dir, key)
+	return entry, err == nil
+}
+
+func readEntryStrict(dir, key string) (Entry, error) {
+	var r Record
+	info, err := readStrict(filepath.Join(dir, "records", key+".json"), &r)
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := r.check(); err != nil {
+		return Entry{}, err
+	}
+	if processKey(r) != key {
+		return Entry{}, fmt.Errorf("exec record does not match its process key")
+	}
+	return Entry{Record: r, RecordedAt: info.ModTime()}, nil
+}
+
+func validProcessKey(key string) bool {
+	raw, err := hex.DecodeString(key)
+	return err == nil && len(raw) == 16 && key == strings.ToLower(key)
 }
 
 type currentRecord struct {
@@ -165,6 +296,11 @@ func currentKey(r Record) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+func legacyCurrentKey(r Record) string {
+	sum := sha256.Sum256([]byte(r.RootID + "\x00" + r.Me))
+	return hex.EncodeToString(sum[:16])
+}
+
 // readCurrent reads the current-process record of r's handle, or the one an
 // earlier AMQ named by the raw root token while no record has the new name.
 func readCurrent(dir string, r Record, cur *currentRecord) error {
@@ -172,8 +308,7 @@ func readCurrent(dir string, r Record, cur *currentRecord) error {
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	sum := sha256.Sum256([]byte(r.RootID + "\x00" + r.Me))
-	_, err = readStrict(filepath.Join(dir, "current", hex.EncodeToString(sum[:16])+".json"), cur)
+	_, err = readStrict(filepath.Join(dir, "current", legacyCurrentKey(r)+".json"), cur)
 	return err
 }
 

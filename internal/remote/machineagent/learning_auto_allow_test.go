@@ -10,10 +10,65 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
+
+// Review finding: apply failure notices distinguish forgotten rules from other failures.
+func TestLearningApplyFailureNotice(t *testing.T) {
+	const genericNotice = "Choice remembered. Auto-mode rule was not verified."
+	for _, test := range []struct {
+		name          string
+		forget        bool
+		want, notWant string
+	}{
+		{name: "forgotten", forget: true, want: permlearn.AutoAllowForgottenMessage, notWant: genericNotice},
+		{name: "other apply failure", want: genericNotice, notWant: permlearn.AutoAllowForgottenMessage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, root, event, _, claim := learningQuestion(t)
+			record := learningRecord(t, root, event)
+			answerID, err := format.NewMessageID(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := permlearn.RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("e", 64),
+				permlearn.WriteDecisionLabel(), record.Question.Digest, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := permlearn.BeginAutoAllow(root, record.Key, record.Question.AutoAllowRule, true); err != nil {
+				t.Fatal(err)
+			}
+			if test.forget {
+				store := permlearn.StoreFromRoot(root)
+				if err := store.ForgetAutoAllow(record.Key, record.Question.AutoAllowRule); err != nil {
+					t.Fatal(err)
+				}
+			}
+			claim.LearningRecorded = true
+			claim.LearningFailed = true
+			claim.LearningApplyFailed = true
+			route, _ := f.s.channelRoute(machineChanA)
+			if !f.s.notifyLearningFailure(f.s.askDir(route.Name), record.Question.ID, claim) {
+				t.Fatal("apply failure notice was not sent")
+			}
+			wanted, rejected := 0, 0
+			for _, message := range f.agentMessages(machineChanA) {
+				if message.Content == test.want {
+					wanted++
+				}
+				if message.Content == test.notWant {
+					rejected++
+				}
+			}
+			if wanted != 1 || rejected != 0 {
+				t.Fatalf("wanted notices = %d, rejected notices = %d", wanted, rejected)
+			}
+		})
+	}
+}
 
 func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)

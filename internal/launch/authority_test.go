@@ -197,6 +197,11 @@ func TestAuthorityGrammarCoverage(t *testing.T) {
 			t.Errorf("Codex approval policy %q has no authority classification", value)
 		}
 	}
+	for _, value := range codexSandboxValues {
+		if !slices.Contains([]string{"read-only", "workspace-write"}, value) {
+			t.Errorf("Codex sandbox %q has no authority classification", value)
+		}
+	}
 	overrides := map[string]struct{ authority, noAuthority []string }{
 		"approvals_reviewer":                     {authority: []string{"auto_review", "guardian_subagent"}, noAuthority: []string{"user"}},
 		"sandbox_workspace_write.network_access": {authority: []string{"true"}, noAuthority: []string{"false"}},
@@ -266,5 +271,25 @@ func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
 		if _, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: provider}}}); err == nil {
 			t.Fatalf("provider %q produced an empty authority answer", provider)
 		}
+	}
+}
+
+func TestPlanAuthorityLinesIncludesInitialInput(t *testing.T) {
+	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: ClaudeProvider,
+		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: "sha256:initial"}}}})
+	want := []string{"coder: supplies committed initial instructions to Claude Code (initial_input, sha256:initial)"}
+	if err != nil || !reflect.DeepEqual(lines, want) {
+		t.Fatalf("authority = %q, error = %v, want %q", lines, err, want)
+	}
+}
+
+func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
+	wrapper := acpHostWrapper("amq-acp")
+	lines := AuthorityLines(ProjectAgentConfig{Handle: "agent", Adapter: ACPProvider, Wrapper: wrapper},
+		&AgentPlan{Handle: "agent", Argv: []string{"amq-acp", "host", "--", "agent"}, Wrapper: wrapper})
+	strict, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "agent", Provider: ACPProvider,
+		Argv: []string{"amq-acp", "host", "--", "agent"}, Wrapper: wrapper}}})
+	if err != nil || len(lines) != 0 || len(strict) != 0 {
+		t.Fatalf("ACP host wrapper was presented as granted authority: declaration=%q plan=%q error=%v", lines, strict, err)
 	}
 }

@@ -75,6 +75,7 @@ type teamCreatePlan struct {
 	SubjectDigest         string                       `json:"subject_digest,omitempty"`
 	LaunchGeneration      string                       `json:"launch_generation,omitempty"`
 	Choices               []board.TeamCreateChoice     `json:"choices,omitempty"`
+	Decisions             []launchapi.DecisionV1       `json:"decisions,omitempty"`
 	Mission               board.AnswerResult           `json:"mission,omitempty"`
 }
 
@@ -592,6 +593,16 @@ func teamIndeterminate(result board.AnswerResult, store board.Store, request boa
 }
 
 func teamReplay(record board.OwnerActionRecord, request board.TeamCreateRequest) (board.AnswerResult, bool) {
+	if record.State == teamSessionCreating || record.State == teamSetupApplying ||
+		record.State == teamLaunchApplying || record.State == teamMissionSending {
+		result := record.Result
+		result.ActionID, result.Session, result.Replayed = record.ActionID, request.Name, true
+		result.Indeterminate = true
+		if result.Reason == "" {
+			result.Reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+		}
+		return result, true
+	}
 	if record.State == teamRefused && record.Result.Reason != "" {
 		result := record.Result
 		result.ActionID = record.ActionID
@@ -987,46 +998,50 @@ func teamChoice(action launchapi.RequiredActionV1) board.TeamCreateChoice {
 	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, Authority: slices.Clone(action.Authority), AllowedDecisions: allowed}
 }
 
-func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest, confirmed bool) ([]launchapi.DecisionV1, bool, error) {
-	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
+// teamDecisions advances only the answered action. Accepted decisions are
+// private saved state; a trust answer never decides another action.
+func teamDecisions(prepared launchapi.PrepareResultV1, plan teamCreatePlan, q board.AnswerRequest, confirmed bool) ([]launchapi.DecisionV1, []board.TeamCreateChoice, bool, error) {
+	decisions := slices.Clone(plan.Decisions)
+	answered := make(map[string]bool, len(decisions))
+	for _, decision := range decisions {
+		answered[decision.ActionID] = true
+	}
 	for _, action := range prepared.RequiredActions {
-		if action.Kind == launchapi.RequiredActionTrustConfirmation {
-			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
-				return nil, false, errors.New("exact-subject trust is unavailable")
-			}
-			if !confirmed && (q.Item != action.ActionID || q.Option != string(launchapi.DecisionTrustExactSubject)) {
-				return nil, false, errors.New("exact-subject trust requires an explicit choice")
-			}
-			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+		if answered[action.ActionID] {
 			continue
 		}
-		if q.Item != action.ActionID {
-			return nil, false, errors.New("a real launch choice is still required")
-		}
-		allowed := false
-		for _, choice := range action.AllowedDecisions {
-			allowed = allowed || string(choice) == q.Option
-		}
-		if !allowed {
-			return nil, false, errors.New("the selected choice is not allowed for this launch action")
-		}
-		if q.Option == string(launchapi.DecisionDeny) || q.Option == string(launchapi.DecisionAbort) {
-			return nil, true, nil
-		}
-		decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
-	}
-	if q.Item != "" && len(decisions) > 1 {
-		found := false
-		for _, decision := range decisions {
-			if decision.ActionID == q.Item && string(decision.Choice) == q.Option {
-				found = true
+		if action.ActionID == q.Item {
+			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option)) {
+				return nil, nil, false, errors.New("the selected choice is not allowed for this launch action")
 			}
+			if q.Option == string(launchapi.DecisionDeny) || q.Option == string(launchapi.DecisionAbort) {
+				return nil, nil, true, nil
+			}
+			if action.Kind == launchapi.RequiredActionTrustConfirmation && q.Option != string(launchapi.DecisionTrustExactSubject) {
+				return nil, nil, false, errors.New("exact-subject trust requires an explicit choice")
+			}
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
+			answered[action.ActionID] = true
+			continue
 		}
-		if !found {
-			return nil, false, errors.New("the selected choice was not consumed")
+		if action.Kind == launchapi.RequiredActionTrustConfirmation && confirmed {
+			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
+				return nil, nil, false, errors.New("exact-subject trust is unavailable")
+			}
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+			answered[action.ActionID] = true
 		}
 	}
-	return decisions, false, nil
+	var pending []board.TeamCreateChoice
+	for _, choice := range plan.Choices {
+		if !answered[choice.ActionID] {
+			pending = append(pending, choice)
+		}
+	}
+	if len(pending) != 0 {
+		return decisions, pending, false, nil
+	}
+	return decisions, nil, false, nil
 }
 
 func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.TeamCreateChoice, decisions []launchapi.DecisionV1, err error) {
@@ -1104,45 +1119,47 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		result.Reason = err.Error()
 		return result
 	}
-	decisions := initialDecisions
 	if (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && plan.SubjectDigest != prepared.SubjectDigest {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the prepared launch subject changed; the previous choice cannot authorize it", nil)
 	}
-	if len(choices) != 0 {
-		if record.State == teamSetupApplied {
-			if q.Item != "" || q.Option != "" {
-				result.Reason = "a launch choice was not yet available for this action"
-				return result
-			}
-			plan.SubjectDigest = prepared.SubjectDigest
-			plan.Choices = choices
-			if !operations.confirmedTrust {
-				if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
-					return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
-				}
-				result.Choices = choices
-				return result
-			}
+	if record.State == teamSetupApplied {
+		plan.SubjectDigest = prepared.SubjectDigest
+		plan.Choices = choices
+		plan.Decisions = initialDecisions
+		if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch choices could not be saved", err)
 		}
-		if !operations.confirmedTrust && (q.Item == "" || q.Option == "") {
+		record.State = teamLaunchPrepared
+		if len(choices) != 0 && !operations.confirmedTrust && (q.Item == "" || q.Option == "") {
 			result.Choices = choices
 			return result
 		}
-		decisions = decisions[:0]
 	}
-	if len(choices) == 0 && (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && (q.Item != "" || q.Option != "") {
-		result.Reason = "the saved launch action does not accept a choice"
-		return result
+	if q.Item != "" || q.Option != "" {
+		if q.Item == "" || q.Option == "" || !slices.ContainsFunc(choices, func(choice board.TeamCreateChoice) bool { return choice.ActionID == q.Item }) {
+			result.Reason = "the saved launch action does not accept this choice"
+			return result
+		}
 	}
+	decisions := slices.Clone(plan.Decisions)
 	if len(choices) != 0 {
 		if !reflect.DeepEqual(plan.Choices, choices) {
 			result.Reason = "the launch choices changed; review them again"
 			return result
 		}
 		var refused bool
-		decisions, refused, err = teamDecisions(prepared, q, operations.confirmedTrust)
+		var pending []board.TeamCreateChoice
+		decisions, pending, refused, err = teamDecisions(prepared, plan, q, operations.confirmedTrust)
 		if err != nil {
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
+		}
+		if len(pending) != 0 {
+			plan.Decisions = decisions
+			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamLaunchPrepared, result, plan); err != nil {
+				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the partial launch decisions could not be saved", err)
+			}
+			result.Choices = pending
+			return result
 		}
 		if refused {
 			rollback := rollbackTeamDeclaration(plan)
@@ -1161,14 +1178,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return result
 		}
 	}
-	if record.State == teamSetupApplied {
-		plan.SubjectDigest = prepared.SubjectDigest
-		plan.Choices = choices
-		if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch authorization could not be saved", err)
-		}
-		record.State = teamLaunchPrepared
-	}
+	plan.Decisions = decisions
 	if err := teamSaveProgress(store, q, teamLaunchPrepared, teamLaunchApplying, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "the launch apply authorization could not be saved", err)
 	}
@@ -1194,6 +1204,9 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch changed the hub roster; inspect the session before sending Mission", nil)
 	}
+	// Apply committed. Preserve that fact even if the owner record cannot be
+	// advanced; a later browser replay must return uncertainty, not re-Apply.
+	result.Indeterminate = false
 	if operations.afterLaunchCommit != nil {
 		operations.afterLaunchCommit()
 	}

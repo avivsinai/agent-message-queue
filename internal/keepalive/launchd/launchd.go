@@ -204,11 +204,10 @@ type Installed struct {
 	raw     []byte
 }
 
-// Edited reports whether the file differs from what Install writes for its
-// options: someone changed it by hand or another version wrote it. Writing
-// it again would drop that change.
+// Edited reports whether the file has a stale definition for its options.
+// An otherwise identical plist without the bundle association is current.
 func (installed Installed) Edited() bool {
-	return !bytes.Equal(buildPlist(installed.Options, installed.PATH), installed.raw)
+	return !loginservice.SameDefinition(installed.raw, buildPlist(installed.Options, installed.PATH))
 }
 
 // ReadInstalled reads the plist at path. It refuses a plist that Install did
@@ -306,6 +305,7 @@ func buildPlist(opts Options, path string) []byte {
 	buf.WriteString(`<plist version="1.0">` + "\n")
 	buf.WriteString("<dict>\n")
 	writeKeyString(&buf, "Label", opts.Label)
+	writeKeyString(&buf, "AssociatedBundleIdentifiers", loginservice.AssociatedBundleIdentifier)
 	writeKeyArray(&buf, "ProgramArguments", args)
 	writeKeyBool(&buf, "RunAtLoad", true)
 	writeKeyBool(&buf, "KeepAlive", true)

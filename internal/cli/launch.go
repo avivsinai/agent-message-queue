@@ -242,7 +242,6 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			return ok, err
 		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
-
 			if err := printLaunchPlan(plan, cfg, digest, false); err != nil {
 				return false, err
 			}
@@ -278,7 +277,6 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		result.Reason = launch.ReasonNoAgentLaunched
 	}
 	if *dryRunFlag && !common.JSON && result.Plan != nil {
-
 		if err := printLaunchPlan(*result.Plan, cfg, result.SemanticDigest, true); err != nil {
 			return err
 		}

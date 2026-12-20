@@ -34,7 +34,7 @@ func TestTeamCreateChoiceStateMatrix(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				operations := newTeamTestOperations(t, f.base, true, &f.applyCall)
+				operations := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, true)
 				f.plan.Launcher = "tmux"
 				answer := f.answer
 				answer.Item = "launch-choice"

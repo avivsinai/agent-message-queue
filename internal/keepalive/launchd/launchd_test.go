@@ -35,6 +35,8 @@ func TestBuildPlistContainsSupervisorContract(t *testing.T) {
 	for _, want := range []string{
 		"<key>Label</key>",
 		"<string>com.example.amq-keepalive</string>",
+		"<key>AssociatedBundleIdentifiers</key>",
+		"<string>io.github.avivsinai.amq.app</string>",
 		"<key>ProgramArguments</key>",
 		"<string>/usr/local/bin/amq-keepalive</string>",
 		"<string>supervise</string>",

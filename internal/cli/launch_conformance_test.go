@@ -62,6 +62,11 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, setupConfigPath), []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"claude","role":"claude"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The generic launch fixture intentionally emits /usr/bin/true. Preserve
+	// this test's admitted provider arguments so the authority proof sees them.
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": declaredArgsFixtureAdapter{launchFixtureAdapter{available: true}}}, nil
+	}
 	resolvedTarget, err := filepath.EvalSymlinks(roleTarget)
 	if err != nil {
 		t.Fatal(err)
@@ -109,13 +114,29 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 		t.Fatalf("trust question did not name the user role wrapper: %s", stdout)
 	}
 	if !strings.Contains(stdout, "Authority:\n  claude: runs through wrapper "+wrapperPath+" with args [\"--profile\",\"team-gateway\"]") ||
-		!strings.Contains(stdout, "Trust this declaration and its fresh and resume commands") {
+		!strings.Contains(stdout, "claude: disables Claude Code permission prompts (--permission-mode bypassPermissions)") {
 		t.Fatalf("trust question did not name the granted authority: %s", stdout)
 	}
 	if !strings.Contains(stdout, "coop exec") {
 		t.Fatalf("plan_only launch did not emit coop exec: %s", stdout)
 	}
 	assertNoLaunchBinding(t, filepath.Join(project, defaultCoopRoot, "collab"))
+}
+
+type declaredArgsFixtureAdapter struct {
+	launchFixtureAdapter
+}
+
+func (adapter declaredArgsFixtureAdapter) PlanFresh(request launch.PlanRequest) (launch.AgentPlan, error) {
+	plan, err := adapter.launchFixtureAdapter.PlanFresh(request)
+	if err != nil {
+		return launch.AgentPlan{}, err
+	}
+	plan.Argv = append([]string{"/usr/bin/true"}, request.CommittedArgs...)
+	plan.Argv = append(plan.Argv, request.BypassArgs...)
+	plan.DynamicArgv[0].Index = len(plan.Argv)
+	plan.Argv = append(plan.Argv, request.LaunchNonce)
+	return plan, nil
 }
 
 // Confirming a second session formerly displaced the first project's grant.

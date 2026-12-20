@@ -123,11 +123,13 @@ jobs:
           fi
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:.goreleaser.yaml" > "$RUNNER_TEMP/goreleaser.yaml"
-          # The tag may predate the signing script its build hooks call. Keep
-          # the copy outside the checkout: GoReleaser refuses a dirty tree.
+          # The tag may predate the release scripts its build hooks call. Keep
+          # the copies outside the checkout: GoReleaser refuses a dirty tree.
           git show "$GITHUB_SHA:scripts/codesign-macos.sh" > "$RUNNER_TEMP/codesign-macos.sh"
-          chmod 755 "$RUNNER_TEMP/codesign-macos.sh"
+          git show "$GITHUB_SHA:scripts/package-login-item-app.sh" > "$RUNNER_TEMP/package-login-item-app.sh"
+          chmod 755 "$RUNNER_TEMP/codesign-macos.sh" "$RUNNER_TEMP/package-login-item-app.sh"
           echo "AMQ_CODESIGN_SCRIPT=$RUNNER_TEMP/codesign-macos.sh" >> "$GITHUB_ENV"
+          echo "AMQ_LOGIN_ITEM_SCRIPT=$RUNNER_TEMP/package-login-item-app.sh" >> "$GITHUB_ENV"
           echo "args=--config $RUNNER_TEMP/goreleaser.yaml" >> "$GITHUB_OUTPUT"
           echo "::notice::Building ${{ needs.prepare.outputs.tag }} source with .goreleaser.yaml from ${GITHUB_SHA}."
       - name: Configure macOS signing

@@ -141,6 +141,7 @@ func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, false)
+	ops.confirmedTrust = true
 	resumed := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
 	if resumed.Indeterminate || resumed.Reason != "" || resumed.ID != "message-one" || f.applyCall != 1 {
 		t.Fatalf("legacy resume = %+v, applies=%d", resumed, f.applyCall)
@@ -461,13 +462,15 @@ func provisionTeamTestRoster(sessionRoot string, handles []string) ([]string, er
 
 func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
 	t.Helper()
-	return newTeamTestOperationsForRecovery(t, base, capability, applyCall, true)
+	operations := newTeamTestOperationsForRecovery(t, base, capability, applyCall, true)
+	operations.confirmedTrust = true
+	return operations
 }
 
 func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool, applyCall *int, expectedRecovery bool) teamCreateOperations {
 	t.Helper()
 	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
-		ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}
+		ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}}
 	if capability {
 		action.ActionID = "sha256:" + strings.Repeat("2", 64)
 		action.Kind, action.ReasonCode = launchapi.RequiredActionUnsupportedCapability, "provider_capability_missing"
@@ -538,6 +541,7 @@ func TestTeamCreateOneStartAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := newTeamTestOperations(t, f.base, false, &f.applyCall)
+	ops.confirmedTrust = true
 	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
 	if result.Indeterminate || result.Reason != "" || result.ID != "message-one" || f.applyCall != 1 {
 		calls, _ := os.ReadFile(filepath.Join(f.evidence, "calls.ndjson"))
@@ -698,6 +702,7 @@ func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
 			var result board.AnswerResult
 			err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
 				operations := newTeamTestOperations(t, f.base, false, &f.applyCall)
+				operations.confirmedTrust = false
 				prepare := operations.prepare
 				operations.prepare = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
 					result, err := prepare(ctx, request)
@@ -803,7 +808,7 @@ func TestTeamCreateChoiceAndAbort(t *testing.T) {
 	}
 	f.plan.Launcher = "tmux"
 	record, _, _ := f.store.LookupOwnerAction(f.answer)
-	ops := newTeamTestOperations(t, f.base, true, &f.applyCall)
+	ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, true)
 	result := runTeamLaunch(t.Context(), f.store, f.env, record, f.answer, f.plan, ops)
 	if result.Indeterminate || len(result.Choices) != 1 || result.Choices[0].Kind != string(launchapi.RequiredActionUnsupportedCapability) || f.applyCall != 0 {
 		t.Fatalf("required choice = %+v, apply calls = %d", result, f.applyCall)
@@ -827,6 +832,92 @@ func TestTeamCreateChoiceAndAbort(t *testing.T) {
 	saved, _, _ = f.store.LookupOwnerAction(answer)
 	if saved.State != teamRefused || !saved.Terminal {
 		t.Fatalf("abort state = %+v", saved)
+	}
+}
+
+func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	trust := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}}
+	ack := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
+		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}}
+	actions := []launchapi.RequiredActionV1{trust, ack}
+	ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, true)
+	ops.prepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
+			Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: actions}, nil
+	}
+	ops.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		f.applyCall++
+		if len(request.Decisions) != 2 || request.Decisions[0].ActionID != trust.ActionID || request.Decisions[0].Choice != launchapi.DecisionTrustExactSubject ||
+			request.Decisions[1].ActionID != ack.ActionID || request.Decisions[1].Choice != launchapi.DecisionAcceptDegraded {
+			t.Fatalf("Apply decisions = %+v", request.Decisions)
+		}
+		handles := make([]string, 0, len(request.Prepare.Intent.Participants))
+		for _, participant := range request.Prepare.Intent.Participants {
+			if participant.Runnable {
+				handles = append(handles, participant.Handle)
+			}
+		}
+		slices.Sort(handles)
+		present, err := provisionTeamTestRoster(request.Prepare.Target.SessionRoot, handles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
+			BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: handles, Present: present}}, nil
+	}
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if len(result.Choices) != 2 {
+		t.Fatalf("initial choices = %+v", result.Choices)
+	}
+	answer := f.answer
+	answer.Item, answer.Option = trust.ActionID, string(launchapi.DecisionTrustExactSubject)
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+	if len(result.Choices) != 1 || result.Choices[0].ActionID != ack.ActionID || f.applyCall != 0 {
+		t.Fatalf("partial choices = %+v, applies = %d", result.Choices, f.applyCall)
+	}
+	record, found, err := f.store.LookupOwnerAction(answer)
+	if err != nil || !found {
+		t.Fatalf("partial decision record: found=%t err=%v", found, err)
+	}
+	saved, err := decodeTeamCreatePlan(record.Payload, f.request, f.store)
+	if err != nil || len(saved.Decisions) != 1 || saved.Decisions[0].ActionID != trust.ActionID || saved.Decisions[0].Choice != launchapi.DecisionTrustExactSubject {
+		t.Fatalf("saved partial decisions = %+v, err=%v", saved.Decisions, err)
+	}
+	answer.Item, answer.Option = ack.ActionID, string(launchapi.DecisionAcceptDegraded)
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+	if result.Reason != "" || f.applyCall != 1 {
+		t.Fatalf("completed independent decisions = %+v, applies = %d", result, f.applyCall)
+	}
+}
+
+func TestTeamCreateTrustDenyRefusesAndRollsBack(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	prepared := launchapi.PrepareResultV1{RequiredActions: []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+		Kind: launchapi.RequiredActionTrustConfirmation, AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}}}}
+	ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, true)
+	ops.prepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		result, err := newTeamTestOperationsForRecovery(t, f.base, false, new(int), true).prepare(context.Background(), request)
+		result.RequiredActions = prepared.RequiredActions
+		result.Outcome = launchapi.PrepareOutcomeActionRequired
+		return result, err
+	}
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if len(result.Choices) != 1 {
+		t.Fatalf("initial trust choices = %+v", result)
+	}
+	answer := f.answer
+	answer.Item, answer.Option = result.Choices[0].ActionID, string(launchapi.DecisionDeny)
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+	if result.Outcome != "refused" || !strings.Contains(result.Reason, "Launch aborted") || f.applyCall != 0 {
+		t.Fatalf("trust Deny = %+v, applies = %d", result, f.applyCall)
+	}
+	saved, _, _ := f.store.LookupOwnerAction(answer)
+	if saved.State != teamRefused || !saved.Terminal {
+		t.Fatalf("trust Deny saved state = %+v", saved)
 	}
 }
 

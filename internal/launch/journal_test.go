@@ -14,6 +14,7 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	request := reconcileFixture(t, backend)
 	nonce := "019c8a2f-2b13-7000-8000-000000000010"
 	plan, agents, conversations := journalFixturePlan(nonce)
+	plan.Agents[0].Provider = ClaudeProvider
 	plan.Agents[0].SeatStatusWarning = "runtime diagnostic"
 	plan.Agents[0].Execution = &PrepareExecutionOptions{
 		RequireWake: true, NoGitignore: true, WakeMode: "enabled",

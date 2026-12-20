@@ -21,10 +21,12 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 	}
 	wrapper := config.Wrapper
 	reviewer := ""
+	initial, resume := config.InitialInput, config.ResumeInput
 	if planned != nil {
 		args = planned.Argv
 		wrapper = planned.Wrapper
 		reviewer = planned.ApprovalReviewer
+		initial, resume = plannedInitialInput(planned.InitialInput), config.ResumeInput
 		if wrapper != nil {
 			offset := len(wrapper.Args) + 1
 			if len(args) >= offset {
@@ -32,10 +34,17 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 			}
 		}
 	}
-	lines := authorityWrapperLines(config.Handle, wrapper)
+	lines := authorityWrapperLines(config.Handle, wrapper, provider == ACPProvider)
 	lines = append(lines, authorityProviderLines(config.Handle, provider, args, reviewer)...)
-	lines = append(lines, authorityInputLines(config.Handle, provider, config.InitialInput, config.ResumeInput)...)
+	lines = append(lines, authorityInputLines(config.Handle, provider, initial, resume)...)
 	return lines
+}
+
+func plannedInitialInput(input *PlannedInitialInput) *InitialInputRequest {
+	if input == nil {
+		return nil
+	}
+	return &InitialInputRequest{Kind: input.Kind, SHA256: input.SHA256}
 }
 
 // PlanAuthorityLines derives display-only authority from final plan identity.
@@ -54,8 +63,9 @@ func PlanAuthorityLines(plan Plan) ([]string, error) {
 		if agent.Provider != ACPProvider && resolved == "" {
 			return nil, fmt.Errorf("authority for %s: unknown provider %q", agent.Handle, agent.Provider)
 		}
-		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper)...)
+		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, agent.Provider == ACPProvider)...)
 		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)
+		lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, plannedInitialInput(agent.InitialInput), nil)...)
 	}
 	return lines, nil
 }
@@ -71,8 +81,8 @@ func authorityFinalArgs(agent AgentPlan) []string {
 	return args
 }
 
-func authorityWrapperLines(handle string, wrapper *Wrapper) []string {
-	if wrapper == nil {
+func authorityWrapperLines(handle string, wrapper *Wrapper, acpHost bool) []string {
+	if wrapper == nil || acpHost {
 		return nil
 	}
 	if len(wrapper.Args) == 0 {

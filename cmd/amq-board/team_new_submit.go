@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,6 +196,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		_, err = fmt.Fprintln(stdout, "Dry run: no team action was reserved and no project files were changed.")
 		return err
 	}
+	preview.confirmedTrust = preview.trustConfirmation && options.yes && options.trust == preview.TrustToken
 	if options.yes {
 		if options.trust == preview.PlanDigest {
 			return exitcode.ActionRequiredError("PlanDigest is not the trust token; copy the Trust token value printed by team new")
@@ -213,6 +215,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			_, err = fmt.Fprintln(stdout, "Declined: no team action was reserved and no project files were changed.")
 			return err
 		}
+		preview.confirmedTrust = preview.trustConfirmation
 	}
 	deadline := hooks.now().Add(teamNewCreationTimeout)
 	unprotect := func() {}
@@ -292,17 +295,41 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
 	}
-	operations := teamCreateOperations{prepare: launchapi.Prepare, prepareDetailed: launchapi.PrepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: true, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
+	prepareDetailed := preview.prepareDetailed
+	if prepareDetailed == nil {
+		prepareDetailed = launchapi.PrepareDetailed
+	}
+	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		result, _, err := prepareDetailed(ctx, request)
+		return result, err
+	}
+	confirmedTrust := preview.confirmedTrust || slices.ContainsFunc(preview.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+		return action.Kind == launchapi.RequiredActionTrustConfirmation && action.ActionID == q.Item &&
+			q.Option == string(launchapi.DecisionTrustExactSubject) && slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject)
+	})
+	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
+		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: confirmedTrust, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
 	var result board.AnswerResult
 	err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
 		if err := q.CheckSignoffGuard(ctx); err != nil {
-			result = board.AnswerResult{Reason: err.Error()}
+			result = board.AnswerResult{Reason: err.Error(), PasskeyRequired: preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired}
 			result.MarkOwnerIdentityRefusal()
 			return
+		}
+		if preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired && !confirmedTrust {
+			signedDigest, credential := q.SignoffProof()
+			expected := board.TeamCreateSignoffDigest(credential, q.ActionID, preview.browserConfirmationDigest)
+			if credential == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(signedDigest)) != 1 {
+				result = board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserPasskeyRefusal, PasskeyRequired: true}
+				return
+			}
+			if err := q.CheckSignoffDeadline(env.Now()); err != nil {
+				result = board.AnswerResult{ActionID: q.ActionID, Reason: err.Error(), PasskeyRequired: true}
+				return
+			}
 		}
 		result = submitTeamCreate(ctx, store, env, state, q, operations, versionMatches)
 	})

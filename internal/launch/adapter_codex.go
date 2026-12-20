@@ -262,12 +262,14 @@ func codexArgRules() map[string]argumentRule {
 		"--ask-for-approval": {value: true, validate: oneOf(codexAskForApprovalValues...)},
 		"--model":            {value: true, validate: safeArgumentValue},
 		"--no-alt-screen":    {},
-		"--sandbox":          {value: true, validate: oneOf("read-only", "workspace-write")},
+		"--sandbox":          {value: true, validate: oneOf(codexSandboxValues...)},
 		"--search":           {},
 	}
 }
 
 var codexAskForApprovalValues = []string{"on-request"}
+
+var codexSandboxValues = []string{"read-only", "workspace-write"}
 
 var codexReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh"}
 

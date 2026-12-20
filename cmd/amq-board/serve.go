@@ -136,7 +136,11 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
 		return exitGeneral
 	}
-	live.Submit = ownerAnswer(ctx, store, pinned)
+	browserTeams := &teamNewBrowserAuthority{}
+	live.Submit = ownerAnswerWithTeamAuthority(ctx, store, pinned, browserTeams)
+	live.TeamCreateDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+		return browserTeams.signoffDigest(ctx, store, pinned, q, credentialID)
+	}
 	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
 		state, err := store.ReadContext(ctx)
 		if err != nil {
@@ -146,7 +150,15 @@ func runServe(args []string) int {
 	}
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
 	live.GateApprovals = gateApprovals
-	live.Dialog = ownerDialog(ctx, store, pinned, dialogCards)
+	live.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
+		return bindDialogSignoff(model, q, credentialID, openGateApproval)
+	}
+	live.Dialog = ownerDialog(ctx, store, pinned, openGateApproval, func(ctx context.Context, model *board.Model, now time.Time) error {
+		if err := gateApprovals(ctx, model, now); err != nil {
+			return err
+		}
+		return dialogCards(ctx, model, now)
+	})
 	live.Dialogs = dialogCards
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

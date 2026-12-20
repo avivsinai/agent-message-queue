@@ -15,17 +15,20 @@ import (
 )
 
 func TestPrintLaunchPlanAuthorityPrecedesJSON(t *testing.T) {
+	wrapper := &launch.Wrapper{Executable: "/bin/sh", Args: []string{"--profile", "team-gateway"}}
 	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{
 		Handle: "coder", Adapter: launch.ClaudeProvider,
-		Command: []string{"claude", "--dangerously-skip-permissions"},
+		Command: []string{"claude", "--dangerously-skip-permissions"}, Wrapper: wrapper,
 	}}}
-	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider, Argv: []string{"claude", "--dangerously-skip-permissions"}}}}
+	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider,
+		Argv: []string{"/bin/sh", "--profile", "team-gateway", "claude", "--dangerously-skip-permissions"}, Wrapper: wrapper}}}
 	for _, dryRun := range []bool{false, true} {
 		output, err := captureStdout(t, func() error { return printLaunchPlan(plan, cfg, "sha256:test", dryRun) })
 		if err != nil {
 			t.Fatal(err)
 		}
-		authority := strings.Index(output, "Authority:\n  coder: disables Claude Code permission prompts")
+		authority := strings.Index(output, "Authority:\n  coder: runs through wrapper /bin/sh with args [\"--profile\",\"team-gateway\"]\n"+
+			"  coder: disables Claude Code permission prompts")
 		plan := strings.Index(output, "Launch plan (")
 		if authority < 0 || plan < 0 || authority > plan {
 			t.Fatalf("authority/plan order = %d/%d in %s", authority, plan, output)

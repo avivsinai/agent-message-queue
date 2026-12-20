@@ -19,6 +19,7 @@ import (
 
 const (
 	ActionTeamCreate           = "team.create"
+	ActionTeamCreatePreview    = "team.create.preview"
 	teamCreateSchemaVersion    = 1
 	teamCreateSchemaVersionTwo = 2
 	teamCreatePayloadMaxBytes  = 16 << 10
@@ -82,6 +83,47 @@ type TeamCreateChoice struct {
 // field types, empty instructions, and coders outside the configured bounds.
 func DecodeTeamCreatePayload(payload string) (TeamCreateRequest, error) {
 	return decodeTeamCreatePayload(payload, false)
+}
+
+// TeamCreateBrowserStart is the confirmed schema-2 browser request. Request
+// remains an exact JSON string so replay fingerprints use the previewed bytes.
+type TeamCreateBrowserStart struct {
+	Version            int    `json:"version"`
+	ActionID           string `json:"action_id"`
+	PreviewedAt        string `json:"previewed_at"`
+	ConfirmationDigest string `json:"confirmation_digest"`
+	Request            string `json:"request"`
+}
+
+// DecodeTeamCreateBrowserStartPayload decodes only the confirmed browser
+// envelope. Ordinary schema-1 and schema-2 creation payloads stay unchanged.
+func DecodeTeamCreateBrowserStartPayload(payload string) (TeamCreateBrowserStart, error) {
+	var start TeamCreateBrowserStart
+	if !utf8.ValidString(payload) || len(payload) > 2*teamCreatePayloadMaxBytes+2048 || !uniqueJSONKeys([]byte(payload)) {
+		return start, errors.New("invalid browser team creation")
+	}
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&start); err != nil {
+		return start, errors.New("invalid browser team creation")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return start, errors.New("invalid browser team creation")
+	}
+	digest, err := hex.DecodeString(start.ConfirmationDigest)
+	request, requestErr := DecodeTeamCreatePayload(start.Request)
+	if start.Version != 1 || !validOwnerActionID(start.ActionID) || start.PreviewedAt == "" || err != nil || len(digest) != 32 ||
+		start.ConfirmationDigest != strings.ToLower(start.ConfirmationDigest) || requestErr != nil || request.SchemaVersion != teamCreateSchemaVersionTwo {
+		return TeamCreateBrowserStart{}, errors.New("invalid browser team creation")
+	}
+	return start, nil
+}
+
+// IsTeamCreateBrowserStartPayload reports whether payload is a valid confirmed
+// schema-2 browser envelope rather than an ordinary creation request.
+func IsTeamCreateBrowserStartPayload(payload string) bool {
+	_, err := DecodeTeamCreateBrowserStartPayload(payload)
+	return err == nil
 }
 
 func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreateRequest, error) {
@@ -187,6 +229,9 @@ func decodeTeamCreateSeats(fields map[string]json.RawMessage, request *TeamCreat
 			if !ok || json.Unmarshal(rawValue, destination) != nil {
 				return errors.New("invalid schema-2 seat text")
 			}
+		}
+		if i > 0 && seat.Type == "consultant" {
+			return errors.New("consultant seats in a new team need the writer, which ships separately")
 		}
 		wantType := "coder"
 		if i == 0 {
