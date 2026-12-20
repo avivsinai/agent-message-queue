@@ -539,6 +539,7 @@
     if (!page) { return; }
     var config = snapshot.newteam;
     if (!config || !config.available) { return; }
+    var namePattern = new RegExp(config.name_pattern);
     var nameField = document.getElementById("newteam-name");
     var missionField = document.getElementById("newteam-mission");
     var missionCount = page.querySelector("[data-new-team-mission-count]");
@@ -760,7 +761,8 @@
       return JSON.stringify({schema_version:1, name:value.name, repository:value.repository, mission:value.mission, coders:value.coders.map(function (alias) { return {model:alias}; })});
     }
     function issue(value, characters) {
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value.name) || value.name === "collab") { return value.name === "collab" ? "Choose a name other than collab, the shared root default." : "Name must use 1–40 lowercase letters, digits, or internal hyphens."; }
+      if (!namePattern.test(value.name)) { return "Name must use 1–" + config.name_max_bytes + " lowercase letters, digits, or internal hyphens."; }
+      if (Object.prototype.hasOwnProperty.call(config.reserved_names, value.name)) { return config.reserved_names[value.name]; }
       if (!repository(value.repository)) { return "Choose a configured repository."; }
       if (!value.mission.trim()) { return "Mission is required."; }
       if (characters > config.mission_max_characters) { return "Mission exceeds " + config.mission_max_characters + " characters."; }
