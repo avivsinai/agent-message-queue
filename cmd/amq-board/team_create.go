@@ -610,6 +610,12 @@ func teamReplay(record board.OwnerActionRecord, request board.TeamCreateRequest)
 	return result, true
 }
 
+// teamCreateNeedsExactTrust reports that a schema-2 action may neither start nor
+// continue here: only a caller that re-checks the exact preview trust may run it.
+func teamCreateNeedsExactTrust(request board.TeamCreateRequest, operations teamCreateOperations) bool {
+	return request.SchemaVersion == 2 && !teamCreateSchema2Writer && operations.expectedTrust == nil
+}
+
 func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, operations teamCreateOperations, versionMatches func(context.Context) bool) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID}
 	request, err := board.DecodeTeamCreatePayload(q.Payload)
@@ -642,6 +648,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		if replay, ok := teamReplay(saved, request); ok {
 			return replay
 		}
+		if teamCreateNeedsExactTrust(request, operations) {
+			result.Reason = "schema-2 team creation requires exact preview trust; resume it with amq team new --action-id " + q.ActionID + " in the owner terminal, and give a custom mission again with --mission"
+			return result
+		}
 		plan, err := decodeTeamCreatePlan(saved.Payload, request, store)
 		if err != nil || operations.prepare == nil || operations.apply == nil {
 			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", err)
@@ -662,7 +672,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = "a launch choice requires an existing team action"
 		return result
 	}
-	if request.SchemaVersion == 2 && !teamCreateSchema2Writer && operations.expectedTrust == nil {
+	if teamCreateNeedsExactTrust(request, operations) {
 		result.Reason = "schema-2 team creation requires exact preview trust; run amq team new"
 		return result
 	}
