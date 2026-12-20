@@ -294,7 +294,8 @@ or conflicting root pin gets HTTP 403 before mutation.
 
 One Start confirms setup and the exact initial launch trust subject. The
 browser creates only schema-1 teams. A schema-2 action without the CLI's exact
-preview trust refuses before reservation. Before
+preview trust refuses before reservation, and a saved schema-2 action refuses
+to continue; `amq team new --action-id <id>` resumes it. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action

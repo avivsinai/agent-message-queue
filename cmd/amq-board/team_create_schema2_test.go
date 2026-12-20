@@ -32,7 +32,7 @@ func TestTeamFleetSchema2EnablesRecovery(t *testing.T) {
 	}
 }
 
-func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
+func TestTeamCreateSchemaTwoSavedActionContinuesToCompletion(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	raw, err := os.ReadFile(filepath.Join("testdata", "team_create_schema2_launch_prepared.json"))
 	if err != nil {
@@ -75,10 +75,14 @@ func TestTeamCreateSchemaTwoSavedActionResumesWithWriterGateOff(t *testing.T) {
 	}
 	query.Item, query.Option = plan.Choices[0].ActionID, string(launchapi.DecisionAcceptDegraded)
 	operations := newTeamTestOperationsForRecovery(t, fixture.base, true, &fixture.applyCall, false)
-	result = submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, query, operations, func(context.Context) bool { return true })
 	saved, found, err := fixture.store.LookupOwnerAction(query)
+	if err != nil || !found {
+		t.Fatalf("saved golden: found=%t err=%v", found, err)
+	}
+	result = continueTeamCreate(t.Context(), fixture.store, fixture.env, saved, query, plan, operations)
+	saved, found, err = fixture.store.LookupOwnerAction(query)
 	if err != nil || !found || saved.State != teamComplete || result.ID != "message-one" {
-		t.Fatalf("gate-off schema-2 resume = %+v, saved = %+v, found=%t, err=%v", result, saved, found, err)
+		t.Fatalf("schema-2 saved-action continuation = %+v, saved = %+v, found=%t, err=%v", result, saved, found, err)
 	}
 	stored, err := team.List(fixture.base)
 	if err != nil || len(stored) != 1 || len(stored[0].Coders) != 3 {
