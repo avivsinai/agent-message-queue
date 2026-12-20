@@ -182,11 +182,11 @@ func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreate
 	} else if err := decodeTeamCreateSeats(fields, &request); err != nil {
 		return TeamCreateRequest{}, err
 	}
-	if validateTeamName(request.Name) != nil ||
+	if ValidateTeamName(request.Name) != nil ||
 		!newTeamAliasPattern.MatchString(request.Repository) || strings.TrimSpace(request.Repository) != request.Repository {
 		return TeamCreateRequest{}, errors.New("invalid team name or repository")
 	}
-	if len(request.Name) > newTeamNameMaxBytes || utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
+	if utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
 		!utf8.ValidString(request.Mission) || !allowEmptyMission && strings.TrimSpace(request.Mission) == "" || strings.ContainsRune(request.Mission, '\x00') {
 		return TeamCreateRequest{}, errors.New("invalid team instructions")
 	}

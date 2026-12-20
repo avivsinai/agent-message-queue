@@ -109,10 +109,20 @@ func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
 	if exitcode.GetExitCode(err) != 2 || request.Name != "" {
 		t.Fatalf("explicit name was rewritten: request = %+v, %v", request, err)
 	}
+	// Review finding: an explicit reserved name also needs the reservation
+	// reason and the --name remedy, rather than the generic payload error.
+	_, err = teamNewRequest(teamNewOptions{name: "meta", coders: -1}, defaults, true, repository)
+	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), `team name "meta" is reserved`) || !strings.Contains(err.Error(), "pass --name") {
+		t.Fatalf("reserved explicit name error = %v", err)
+	}
+	// Review finding: a reserved derived name failed with the generic decode
+	// error and no --name remedy.
 	_, err = teamNewRequest(teamNewOptions{coders: -1}, defaults, true, board.TeamRepository{Name: "meta"})
 	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), `team name "meta" is reserved`) || !strings.Contains(err.Error(), "pass --name") {
 		t.Fatalf("reserved derived name error = %v", err)
 	}
+	// Review finding: --coders 0 with saved coder defaults said "require
+	// --coders" although --coders was given.
 	_, err = teamNewRequest(teamNewOptions{coders: 0, harness: "codex"}, defaults, true, repository)
 	if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "at least one coder seat") || strings.Contains(err.Error(), "require --coders") {
 		t.Fatalf("explicit lead-only coder override error = %v", err)

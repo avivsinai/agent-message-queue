@@ -30,7 +30,7 @@ func NormalizeTeamName(repositoryName string) (string, error) {
 	var normalized strings.Builder
 	lastDash := false
 	for _, r := range strings.ToLower(repositoryName) {
-		valid := r >= 'a' && r <= 'z' || r >= '0' && r <= '9'
+		valid := teamNameRune(r) && r != '-'
 		if !valid {
 			if normalized.Len() == 0 || lastDash {
 				continue
@@ -49,23 +49,32 @@ func NormalizeTeamName(repositoryName string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("cannot derive a team name from repository %q", repositoryName)
 	}
-	return name, validateTeamName(name)
+	if err := ValidateTeamName(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
-func validateTeamName(name string) error {
+// ValidateTeamName checks a normalized team name and identifies reserved
+// aliases so the caller can suggest a different --name.
+func ValidateTeamName(name string) error {
 	if len(name) == 0 || len(name) > newTeamNameMaxBytes {
 		return fmt.Errorf("invalid team name %q", name)
 	}
 	for i, r := range name {
-		valid := r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' && i > 0 && i < len(name)-1
+		valid := teamNameRune(r) && (r != '-' || i > 0 && i < len(name)-1)
 		if !valid {
 			return fmt.Errorf("invalid team name %q", name)
 		}
 	}
 	if name == "collab" || fsq.BaseOwnsDirName(name) {
-		return fmt.Errorf("team name %q is reserved", name)
+		return fmt.Errorf("team name %q is reserved; pass --name with a non-reserved value", name)
 	}
 	return nil
+}
+
+func teamNameRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-'
 }
 
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
