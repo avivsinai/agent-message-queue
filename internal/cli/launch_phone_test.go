@@ -203,8 +203,12 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 	if link == nil || link.State != "linked" {
 		t.Fatalf("resume phone link = %+v", link)
 	}
+	wantRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	all, err := binding.List()
-	if err != nil || len(all) != 1 || all[0].Root != root || all[0].Handle != "claude" {
+	if err != nil || len(all) != 1 || all[0].Root != wantRoot || all[0].Handle != "claude" {
 		t.Fatalf("bindings = %+v, %v", all, err)
 	}
 }
