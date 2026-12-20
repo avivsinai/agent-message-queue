@@ -940,26 +940,39 @@ func IsAtomicWriteTempName(name, finalName string) bool {
 }
 
 func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
+	path, err := r.writeFileAtomicWithPreRenameSync(dir, filename, perm, write, true)
+	if err != nil {
+		if path != "" {
+			return path, &CommittedDurabilityError{FinalPath: path, Err: err}
+		}
+		return path, err
+	}
+	if err := r.syncDir(dir); err != nil {
+		return path, &CommittedDurabilityError{FinalPath: path, Err: err}
+	}
+	return path, nil
+}
+
+func (r *DeliveryRoot) writeFileAtomicNoDirSync(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
+	return r.writeFileAtomicWithPreRenameSync(dir, filename, perm, write, false)
+}
+
+func (r *DeliveryRoot) writeFileAtomicWithPreRenameSync(dir, filename string, perm os.FileMode, write func(io.Writer) error, preRenameSync bool) (string, error) {
 	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)
 	finalPath := filepath.Join(dir, filename)
 	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
 		return "", err
 	}
-	if err := r.syncDir(dir); err != nil {
-		return "", r.cleanupTemp(tmpPath, err)
+	if preRenameSync {
+		if err := r.syncDir(dir); err != nil {
+			return "", r.cleanupTemp(tmpPath, err)
+		}
 	}
 	if err := r.root.Rename(tmpPath, finalPath); err != nil {
 		return "", r.cleanupTemp(tmpPath, err)
 	}
-	committedPath := r.displayPath(finalPath)
-	if err := r.syncDir(dir); err != nil {
-		return committedPath, &CommittedDurabilityError{
-			FinalPath: committedPath,
-			Err:       err,
-		}
-	}
-	return committedPath, nil
+	return r.displayPath(finalPath), nil
 }
 
 // WriteHeartbeatFile replaces a root-relative heartbeat: a file its writer

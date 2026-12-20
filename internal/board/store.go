@@ -1514,6 +1514,7 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
 	used := int64(-1)
+	var files []fsq.StateFile
 	for i, b := range blobs {
 		if ctx.Err() != nil {
 			return written, ctx.Err()
@@ -1564,11 +1565,16 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			}
 			return written, evidenceBoundError{excess: excess}
 		}
-		if _, err := s.writeFile(filepath.Join("evidence", name), b, 0o600); err != nil {
+		files = append(files, fsq.StateFile{Name: filepath.Join("evidence", name), Data: b, Perm: 0o600})
+		used += int64(len(b))
+	}
+	if len(files) > 0 {
+		if _, err := fsq.WriteStateFiles(s.Dir, files); err != nil {
 			return written, err
 		}
-		written[name] = true
-		used += int64(len(b))
+		for _, file := range files {
+			written[filepath.Base(file.Name)] = true
+		}
 	}
 	if err := fsq.SyncDir(s.Dir); err != nil {
 		return written, err

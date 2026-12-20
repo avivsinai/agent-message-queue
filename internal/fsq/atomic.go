@@ -13,6 +13,54 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
+// StateFile describes one durable file in a batch.
+type StateFile struct {
+	Name string
+	Data []byte
+	Perm os.FileMode
+}
+
+// StateFileBatchError reports a failure after some files reached their final
+// names. A power failure before the final directory sync can still lose those
+// names; callers must verify the batch before relying on it after a failure.
+type StateFileBatchError struct {
+	Paths []string
+	Err   error
+}
+
+func (e *StateFileBatchError) Error() string { return e.Err.Error() }
+func (e *StateFileBatchError) Unwrap() error { return e.Err }
+
+// WriteStateFiles writes independent files in one directory through one pinned
+// root. Each file's contents are synced before it is renamed, then the parent
+// directory is synced once after every file reaches its final name.
+func WriteStateFiles(root string, files []StateFile) ([]string, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	paths := make([]string, len(files))
+	err := withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
+		for i, file := range files {
+			fileDir, fileName := filepath.Split(file.Name)
+			if filepath.Clean(fileDir) != dir {
+				return &StateFileBatchError{Paths: paths[:i], Err: fmt.Errorf("state batch spans directories %q and %q", dir, filepath.Clean(fileDir))}
+			}
+			if fileName == "" || fileName != filepath.Base(file.Name) {
+				return &StateFileBatchError{Paths: paths[:i], Err: fmt.Errorf("state file %q has no final name", file.Name)}
+			}
+			path, err := r.writeFileAtomicNoDirSync(dir, fileName, file.Perm, func(w io.Writer) error {
+				return writeAll(w, file.Data)
+			})
+			paths[i] = path
+			if err != nil {
+				return &StateFileBatchError{Paths: paths[:i], Err: err}
+			}
+		}
+		return r.syncDir(dir)
+	})
+	return paths, err
+}
+
 // WriteStateFile atomically replaces root/rel with data. root is the trust
 // anchor: it is created 0700 when missing, and links in its own path are the
 // caller's choice. Every directory below root is checked without following a
