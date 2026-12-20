@@ -77,7 +77,8 @@ func teamNameRune(r rune) bool {
 }
 
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
-// by the server and is deliberately absent from the three New team faces.
+// by the server. Folder-browser paths are presentation-only: creation selects
+// this trusted repository by name and never accepts a path from the browser.
 type TeamRepository struct {
 	Name               string                       `json:"name"`
 	ProjectRoot        string                       `json:"project_root"`

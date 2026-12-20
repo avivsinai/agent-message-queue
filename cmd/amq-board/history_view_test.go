@@ -151,12 +151,12 @@ func newHistoryViewHTTPTest(t *testing.T, open func(edge.HistoryViewPersistence)
 	}
 	clock := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return clock }
-	cache := &serveSnapshot{store: &facts, now: now, generation: initial.Generation, state: initial,
+	cache := &serveSnapshot{store: &facts, now: now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(facts),
 		history: func() (edge.HistoryViewPersistence, error) { return open(store) }}
 	test := &historyViewHTTPTest{cache: cache, store: store, path: filepath.Join(base, "usage", "history-v1", "view.json"), view: view, clock: &clock}
 	live := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: now, Ctx: ctx,
-		Logf: func(string, ...any) {}, Build: func(ctx context.Context, cfg board.FileConfig, force bool) board.Model {
-			model := serveBuilder(cache, now, t.Logf, func() { t.Error("unexpected stop") })(ctx, cfg, force)
+		Logf: func(string, ...any) {}, Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
+			model := serveBuilder(cache, now, t.Logf, func() { t.Error("unexpected stop") })(ctx, cfg)
 			if test.decorate == nil {
 				return model
 			}

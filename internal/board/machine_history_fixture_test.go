@@ -172,7 +172,7 @@ func TestLiveHistoryWindowSeparatesCachedPages(t *testing.T) {
 	calls := 0
 	live := &Live{Ctx: context.Background(), Now: func() time.Time { return at }, Logf: func(string, ...any) {},
 		Load:       func() (FileConfig, []string) { return FileConfig{}, nil },
-		Build:      func(context.Context, FileConfig, bool) Model { calls++; return model },
+		Build:      func(context.Context, FileConfig) Model { calls++; return model },
 		ReadyBytes: func(context.Context, Config, uint64, int64) bool { return true },
 	}
 	live.ReadRequests()

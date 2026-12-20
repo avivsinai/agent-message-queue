@@ -147,8 +147,8 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
 	build := l.Build
 	root := t.TempDir()
-	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
-		model := build(ctx, cfg, force)
+	l.Build = func(ctx context.Context, cfg FileConfig) Model {
+		model := build(ctx, cfg)
 		model.BaseRoot, model.Project = root, "test"
 		model.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Role: "coder"}}}}}
 		facts, _ := readTeamRecords(root)
@@ -165,7 +165,7 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 	// This fixture models unchanged queue facts. Only record facts need a
 	// fresh projection.
 	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
-	l.Refresh(context.Background(), true)
+	l.Refresh(context.Background())
 	start := builds
 	steps := []struct {
 		repo, created, state, wantRepo, wantCreated string
@@ -180,7 +180,7 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 		if step.state != "" {
 			setTeamRecordState(t, root, "s1", step.state)
 		}
-		l.Refresh(context.Background(), false)
+		l.Refresh(context.Background())
 		if got := len(l.model.TeamPage.Sessions); got != 0 {
 			if got != 1 || l.model.TeamPage.Sessions[0].Repo != step.wantRepo || l.model.TeamPage.Sessions[0].Created != step.wantCreated {
 				t.Fatalf("record projection = %+v, want repo %q and creation %q", l.model.TeamPage.Sessions, step.wantRepo, step.wantCreated)
@@ -193,7 +193,7 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 			t.Fatalf("record %d caused %d builds", i+1, builds)
 		}
 	}
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if builds != start+len(steps) {
 		t.Fatalf("unchanged record caused an extra build: %d", builds)
 	}
@@ -206,8 +206,8 @@ func TestLiveClosedResumableTeamReusesUnchangedPublication(t *testing.T) {
 	build := l.Build
 	root := t.TempDir()
 	const created = "2026-12-01T09:00:00Z"
-	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
-		model := build(ctx, cfg, force)
+	l.Build = func(ctx context.Context, cfg FileConfig) Model {
+		model := build(ctx, cfg)
 		model.BaseRoot, model.Project = root, "test"
 		model.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Role: "coder"}}}}}
 		model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "s1", Repo: "repo", Created: created, Closed: true}}}
@@ -217,14 +217,14 @@ func TestLiveClosedResumableTeamReusesUnchangedPublication(t *testing.T) {
 	setTeamRecordState(t, root, "s1", "closed")
 	l.ReadRequests()
 	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
-	l.Refresh(context.Background(), true)
+	l.Refresh(context.Background())
 	if !l.teamRecordsReady() {
 		records, err := readTeamRecords(root)
 		t.Fatalf("closed resumable team is not cache-ready: page=%+v records=%+v err=%v", l.model.TeamPage, records, err)
 	}
 	start := builds
 	for range 5 {
-		l.Refresh(context.Background(), false)
+		l.Refresh(context.Background())
 	}
 	if builds != start {
 		t.Fatalf("unchanged closed resumable team caused %d rebuilds", builds-start)
@@ -248,8 +248,8 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 		{Session: "roster", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "roster", Handle: "roster-lead", Role: "lead"}}}},
 	}
 	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: roster[1:3]})
-	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
-		model := build(ctx, cfg, force)
+	l.Build = func(ctx context.Context, cfg FileConfig) Model {
+		model := build(ctx, cfg)
 		model.BaseRoot, model.Project = root, "test"
 		model.Roster = roster
 		model.Stations = []Station{
@@ -261,13 +261,13 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	}
 	l.ReadRequests()
 	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
-	l.Refresh(context.Background(), true)
+	l.Refresh(context.Background())
 	if !l.teamRecordsReady() {
 		t.Fatalf("role-less and record-only teams are not cache-ready: %+v", l.model.TeamPage)
 	}
 	start := builds
 	for range 5 {
-		l.Refresh(context.Background(), false)
+		l.Refresh(context.Background())
 	}
 	if builds != start {
 		t.Fatalf("unchanged role-less and record-only teams caused %d rebuilds", builds-start)
@@ -278,7 +278,7 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	if l.teamRecordsReady() {
 		t.Fatal("removed launch ticket left the stale chart cache ready")
 	}
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if builds != start+1 || !l.teamRecordsReady() {
 		t.Fatalf("ticket removal caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
 	}
@@ -289,7 +289,7 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	if l.teamRecordsReady() {
 		t.Fatal("unreadable ticket left the stale roster-only cache ready")
 	}
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if builds != start+2 || !l.teamRecordsReady() {
 		t.Fatalf("unreadable ticket caused %d rebuilds; cache ready = %t", builds-start, l.teamRecordsReady())
 	}
@@ -304,7 +304,7 @@ func TestLiveRoleLessAndRecordOnlyTeamsReuseUnchangedPublication(t *testing.T) {
 	}
 	start = builds
 	for range 5 {
-		l.Refresh(context.Background(), false)
+		l.Refresh(context.Background())
 	}
 	if builds != start {
 		t.Fatalf("unchanged unreadable ticket caused %d rebuilds", builds-start)
@@ -323,8 +323,8 @@ func TestLivePlainLaunchCloseInvalidatesRetainedView(t *testing.T) {
 	writeLaunchedTeamTicketsForModel(t, root, Model{Roster: roster})
 	launchInfo := SessionInfo{Name: "plain", Agents: []string{"plain-lead"}, Close: &LaunchCloseState{Outcome: "would_close", Generation: "generation-1"}}
 	publishedGeneration := uint64(1)
-	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
-		model := build(ctx, cfg, force)
+	l.Build = func(ctx context.Context, cfg FileConfig) Model {
+		model := build(ctx, cfg)
 		model.Generation = publishedGeneration
 		model.BaseRoot, model.Roster = root, roster
 		model.LaunchSessions = []SessionInfo{launchInfo}
@@ -335,7 +335,7 @@ func TestLivePlainLaunchCloseInvalidatesRetainedView(t *testing.T) {
 	l.ReadyBytes = func(_ context.Context, _ Config, generation uint64, _ int64) bool {
 		return generation == publishedGeneration
 	}
-	l.Refresh(context.Background(), true)
+	l.Refresh(context.Background())
 	if l.model.TeamPage.Org == nil {
 		t.Fatalf("open launch has no chart: %+v", l.model.TeamPage)
 	}
@@ -343,7 +343,7 @@ func TestLivePlainLaunchCloseInvalidatesRetainedView(t *testing.T) {
 	launchInfo.Close.Outcome = "already_closed"
 	launchInfo.Close.Generation = ""
 	publishedGeneration = 2
-	l.Refresh(context.Background(), false)
+	l.Refresh(context.Background())
 	if builds != start+1 || l.model.TeamPage.Org != nil {
 		t.Fatalf("closed launch rebuilds = %d, chart = %+v", builds-start, l.model.TeamPage.Org)
 	}

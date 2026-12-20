@@ -263,7 +263,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	}
 	for _, choice := range []struct{ value, label string }{{"5h", "5 h"}, {"7d", "7 d"}, {"30d", "30 d"}, {"all", "All"}} {
 		page.Choices = append(page.Choices, machineWindowChoice{Value: choice.value, Label: choice.label, Selected: choice.value == selectedWindow,
-			Link: "?view=cost&history_window=" + choice.value + "#view-cost"})
+			Link: "?view=cost&history_window=" + choice.value + "#usage"})
 	}
 	if history.MergeHasData() {
 		page.Total = machineMoney(history.CostUSD)

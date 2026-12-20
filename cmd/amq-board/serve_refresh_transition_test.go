@@ -323,14 +323,14 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	srv := &http.Server{Handler: admitted.wrap(http.NotFoundHandler())}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig, bool) board.Model {
+	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig) board.Model {
 		time.Sleep(30 * time.Millisecond)
 		return board.Model{GeneratedAt: time.Now()}
 	}}
 	// Refresh uses the same WaitGroup that Live.Wait and the production helper
 	// share, without manufacturing work unrelated to the production counter.
 	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
-	if !live.Refresh(context.Background(), true) {
+	if !live.Refresh(context.Background()) {
 		t.Fatal("could not start page work")
 	}
 	ctrl := &recordingRefreshController{replaceErr: errors.New("injected exec refusal")}
@@ -364,14 +364,12 @@ func TestServeRefreshPageWorkTimeoutDoesNotArm(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	release := make(chan struct{})
-	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig, bool) board.Model {
+	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig) board.Model {
 		<-release
 		return board.Model{GeneratedAt: time.Now()}
 	}}
 	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
-	if got := live.Request(); got != "started" {
-		t.Fatalf("could not start page work: %s", got)
-	}
+	go live.Refresh(context.Background())
 	ctrl := &recordingRefreshController{}
 	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted,

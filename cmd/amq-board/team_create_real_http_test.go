@@ -55,7 +55,7 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 			return result
 		},
 		Load: func() (board.FileConfig, []string) { return loadConfig(f.env.Dir) },
-		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			state, err := f.store.ReadContext(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -64,7 +64,7 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 		},
 		Now: f.env.Now, Logf: func(string, ...any) {},
 	}
-	live.Refresh(ctx, false)
+	live.Refresh(ctx)
 	_, warnings := live.Load()
 	if len(warnings) == 0 {
 		t.Fatal("fixture needs an independent, unrelated board warning")

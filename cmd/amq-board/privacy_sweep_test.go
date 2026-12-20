@@ -468,7 +468,7 @@ func expectPrivacyProjectHeader(t *testing.T, sweep privacySweep, output []byte)
 	if label == "" || strings.Contains(label, string(filepath.Separator)) {
 		t.Fatalf("public project label = %q", label)
 	}
-	if got := strings.Count(string(output), `<span class="project">`+label+`</span>`); got == 0 {
+	if got := strings.Count(string(output), `<strong>AMQ board</strong><span>`+label+`</span>`); got == 0 {
 		t.Fatalf("public project header is missing label %q", label)
 	}
 }
@@ -928,14 +928,15 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		submitted := make(chan board.AnswerRequest, 1)
 		live := board.Live{
 			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-			Build: func(context.Context, board.FileConfig, bool) board.Model { return sweep.model },
+			Build: func(context.Context, board.FileConfig) board.Model { return sweep.model },
 			Now:   time.Now, Logf: func(string, ...any) {}, Ctx: t.Context(), WriteToken: "privacy-write-token",
+			RetroRun: func(context.Context) (bool, error) { return true, nil },
 			Submit: func(_ context.Context, request board.AnswerRequest) board.AnswerResult {
 				submitted <- request
 				return board.AnswerResult{OK: true, ID: "privacy-response"}
 			},
 		}
-		live.Refresh(t.Context(), false)
+		live.Refresh(t.Context())
 		defer live.Wait()
 		for _, route := range liveRouteNames(t) {
 			t.Run(route, func(t *testing.T) {
@@ -954,6 +955,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					// event must not expose a review from another source.
 					requestPath = "review?event=missing&session=source"
 					status = http.StatusNotFound
+				case "retro/run":
+					method, status = http.MethodPost, http.StatusOK
+					body = strings.NewReader(`{}`)
 				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
@@ -966,8 +970,6 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				case "signoff/verify", "signoff/answer":
 					method, status = http.MethodPost, http.StatusForbidden
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go","nonce":"nonce","credential_id":"credential"}`)
-				case "refresh":
-					status = http.StatusAccepted
 				}
 				request := httptest.NewRequest(method, "http://"+host+"/privacy-route/"+requestPath, body)
 				request.Host = host

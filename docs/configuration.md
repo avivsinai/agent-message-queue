@@ -216,6 +216,17 @@ A restarted watch catches up later that day. A skipped local time can fire
 early; a doubled local time sends once. The watch reloads this setting on
 each refresh; a refused edit keeps the last good value.
 
+## Board Retro mail
+
+`retro_mail` in `~/.amq/board.json` or `.amq/board.json` controls owner mail
+for a scheduled Retro. The default is `false`. Set it to `true` to send one
+notice after a successful scheduled run. Manual **Run now** requests never
+send mail and never move the schedule anchor. Board sync and serve reload this
+setting with the rest of the board configuration. A `retro_mail` value refused
+at start leaves mail off. A refused later edit keeps the last good value.
+Retro configuration warnings appear on **Work > Retro** under serve. Under
+`sync --watch`, each changed warning produces one log line.
+
 ## Owner question reminders
 
 `owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a
