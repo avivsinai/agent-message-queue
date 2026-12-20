@@ -138,6 +138,47 @@ func TestReconcileDryRunInspectsExistingBinding(t *testing.T) {
 	}
 }
 
+// A declared seat absent from the binding previews a live join, not an attach-only refusal.
+func TestReconcileDryRunPreviewsDeclaredSeatJoin(t *testing.T) {
+	backend := &dryRunCountingBackend{reconcileBackend: &reconcileBackend{name: LauncherTMux, inspect: InspectPresent}}
+	req := reconcileFixture(t, backend)
+	writeReconcileConversation(t, req, ConversationRecord{
+		Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+		Identity: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce,
+		ExecutionEvidence: reconcileExecutionEvidence(backend.reconcileBackend, testLaunchNonce),
+	})
+	writeReconcileBinding(t, req, backend.reconcileBackend, backend.Detect().Profile.Identity())
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Resources.Resources[0].Agent = "claude"
+	lease, err := AcquireLease(req.Root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(req.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "worker", Adapter: ClaudeProvider, Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+	req.OnLive = map[string]string{}
+	for _, agent := range req.Config.Agents {
+		req.OnLive[agent.Handle] = OnLiveKeep
+	}
+	trustDryRunPlan(t, &req)
+	before := snapshotDryRunTree(t, req.Root.Base())
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeWouldCreate || backend.creates != 0 {
+		t.Fatalf("declared join preview = %#v, creates = %d, err = %v", result, backend.creates, err)
+	}
+	if after := snapshotDryRunTree(t, req.Root.Base()); !reflect.DeepEqual(after, before) {
+		t.Fatalf("declared join preview changed session state")
+	}
+}
+
 // Review of PR #2018: a whole-layout journal must not return would_create when its
 // recorded backend is unavailable.
 func TestReconcileDryRunClassifiesWholeLayoutJournal(t *testing.T) {

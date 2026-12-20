@@ -1248,6 +1248,92 @@ created, attached, or recovered has a `terminal` object with `backend`, `tab`
 The ids come from the binding that this launch published or attached to.
 Other backends and dry runs omit it.
 
+## Add one seat to a running launch
+
+`amq launch seat add` appends one managed seat to the committed
+`.amq/launch.json`, then uses the ordinary live-join reconciliation for tmux,
+Rex, or Ghostty:
+
+```bash
+amq launch seat add --session collab --handle reviewer --adapter claude --model MODEL --dry-run
+amq launch seat add --session collab --handle reviewer --adapter claude
+amq launch seat add --session collab --handle reviewer --role reviewer
+amq launch seat add --root "$AM_ROOT" --handle reviewer --adapter claude
+```
+
+Use exactly one of `--adapter` or `--role`. `--root` is the session-root
+alternative to `--session`. `--if-generation` requires the current binding
+generation. `--model` belongs to a direct adapter entry; role files own role
+models. ACP declarations do not accept `--model`. Role entries reject
+`--model`. A direct `--fresh` entry persists `resume_policy: fresh`. Role entries
+cannot carry that key under the released role grammar, so role `--fresh`
+applies to that invocation instead. ACP entries default to fresh. Seat add has
+no provider-specific approval flag: Pi seats follow ordinary `amq launch`
+without `--approve-pi`. Approval and provider bypass
+arguments are never written into the declaration.
+
+Dry-run prints the new session declaration digest and writes no declaration,
+mailbox, trust record, ticket, journal, or terminal. Applying a changed
+declaration requires the same terminal trust prompt as `amq launch`. Seat add
+needs a person to approve the changed declaration; scripted adds use the
+launch API `trust_exact_subject` decision. Non-interactive or JSON application
+of an untrusted digest refuses before writing and names that API. Dry-run
+never changes trust; a new seat's untrusted digest prevents join-admission
+preview. Application revalidates admission before writing. An already
+trusted digest can be applied with `--json`. Trust is scoped to the project
+and session, so copying the edited declaration to another project does not
+copy approval.
+
+The command uses the ordinary launch trust decision and holds the session
+launch lease across its original-bytes compare, atomic declaration write,
+roster registration, reload, and join. Live-join admission is revalidated
+under that lease before the declaration write. The byte-span append preserves
+unrelated declaration bytes and the file mode. Symlinks and other non-regular
+declaration files refuse before the trust prompt. A concurrent edit returns
+`declaration_changed`; a generation change returns `generation_mismatch`. Cmux, commands, and declared placements that the bound
+backend cannot join refuse before writing. No team record, worktree, numbered
+consultant, positional identity, or provider argument list is created.
+
+An exact add of an already declared and launched seat is an idempotent
+`no_action` continuation. A different definition for that handle refuses. If
+the join fails after the declaration write, the result and text say the file
+was written, request a git commit for it, and print the exact retry command.
+Retrying that command does not duplicate the entry or roll back launch
+evidence needed by the shared recovery journal. If a crash leaves the seat
+declared but not registered, the printed seat-add retry is the remedy: it
+registers the roster entry and resumes the join.
+
+The JSON result uses `amq/launch-seat/v1` with `operation: add` and these
+fields: `session`, `generation`, `handle`, `backend`, `outcome`, `reason`, `remedy`,
+`detail`, `evidence`, `dry_run`, `declaration_path`, `declaration_written`,
+`commit_required`, `retry_command`, `declaration_digest`, `minimum_reader`,
+`exit_code`, and `action_required`. Empty optional fields are omitted.
+`generation` is the current binding token accepted by `--if-generation`. A
+successful add returns the new token after the join advances the binding
+generation.
+`declaration_written` and `commit_required` distinguish a committed-to-disk
+edit from a dry-run or continuation; they do not mean the edit was committed
+to git. With `--json`, flag-validation errors also emit this object with
+`outcome: error` and a nonzero `exit_code`.
+
+Entries use only released declaration keys. These forms have an explicit
+minimum reader, printed in text and returned as `minimum_reader`:
+
+| Added form | Minimum released reader |
+| --- | --- |
+| `--role` | v0.209.0 |
+| `--adapter cursor-agent` | v0.63.0 |
+| `--adapter agent` | v0.66.0 |
+| `--adapter grok` | v0.66.0 |
+| Pi user alias | v0.175.0 |
+| `--adapter acp` | v0.105.0 |
+| `--adapter agy` | v0.188.0 |
+| `--adapter pi` | v0.108.0 |
+
+Other direct entries add no reader floor beyond their adapter's existing
+launch support. Adapter paths and case variants require v0.66.0, or the
+adapter's later floor when it is higher.
+
 ## Seat replacement conversation retention
 
 `amq launch seat replace --keep-conversation` resumes an exited seat's
