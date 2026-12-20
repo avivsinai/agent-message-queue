@@ -310,6 +310,11 @@ func teamTestEvidence(name string) string {
 
 func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 	t.Helper()
+	return newTeamCreateTestEnvWithProbe(t, mode, true)
+}
+
+func newTeamCreateTestEnvWithProbe(t *testing.T, mode string, probe bool) teamCreateTestEnv {
+	t.Helper()
 	clearTeamOwnerEnvironment(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX process fixture")
@@ -404,8 +409,10 @@ func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if output, err := env.Run.Run(t.Context(), base, []string{"amq", "--version"}); err != nil || string(output) != "test-version\n" {
-		t.Fatalf("fake AMQ fixture: output=%q, err=%v", output, err)
+	if probe {
+		if output, err := env.Run.Run(t.Context(), base, []string{"amq", "--version"}); err != nil || string(output) != "test-version\n" {
+			t.Fatalf("fake AMQ fixture: output=%q, err=%v", output, err)
+		}
 	}
 	return teamCreateTestEnv{store: store, env: env, state: state, request: request, answer: answer, plan: plan, base: base, project: project, evidence: evidence}
 }
