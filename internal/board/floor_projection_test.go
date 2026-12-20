@@ -87,6 +87,34 @@ func TestFloorQuietPassRetriesTransientEvidenceRead(t *testing.T) {
 	t.Logf("evidence reads: first=%d second=%d", beforeRetry, reads)
 }
 
+// Merged #2780 cached a missing evidence read as an empty successful
+// envelope. Every later quiet tick must retain the evidence error instead.
+func TestFloorQuietPassRetriesMissingEvidence(t *testing.T) {
+	plan, _ := floorProjectionFixture(t)
+	original := openWatchEvidence
+	reads := map[string]bool{}
+	openWatchEvidence = func(path string, max int64) (*os.File, os.FileInfo, error) {
+		reads[path] = true
+		return original(path, max)
+	}
+	t.Cleanup(func() { openWatchEvidence = original })
+	if report := Notify(context.Background(), plan); report.Err != nil {
+		t.Fatal(report.Err)
+	}
+	for path := range reads {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan.Memo.envelopes = nil
+	if report := Notify(context.Background(), plan); report.Err == nil {
+		t.Fatal("first quiet tick ignored missing evidence")
+	}
+	if report := Notify(context.Background(), plan); report.Err == nil {
+		t.Fatal("second quiet tick accepted cached empty evidence without an error")
+	}
+}
+
 func floorProjectionFixture(t *testing.T) (NotifyPlan, time.Time) {
 	t.Helper()
 	store := noticeStore(t)
