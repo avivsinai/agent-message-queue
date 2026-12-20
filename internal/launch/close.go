@@ -37,6 +37,9 @@ type StopSeatsRequest struct {
 	Targets []LayoutCloseTarget
 	DryRun  bool
 	Wait    time.Duration
+	// ModelOnlyReplacement requires a bridge-owned wake so no external
+	// injector can write to the provider while native shutdown is in flight.
+	ModelOnlyReplacement bool
 }
 
 // LayoutCloseRequest targets a pinned session. Wake inspection lives with the

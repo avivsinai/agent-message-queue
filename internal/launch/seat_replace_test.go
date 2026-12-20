@@ -610,6 +610,16 @@ func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 // Review finding: live Pi model replacement had no native conditional-stop
 // path even though the existing close command already proved that path.
 func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, false)
+}
+
+// Review finding: a wake-retirement failure after native shutdown left the old
+// seat stopped while the result looked like an ordinary pre-stop refusal.
+func TestReplaceSeatModelStopReportsStoppedNotReplaced(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, true)
+}
+
+func testReplaceSeatModelStopNativePi(t *testing.T, wakeFailure bool) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
 	f.req.Handle = "coder"
 	providerBin := filepath.Join(filepath.Dir(f.req.AMQPath), "pi")
@@ -683,6 +693,7 @@ func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
 	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
 		planned = true
 		request.Targets[0].StopState = "still_running"
+		request.Targets[0].StopSeam = "pi_bridge_shutdown"
 		return removeStopSeatPlan{apply: func(targets []LayoutCloseTarget, _ func() error) (string, string, error) {
 			stopped = true
 			targets[0].StopState, targets[0].WakeState = "stopped", "retired"
@@ -694,11 +705,22 @@ func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
 				}
 				return previousInspect(pid)
 			}
+			if wakeFailure {
+				targets[0].WakeState = "unknown"
+				return "coder", "wake_unverified", errors.New("wake retirement failed after native shutdown")
+			}
 			return "", "", nil
 		}}, "", "", nil
 	}
 	result := ReplaceSeat(f.req)
-	if !planned || !stopped || result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.StopState != "stopped" ||
+	if wakeFailure {
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "seat_stopped_not_replaced" ||
+			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
+			t.Fatalf("stopped wake failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
+		}
+		return
+	}
+	if !planned || !stopped || result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" ||
 		result.Model != "provider/new-model" || !result.DeclarationReplaced || result.Target.ConversationDisposition != string(DispositionResumed) {
 		why := result.Reason
 		if result.Remedy != nil {

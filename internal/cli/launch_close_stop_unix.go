@@ -122,6 +122,10 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			}
 			return nil, t.Handle, reason, err
 		}
+		if req.ModelOnlyReplacement && item.kind == closeStopWakeRetireInjectVia {
+			t.WakeState = "still_active"
+			return nil, t.Handle, "wake_retire_unsupported", fmt.Errorf("model replacement for %s requires a bridge-owned wake; retire the external inject-via wake, then retry", t.Handle)
+		}
 		item.index = i
 		if ticket := tickets[t.Handle]; ticket != nil {
 			if holder := ticket.SeatExecHolder(); holder != nil {

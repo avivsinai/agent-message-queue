@@ -930,10 +930,14 @@ update failed, the action stays indeterminate and never retries blindly.
 
 A live Pi seat uses the existing native conditional stop: exact generation,
 idle TUI, empty editor, no extension prompt, and a fresh recheck immediately
-before shutdown. A wake that starts a turn refuses without stopping Pi. The
+before shutdown. A wake that starts a turn returns `seat_busy_in_turn` without
+stopping Pi. An external inject-via wake refuses before shutdown. The
 replacement also requires a dead old pane and stale old-holder leases before
-it resumes the saved conversation. Other live providers keep their existing
-refusals; exited supported seats use the ordinary exact-ID resume path.
+it resumes the saved conversation. A later failure after a proven stop is
+indeterminate with `seat_stopped_not_replaced`; the board says to run Change
+model again rather than reporting a definite refusal. Other live providers
+keep their existing refusals; exited supported seats use the ordinary exact-ID
+resume path.
 
 A committed result shows `Replaced with <alias>; conversation resumed`; an
 identical replay does not run the command again. A definite refusal also

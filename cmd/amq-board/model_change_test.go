@@ -97,6 +97,13 @@ func TestOwnerModelReplacementRunsAtMostOnce(t *testing.T) {
 			Outcome: "refused", ExitCode: 1, Reason: "seat_busy", Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 1"), wantState: board.OwnerActionRefused, wantReason: "seat_busy", wantModel: "opus"},
 		{name: "uncertain stop stays pending", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
 			Outcome: "action_required", ExitCode: 6, Reason: "stop_indeterminate", Session: "source", Handle: "source-1", Model: "fast"}, commandErr: errors.New("exit 6"), wantState: board.OwnerActionPending, wantReason: "stop_indeterminate", wantModel: "opus"},
+		{name: "stopped seat stays indeterminate", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
+			Outcome: "action_required", ExitCode: 6, Reason: "seat_stopped_not_replaced", Session: "source", Handle: "source-1", Model: "fast", Stop: true,
+			Target: launch.SeatReplaceTarget{StopState: "stopped", StopSeam: "pi_bridge_shutdown"}}, commandErr: errors.New("exit 6"), wantState: board.OwnerActionPending,
+			wantReason: "The seat stopped but the new model did not start. Run Change model again.", wantModel: "opus"},
+		{name: "stop timeout stays indeterminate", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
+			Outcome: "action_required", ExitCode: 6, Reason: "stop_timed_out", Session: "source", Handle: "source-1", Model: "fast", Stop: true}, commandErr: errors.New("exit 6"),
+			wantState: board.OwnerActionPending, wantReason: "The seat stop timed out. Inspect the seat, then retry.", wantModel: "opus"},
 		{name: "team update failure stays pending", result: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace,
 			Outcome: "replaced", Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "sg-2", DeclarationReplaced: true,
 			Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}, removeTeam: true,
@@ -209,6 +216,50 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	}
 	if len(ownerModelInbox(t, f)) != 0 {
 		t.Fatal("replayed replacement sent a lead question")
+	}
+}
+
+func TestOwnerModelReplacementHTTPExplainsLiveProviderRefusal(t *testing.T) {
+	f := newModelChangeFixture(t)
+	result := launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
+		ExitCode: 6, Reason: "stop_preconditions_unproven", Session: "source", Handle: "source-1", Model: "fast", Stop: true,
+		Target: launch.SeatReplaceTarget{StopState: "still_running"}}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(t.TempDir(), "replacement.json")
+	if err := os.WriteFile(output, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := f.env.Run.(execRunner)
+	wrapper := filepath.Join(t.TempDir(), "amq")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = launch ] && [ \"$2\" = seat ] && [ \"$3\" = replace ]; then cat " + shellQuote(output) + "; exit 6; fi\n" +
+		"exec " + shellQuote(runner.amqExe) + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner.amqExe = wrapper
+	f.env.Run = runner
+	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
+		Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,
+		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
+		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model }}
+	f.handler = live.Handler("read", actionHost)
+	id := modelChangeTestID("444444444444")
+	body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus"}`, id)
+	response := f.serve(f.request(body))
+	var answer board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	want := "This live seat cannot change model yet. Exit the seat, then retry."
+	if response.Code != http.StatusConflict || answer.Reason != want || answer.Indeterminate {
+		t.Fatalf("live provider refusal: HTTP %d, %+v", response.Code, answer)
+	}
+	if len(ownerModelInbox(t, f)) != 0 {
+		t.Fatal("live provider refusal sent a lead question")
 	}
 }
 

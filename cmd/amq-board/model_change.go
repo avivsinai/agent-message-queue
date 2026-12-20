@@ -280,12 +280,21 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
 			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle}}
 	}
+	switch replaced.Reason {
+	case launch.SeatStoppedNotReplacedReason:
+		return uncertain("The seat stopped but the new model did not start. Run Change model again.")
+	case "stop_timed_out":
+		return uncertain("The seat stop timed out. Inspect the seat, then retry.")
+	}
 	for _, suffix := range []string{"_indeterminate", "_unconfirmed", "_partial"} {
 		if strings.HasSuffix(replaced.Reason, suffix) {
 			return uncertain(replaced.Reason)
 		}
 	}
 	reason := replaced.Reason
+	if reason == "stop_preconditions_unproven" {
+		reason = "This live seat cannot change model yet. Exit the seat, then retry."
+	}
 	if reason == "" && cmdErr != nil {
 		reason = cmdErr.Error()
 	}
