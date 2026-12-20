@@ -13,7 +13,6 @@ import (
 	"time"
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -454,8 +453,6 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				store.viewSaves = 0
 			}
 			publisher := &historyPublisher{}
-			// Model settled collector records before the initial verified view.
-			time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 				t.Fatal(err)
 			}

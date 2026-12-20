@@ -20,9 +20,9 @@ const historyMaxRetainedBloomBits = 1 << 25
 // unchanged, or changed only by appended rows.
 type historyRetainedFile struct {
 	version         edge.HistoryRecordVersion
-	versionCaptured bool
 	fingerprint     string
 	missing         bool
+	versionCaptured bool
 	sessions        []SessionRef
 	rows            int
 	maxLine         int64
@@ -84,10 +84,10 @@ func historyFileFacts(file edge.HistoryFile) historyRetainedFile {
 	return historyRetainedFile{fingerprint: file.Fingerprint, missing: file.Missing}
 }
 
-// historyVersionFacts retains the complete identity sampled with the read.
-// A fresh, unsettled identity may be retained but never reused unchanged.
-func historyVersionFacts(version edge.HistoryRecordVersion) historyRetainedFile {
-	return historyRetainedFile{version: version, versionCaptured: true}
+// historyVersionFacts returns the identity sampled with the read. An identity
+// captured while unsettled is retained, but the next pass must read it again.
+func historyVersionFacts(version edge.HistoryRecordVersion) (edge.HistoryRecordVersion, bool) {
+	return version, true
 }
 
 func historySameVersion(a, b edge.HistoryRecordVersion) bool {
@@ -175,7 +175,6 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 	if index.Revision == state.revision || priceHash != state.priceHash || len(index.Files) < len(state.files) {
 		return false, nil
 	}
-	changed := map[string]struct{}{}
 	changedVersions := map[string]edge.HistoryRecordVersion{}
 	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
 	if !versioned {
@@ -183,23 +182,14 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 	}
 	for path, file := range index.Files {
 		old, ok := state.files[path]
-		if ok && (!old.versionCaptured || (old.missing != file.Missing && (!old.missing || file.Missing)) || old.fingerprint != file.Fingerprint) {
+		if ok && (!old.versionCaptured || old.missing != file.Missing || old.fingerprint != file.Fingerprint) {
 			return false, nil
 		}
 		current, err := versioner.VersionRecord(path)
 		if err != nil {
 			return false, err
 		}
-		if file.Missing {
-			if !current.Present {
-				continue
-			}
-			// A present record invalidates a stale missing marker. It must
-			// be read rather than treated as unchanged absence.
-			changed[path] = struct{}{}
-			changedVersions[path] = current
-		} else if !ok || !current.Versioned || !historySameVersion(old.version, current) {
-			changed[path] = struct{}{}
+		if !ok || !old.version.Versioned || !current.Versioned || !historySameVersion(old.version, current) {
 			changedVersions[path] = current
 		}
 	}
@@ -208,17 +198,17 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			return false, nil
 		}
 	}
-	if len(changed) == 0 {
+	if len(changedVersions) == 0 {
 		return false, nil
 	}
-	selected := make(map[string]struct{}, len(changed))
+	selected := make(map[string]struct{}, len(changedVersions))
 	sessions := map[SessionRef]struct{}{}
 	// Facts are computed while each changed record is loaded and the record
 	// itself is dropped: the merge re-loads every selected record one at a
 	// time, so holding decoded records here would keep the whole changed set
 	// resident.
-	factsByPath := make(map[string]historyRetainedFile, len(changed))
-	preparedNewHashes := make(map[string][]uint64, len(changed))
+	factsByPath := make(map[string]historyRetainedFile, len(changedVersions))
+	preparedNewHashes := make(map[string][]uint64, len(changedVersions))
 	selectPath := func(path string) {
 		selected[path] = struct{}{}
 		for _, ref := range state.files[path].sessions {
@@ -232,7 +222,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 	// holder among the pre-existing rows of selected proves no unselected
 	// record holds it, without retaining per-row hashes between passes.
 	pendingRepeats := map[uint64]struct{}{}
-	for path := range changed {
+	for path := range changedVersions {
 		record, found, err := m.store.LoadRecord(path)
 		if err != nil {
 			return false, err
@@ -308,7 +298,7 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			if !found {
 				return false, nil
 			}
-			_, isChanged := changed[path]
+			_, isChanged := changedVersions[path]
 			retained := make([]uint64, 0, len(record.Rows))
 			for _, row := range record.Rows {
 				if isChanged && row.Line > old.maxLine {

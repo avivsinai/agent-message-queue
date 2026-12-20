@@ -29,9 +29,11 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		name   string
 		change func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord)
 		fast   bool
+		settle bool
 		// restoreMtime rewrites this record's current mtime back to its
 		// pre-change value while leaving the other record changed.
 		restoreMtime string
+		remove       string
 	}
 	type spliceCheck struct {
 		name    string
@@ -46,6 +48,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 	}
 	cases := []struct {
 		name    string
+		settle  bool
 		initial []edge.HistoryRecord
 		steps   []step
 		// splices exercises observed splice defects independently of a merge.
@@ -58,7 +61,8 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		{
 			// Regression for the post-merge board audit: a rewritten record whose
 			// size and mtime were restored must not survive an incremental splice.
-			name: "same stamp rewrite",
+			name:   "same stamp rewrite",
+			settle: true,
 			initial: []edge.HistoryRecord{
 				mergeRecord("/work/target.jsonl", "claude", "target", "claude-sonnet-4-6", 1, at, 20),
 				mergeRecord("/work/other.jsonl", "claude", "other", "claude-sonnet-4-6", 2, at, 30),
@@ -69,6 +73,21 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				other.Rows[0].Counts[0] = 31
 				save(*target, *other)
 			}, restoreMtime: "/work/target.jsonl"}},
+		},
+		{
+			// Post-merge board audit: deleting a compact record without changing
+			// its index entry must not leave the deleted session in a splice.
+			name: "deleted record after commit",
+			initial: func() []edge.HistoryRecord {
+				gone := mergeRecord("/work/gone.jsonl", "claude", "gone", "claude-sonnet-4-6", 1, at, 20)
+				gone.File.Missing = true
+				return []edge.HistoryRecord{gone, mergeRecord("/work/live.jsonl", "claude", "live", "claude-sonnet-4-6", 2, at, 30)}
+			}(),
+			steps: []step{{name: "deleted record and changed live record", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				live := records["/work/live.jsonl"]
+				live.Rows[0].Counts[0] = 31
+				save(*live)
+			}, remove: "/work/gone.jsonl"}},
 		},
 		{
 			// PR #2750 review: the splicer must authenticate the exact source,
@@ -227,7 +246,8 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		{
 			// Review finding (NO-GO blocker 2): rows added by an incremental
 			// pass must be known to the next pass's duplicate guard.
-			name: "duplicate of a row added incrementally",
+			name:   "duplicate of a row added incrementally",
+			settle: true,
 			initial: []edge.HistoryRecord{
 				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
 				mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30),
@@ -436,7 +456,9 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				}
 			}
 			save(tc.initial...)
-			time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+			if tc.settle {
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+			}
 			merger := NewHistoryMerger(store)
 			previous, err := merger.MergeListPrices(shipped)
 			if err != nil {
@@ -451,12 +473,17 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, st := range tc.steps {
-				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 				oldFiles := make(map[string]edge.HistoryFile, len(files))
 				for path, file := range files {
 					oldFiles[path] = file
 				}
 				st.change(save, records)
+				if st.remove != "" {
+					name := filepath.Join(storeDir, "history-v1", fmt.Sprintf("%x.json", sha256.Sum256([]byte(st.remove))))
+					if err := os.Remove(name); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if st.restoreMtime != "" {
 					old := oldFiles[st.restoreMtime]
 					name := filepath.Join(storeDir, "history-v1", fmt.Sprintf("%x.json", sha256.Sum256([]byte(st.restoreMtime))))
@@ -467,6 +494,9 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					if err := store.SaveIndex(edge.HistoryIndex{Revision: revision, Files: files}); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if tc.settle {
+					time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 				}
 				fast, err := merger.PrepareIncrementalListPrices(shipped, previous.Stats.Revision)
 				if err != nil {

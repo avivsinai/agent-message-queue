@@ -191,8 +191,8 @@ func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, erro
 
 // Commit records that the view of the merge at revision is written and
 // hash-verified, so the next list-price merge may start from it. Every
-// retained record needs a stable identity. Otherwise this merger cannot
-// prove that an unchanged index stamp still identifies the same content.
+// retained record needs a captured identity. An identity sampled while
+// unsettled is read once more before it can authenticate unchanged reuse.
 func (m *HistoryMerger) Commit(revision uint64) bool {
 	if m == nil || m.incremental == nil || m.incremental.revision != revision {
 		return false
@@ -763,8 +763,7 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 		pass2Sigs[fileIndex].noteRecord(path, record)
 		if retained != nil {
 			facts := retained.files[entry.path]
-			version := historyVersionFacts(pass2Versions[fileIndex])
-			facts.version, facts.versionCaptured = version.version, version.versionCaptured
+			facts.version, facts.versionCaptured = historyVersionFacts(pass2Versions[fileIndex])
 			retained.files[entry.path] = facts
 		}
 		for _, row := range record.Rows {

@@ -13,6 +13,7 @@ import (
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage/collect"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -91,13 +92,16 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	fx := edge.Effects{Clock: func() time.Time { return at }, Command: func(context.Context, edge.Command) edge.CommandReply { return edge.CommandReply{} },
 		Store: root, History: boardusage.NewHistoryDecoder()}
 	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	req := limitsRequest(cfg, serveLimitsDeadline)
+	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
+	collect.Run(context.Background(), req, fx)
+	// Model the field interval between collection and the first merge. Without
+	// it, every just-written record is inside the mandatory reread window.
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	publisher := &historyPublisher{}
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	// A normal idle interval settles the collected compact records before the
-	// next pass compares their retained identities.
-	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	// Steady pass: grow one transcript; the collector rewrites its record.
 	parentPath := filepath.Join(source, "projects", "projA", "s005.jsonl")
 	extra := fmt.Sprintf(`{"type":"assistant","timestamp":"%s","sessionId":"s005","cwd":"/work/demo","version":"2.1.300","requestId":"r9000","message":{"id":"m9000","model":"claude-sonnet-4-6","usage":{"input_tokens":1100,"output_tokens":100}}}`+"\n",
@@ -134,7 +138,6 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	at = at.Add(6 * time.Minute)
-	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	store.recordLoads = 0
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
