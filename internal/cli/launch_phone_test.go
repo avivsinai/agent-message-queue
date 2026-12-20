@@ -31,8 +31,14 @@ type launchPhoneOutput struct {
 func prepareAttachedPhoneLaunch(t *testing.T) (project, root string, backend *rebootFixtureBackend) {
 	t.Helper()
 	project, _ = launchCLIFixture(t, "collab")
+	canonicalPhoneHome(t)
 	root = filepath.Join(project, defaultCoopRoot, "collab")
 	t.Setenv(binding.EnvPath, filepath.Join(os.Getenv("HOME"), ".amq", "remote", "binding.json"))
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	backend = &rebootFixtureBackend{}
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
@@ -56,6 +62,15 @@ func runAttachedPhoneLaunch(t *testing.T) (string, launchPhoneOutput, error) {
 		t.Fatalf("launch output is not JSON: %v\n%s", unmarshalErr, stdout)
 	}
 	return stdout, out, err
+}
+
+func canonicalPhoneHome(t *testing.T) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(os.Getenv("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
 }
 
 func enrollFakeMachineAgent(t *testing.T) {
@@ -159,6 +174,7 @@ func TestLaunchPhoneDetachWins(t *testing.T) {
 
 func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
+	canonicalPhoneHome(t)
 	root := filepath.Join(project, defaultCoopRoot, "collab")
 	t.Setenv(binding.EnvPath, filepath.Join(os.Getenv("HOME"), ".amq", "remote", "binding.json"))
 	bin := t.TempDir()

@@ -34,7 +34,7 @@ var layerMembers = map[string]string{
 		internal/remote/core internal/remote/dialog internal/remote/ipc internal/remote/jcs
 		internal/remote/linkcontract internal/remote/linkio internal/remote/loginservice
 		internal/remote/machineagent internal/remote/machinecred internal/remote/mailbox
-		internal/remote/mailprompt internal/remote/manifest internal/remote/mirror
+		internal/remote/mailboxsetup internal/remote/mailprompt internal/remote/manifest internal/remote/mirror
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
