@@ -460,7 +460,6 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	}
 	query := teamNewBrowserStartQuery(t, preview, preview.Request)
 	fields := map[string]string{"action": query.Action, "action_id": query.ActionID, "payload": query.Payload}
-	startedAt := time.Now()
 	response := post("signoff/challenge", fields)
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
@@ -492,7 +491,6 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &started); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("real-authority HTTP signoff completed in %s against the 15-second hold", time.Since(startedAt).Round(time.Millisecond))
 	if started.Reason != "" || started.ID == "" || applyCalls != 1 {
 		t.Fatalf("signed HTTP Start = %+v, Apply calls = %d", started, applyCalls)
 	}

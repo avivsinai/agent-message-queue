@@ -102,7 +102,7 @@ reservation. Challenges and verified records expire after 60 seconds. A saved
 launched result replays at any age, including after a board restart. An
 uncertain saved action returns for inspection without another Prepare or
 Apply. Preview expiry and the HMAC gate only a new reservation.
-Prepare runs at challenge, verification, answer, Start, and again before Apply. The fake-provider HTTP proof took 858ms against the 15-second Undo hold.
+Prepare runs at challenge, verification, answer, Start, and again before Apply.
 
 `amq-board passkey status [--session NAME] [--json]` is read-only and takes no
 lock. It shows the fingerprint and registration time, or one sanitized status.
