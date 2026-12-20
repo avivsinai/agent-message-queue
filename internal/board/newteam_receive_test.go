@@ -82,7 +82,7 @@ func TestNewTeamNameRuleUsesServerProjection(t *testing.T) {
 		{Name: strings.Repeat("a", newTeamNameMaxBytes+1), Want: invalidName},
 		{Name: "invalid-", Want: invalidName},
 	}
-	for name, message := range newTeamReservedNames() {
+	for name, message := range newTeamReservedNames {
 		err := ValidateTeamName(name)
 		if err == nil {
 			t.Fatalf("Go validator accepted reserved name %q", name)

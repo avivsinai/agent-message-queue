@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,11 +26,13 @@ var (
 	newTeamModelPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 	newTeamNamePattern    = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9\-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
 	newTeamNameExpression = regexp.MustCompile(newTeamNamePattern)
+	newTeamReservedNames  = makeNewTeamReservedNames()
 )
 
-func newTeamReservedNames() map[string]string {
-	names := make(map[string]string, len(fsq.BaseOwnsDirNames())+1)
-	for _, name := range append(fsq.BaseOwnsDirNames(), "collab") {
+func makeNewTeamReservedNames() map[string]string {
+	baseNames := fsq.BaseOwnsDirNames()
+	names := make(map[string]string, len(baseNames)+1)
+	for _, name := range append(baseNames, "collab") {
 		names[name] = newTeamReservedNameError(name)
 	}
 	return names
@@ -75,8 +78,8 @@ func ValidateTeamName(name string) error {
 	if !newTeamNameExpression.MatchString(name) {
 		return fmt.Errorf("invalid team name %q", name)
 	}
-	if name == "collab" || fsq.BaseOwnsDirName(name) {
-		return errors.New(newTeamReservedNameError(name))
+	if message, reserved := newTeamReservedNames[name]; reserved {
+		return errors.New(message)
 	}
 	return nil
 }
@@ -318,7 +321,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
-		NamePattern: newTeamNamePattern, ReservedNames: newTeamReservedNames(),
+		NamePattern: newTeamNamePattern, ReservedNames: maps.Clone(newTeamReservedNames),
 		Repositories: []newTeamRepository{},
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
