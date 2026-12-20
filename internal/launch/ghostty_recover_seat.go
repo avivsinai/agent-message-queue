@@ -431,7 +431,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errors.New("provider runtime evidence unavailable")
 	}
 	if _, err := r.CheckSeatRuntime(t, SeatExited); err != nil {
-		if t.Provider == CodexProvider {
+		if codexResumeProofFailure(t, err) {
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		}
 		return err
@@ -459,7 +459,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errors.New("exited process identity changed before Ghostty recovery")
 	}
 	if _, err = r.CheckSeatRuntime(t, SeatExited); err != nil {
-		if t.Provider == CodexProvider {
+		if codexResumeProofFailure(t, err) {
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		}
 		return err

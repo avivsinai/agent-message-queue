@@ -451,7 +451,7 @@ func TestGhosttyEmbeddedCodexProofRunsBeforeInput(t *testing.T) {
 	r.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
 			called = true
-			return "", errors.New("Codex proof refused")
+			return "", errors.New("runtime conversation evidence unavailable for codex: proof refused")
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}

@@ -520,7 +520,7 @@ func TestRecoveryCodexProofRunsBeforeRespawn(t *testing.T) {
 	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
 			called = true
-			return "", errors.New("Codex proof refused")
+			return "", errors.New("runtime conversation evidence unavailable for codex: proof refused")
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
@@ -597,6 +597,17 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 				t.Fatalf("ResumeProofSupported = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+// Review finding: The managed Codex recovery design reserves the fresh-seat remedy for proof failure, not an operational wake or idle-pane refusal.
+func TestCodexRecoveryRemedyOnlyForProofFailure(t *testing.T) {
+	ticket := ExecutionTicket{Provider: CodexProvider}
+	if !codexResumeProofFailure(ticket, errors.New("runtime conversation evidence unavailable for codex: wrong rollout")) {
+		t.Fatal("Codex proof failure did not select its remedy")
+	}
+	if codexResumeProofFailure(ticket, errors.New("previous wake is alive")) {
+		t.Fatal("operational refusal selected the fresh-seat remedy")
 	}
 }
 

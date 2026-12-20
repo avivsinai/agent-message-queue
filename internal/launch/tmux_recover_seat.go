@@ -32,6 +32,10 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 		(ticket.ConversationID != "" || ticket.State == ExecutionAcknowledged)
 }
 
+func codexResumeProofFailure(ticket ExecutionTicket, err error) bool {
+	return ticket.Provider == CodexProvider && err != nil && strings.HasPrefix(err.Error(), "runtime conversation evidence unavailable for codex:")
+}
+
 func seatReplaceRecoveryRemedy(session, handle string) string {
 	return commandLine("", nil, []string{"amq", "launch", "seat", "replace", "--session", session, "--handle", handle})
 }
@@ -499,7 +503,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		}
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && (seat.ticket.Provider == CodexProvider || !ResumeProofSupported(seat.ticket)) {
+			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && (codexResumeProofFailure(seat.ticket, err) || !ResumeProofSupported(seat.ticket)) {
 				result.Remedy = seatReplaceRecoveryRemedy(r.Session, seat.ticket.Handle)
 			}
 			if seat.ticket.RecoveryAttempt != nil {

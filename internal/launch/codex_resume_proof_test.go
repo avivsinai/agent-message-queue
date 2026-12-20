@@ -116,7 +116,7 @@ func TestRexEmbeddedCodexProofRunsBeforeReplacement(t *testing.T) {
 	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatExited {
 			called = true
-			return "", errors.New("Codex proof refused")
+			return "", errors.New("runtime conversation evidence unavailable for codex: proof refused")
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
