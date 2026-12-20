@@ -1163,10 +1163,10 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 				result.Reason = "a launch choice was not yet available for this action"
 				return result
 			}
-			// A signed Start confirmed trust. Auto-approve trust-only choices
-			// and proceed to apply instead of returning them.
-			if operations.confirmedTrust && allTrustChoices(choices) {
-				autoApproved = true
+			// A signed Start confirmed trust. Auto-approve trust choices.
+			// If only trust choices exist, proceed to apply. If non-trust
+			// choices remain, return them for the owner's decision.
+			if operations.confirmedTrust {
 				for _, action := range prepared.RequiredActions {
 					if action.Kind == launchapi.RequiredActionTrustConfirmation {
 						decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
@@ -1179,6 +1179,19 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 					return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
 				}
 				record.State = teamLaunchPrepared
+				if allTrustChoices(choices) {
+					autoApproved = true
+				} else {
+					// Return only the non-trust choices.
+					nonTrust := make([]board.TeamCreateChoice, 0)
+					for _, choice := range choices {
+						if choice.Kind != string(launchapi.RequiredActionTrustConfirmation) {
+							nonTrust = append(nonTrust, choice)
+						}
+					}
+					result.Choices = nonTrust
+					return result
+				}
 			} else {
 				plan.SubjectDigest = prepared.SubjectDigest
 				plan.Choices = choices

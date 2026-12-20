@@ -433,7 +433,13 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			return err
 		}
 	}
-	if authority := preview.Prepared.Preview.Authority; len(authority) > 0 {
+	authority := preview.Prepared.Preview.Authority
+	if len(authority) == 0 {
+		for _, action := range preview.Prepared.RequiredActions {
+			authority = append(authority, action.Authority...)
+		}
+	}
+	if len(authority) > 0 {
 		if _, err := fmt.Fprintln(writer, "Authority:"); err != nil {
 			return err
 		}

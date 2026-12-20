@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	rebootResumeRemedy                    = "Run amq launch resume --all to restore eligible sessions after a reboot."
 	RebootReasonPresentLayoutSeatRecovery = "present_layout_seat_recovery"
 	RebootReasonSeatRecoveryUnavailable   = "seat_recovery_unavailable"
 	RebootReasonMixedBootStaleSeats       = "mixed_boot_stale_seats"
@@ -104,7 +105,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			return state
 		}
 		if offer {
-			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration()}
+			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 		}
 	}
 	if err == nil && !inspected.ActionRequired && inspected.Status == InspectPresent {
@@ -143,7 +144,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			return state
 		}
 	}
-	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
+	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 }
 
 func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) (string, string) {

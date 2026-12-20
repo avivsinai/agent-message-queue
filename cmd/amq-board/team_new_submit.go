@@ -196,6 +196,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		_, err = fmt.Fprintln(stdout, "Dry run: no team action was reserved and no project files were changed.")
 		return err
 	}
+	preview.confirmedTrust = preview.trustConfirmation && options.yes && options.trust == preview.TrustToken
 	if options.yes {
 		if options.trust == preview.PlanDigest {
 			return exitcode.ActionRequiredError("PlanDigest is not the trust token; copy the Trust token value printed by team new")
@@ -214,6 +215,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			_, err = fmt.Fprintln(stdout, "Declined: no team action was reserved and no project files were changed.")
 			return err
 		}
+		preview.confirmedTrust = preview.trustConfirmation
 	}
 	deadline := hooks.now().Add(teamNewCreationTimeout)
 	unprotect := func() {}
@@ -301,8 +303,16 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		result, _, err := prepareDetailed(ctx, request)
 		return result, err
 	}
+	confirmedTrust := preview.confirmedTrust || q.Item != "" && q.Option != "" && slices.ContainsFunc(preview.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+		if action.Kind != launchapi.RequiredActionTrustConfirmation || action.ActionID != q.Item {
+			return false
+		}
+		// A record created by a signed Start lets every allowed choice
+		// through without a second passkey — Deny must not be harder than Trust.
+		return slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option))
+	})
 	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
+		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: confirmedTrust, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
