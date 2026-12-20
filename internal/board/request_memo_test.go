@@ -68,19 +68,19 @@ func TestRequestDigestMemoOncePerGenerationAndKey(t *testing.T) {
 	memo := NewRequestMemo()
 	computes := 0
 	compute := func() string { computes++; return "digest" }
-	if got := memo.digest(7, "request", compute); got != "digest" {
+	if got := memo.digest(Snapshot{Generation: 7}, "request", compute); got != "digest" {
 		t.Fatal(got)
 	}
 	for i := 0; i < 8; i++ {
-		_ = memo.digest(7, "request", compute)
+		_ = memo.digest(Snapshot{Generation: 7}, "request", compute)
 	}
 	if computes != 1 {
 		t.Fatalf("same generation computed %d digests, want 1", computes)
 	}
-	if got := memo.digest(8, "request", compute); got != "digest" || computes != 2 {
+	if got := memo.digest(Snapshot{Generation: 8}, "request", compute); got != "digest" || computes != 2 {
 		t.Fatalf("new generation did not recompute: %q, %d", got, computes)
 	}
-	if got := memo.digest(8, "other-request", compute); got != "digest" || computes != 3 {
+	if got := memo.digest(Snapshot{Generation: 8}, "other-request", compute); got != "digest" || computes != 3 {
 		t.Fatalf("another request did not compute independently: %q, %d", got, computes)
 	}
 
@@ -107,9 +107,10 @@ func TestRequestDigestMemoOncePerGenerationAndKey(t *testing.T) {
 	}
 }
 
-// A v3 publication written before Derived was introduced can retain a
-// bodyless message reference without that optional field. A failed evidence
-// read must not become a successful request index for later quiet renders.
+// Review finding on PR #2788: a v3 publication written before Derived was
+// introduced can retain a bodyless message reference without that optional
+// field. A failed evidence read must not become a successful request index,
+// request, or digest for later quiet renders.
 func TestRequestMemoRetriesFailedIndexBuild(t *testing.T) {
 	ctx := t.Context()
 	plan, _ := floorProjectionFixture(t)
@@ -187,4 +188,35 @@ func TestRequestMemoRetriesFailedIndexBuild(t *testing.T) {
 	if _, err := project(time.Minute); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("second render hid the failed request-index evidence read: %v", err)
 	}
+
+	t.Run("failed request and digest do not hide a later healthy render", func(t *testing.T) {
+		if _, err := project(2 * time.Minute); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("request/digest setup did not report missing evidence: %v", err)
+		}
+		raw, err := json.Marshal(progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(progressPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		healthy := view.ViewContext(ctx)
+		model := healthy.ProjectFreshCached(plan.Config, now.Add(3*time.Minute), "v", store.Freshness(), memo)
+		if err := healthy.EvidenceError(); err != nil {
+			t.Fatalf("healthy render reused a failed request or digest: %v", err)
+		}
+		var found bool
+		for _, row := range append(append(append([]Request{}, model.Requests.Recent...), model.Requests.Older...), model.Requests.Undated...) {
+			if row.Message.ID != request.ID {
+				continue
+			}
+			found = true
+			if row.Sender == nil || row.Sender.Handle != request.From || row.EvidenceDigest == "" {
+				t.Fatalf("healthy render returned the failed request/digest: %+v", row)
+			}
+		}
+		if !found {
+			t.Fatal("healthy render did not contain the request")
+		}
+	})
 }
