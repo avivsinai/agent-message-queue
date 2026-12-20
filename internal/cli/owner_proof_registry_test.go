@@ -108,6 +108,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"receipts",
 			"receipts list",
 			"receipts wait",
+			"restore",
 			"route",
 			"route explain",
 			"route peers",
