@@ -2564,7 +2564,14 @@ async function appendActivityLines(file: string, text: string): Promise<void> {
 			const last = Buffer.alloc(1);
 			if ((await fh.read(last, 0, 1, size - 1)).bytesRead === 1 && last[0] !== 0x0a) text = `\n${text}`;
 		}
-		await fh.writeFile(text, "utf8");
+		// The batch goes in one write call when the OS takes it whole;
+		// FileHandle.writeFile would split it into 512 KiB writes.
+		const buf = Buffer.from(text, "utf8");
+		for (let off = 0; off < buf.length; ) {
+			const { bytesWritten } = await fh.write(buf, off, buf.length - off);
+			if (bytesWritten <= 0) throw new Error("short write");
+			off += bytesWritten;
+		}
 	} catch {
 		// The lines are dropped.
 	} finally {
