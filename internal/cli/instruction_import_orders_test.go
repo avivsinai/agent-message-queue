@@ -323,7 +323,7 @@ func TestInstructionImportActivatesCurrentStandingOrderWithoutDuplicateReplay(t 
 	}
 
 	var runErr error
-	stdout, stderr = captureOutput(t, func() error {
+	_, stderr = captureOutput(t, func() error {
 		runErr = runInstruction([]string{"import", "--root", root, "--from", bundlePath, "--expect-sha256", digest, "--json"})
 		return runErr
 	})

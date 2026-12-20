@@ -144,7 +144,7 @@ func validateStandingOrderImportLinks(bundle ImportBundle) error {
 			return fmt.Errorf("%s: successor %s must name a standing order in the same bundle", record.LegacyID, record.SuccessorLegacyID)
 		}
 		if previous, exists := predecessors[successor]; exists && previous != number {
-			return fmt.Errorf("S%d has multiple replaced predecessors", successor)
+			return fmt.Errorf("standing order S%d has multiple replaced predecessors", successor)
 		}
 		successors[number], predecessors[successor] = successor, number
 	}
@@ -156,7 +156,7 @@ func validateStandingOrderImportLinks(bundle ImportBundle) error {
 				break
 			}
 			if visited[next] {
-				return fmt.Errorf("S%d: standing-order replacement cycle", start)
+				return fmt.Errorf("standing order S%d has a replacement cycle", start)
 			}
 			visited[next], current = true, next
 		}
