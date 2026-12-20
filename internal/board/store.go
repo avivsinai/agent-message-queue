@@ -1553,10 +1553,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			// disk, not pruned, not repeated.
 			excess := used - evidenceLimit
 			counted := map[string]bool{}
-			for _, prior := range blobs[:i] {
-				sum := sha256.Sum256(prior)
-				counted[hex.EncodeToString(sum[:])] = true
+			for hash := range queued {
+				counted[hash] = true
 			}
+			delete(counted, hash)
 			for _, rest := range blobs[i:] {
 				sum := sha256.Sum256(rest)
 				h := hex.EncodeToString(sum[:])
@@ -1595,6 +1595,11 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			written[filepath.Base(file.Name)] = true
 		}
 		files = files[len(chunk):]
+	}
+	if len(written) == 0 {
+		if err := fsq.SyncDir(dir); err != nil {
+			return written, err
+		}
 	}
 	if used >= 0 && s.evidenceBudget != nil {
 		budget.remember(dir, directory, used)

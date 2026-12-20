@@ -102,6 +102,8 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 }
 
 func TestWriteStateFilesRefusesExemptPath(t *testing.T) {
+	// A presence path's single-file guard exemption must not disable the
+	// fence guard for every other file in a content-addressed batch.
 	root := t.TempDir()
 	err := WriteStateFiles(root, []StateFile{
 		{Name: filepath.Join("agents", "worker", "presence.json"), Data: []byte("presence"), Perm: 0o600},
