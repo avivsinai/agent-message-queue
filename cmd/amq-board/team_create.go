@@ -1292,6 +1292,14 @@ Quality is not optional: a change that misses one of these is not done.`
 // linkTeamLaunchPhone shares a committed team's live seats without changing
 // the public Apply result or making phone setup a launch dependency.
 func linkTeamLaunchPhone(plan teamCreatePlan, applied launchapi.ApplyResultV1) {
+	configured, err := mailboxsetup.Configured()
+	if err != nil {
+		log.Printf("team create: phone link session=%s reason=%q", plan.Request.Name, err)
+		return
+	}
+	if !configured {
+		return
+	}
 	identity, err := fsq.SnapshotDeliveryRoot(plan.SessionRoot)
 	if err != nil {
 		log.Printf("team create: phone link session=%s reason=%q", plan.Request.Name, err)
@@ -1313,11 +1321,15 @@ func linkTeamLaunchPhone(plan teamCreatePlan, applied launchapi.ApplyResultV1) {
 		if !observation.Runnable || observation.ReasonCode != "" || !ok {
 			continue
 		}
-		seat := mailboxsetup.Seat{Handle: observation.Handle, Harness: agent.Adapter, Cwd: agent.Cwd}
-		if dir := agent.Env["CLAUDE_CONFIG_DIR"]; filepath.IsAbs(dir) {
-			seat.ConfigDir = filepath.Clean(dir)
+		conversationID := ""
+		conversation, loadErr := internallaunch.LoadConversation(root, observation.Handle)
+		switch {
+		case loadErr == nil:
+			conversationID = conversation.Identity.ID
+		case !errors.Is(loadErr, os.ErrNotExist):
+			log.Printf("team create: phone link session=%s seat=%s conversation=%q", plan.Request.Name, observation.Handle, loadErr)
 		}
-		seats = append(seats, seat)
+		seats = append(seats, mailboxsetup.NewSeat(observation.Handle, agent.Adapter, conversationID, agent.Cwd, agent.Env))
 	}
 	for handle, link := range mailboxsetup.Link(root, seats) {
 		if link.State == mailboxsetup.StateUnavailable {

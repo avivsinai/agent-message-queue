@@ -834,8 +834,16 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached bool
 		held := map[string]Binding{}
 		for _, o := range bound {
 			held[o.Name] = o
-			if o.Same(b) && name == "" {
-				name = o.Name
+			if o.Same(b) {
+				if refuseDetached {
+					// Automatic launch writers are add-only. An explicit attach
+					// may carry live harness evidence the launcher cannot rebuild.
+					name, reused = o.Name, true
+					return nil
+				}
+				if name == "" {
+					name = o.Name
+				}
 			}
 		}
 		for _, o := range bound {

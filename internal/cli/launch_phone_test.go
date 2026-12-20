@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -127,6 +128,32 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 	all, err = binding.List()
 	if err != nil || len(all) != 1 || all[0].Name != link.Name {
 		t.Fatalf("bindings after resume = %+v, %v", all, err)
+	}
+}
+
+func TestLaunchPreservesAttachBinding(t *testing.T) {
+	_, root, _ := prepareAttachedPhoneLaunch(t)
+	enrollFakeMachineAgent(t)
+	attached := binding.Binding{
+		Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Name: "claude-attached",
+		Holder:     launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"},
+		Transcript: "/tmp/attach-transcript.jsonl", BoundAt: "2026-01-02T03:04:05Z",
+		AppServer: binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"},
+	}
+	if err := binding.WriteNamed(attached); err != nil {
+		t.Fatal(err)
+	}
+
+	_, out, err := runAttachedPhoneLaunch(t)
+	if err != nil || out.Agents[0].PhoneLink == nil || out.Agents[0].PhoneLink.Name != attached.Name {
+		t.Fatalf("launch = %+v, %v", out, err)
+	}
+	got, err := binding.ReadNamed(attached.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, attached) {
+		t.Fatalf("launch replaced attach evidence\nbefore %+v\nafter  %+v", attached, got)
 	}
 }
 

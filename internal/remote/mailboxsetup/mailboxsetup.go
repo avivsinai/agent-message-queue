@@ -6,12 +6,14 @@ package mailboxsetup
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
@@ -30,14 +32,14 @@ func Configured() (bool, error) {
 // Name is the default binding name of a mailbox session:
 // <handle>-<project>-<session> for an AMQ root <project>/.agent-mail/<session>.
 func Name(handle, root string) string {
-	project, session := place(root)
+	project, session := Place(root)
 	return binding.SanitizeName(strings.Join([]string{handle, project, session}, "-"))
 }
 
 // NewBinding constructs the common mailbox binding. Callers add the harness
 // evidence they own before writing it.
 func NewBinding(root, handle string) binding.Binding {
-	project, session := place(root)
+	project, session := Place(root)
 	machine := binding.Machine()
 	return binding.Binding{
 		Carrier: binding.CarrierMailbox,
@@ -64,6 +66,23 @@ type Seat struct {
 	HarnessSession string
 	Cwd            string
 	ConfigDir      string
+}
+
+// NewSeat builds one seat identity for every launch writer.
+func NewSeat(handle, harnessKind, harnessSession, cwd string, env map[string]string) Seat {
+	seat := Seat{Handle: handle, Harness: harnessKind, HarnessSession: harnessSession, Cwd: cwd}
+	if harnessKind != harness.Claude {
+		return seat
+	}
+	if dir := env["CLAUDE_CONFIG_DIR"]; filepath.IsAbs(dir) {
+		seat.ConfigDir = filepath.Clean(dir)
+		return seat
+	}
+	home, _ := os.UserHomeDir()
+	if dir := harness.ClaudeConfigDir(home); filepath.IsAbs(dir) {
+		seat.ConfigDir = filepath.Clean(dir)
+	}
+	return seat
 }
 
 // LinkResult is the outcome for one seat. State is linked, off, or unavailable.
@@ -98,6 +117,7 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		return unavailableLinks(seats, "cannot read phone bindings: "+err.Error())
 	}
 	out := make(map[string]LinkResult, len(seats))
+	bindings := make(map[string]binding.Binding, len(seats))
 	for _, seat := range seats {
 		b := NewBinding(root.Base(), seat.Handle)
 		b.Harness, b.HarnessSession = seat.Harness, seat.HarnessSession
@@ -106,8 +126,19 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 			out[seat.Handle] = LinkResult{State: StateOff, Name: name}
 			continue
 		}
+		bindings[seat.Handle] = b
+	}
+	if len(bindings) > 0 {
 		if err := EnsureBuzz(root); err != nil {
-			out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+			for handle := range bindings {
+				out[handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+			}
+			return out
+		}
+	}
+	for _, seat := range seats {
+		b, ok := bindings[seat.Handle]
+		if !ok {
 			continue
 		}
 		name, _, err := binding.WriteSessionUnlessDetached(b, b.Name, binding.Binding.Liveness)
@@ -143,7 +174,10 @@ func unavailableLinks(seats []Seat, reason string) map[string]LinkResult {
 	return out
 }
 
-func place(root string) (project, session string) {
+// Place returns the project and AMQ session of a root
+// <project>/.agent-mail/<session>. A root outside that layout has no session,
+// and its base name is the project.
+func Place(root string) (project, session string) {
 	for dir := filepath.Clean(root); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		if filepath.Base(dir) == ".agent-mail" {
 			return filepath.Base(filepath.Dir(dir)), session

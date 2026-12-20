@@ -301,7 +301,7 @@ func piThrough(cand registry.Candidate, sessionRoot, driverRoot string) (registr
 	if sameRoot(sessionRoot, driverRoot) {
 		return cand, seat, nil
 	}
-	place, session := amqPlace(sessionRoot)
+	place, session := mailboxsetup.Place(sessionRoot)
 	cand.Target = "pi:" + mailboxBindingName(handle, sessionRoot)
 	cand.Config = pi.Config(handle, sessionRoot)
 	cand.Display = handle + " · " + place
@@ -564,19 +564,6 @@ func movedTarget(old, b binding.Binding) bool {
 // <handle>-<project>.
 func mailboxBindingName(handle, root string) string {
 	return mailboxsetup.Name(handle, root)
-}
-
-// amqPlace is the project and AMQ session of a root
-// <project>/.agent-mail/<session>. A root outside that layout has no session,
-// and its base name is the project.
-func amqPlace(root string) (project, session string) {
-	for dir := filepath.Clean(root); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == ".agent-mail" {
-			return filepath.Base(filepath.Dir(dir)), session
-		}
-		session = filepath.Base(dir)
-	}
-	return filepath.Base(root), ""
 }
 
 // harnessSession is what attach knows of the harness a session runs in.

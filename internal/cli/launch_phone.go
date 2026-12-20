@@ -1,11 +1,7 @@
 package cli
 
 import (
-	"os"
-	"path/filepath"
-
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
@@ -37,11 +33,7 @@ func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg
 			continue
 		}
 		eligible = append(eligible, i)
-		seat := mailboxsetup.Seat{Handle: agent.Handle, Harness: adapters[agent.Handle], HarnessSession: plan.ConversationID, Cwd: plan.Cwd}
-		if seat.Harness == harness.Claude {
-			seat.ConfigDir = launchClaudeConfigDir(plan.EnvOverlay)
-		}
-		seats = append(seats, seat)
+		seats = append(seats, mailboxsetup.NewSeat(agent.Handle, adapters[agent.Handle], plan.ConversationID, plan.Cwd, plan.EnvOverlay))
 	}
 	links := mailboxsetup.Link(root, seats)
 	for _, i := range eligible {
@@ -67,15 +59,4 @@ func phoneLiveAgent(agent launch.AgentReconcileResult) bool {
 	default:
 		return false
 	}
-}
-
-func launchClaudeConfigDir(overlay map[string]string) string {
-	if dir := overlay["CLAUDE_CONFIG_DIR"]; filepath.IsAbs(dir) {
-		return filepath.Clean(dir)
-	}
-	home, _ := os.UserHomeDir()
-	if dir := harness.ClaudeConfigDir(home); filepath.IsAbs(dir) {
-		return filepath.Clean(dir)
-	}
-	return ""
 }

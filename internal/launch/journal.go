@@ -90,6 +90,17 @@ const (
 	SeatSettlementSettleAbsent = "settle_absent"
 )
 
+// MarshalJSON keeps CLI-only reporting out of the durable recovery format.
+func (record LaunchJournal) MarshalJSON() ([]byte, error) {
+	type journal LaunchJournal
+	out := journal(record)
+	out.Agents = slices.Clone(record.Agents)
+	for i := range out.Agents {
+		out.Agents[i].PhoneLink = nil
+	}
+	return json.Marshal(out)
+}
+
 // SeatOpIntent records a crash-safe single-seat operation journal (Path B
 // vanished-pane replacement and Phase: "settling_absent" settlement).
 type SeatOpIntent struct {
