@@ -464,7 +464,7 @@ func TestSetupPreviewDigestBindsApplyWithoutWrites(t *testing.T) {
 	assertCompleteSetup(t, project, "claude", "codex")
 }
 
-// Regression: r2 item 2 — the setup preview names the granted provider authority.
+// Review finding: the setup preview names the granted provider authority.
 func TestSetupPreviewNamesGrantedProviderAuthority(t *testing.T) {
 	project := setupProjectFixture(t, "claude")
 	fleet := `{"schema":1,"agents":[{"handle":"claude","adapter":"claude","command":["claude","--dangerously-skip-permissions"],"resume_policy":"resume"}]}`
@@ -486,7 +486,7 @@ func TestSetupPreviewNamesGrantedProviderAuthority(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 8 — an unknown provider refuses before writing any files.
+// Review finding: an unknown provider refuses before writing any files.
 func TestSetupPreviewRefusesUnknownAuthorityProviderWithoutWrites(t *testing.T) {
 	project := setupProjectFixture(t, "custom")
 	setupHarnessAdapters = func() []launch.HarnessAdapter {

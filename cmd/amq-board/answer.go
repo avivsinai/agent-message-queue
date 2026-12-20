@@ -152,9 +152,8 @@ func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (boar
 	if lookupErr != nil || !found {
 		return board.AnswerResult{}, false
 	}
-	// A browser Start (ActionTeamCreatePreview) fails ownerActionFingerprint
-	// before reaching here; a CLI ActionTeamCreate with a browser payload
-	// fails the fingerprint match inside LookupOwnerAction.
+	// A browser Start (ActionTeamCreate with a browser envelope) fails the
+	// fingerprint match inside LookupOwnerAction before reaching here.
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return board.OwnerLaunchReplay(q, saved)
 	}

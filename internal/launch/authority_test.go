@@ -266,7 +266,7 @@ func TestAuthorityLinesQuotesDaemonReviewer(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 8 — authority lines are fail-closed for unknown providers.
+// Review finding: authority lines are fail-closed for unknown providers.
 func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
 	for _, provider := range []string{"", "unknown"} {
 		if _, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: provider}}}); err == nil {
@@ -275,7 +275,7 @@ func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 5 — authority lines disclose the committed input digest.
+// Review finding: authority lines disclose the committed input digest.
 func TestPlanAuthorityLinesIncludesInitialInput(t *testing.T) {
 	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: ClaudeProvider,
 		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: "sha256:initial"}}}})
@@ -285,7 +285,7 @@ func TestPlanAuthorityLinesIncludesInitialInput(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 6 — the ACP host wrapper is not shown as a seat wrapper.
+// Review finding: the ACP host wrapper is not shown as a seat wrapper.
 func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
 	wrapper := acpHostWrapper("amq-acp")
 	lines := AuthorityLines(ProjectAgentConfig{Handle: "agent", Adapter: ACPProvider, Wrapper: wrapper},
@@ -294,5 +294,45 @@ func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
 		Argv: []string{"amq-acp", "host", "--", "agent"}, Wrapper: wrapper}}})
 	if err != nil || len(lines) != 0 || len(strict) != 0 {
 		t.Fatalf("ACP host wrapper was presented as granted authority: declaration=%q plan=%q error=%v", lines, strict, err)
+	}
+}
+
+// Review finding: a resume plan with initial A and resume B showed both as resume.
+func TestPlanAuthorityLinesResumeShowsOnlyResume(t *testing.T) {
+	resumeDigest := "sha256:" + strings.Repeat("b", 64)
+	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{
+		Handle: "alice", Provider: "claude", Argv: []string{"claude"},
+		ResumePolicy: ResumeEnabled,
+		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: resumeDigest, Source: "resume"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "initial") {
+		t.Fatalf("resume plan showed initial input: %q", joined)
+	}
+	if !strings.Contains(joined, "resume") || !strings.Contains(joined, resumeDigest) {
+		t.Fatalf("resume plan missing resume input: %q", joined)
+	}
+}
+
+// Review finding: a fresh default-policy plan showed the initial input as resume.
+func TestPlanAuthorityLinesFreshDefaultShowsOnlyInitial(t *testing.T) {
+	initialDigest := "sha256:" + strings.Repeat("a", 64)
+	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{
+		Handle: "alice", Provider: "claude", Argv: []string{"claude"},
+		ResumePolicy: ResumeEnabled,
+		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: initialDigest, Source: "initial"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "resume") {
+		t.Fatalf("fresh plan showed resume input: %q", joined)
+	}
+	if !strings.Contains(joined, "initial") || !strings.Contains(joined, initialDigest) {
+		t.Fatalf("fresh plan missing initial input: %q", joined)
 	}
 }

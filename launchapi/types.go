@@ -91,7 +91,6 @@ type ParticipantV1 struct {
 	Args         []string            `json:"args,omitempty"`
 	Wrapper      *WrapperV1          `json:"wrapper,omitempty"`
 	InitialInput *InitialInputV1     `json:"initial_input,omitempty"`
-	ResumeInput  *InitialInputV1     `json:"resume_input,omitempty"`
 	Cwd          *WorkingDirectoryV1 `json:"cwd,omitempty"`
 	Worktree     *WorktreeV1         `json:"worktree,omitempty"`
 	EnvOverlay   map[string]string   `json:"env_overlay,omitempty"`

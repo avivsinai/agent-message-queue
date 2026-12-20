@@ -66,6 +66,8 @@ type PlannedInitialInput struct {
 	Kind      InitialInputKind `json:"kind"`
 	SHA256    string           `json:"sha256"`
 	ArgvIndex int              `json:"argv_index"`
+	// Source records which declared input the adapter appended: "initial" or "resume".
+	Source string `json:"source,omitempty"`
 }
 
 // Plan is the public, backend-independent execution contract. Nonce and

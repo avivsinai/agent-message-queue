@@ -1162,7 +1162,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	}
 	decisions := slices.Clone(plan.Decisions)
 	if len(choices) != 0 {
-		// P3: compare decision identity, not display text — authority wording
+		// Compare decision identity, not display text — authority wording
 		// changes must not lock a record at launch-prepared.
 		if !teamChoicesMatch(plan.Choices, choices) {
 			result.Reason = "the launch choices changed; review them again"

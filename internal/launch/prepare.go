@@ -285,7 +285,6 @@ type PrepareParticipant struct {
 	ResumePolicy ResumePolicy
 	Execution    PrepareExecutionOptions
 	InitialInput *PrepareInitialInput
-	ResumeInput  *PrepareInitialInput
 	OnLive       string
 	Wrapper      *Wrapper
 }
@@ -1188,9 +1187,6 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	prepared := PreparedParticipant{
 		Handle: participant.Handle, Runnable: participant.Runnable, Provider: participant.Provider,
 		ResumePolicy: participant.ResumePolicy, Execution: preparedExecution, PlannedOutcome: "participant_only",
-	}
-	if participant.ResumeInput != nil {
-		prepared.ResumeInput = &InitialInputRequest{Kind: participant.ResumeInput.Kind, Value: participant.ResumeInput.Text, SHA256: initialInputDigest(participant.ResumeInput.Text)}
 	}
 	if participant.OnLive == OnLiveKeep {
 		prepared.OnLive = OnLiveKeep

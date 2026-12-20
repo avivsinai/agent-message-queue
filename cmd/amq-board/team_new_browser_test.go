@@ -467,7 +467,7 @@ func TestTeamNewBrowserSignedStartAppliesAndReplays(t *testing.T) {
 	}
 }
 
-// Regression: r3 B1 — Deny on a signed-Start record does not require a second passkey.
+// Review finding: Deny on a signed Start asked for a passkey.
 func TestTeamNewBrowserSignedStartDenySkipsPasskey(t *testing.T) {
 	fixture, _, request := newTeamNewBrowserFixture(t)
 	authority := &teamNewBrowserAuthority{}
@@ -493,12 +493,23 @@ func TestTeamNewBrowserSignedStartDenySkipsPasskey(t *testing.T) {
 	if denied.PasskeyRequired {
 		t.Fatalf("Deny on signed-Start record required a passkey: %+v", denied)
 	}
+	if denied.Outcome != "refused" {
+		t.Fatalf("Deny outcome = %q, want refused", denied.Outcome)
+	}
 	if applyCalls != 0 {
 		t.Fatalf("Deny called Apply %d times", applyCalls)
 	}
+	// The owner action must be terminal-refused.
+	action, found, err := fixture.store.ReadOwnerAction(preview.ActionID)
+	if err != nil || !found {
+		t.Fatalf("owner action read: found=%t err=%v", found, err)
+	}
+	if action.State != "refused" || !action.Terminal {
+		t.Fatalf("owner action state = %q terminal = %v, want refused+terminal", action.State, action.Terminal)
+	}
 }
 
-// Regression: r2 item 6 — a signed Start without a trust question creates the team.
+// Review finding: a signed Start without a trust question creates the team.
 func TestTeamNewBrowserSignedIndependentTriggersWithoutTrustQuestion(t *testing.T) {
 	for _, test := range []struct {
 		name   string

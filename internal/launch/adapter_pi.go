@@ -108,7 +108,7 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 		DynamicArgv:     []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 		ConversationEnv: []string{sessionguard.PiSessionEnv},
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, "initial"); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -151,7 +151,7 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 		DynamicArgv:     []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 		ConversationEnv: []string{sessionguard.PiSessionEnv},
 	}
-	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+	if err := appendInitialInput(&plan, request.ResumeInput, "resume"); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {

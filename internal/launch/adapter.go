@@ -269,7 +269,7 @@ func validateResumeInput(request PlanRequest, provider string) error {
 	return nil
 }
 
-func appendInitialInput(plan *AgentPlan, input *InitialInputRequest) error {
+func appendInitialInput(plan *AgentPlan, input *InitialInputRequest, source string) error {
 	if input == nil {
 		return nil
 	}
@@ -283,7 +283,7 @@ func appendInitialInput(plan *AgentPlan, input *InitialInputRequest) error {
 		return err
 	}
 	plan.Argv = append(plan.Argv, input.Value)
-	plan.InitialInput = &PlannedInitialInput{Kind: input.Kind, SHA256: input.SHA256, ArgvIndex: len(plan.Argv) - 1}
+	plan.InitialInput = &PlannedInitialInput{Kind: input.Kind, SHA256: input.SHA256, ArgvIndex: len(plan.Argv) - 1, Source: source}
 	return nil
 }
 

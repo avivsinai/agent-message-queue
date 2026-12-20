@@ -303,11 +303,11 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		result, _, err := prepareDetailed(ctx, request)
 		return result, err
 	}
-	confirmedTrust := preview.confirmedTrust || slices.ContainsFunc(preview.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+	confirmedTrust := preview.confirmedTrust || q.Item != "" && q.Option != "" && slices.ContainsFunc(preview.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
 		if action.Kind != launchapi.RequiredActionTrustConfirmation || action.ActionID != q.Item {
 			return false
 		}
-		// B1: a record created by a signed Start lets every allowed choice
+		// A record created by a signed Start lets every allowed choice
 		// through without a second passkey — Deny must not be harder than Trust.
 		return slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option))
 	})

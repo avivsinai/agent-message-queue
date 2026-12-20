@@ -835,7 +835,7 @@ func TestTeamCreateChoiceAndAbort(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 4 — each launch decision is independent; deny must not deadlock.
+// Review finding: each launch decision is independent; deny must not deadlock.
 func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	trust := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
@@ -895,7 +895,7 @@ func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 3 — deny rolls back the prepared launch without applying.
+// Review finding: deny rolls back the prepared launch without applying.
 func TestTeamCreateTrustDenyRefusesAndRollsBack(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	prepared := launchapi.PrepareResultV1{RequiredActions: []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),

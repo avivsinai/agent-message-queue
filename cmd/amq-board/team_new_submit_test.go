@@ -344,7 +344,7 @@ func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
 	}
 }
 
-// Regression: r2 item 4 — confirming trust does not consume other launch choices.
+// Review finding: confirming trust does not consume other launch choices.
 func TestTeamNewConfirmedTrustStillReturnsOtherLaunchChoices(t *testing.T) {
 	fixture, repository, request := teamNewPreviewFixture(t)
 	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
@@ -809,4 +809,47 @@ func TestTeamNewDeclineAndInputRefusals(t *testing.T) {
 			t.Fatalf("missing choice error=%v output=%q", err, stdout.String())
 		}
 	})
+}
+
+// Review finding: the text preview omitted the authority lines.
+func TestPrintTeamNewPreviewRendersAuthority(t *testing.T) {
+	var buf bytes.Buffer
+	preview := teamNewPreview{
+		Prepared: launchapi.PrepareResultV1{
+			Preview: launchapi.PreviewV1{Authority: []string{"claude: can read/write files"}},
+		},
+	}
+	if err := printTeamNewPreview(&buf, preview); err != nil {
+		t.Fatal(err)
+	}
+	output := buf.String()
+	if !strings.Contains(output, "Authority:") || !strings.Contains(output, "claude: can read/write files") {
+		t.Fatalf("preview missing authority lines: %q", output)
+	}
+}
+
+// Review finding: the text preview printed an empty Authority header.
+func TestPrintTeamNewPreviewOmitsEmptyAuthority(t *testing.T) {
+	var buf bytes.Buffer
+	preview := teamNewPreview{}
+	if err := printTeamNewPreview(&buf, preview); err != nil {
+		t.Fatal(err)
+	}
+	output := buf.String()
+	if strings.Contains(output, "Authority:") {
+		t.Fatalf("preview printed empty Authority header: %q", output)
+	}
+}
+
+// Review finding: authority wording changes locked a record at launch-prepared.
+func TestTeamChoicesMatchIgnoresAuthorityText(t *testing.T) {
+	a := []board.TeamCreateChoice{{ActionID: "sha256:abc", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}}}
+	b := []board.TeamCreateChoice{{ActionID: "sha256:abc", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}, Authority: []string{"different wording"}}}
+	if !teamChoicesMatch(a, b) {
+		t.Fatal("choices differing only in authority text should match")
+	}
+	c := []board.TeamCreateChoice{{ActionID: "sha256:def", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}}}
+	if teamChoicesMatch(a, c) {
+		t.Fatal("different action IDs should not match")
+	}
 }

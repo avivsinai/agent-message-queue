@@ -84,7 +84,7 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, "initial"); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -125,10 +125,12 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	input := request.ResumeInput
+	inputSource := "resume"
 	if selector == "--session-id" {
 		input = request.InitialInput
+		inputSource = "initial"
 	}
-	if err := appendInitialInput(&plan, input); err != nil {
+	if err := appendInitialInput(&plan, input, inputSource); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {

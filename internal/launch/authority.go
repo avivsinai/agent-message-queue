@@ -21,18 +21,20 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 	}
 	wrapper := config.Wrapper
 	reviewer := ""
-	initial, resume := config.InitialInput, config.ResumeInput
+	var initial, resume *InitialInputRequest
 	if planned != nil {
 		args = planned.Argv
 		wrapper = planned.Wrapper
 		reviewer = planned.ApprovalReviewer
-		initial, resume = plannedInitialInput(planned.InitialInput), config.ResumeInput
+		initial, resume = plannedInputByKind(planned.InitialInput)
 		if wrapper != nil {
 			offset := len(wrapper.Args) + 1
 			if len(args) >= offset {
 				args = args[offset:]
 			}
 		}
+	} else {
+		initial, resume = config.InitialInput, config.ResumeInput
 	}
 	lines := authorityWrapperLines(config.Handle, wrapper, provider == ACPProvider)
 	lines = append(lines, authorityProviderLines(config.Handle, provider, args, reviewer)...)
@@ -40,11 +42,18 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 	return lines
 }
 
-func plannedInitialInput(input *PlannedInitialInput) *InitialInputRequest {
+// plannedInputByKind converts a planned input to the initial or resume slot
+// based on the Source the adapter recorded. Without a Source (pre-Source
+// journal), the input is initial.
+func plannedInputByKind(input *PlannedInitialInput) (initial, resume *InitialInputRequest) {
 	if input == nil {
-		return nil
+		return nil, nil
 	}
-	return &InitialInputRequest{Kind: input.Kind, SHA256: input.SHA256}
+	converted := &InitialInputRequest{Kind: input.Kind, SHA256: input.SHA256}
+	if input.Source == "resume" {
+		return nil, converted
+	}
+	return converted, nil
 }
 
 // PlanAuthorityLines derives display-only authority from final plan identity.
@@ -65,12 +74,8 @@ func PlanAuthorityLines(plan Plan) ([]string, error) {
 		}
 		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, agent.Provider == ACPProvider)...)
 		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)
-		input := plannedInitialInput(agent.InitialInput)
-		if input != nil && (agent.ResumePolicy == ResumeEnabled || agent.ResumePolicy == ResumeFresh) {
-			lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, nil, input)...)
-		} else {
-			lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, input, nil)...)
-		}
+		initial, resume := plannedInputByKind(agent.InitialInput)
+		lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, initial, resume)...)
 	}
 	return lines, nil
 }
