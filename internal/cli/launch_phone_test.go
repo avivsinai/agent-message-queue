@@ -132,7 +132,7 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 	}
 }
 
-// An automatic launch preserves an explicit attach of the same conversation.
+// Review finding: pre-merge review of this change found that automatic launch erased explicit attach evidence; preserve it for the same conversation.
 func TestLaunchPreservesAttachBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
@@ -160,7 +160,7 @@ func TestLaunchPreservesAttachBinding(t *testing.T) {
 	}
 }
 
-// A fresh conversation replaces the ended conversation's attach evidence.
+// Review finding: pre-merge review of this change found that add-only preservation kept an ended conversation after a fresh launch; replace its evidence with the new conversation's.
 func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
