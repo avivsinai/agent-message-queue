@@ -4,10 +4,7 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,8 +27,6 @@ type rebootFixtureBackend struct {
 	focused         int
 	afterCreate     func(launch.CreateRequest)
 }
-
-func (*rebootFixtureBackend) SupportsJoinJournal() bool { return true }
 
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
 	profile := launch.TmuxProfile()
@@ -65,42 +60,8 @@ func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResu
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: d.Profile.Identity(), Binding: launch.BindingRecord{
 		Version: launch.BindingVersion, Backend: launch.LauncherTMux, LaunchNonce: nonce,
 		Profile: d.Profile.Identity(), HostIdentity: d.HostIdentity, InstanceIdentity: d.InstanceIdentity,
-		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{
-			{OpaqueID: "tmux:v1:session:$1:" + rebootTmuxSessionName(r.ProjectRoot, r.Session)},
-			{OpaqueID: "tmux:v1:epoch:1234"},
-			{OpaqueID: "tmux:v1:start:1000"},
-			{OpaqueID: "tmux:v1:pane:%1", Agent: "claude"},
-		}},
+		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{{OpaqueID: "tmux:v1:pane:%1", Agent: "claude"}}},
 	}}, nil
-}
-
-func rebootTmuxSessionName(projectRoot, session string) string {
-	canonical, err := filepath.EvalSymlinks(projectRoot)
-	if err != nil {
-		canonical = projectRoot
-	}
-	projectSum := sha256.Sum256([]byte(canonical))
-	sessionSum := sha256.Sum256([]byte(session))
-	return fmt.Sprintf("amq-%s-%s-%s-%s", rebootTmuxSlug(filepath.Base(canonical), 30), hex.EncodeToString(projectSum[:5]), rebootTmuxSlug(session, 24), hex.EncodeToString(sessionSum[:4]))
-}
-
-func rebootTmuxSlug(value string, limit int) string {
-	var out strings.Builder
-	for _, r := range strings.ToLower(value) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			out.WriteRune(r)
-		} else if out.Len() != 0 && !strings.HasSuffix(out.String(), "-") {
-			out.WriteByte('-')
-		}
-	}
-	slug := strings.Trim(out.String(), "-")
-	if slug == "" {
-		return "session"
-	}
-	if len(slug) > limit {
-		slug = strings.TrimRight(slug[:limit], "-")
-	}
-	return slug
 }
 
 // Use the real generated Claude carriers without spawning a provider for detection.

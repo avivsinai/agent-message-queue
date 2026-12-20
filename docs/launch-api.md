@@ -1195,7 +1195,9 @@ fields: `session`, `generation`, `handle`, `backend`, `outcome`, `reason`, `reme
 `detail`, `evidence`, `dry_run`, `declaration_path`, `declaration_written`,
 `commit_required`, `retry_command`, `declaration_digest`, `minimum_reader`,
 `exit_code`, and `action_required`. Empty optional fields are omitted.
-`generation` is the current binding token accepted by `--if-generation`.
+`generation` is the current binding token accepted by `--if-generation`. A
+successful add returns the new token after the join advances the binding
+generation.
 `declaration_written` and `commit_required` distinguish a committed-to-disk
 edit from a dry-run or continuation; they do not mean the edit was committed
 to git. With `--json`, flag-validation errors also emit this object with

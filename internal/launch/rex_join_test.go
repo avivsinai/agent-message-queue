@@ -105,6 +105,41 @@ func TestRexJoinRetryAfterCrashOpensNoSecondPane(t *testing.T) {
 	requireTesterJoined(t, fake.launched(), request, before)
 }
 
+// Review finding (PR #2770 maintainer review): a retry minted a new nonce instead of reusing the journal one.
+func TestRexJoinRetryReusesJournalNonce(t *testing.T) {
+	fake, request, before := runningRexLayout(t)
+	request.CrashHook = func(stage string) error {
+		if stage == "journal_written" {
+			return errors.New("stop after journal write")
+		}
+		return nil
+	}
+	if _, err := Reconcile(request); err == nil {
+		t.Fatal("the join was not interrupted")
+	}
+	journal, err := LoadJournal(request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := LoadBinding(request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if journal.JoinBinding == nil || journal.JoinBinding.LaunchNonce != before.LaunchNonce || binding.LaunchNonce != before.LaunchNonce || journal.LaunchNonce == before.LaunchNonce {
+		t.Fatalf("crash journal nonce=%q binding=%q join=%+v", journal.LaunchNonce, binding.LaunchNonce, journal.JoinBinding)
+	}
+	request.CrashHook = nil
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("retry = %+v, %v", result, err)
+	}
+	updated, err := LoadBinding(request.Root)
+	if err != nil || updated.Revision != journal.LaunchNonce {
+		t.Fatalf("retry generation = %q, journal nonce = %q, error=%v", updated.Revision, journal.LaunchNonce, err)
+	}
+	requireTesterJoined(t, fake.launched(), request, before)
+}
+
 // Regression (pre-merge review of the Rex join): the agent of a pane that an
 // interrupted join opened exits without a binding, and the retry reported that
 // seat as created.

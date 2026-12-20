@@ -4,11 +4,13 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -351,4 +353,77 @@ wait "$child"
 			waitForSeatAddHookEvidence(t, sessionRoot, tc.handle, providerLog)
 		})
 	}
+	testSeatAddRexBindingWrittenRetry(t, amqBinary, project, sessionRoot, xdgState, env, root, providerLog)
+}
+
+// Review finding (PR #2770 maintainer review): the printed retry repeated the old generation and could not clear the journal.
+func testSeatAddRexBindingWrittenRetry(t *testing.T, amqBinary, project, sessionRoot, xdgState string, env []string, root *fsq.DeliveryRoot, providerLog string) {
+	t.Helper()
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"launch", "seat", "add", "--session", "collab", "--handle", "crashworker", "--adapter", "claude", "--if-generation", binding.EffectiveGeneration()}
+	trustSeatAddDryRun(t, amqBinary, project, sessionRoot, xdgState, env, args...)
+	t.Chdir(project)
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			t.Setenv(key, value)
+		}
+	}
+	for _, key := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession, envGlobalRoot, envMe} {
+		previous, present := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if present {
+				_ = os.Setenv(key, previous)
+			}
+		})
+	}
+	previousBackends, previousAdapters := launchBackends, launchAdapters
+	previousPath, previousTerminal := launchAMQPath, launchIsTerminal
+	previousHostIdentity := launchHostIdentity
+	t.Cleanup(func() {
+		launchBackends, launchAdapters = previousBackends, previousAdapters
+		launchAMQPath, launchIsTerminal = previousPath, previousTerminal
+		launchHostIdentity = previousHostIdentity
+		seatAddReconcileCrashHook = nil
+	})
+	launchBackends = func() map[string]launch.Backend {
+		return map[string]launch.Backend{launch.LauncherRex: launch.NewRexBackend("rex")}
+	}
+	launchAdapters = defaultLaunchAdapters
+	launchAMQPath = func() string { return amqBinary }
+	launchIsTerminal = func() bool { return false }
+	launchHostIdentity = launch.RequestHostIdentity
+	seatAddReconcileCrashHook = func(stage string) error {
+		if stage == "binding_written" {
+			return errors.New("injected crash after binding write")
+		}
+		return nil
+	}
+	first, firstErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "crashworker", adapter: "claude", generation: binding.EffectiveGeneration(), json: true})
+	if firstErr == nil || !first.DeclarationWritten || first.RetryCommand == "" || strings.Contains(first.RetryCommand, "--if-generation") {
+		t.Fatalf("binding crash = %+v, error=%v", first, firstErr)
+	}
+	journal, err := launch.LoadJournal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Fields(first.RetryCommand)
+	if len(parts) < 2 || parts[0] != "amq" {
+		t.Fatalf("invalid retry command %q", first.RetryCommand)
+	}
+	output, stderr, retryErr := runRealAMQStreams(t, amqBinary, project, env, parts[1:]...)
+	var retry launchSeatAddResult
+	if err := json.Unmarshal(output, &retry); err != nil || retryErr != nil || retry.ExitCode != 0 || retry.Generation != journal.LaunchNonce {
+		t.Fatalf("printed retry = %s, stderr=%s, error=%v, result=%+v, decode=%v", output, stderr, retryErr, retry, err)
+	}
+	if _, err := launch.LoadJournal(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("journal remains after printed retry: %v", err)
+	}
+	waitForSeatAddHookEvidence(t, sessionRoot, "crashworker", providerLog)
 }

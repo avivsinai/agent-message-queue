@@ -97,6 +97,7 @@ func seatAddBareAdapterReader(provider, adapter string) string {
 }
 
 func seatAddRetryCommand(options launchSeatAddOptions) string {
+	// A post-write retry must accept the generation advanced by binding_written.
 	parts := []string{"amq", "launch", "seat", "add"}
 	if options.explicitRoot != "" {
 		parts = append(parts, "--root", options.explicitRoot)
@@ -112,9 +113,6 @@ func seatAddRetryCommand(options launchSeatAddOptions) string {
 	}
 	if options.model != "" {
 		parts = append(parts, "--model", options.model)
-	}
-	if options.generation != "" {
-		parts = append(parts, "--if-generation", options.generation)
 	}
 	if options.fresh {
 		parts = append(parts, "--fresh")

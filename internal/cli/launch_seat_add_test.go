@@ -643,7 +643,7 @@ func TestLaunchSeatAddJoinRefusalDoesNotWriteDeclaration(t *testing.T) {
 	}
 }
 
-// Setup sessions without a session config previously failed after writing the declaration.
+// Review finding (PR #2770 maintainer review): setup sessions without session config failed after writing the declaration.
 func TestLaunchSeatAddUsesBaseRosterWithoutSessionConfig(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
 	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
@@ -668,7 +668,7 @@ func TestLaunchSeatAddUsesBaseRosterWithoutSessionConfig(t *testing.T) {
 	}
 }
 
-// A trust prompt previously held the session lease and blocked close and seat operations.
+// Review finding (PR #2770 maintainer review): the trust prompt held the session lease and blocked close and seat operations.
 func TestLaunchSeatAddTrustPromptDoesNotHoldLease(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
 	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
@@ -698,7 +698,7 @@ func TestLaunchSeatAddTrustPromptDoesNotHoldLease(t *testing.T) {
 	}
 }
 
-// A completed add reused the old generation, so a stale --if-generation token still passed.
+// Review finding (PR #2770 maintainer review): a completed add reused the old generation, so stale tokens still passed.
 func TestLaunchSeatAddAdvancesGeneration(t *testing.T) {
 	project, _ := prepareSeatAddCLI(t)
 	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
@@ -748,64 +748,6 @@ func TestLaunchSeatAddAdvancesGeneration(t *testing.T) {
 	second, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "other", adapter: "claude", generation: first.Generation})
 	if err != nil || second.ExitCode != 0 || !second.DeclarationWritten {
 		t.Fatalf("chained generation add = %+v, error=%v", second, err)
-	}
-}
-
-// A retry minted a new nonce instead of reusing the journal one, blocking recovery of the open journal.
-func TestLaunchSeatAddRetryReusesJournalNonce(t *testing.T) {
-	project, _ := prepareSeatAddCLI(t)
-	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
-	backend.created = 0
-	launchIsTerminal = func() bool { return true }
-	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
-	seatAddReconcileCrashHook = func(stage string) error {
-		if stage == "journal_written" {
-			return errors.New("injected crash after journal write")
-		}
-		return nil
-	}
-	t.Cleanup(func() { seatAddReconcileCrashHook = nil })
-	first, firstErr := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
-	if firstErr == nil || !first.DeclarationWritten || backend.created != 0 {
-		t.Fatalf("journal crash = %+v, error=%v, creates=%d", first, firstErr, backend.created)
-	}
-	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(filepath.Join(project, defaultCoopRoot, "collab"), identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	journal, err := launch.LoadJournal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding, err := launch.LoadBinding(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if journal.JoinBinding == nil || journal.JoinBinding.LaunchNonce != binding.LaunchNonce || journal.LaunchNonce == binding.LaunchNonce {
-		t.Fatalf("crash journal nonce=%q binding=%q join=%+v", journal.LaunchNonce, binding.LaunchNonce, journal.JoinBinding)
-	}
-	journalNonce := journal.LaunchNonce
-	seatAddReconcileCrashHook = nil
-	backend.afterCreate = func(create launch.CreateRequest) {
-		if !create.JoinRetry || len(create.Plan.Agents) == 0 || create.Plan.Agents[0].LaunchNonce != journalNonce {
-			t.Errorf("join retry = %v, plan=%+v", create.JoinRetry, create.Plan.Agents)
-		}
-	}
-	second, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "claude"})
-	if err != nil || second.ExitCode != 0 || second.Outcome == string(launch.OutcomeNoAction) || second.Generation != journalNonce {
-		t.Fatalf("journal retry = %+v, error=%v", second, err)
-	}
-	if _, err := launch.LoadJournal(root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("journal remains after retry: %v", err)
-	}
-	registered, err := config.LoadConfig(filepath.Join(root.Base(), "meta", "config.json"))
-	if err != nil || !slices.Contains(registered.Agents, "worker") {
-		t.Fatalf("session roster = %+v, error=%v", registered, err)
 	}
 }
 
