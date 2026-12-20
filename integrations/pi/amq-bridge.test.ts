@@ -1481,10 +1481,26 @@ test("a run start past the size cap keeps the run before it, in seq order", asyn
 
 // Review of the bridge main-thread change: a stalled activity write held pi's
 // session_shutdown, and so pi's exit, without bound.
-test("a stalled activity write holds session shutdown at most one second", { timeout: 5000 }, async () => {
+test("a stalled activity write holds session shutdown at most one second and then writes nothing", { timeout: 5000 }, async () => {
 	const h = harness();
 	await h.start();
-	const stalled = mock.method(nodeFs.promises, "open", () => new Promise<never>(() => {}));
+	const file = path.join(h.dir, "activity", "pi-session-1.jsonl");
+	const realOpen = nodeFs.promises.open;
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let handleClosed = false;
+	const stalled = mock.method(nodeFs.promises, "open", async (...args: Parameters<typeof realOpen>) => {
+		await gate;
+		const fh = await realOpen(...args);
+		const close = fh.close.bind(fh);
+		fh.close = async () => {
+			await close();
+			handleClosed = true;
+		};
+		return fh;
+	});
 	try {
 		await h.emit("agent_start");
 		await h.emit("message_end", userMessage("hello"));
@@ -1492,6 +1508,10 @@ test("a stalled activity write holds session shutdown at most one second", { tim
 		await h.emit("session_shutdown", { reason: "quit" });
 		const waited = Date.now() - began;
 		assert.ok(waited >= 900, `session_shutdown returned after ${waited} ms, before its bound`);
+		release();
+		for (let i = 0; i < 100 && !handleClosed; i++) await new Promise((r) => setTimeout(r, 10));
+		assert.ok(handleClosed, "the stalled append did not finish");
+		assert.equal(fs.statSync(file).size, 0, "the closed writer appended after shutdown");
 	} finally {
 		stalled.mock.restore();
 	}

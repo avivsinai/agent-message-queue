@@ -77,7 +77,8 @@ const HEARTBEAT_MS = 2000;
 // a record that is older, not live, or absent, and a request is closed
 // uncertain as an orphan only when its last event is older. It is far longer
 // than the adapter's 5-second staleness, so a stalled owner keeps its
-// mailbox and its running request.
+// mailbox and its running request. The wake's wakePiBridgeOwnerStale
+// (internal/cli/wake_pi_bridge.go) must match it.
 const OWNER_STALE_MS = 60_000;
 // SHUTDOWN_FLUSH_MS bounds how long session_shutdown waits for queued
 // activity records.
@@ -1075,16 +1076,20 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// pi awaits the returned promise, so queued activity records reach
 		// the file before pi exits. The wait is bounded: a stalled filesystem
 		// cannot hold pi's exit or session switch for more than
-		// SHUTDOWN_FLUSH_MS; records still queued then are lost if pi exits.
-		const flushed = bridge?.activity.flushed;
+		// SHUTDOWN_FLUSH_MS. Then the writer closes and drops the records
+		// still queued.
+		const w = bridge?.activity;
 		bridge = null;
 		session = null;
-		if (!flushed) return;
+		if (!w) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		return Promise.race([
-			flushed,
+			w.flushed,
 			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, SHUTDOWN_FLUSH_MS);
+				timer = setTimeout(() => {
+					w.closed = true;
+					resolve();
+				}, SHUTDOWN_FLUSH_MS);
 				timer.unref();
 			}),
 		]).finally(() => clearTimeout(timer));
@@ -1454,7 +1459,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		runs: 0,
 		runOutcome: "",
 		runStartAt: -1,
-		activity: { steps: [], running: false, flushed: Promise.resolve() },
+		activity: { steps: [], running: false, flushed: Promise.resolve(), closed: false },
 		requestUser: null,
 	};
 	writeLiveness(b, true);
@@ -2367,13 +2372,10 @@ function readProcessStart(): Promise<void> {
 
 // writeLiveness replaces bridge.liveness atomically. The record is not
 // fsynced, so after power loss the rename can leave an empty or torn record.
-// The wake reads such a record as unreadable with no pid and, while mail is
-// unread, holds the mailbox's typed doorbells (branch=bridge_unreadable; amq
-// wake check shows a bridge_uncertain hold). A restarted pi bridge takes the
-// record over about two heartbeats after its mtime is older than
-// OWNER_STALE_MS. No AMQ command removes the record, so a seat that restarts
-// as another harness keeps the hold until the operator removes the file. The
-// rename stays synchronous, so no earlier write can land after the last.
+// The wake holds typed doorbells on such a record while it is younger than
+// OWNER_STALE_MS and reads it as absent once it is older; a restarted pi
+// bridge takes it over then. The rename stays synchronous, so no earlier
+// write can land after the last.
 function writeLiveness(b: Bridge, live: boolean): void {
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
@@ -2560,7 +2562,10 @@ type ActivityFields = { kind: string; id?: string; text?: string; tool?: string;
 // append drops its lines, and a crash can lose the last ones. flushed
 // settles when the queue is empty; it never rejects.
 type ActivityStep = { file: string; line: string } | { file: string; trim: true };
-type ActivityWriter = { steps: ActivityStep[]; running: boolean; flushed: Promise<void> };
+// closed is set when session_shutdown stops waiting for the writer. The
+// writer then drops its queue and changes no file, so it cannot append to or
+// trim a session file that a reloaded bridge writes.
+type ActivityWriter = { steps: ActivityStep[]; running: boolean; flushed: Promise<void>; closed: boolean };
 
 // appendActivity queues one record for activity/<session_id>.jsonl. The
 // stream never affects a request.
@@ -2585,8 +2590,12 @@ function appendActivity(b: Bridge, f: ActivityFields): void {
 async function writeActivity(b: Bridge, w: ActivityWriter): Promise<void> {
 	try {
 		for (let step = w.steps.shift(); step; step = w.steps.shift()) {
+			if (w.closed) {
+				w.steps.length = 0;
+				break;
+			}
 			if ("trim" in step) {
-				b.runStartAt = await keepLastRun(step.file, b.runStartAt);
+				b.runStartAt = await keepLastRun(w, step.file, b.runStartAt);
 				continue;
 			}
 			let text = step.line;
@@ -2596,7 +2605,7 @@ async function writeActivity(b: Bridge, w: ActivityWriter): Promise<void> {
 				text += next.line;
 				w.steps.shift();
 			}
-			await appendActivityLines(step.file, text);
+			await appendActivityLines(w, step.file, text);
 		}
 	} finally {
 		// Set in the same step that found the queue empty, so a record queued
@@ -2608,11 +2617,13 @@ async function writeActivity(b: Bridge, w: ActivityWriter): Promise<void> {
 // appendActivityLines appends whole lines in one write. A file already past
 // MAX_ACTIVITY_FILE_HARD is truncated first: the history is not evidence. A
 // trailing fragment without a newline is closed first, so the lines parse.
-async function appendActivityLines(file: string, text: string): Promise<void> {
+// Nothing is written once the writer is closed.
+async function appendActivityLines(w: ActivityWriter, file: string, text: string): Promise<void> {
 	let fh: fs.promises.FileHandle | undefined;
 	try {
 		fh = await fs.promises.open(file, "a+", 0o600);
 		let size = (await fh.stat()).size;
+		if (w.closed) return;
 		if (size > MAX_ACTIVITY_FILE_HARD) {
 			await fh.truncate(0);
 			size = 0;
@@ -2621,6 +2632,7 @@ async function appendActivityLines(file: string, text: string): Promise<void> {
 			const last = Buffer.alloc(1);
 			if ((await fh.read(last, 0, 1, size - 1)).bytesRead === 1 && last[0] !== 0x0a) text = `\n${text}`;
 		}
+		if (w.closed) return;
 		// The batch goes in one write call when the OS takes it whole;
 		// FileHandle.writeFile would split it into 512 KiB writes.
 		const buf = Buffer.from(text, "utf8");
@@ -2643,8 +2655,9 @@ async function appendActivityLines(file: string, text: string): Promise<void> {
 // keepLastRun replaces an activity file past MAX_ACTIVITY_FILE with its bytes
 // from offset from on (the last run, which has settled), through a renamed
 // temporary file, so a reader sees either the old file or the new one. It
-// returns the file's size, where the next record starts.
-async function keepLastRun(file: string, from: number): Promise<number> {
+// returns the file's size, where the next record starts. It changes no file
+// once the writer is closed.
+async function keepLastRun(w: ActivityWriter, file: string, from: number): Promise<number> {
 	let size: number;
 	try {
 		size = (await fs.promises.stat(file)).size;
@@ -2661,7 +2674,9 @@ async function keepLastRun(file: string, from: number): Promise<number> {
 		} finally {
 			await fh.close();
 		}
+		if (w.closed) return size;
 		await fs.promises.writeFile(tmp, tail, { mode: 0o600 });
+		if (w.closed) throw new Error("writer closed");
 		await fs.promises.rename(tmp, file);
 		return tail.length;
 	} catch {
