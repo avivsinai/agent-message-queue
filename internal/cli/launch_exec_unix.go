@@ -82,7 +82,7 @@ func runLaunchExec(args []string) error {
 			return nil, nil
 		},
 	}
-	prepared, err := launch.PrepareExecution(root, *handleFlag, *nonceFlag, envelope)
+	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {
 		if launch.IsArgvResolutionError(err) {
 			if failed, loadErr := launch.LoadExecutionTicket(root, *handleFlag); loadErr != nil || (!launch.FailedSeatTicketAbandonable(failed, *nonceFlag) && !launch.ArgvResolutionFailed(failed, *nonceFlag)) {

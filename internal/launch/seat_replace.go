@@ -1218,7 +1218,7 @@ func handleAbsentFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 // the exact replacement generation. Its failed evidence is never discarded
 // without an explicit --abandon-failed admission.
 func FailedSeatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool {
-	return ticket.LaunchNonce == seatNonce && ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed"
+	return ticket.LaunchNonce == seatNonce && (ticket.State == ExecutionPending || ticket.State == ExecutionSpawnAttempted) && ticket.Reason == "spawn_failed"
 }
 
 func stagedSeatTicketPending(ticket ExecutionTicket, seatNonce string) bool {
@@ -1593,6 +1593,10 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 	}
 
 	// Verify target ticket & conversation admissibility on retry (unprogressed or already settled).
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, op.abandonConsented()); err != nil {
+		r.refuse("seat_rollback_conflict", err.Error())
+		return r
+	}
 
 	// If target pane is still present (crash between Step 1 and Step 2), verify positive
 	// ownership + fresh vacancy evidence (holders + wake/--stop preflight) before closing it.
@@ -1675,6 +1679,10 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		return r
 	}
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
+		return r
+	}
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.abandonConsented()); err != nil {
+		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
 	if paneStillPresent {
@@ -1773,7 +1781,7 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 	}
 
 	// Step 4: Idempotently unlink the unprogressed ExecutionPending ticket for SeatNonce.
-	if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.Settlement != nil && op.Settlement.Disposition == SeatSettlementAbandon); err != nil {
+	if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}

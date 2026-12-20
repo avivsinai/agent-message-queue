@@ -1061,10 +1061,16 @@ func (systemPreSpawnIdentityAcquirer) Acquire(ticket ExecutionTicket, stderrOutp
 type prepareExecutionHook func(string) error
 
 // PrepareExecution performs the final envelope check and durable execution
-// acknowledgement under the exact launch nonce and handle lock. It cannot
-// receive operator-only provider terminal diagnostics.
+// acknowledgement under the exact launch nonce and handle lock. Provider
+// terminal diagnostics stay internal to this API.
 func PrepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope) (ticket ExecutionTicket, returnErr error) {
 	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, nil)
+}
+
+// PrepareExecutionOnTerminal also passes the operator terminal through to a
+// provider's failed identity acquisition. Diagnostics never enter launch values.
+func PrepareExecutionOnTerminal(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
+	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, terminalStderr)
 }
 
 func executionIdentityAcquirer(envelope ExecutionEnvelope) preSpawnIdentityAcquirer {
@@ -1125,23 +1131,22 @@ func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTic
 			_, err := compareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
 				ticket.ProviderProcess = nil
 			})
+			if err != nil {
+				return errors.Join(argvErr, err)
+			}
+		}
+		return nil
+	}
+	if ticket.State == ExecutionAcknowledged || ticket.State == ExecutionSpawnAttempted {
+		if err := revertExecutionWithProof(root, lease, ticket.Handle, ticket.LaunchNonce, false); err != nil {
 			return errors.Join(argvErr, err)
 		}
-	}
-	if ticket.State == ExecutionAcknowledged {
-		return errors.Join(argvErr, revertExecutionWithProof(root, lease, ticket.Handle, ticket.LaunchNonce, false))
-	}
-	if ticket.State == ExecutionSpawnAttempted {
-		return errors.Join(argvErr, revertExecutionWithProof(root, lease, ticket.Handle, ticket.LaunchNonce, false))
+		return nil
 	}
 	return errors.Join(argvErr, fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State))
 }
 
-func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ExecutionTicket, error) {
-	return prepareResolvedExecution(root, handle, nonce, envelope, acquirer, hook, terminalStderr)
-}
-
-func prepareResolvedExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
+func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
 	if err != nil {
 		return ticket, err
@@ -1413,7 +1418,7 @@ func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket Executi
 			return ticket, err
 		}
 	}
-	if ticket.State == ExecutionIdentityAcquired || ticket.State == ExecutionSpawnAttempted || ticket.State == ExecutionAcknowledged {
+	if ticket.State == ExecutionIdentityAcquired || ticket.State == ExecutionSpawnAttempted {
 		if err := validatePreSpawnExecutionEvidence(root, ticket); err != nil {
 			return ticket, err
 		}
@@ -1869,11 +1874,10 @@ func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonc
 		if ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed" {
 			return nil
 		}
-		from := ExecutionAcknowledged
-		if ticket.State == ExecutionSpawnAttempted {
-			from = ExecutionSpawnAttempted
+		if ticket.State != ExecutionAcknowledged && ticket.State != ExecutionSpawnAttempted {
+			return fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State)
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionSpawnAttempted, "spawn_failed", nil)
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionSpawnAttempted, "spawn_failed", nil)
 		return err
 	}
 	if ticket.Mode == AdapterModeCapture {

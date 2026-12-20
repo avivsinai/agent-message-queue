@@ -116,6 +116,10 @@ type SeatOpIntent struct {
 
 // SeatOpSettlement records the exact chosen outcome before the first mutation
 // of Phase: "settling_absent", governing dry-run, apply, and crash retry.
+func (s *SeatOpIntent) abandonConsented() bool {
+	return s != nil && s.Settlement != nil && s.Settlement.Disposition == SeatSettlementAbandon
+}
+
 type SeatOpSettlement struct {
 	Disposition    string         `json:"disposition"`
 	BindingAbsent  bool           `json:"binding_absent,omitempty"`

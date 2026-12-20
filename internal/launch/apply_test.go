@@ -1114,7 +1114,7 @@ func TestApplyEvidenceFailureKeepsLeaseReleaseError(t *testing.T) {
 	var returnErr error
 	lease.nonce = "other-nonce"
 	releaseApplyLease(lease, root, &result, &returnErr)
-	if returnErr != nil || result.ReasonCode != "post_commit_evidence_failed" || !strings.Contains(result.FailureDetail, "launch lease is no longer held") || !strings.Contains(result.FailureDetail, "forced evidence failure") {
+	if returnErr != nil || result.ReasonCode != "lease_release_failed" || !strings.Contains(result.FailureDetail, "launch lease is no longer held") || !strings.Contains(result.FailureDetail, "forced evidence failure") {
 		t.Fatalf("release plus evidence failure = %+v, %v", result, returnErr)
 	}
 }

@@ -3,6 +3,11 @@
 package launch
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -88,6 +93,216 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	abandon.DryRun = true
 	if got := ReplaceSeat(abandon); got.ExitCode != 0 || got.Outcome != "would_abandon_failed" {
 		t.Fatalf("abandon-failed after provider exec failure = %+v", got)
+	}
+
+	// Regression (#2796 review N1): a plain settling replay refuses progressed
+	// artifacts before closing the pane or rewriting the conversation.
+	f.panes["%11"] = &tmuxSeatView{
+		session: "$1", window: "@1", pane: "%11", handle: "coder",
+		layout: testLaunchNonce, generation: nonce, epoch: "1",
+		serverPID: f.holder.PID, dead: true, deadTime: "99999",
+	}
+	crashReq := abandon
+	crashReq.DryRun = false
+	crashReq.CrashHook = func(stage string) error {
+		if stage == "seat_settling_journal_written" {
+			return errors.New("injected settling crash")
+		}
+		return nil
+	}
+	crashed := ReplaceSeat(crashReq)
+	if crashed.ExitCode == 0 || crashed.Reason != "crash_injected" || !journalPresent(f.req.Root) {
+		t.Fatalf("injected settling crash = %+v", crashed)
+	}
+	lease, err = AcquireLease(f.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	progressed, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
+		Provider: ClaudeProvider, ConversationID: retained.ConversationID,
+		ProjectRoot: f.req.ProjectRoot, SessionRoot: f.req.Root.Base(), Cwd: f.req.ProjectRoot,
+		ProviderExecutable: retained.ProviderExecutable, AMQExecutable: f.req.AMQPath,
+		TargetArgv: []string{retained.ProviderExecutable}, Backend: LauncherTMux, Profile: f.binding.Profile,
+		DeclaredInputs: declaredConversationInputs(nil, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(f.req.Root, lease, progressed); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	paneBefore := *f.panes["%11"]
+	ticketPath := filepath.Join(f.req.Root.Base(), executionDirectory, "coder.json")
+	conversationPath := filepath.Join(f.req.Root.Base(), conversationDir, "coder.json")
+	ticketBefore, err := os.ReadFile(ticketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationBefore, err := os.ReadFile(conversationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain = ReplaceSeat(f.req)
+	if plain.ExitCode != 6 || plain.Reason != "seat_rollback_conflict" {
+		t.Fatalf("progressed plain replay = %+v", plain)
+	}
+	if paneAfter := f.panes["%11"]; paneAfter == nil || *paneAfter != paneBefore {
+		t.Fatalf("pane changed during refused replay: before=%+v after=%+v", paneBefore, paneAfter)
+	}
+	ticketAfter, err := os.ReadFile(ticketPath)
+	if err != nil || !bytes.Equal(ticketBefore, ticketAfter) {
+		t.Fatalf("ticket changed during refused replay: %v", err)
+	}
+	conversationAfter, err := os.ReadFile(conversationPath)
+	if err != nil || !bytes.Equal(conversationBefore, conversationAfter) {
+		t.Fatalf("conversation changed during refused replay: %v", err)
+	}
+}
+
+func makePreAckCaptureFailure(t *testing.T, req SeatReplaceRequest, handle string) ExecutionTicket {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(req.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Mode = AdapterModeCapture
+	ticket.Provider = CodexProvider
+	ticket.ProviderVersion = codexCaptureMinimumVersion
+	ticket.ConversationID = ""
+	notify, err := codexNotifyOverride(PlanRequest{AMQExecutable: ticket.AMQExecutable, SessionRoot: ticket.SessionRoot, Handle: handle, LaunchNonce: ticket.LaunchNonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, dynamic := codexIdentitySlots([]string{ticket.ProviderExecutable, "-c", notify})
+	ticket.TargetArgv, ticket.DynamicArgv = argv, dynamic
+	lease, err := AcquireLease(req.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(req.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := FailExecutionArgv(req.Root, handle, ticket.LaunchNonce, errors.New("missing Codex identity environment")); err != nil {
+		t.Fatalf("FailExecutionArgv = %v", err)
+	}
+	failed, err := LoadExecutionTicket(req.Root, handle)
+	if err != nil || !ArgvResolutionFailed(failed, ticket.LaunchNonce) {
+		t.Fatalf("capture failure ticket = %+v, err=%v", failed, err)
+	}
+	return failed
+}
+
+func TestPreAckCaptureArgvFailureNeedsConsent(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	f.onRespawn = func(pane, n string) string {
+		v := f.panes[pane]
+		v.generation, v.dead, v.deadTime = n, true, "99999"
+		return "dispatched"
+	}
+	if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
+		t.Fatalf("initial replacement = %+v", res)
+	}
+	failed := makePreAckCaptureFailure(t, f.req, "coder")
+	beforeBinding, _ := LoadBinding(f.req.Root)
+	beforeConv, _ := LoadConversation(f.req.Root, "coder")
+	delete(f.panes, "%11")
+	abandon := f.req
+	abandon.AbandonFailed = true
+	abandon.DryRun = true
+	explicit := ReplaceSeat(abandon)
+	t.Logf("explicit abandoned-pane abandon=%+v", explicit)
+	plain := ReplaceSeat(f.req)
+	after, afterErr := LoadExecutionTicket(f.req.Root, "coder")
+	afterConv, _ := LoadConversation(f.req.Root, "coder")
+	afterBinding, _ := LoadBinding(f.req.Root)
+	t.Logf("plain=%+v ticket_after=%+v ticket_err=%v conversation_after=%+v binding_changed=%v", plain, after, afterErr, afterConv, !reflect.DeepEqual(beforeBinding, afterBinding))
+	if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
+		t.Errorf("plain rerun = %+v, want refusal", plain)
+	}
+	if !ArgvResolutionFailed(after, failed.LaunchNonce) || afterErr != nil {
+		t.Errorf("plain rerun discarded failure ticket: %+v, %v", after, afterErr)
+	}
+	if !reflect.DeepEqual(beforeConv, afterConv) || !reflect.DeepEqual(beforeBinding, afterBinding) {
+		t.Errorf("plain rerun mutated conversation or binding")
+	}
+}
+
+func TestPreAckCaptureArgvFailureCanBeAbandoned(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	f.onRespawn = func(pane, n string) string {
+		v := f.panes[pane]
+		v.generation, v.dead, v.deadTime = n, true, "99999"
+		return "dispatched"
+	}
+	if res := ReplaceSeat(f.req); res.ExitCode != 6 {
+		t.Fatalf("initial replacement = %+v", res)
+	}
+	makePreAckCaptureFailure(t, f.req, "coder")
+	abandon := f.req
+	abandon.AbandonFailed = true
+	abandon.DryRun = true
+	got := ReplaceSeat(abandon)
+	after, _ := LoadExecutionTicket(f.req.Root, "coder")
+	t.Logf("abandon=%+v ticket_after=%+v", got, after)
+	if got.ExitCode != 0 || got.Outcome != "would_abandon_failed" {
+		t.Errorf("explicit abandonment refused for pre-ack capture failure")
+	}
+}
+
+func TestPreAckCapturePathBNeedsConsent(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	f.onNewWindow = func(pane, _, _ string) {
+		f.panes[pane].dead = true
+		f.panes[pane].deadTime = "1700000000"
+	}
+	if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
+		t.Fatalf("initial path B = %+v", res)
+	}
+	failed := makePreAckCaptureFailure(t, f.req, "coder")
+	for _, pane := range f.created {
+		delete(f.panes, pane)
+	}
+	beforeConv, _ := LoadConversation(f.req.Root, "coder")
+	beforeBinding, _ := LoadBinding(f.req.Root)
+	plain := ReplaceSeat(f.req)
+	after, afterErr := LoadExecutionTicket(f.req.Root, "coder")
+	afterConv, _ := LoadConversation(f.req.Root, "coder")
+	afterBinding, _ := LoadBinding(f.req.Root)
+	if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
+		t.Errorf("path B plain = %+v, want refusal", plain)
+	}
+	if afterErr != nil || !ArgvResolutionFailed(after, failed.LaunchNonce) {
+		t.Errorf("path B discarded failure ticket: %+v, %v", after, afterErr)
+	}
+	if !reflect.DeepEqual(beforeConv, afterConv) || !reflect.DeepEqual(beforeBinding, afterBinding) {
+		t.Errorf("path B mutated conversation or binding")
 	}
 }
 

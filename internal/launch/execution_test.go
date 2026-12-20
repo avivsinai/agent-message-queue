@@ -560,8 +560,8 @@ func TestAcknowledgedExecutionWithoutIdentityRecordsSpawnFailure(t *testing.T) {
 	if resolveErr == nil {
 		t.Fatal("unresolved acknowledged identity was accepted")
 	}
-	if err := FailExecutionArgv(fixture.root, "codex", nonce, resolveErr); !IsArgvResolutionError(err) {
-		t.Fatalf("failure = %v, want ArgvResolutionError", err)
+	if err := FailExecutionArgv(fixture.root, "codex", nonce, resolveErr); err != nil {
+		t.Fatalf("record argv failure: %v", err)
 	}
 	stored, err := LoadExecutionTicket(fixture.root, "codex")
 	if err != nil || stored.State != ExecutionIdentityAcquired || stored.Reason != "spawn_failed" || stored.ExecutionProcess != nil {
@@ -769,8 +769,8 @@ func TestPrepareCodexCaptureArgvFailureRecordsSpawnFailure(t *testing.T) {
 		Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
 		TargetArgv: ticket.TargetArgv,
 	})
-	if !IsArgvResolutionError(err) {
-		t.Fatalf("missing identity environment error = %v", err)
+	if err != nil {
+		t.Fatalf("record missing identity environment failure: %v", err)
 	}
 	loaded, loadErr := LoadExecutionTicket(fixture.root, "codex")
 	if loadErr != nil || loaded.State != ExecutionPending || loaded.Reason != "spawn_failed" || loaded.ProviderProcess != nil {
