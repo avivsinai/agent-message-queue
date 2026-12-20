@@ -17,12 +17,14 @@ import (
 
 type recordingNativeInspector struct {
 	calls      int
+	versions   []string
 	inspection NativeConversationInspection
 	err        error
 }
 
 func (i *recordingNativeInspector) InspectNativeConversation(_ context.Context, inspection NativeConversationInspection) error {
 	i.calls++
+	i.versions = append(i.versions, inspection.ProviderVersion)
 	i.inspection = inspection
 	return i.err
 }
@@ -73,6 +75,55 @@ func TestNativeConversationAdoptionBindsExecutionAndRecord(t *testing.T) {
 	}
 	if inspector.calls != 2 {
 		t.Fatalf("execution acknowledgement inspected the source again: %d calls", inspector.calls)
+	}
+}
+
+func TestAgyNativeConversationAdoptionReachesPendingClaim(t *testing.T) {
+	backend := &reconcileBackend{name: "agy-adoption-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request.Config.Agents[0].Adapter = AgyProvider
+	request.Config.Agents[0].Command = []string{AgyProvider}
+	request.Config.Agents[0].AdoptConversation = nativeID
+	request.Adapters[AgyProvider] = reconcileAdapter{name: AgyProvider, mode: AdapterModeCapture, available: true}
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{AgyProvider: inspector}
+
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("agy adoption reconcile = %#v, %v", result, err)
+	}
+	if inspector.calls != 2 || len(inspector.versions) != 2 ||
+		inspector.versions[0] != AgyAdoptionVerifiedVersion || inspector.versions[1] != AgyAdoptionVerifiedVersion ||
+		inspector.inspection.Conversation.Provider != AgyProvider {
+		t.Fatalf("agy inspection = %#v, calls = %d", inspector.inspection, inspector.calls)
+	}
+	ticket, err := LoadExecutionTicket(request.Root, "claude")
+	if err != nil || ticket.Provider != AgyProvider || ticket.ConversationID != nativeID || ticket.State != ExecutionPending {
+		t.Fatalf("agy adoption ticket = %#v, %v", ticket, err)
+	}
+	ticket, err = PrepareExecution(request.Root, "claude", ticket.LaunchNonce, ExecutionEnvelope{
+		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
+		TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+	})
+	if err != nil || ticket.State != ExecutionAcknowledged {
+		t.Fatalf("agy adopted execution = %#v, %v", ticket, err)
+	}
+	record, err := LoadConversation(request.Root, "claude")
+	if err != nil || record.State != CaptureReady || record.LaunchNonce != ticket.LaunchNonce ||
+		record.Identity != (ConversationIdentity{Provider: AgyProvider, ID: nativeID}) {
+		t.Fatalf("agy adopted record = %#v, %v", record, err)
+	}
+	if err := RevertExecution(request.Root, "claude", ticket.LaunchNonce); err != nil {
+		t.Fatalf("revert adopted agy exec failure: %v", err)
+	}
+	ticket, err = LoadExecutionTicket(request.Root, "claude")
+	if err != nil || ticket.State != ExecutionPending || ticket.ProviderProcess != nil {
+		t.Fatalf("reverted agy ticket = %#v, %v", ticket, err)
+	}
+	record, err = LoadConversation(request.Root, "claude")
+	if err != nil || record.State != CapturePending || record.Identity != (ConversationIdentity{}) || record.ExecutionEvidence != nil {
+		t.Fatalf("reverted agy record = %#v, %v", record, err)
 	}
 }
 
@@ -211,7 +262,7 @@ func TestNativeConversationPendingClaimKeepsDeclaration(t *testing.T) {
 	err := verifyAdoptedNativeConversation(context.Background(), request.Root,
 		reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint},
 		PlanRequest{Handle: "claude", ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
-		"11111111-1111-4111-8111-111111111111",
+		"11111111-1111-4111-8111-111111111111", "test",
 		map[string]NativeConversationInspector{ClaudeProvider: inspector})
 	if nativeAdoptionReason(err) != NativeAdoptionTargetOccupied ||
 		!strings.Contains(err.Error(), "original launch journal") ||
@@ -545,7 +596,7 @@ func TestNativeConversationRejectsDuplicateAcrossAdapterAliases(t *testing.T) {
 // #2711 maintainer review: sibling ready, ticket, and pending owners were invisible to the selected session.
 func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 	const nativeID = "11111111-1111-4111-8111-111111111111"
-	for _, provider := range []string{ClaudeProvider, PiProvider} {
+	for _, provider := range []string{ClaudeProvider, PiProvider, AgyProvider} {
 		ownerKinds := []string{"ready", "ticket"}
 		if provider == PiProvider {
 			ownerKinds = append(ownerKinds, "pending")
@@ -591,10 +642,15 @@ func TestNativeConversationSiblingRootOwnerRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 				inspector := &recordingNativeInspector{}
+				mode := AdapterModeMint
+				version := "test"
+				if provider == AgyProvider {
+					mode, version = AdapterModeCapture, AgyAdoptionVerifiedVersion
+				}
 				err = verifyAdoptedNativeConversation(context.Background(), request.Root,
-					reconcileAdapter{name: provider, mode: AdapterModeMint},
+					reconcileAdapter{name: provider, mode: mode},
 					PlanRequest{Handle: handle, Session: request.Session, ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
-					nativeID, map[string]NativeConversationInspector{provider: inspector})
+					nativeID, version, map[string]NativeConversationInspector{provider: inspector})
 				if nativeAdoptionReason(err) != NativeAdoptionOtherOwner || inspector.calls != 0 {
 					t.Fatalf("sibling %s %s owner refusal = %v, inspections = %d", provider, ownerKind, err, inspector.calls)
 				}
@@ -650,7 +706,7 @@ func TestNativeConversationScansSymlinkedSelectedRoot(t *testing.T) {
 	err = verifyAdoptedNativeConversation(context.Background(), request.Root,
 		reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint},
 		PlanRequest{Handle: "claude", Session: request.Session, ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
-		nativeID, map[string]NativeConversationInspector{ClaudeProvider: inspector})
+		nativeID, "test", map[string]NativeConversationInspector{ClaudeProvider: inspector})
 	if nativeAdoptionReason(err) != NativeAdoptionOtherOwner || inspector.calls != 0 {
 		t.Fatalf("symlinked selected-root owner refusal = %v, inspections = %d", err, inspector.calls)
 	}
@@ -775,11 +831,22 @@ func adoptionSiblingTicket(t *testing.T, request ReconcileRequest, root *fsq.Del
 	if err != nil {
 		t.Fatal(err)
 	}
+	mode := AdapterModeMint
+	version := "test"
+	argv := []string{executable}
+	backend, profile := CommandsBackendName, CommandsProfile().Identity()
+	var dynamic []DynamicArg
+	if provider == AgyProvider {
+		mode, version = AdapterModeCapture, AgyInitVerifiedVersion
+		argv = []string{executable, "--conversation", nativeID}
+		backend, profile = "", ""
+		dynamic = []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}}
+	}
 	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
-		Handle: handle, LaunchNonce: testLaunchNonce, Mode: AdapterModeMint, Provider: provider, ProviderVersion: "test",
-		ConversationID: nativeID, Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
+		Handle: handle, LaunchNonce: testLaunchNonce, Mode: mode, Provider: provider, ProviderVersion: version,
+		ConversationID: nativeID, Backend: backend, Profile: profile,
 		ProjectRoot: request.ProjectRoot, SessionRoot: root.Base(), Cwd: request.ProjectRoot,
-		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
+		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: argv, DynamicArgv: dynamic,
 	})
 	if err != nil {
 		t.Fatal(err)

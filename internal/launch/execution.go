@@ -1248,7 +1248,13 @@ func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 		return ticket, err
 	}
 	if record.State == CapturePending {
-		return ticket, NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("pending agy conversation requires native adoption proof"))
+		if record.LaunchNonce != ticket.LaunchNonce || !validUUID(ticket.ConversationID) {
+			return ticket, errors.New("pending conversation does not match agy resume generation")
+		}
+		markMintReady(&record, ticket)
+		if err := WriteConversation(root, lease, record); err != nil {
+			return ticket, err
+		}
 	} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
 		return ticket, errors.New("ready conversation does not match agy resume target")
 	}
@@ -1258,8 +1264,7 @@ func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 }
 
 func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
-	// A mint ticket without a backend identity keeps the commands
-	// identity.
+	// A ticket without a backend identity keeps the commands identity.
 	backend, profile := ticket.Backend, ticket.Profile
 	if backend == "" {
 		backend, profile = CommandsBackendName, CommandsProfile().Identity()
@@ -1707,7 +1712,7 @@ func AwaitParentLaunch(root *fsq.DeliveryRoot, nonce string) error {
 }
 
 // RevertExecution records a provider exec failure. It demotes only a ready
-// mint generation created by this exact ticket; an older resumed identity is
+// generation created by this exact ticket; an older resumed identity is
 // retained.
 func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
@@ -1725,7 +1730,7 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 		}
 		return fmt.Errorf("execution ticket nonce mismatch")
 	}
-	if ticket.Mode == AdapterModeMint {
+	if ticket.Mode == AdapterModeMint || (ticket.Mode == AdapterModeCapture && ticket.Provider == AgyProvider && !ticket.PreSpawnAcquire && ticket.State == ExecutionAcknowledged) {
 		record, loadErr := LoadConversation(root, handle)
 		if loadErr != nil {
 			return loadErr

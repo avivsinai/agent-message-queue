@@ -81,6 +81,8 @@ func (a reconcileAdapter) Capabilities(context.Context) AdapterCapabilities {
 	providerVersion := "test"
 	if a.name == CodexProvider {
 		providerVersion = codexCaptureMinimumVersion
+	} else if a.name == AgyProvider {
+		providerVersion = AgyAdoptionVerifiedVersion
 	} else if a.preSpawnAcquire {
 		providerVersion = cursorCaptureVersion
 	}
