@@ -25,8 +25,8 @@ func runDeliveryWorkspaceGitTest(t *testing.T, repo string, args ...string) {
 	}
 }
 
-// Review finding: PR 2794 review found the delivery overflow code changed the
-// shared launch reason code instead of marking only the delivery read.
+// Review finding: PR 2794 review found renaming the shared overflow reason
+// changed launch's machine-readable result instead of marking only delivery.
 func TestDeliveryEvidenceOverflowKeepsSharedReasonCode(t *testing.T) {
 	repo := t.TempDir()
 	runDeliveryWorkspaceGitTest(t, repo, "init", "--quiet", "--initial-branch=main")
@@ -48,5 +48,14 @@ func TestDeliveryEvidenceOverflowKeepsSharedReasonCode(t *testing.T) {
 	_, deliveryErr := runDeliveryEvidenceGit(ctx, repo, args...)
 	if ErrorCode(deliveryErr) != DeliveryOutputLimit {
 		t.Fatalf("delivery overflow = %#v", deliveryErr)
+	}
+}
+
+// Review finding: PR 2794 review found reachability accepted unvalidated
+// commit IDs and passed them to Git without an option terminator.
+func TestDeliveryCommitReachableRequiresFullSHA(t *testing.T) {
+	_, err := DeliveryCommitReachable(context.Background(), t.TempDir(), "--help", strings.Repeat("0", 40))
+	if ErrorCode(err) != DeliveryCommitNotFound {
+		t.Fatalf("invalid reachability input = %#v", err)
 	}
 }

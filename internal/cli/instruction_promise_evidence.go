@@ -17,6 +17,7 @@ import (
 
 const (
 	defaultDeliveryEvidenceDays        = 14
+	maxDeliveryEvidenceDays            = 3650
 	defaultDeliveryEvidenceCommitLimit = 1000
 	maxDeliveryEvidenceCommitLimit     = 10000
 	deliveryGitTimeout                 = 30 * time.Second
@@ -44,6 +45,8 @@ func deliveryResolveError(repo, ref string, err error) error {
 		return NotFoundError("delivery repository %q is not available", repo)
 	case workspace.DeliveryBaseNotFound:
 		return NotFoundError("delivery base %q was not found", ref)
+	case workspace.DeliverySHA256Unsupported:
+		return UsageError("delivery repository %q uses SHA-256 commits; only SHA-1 repositories are supported", repo)
 	case workspace.DeliveryCommitNotFound:
 		return NotFoundError("delivery commit or base %q was not found", ref)
 	default:
@@ -65,16 +68,12 @@ func deliveryCommitMatches(commit workspace.DeliveryCommit, base, instructionID 
 }
 
 func deliveryProof(commit workspace.DeliveryCommit, base string) string {
-	subject := []rune(commit.Subject)
-	if len(subject) > 60 {
-		subject = append(subject[:57], '.', '.', '.')
-	}
 	return fmt.Sprintf("commit %s on %s %q", commit.SHA, base, strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
-	}, string(subject)))
+	}, commit.Subject))
 }
 
 func verifyDeliveryClose(root *fsq.DeliveryRoot, namespace, id string, number int, delivery instructionPromiseDelivery) (string, error) {
@@ -132,7 +131,7 @@ func runInstructionPromiseEvidence(args []string) error {
 	common := addCommonFlags(fs)
 	repo := fs.String("repo", ".", "Git repository containing the landed commits")
 	base := fs.String("base", "main", "Git ref on which delivery must be reachable")
-	days := fs.Int("days", defaultDeliveryEvidenceDays, "Commit age window in days")
+	days := fs.Int("days", defaultDeliveryEvidenceDays, "Commit age window in days (1-3650)")
 	maxCommits := fs.Int("max-commits", defaultDeliveryEvidenceCommitLimit, "Maximum commits to scan (up to 10000)")
 	session := fs.String("session", "", "Owner session under the resolved base root")
 	ignorePin := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
@@ -149,8 +148,8 @@ func runInstructionPromiseEvidence(args []string) error {
 	if !common.JSON {
 		return UsageError("instruction promise evidence requires --json")
 	}
-	if *days <= 0 {
-		return UsageError("--days must be positive")
+	if *days <= 0 || *days > maxDeliveryEvidenceDays {
+		return UsageError("--days must be between 1 and %d", maxDeliveryEvidenceDays)
 	}
 	if *maxCommits <= 0 || *maxCommits > maxDeliveryEvidenceCommitLimit {
 		return UsageError("--max-commits must be between 1 and %d", maxDeliveryEvidenceCommitLimit)

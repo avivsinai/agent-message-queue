@@ -177,16 +177,19 @@ func runInstructionPromiseWrite(operation string, args []string) error {
 		body = *reason
 	}
 	var delivery *instructionPromiseDelivery
-	deliveryFlagSet := false
+	deliveryFlagSet, deliversSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "repo" || f.Name == "base" {
+		switch f.Name {
+		case "repo", "base":
 			deliveryFlagSet = true
+		case "delivers":
+			deliversSet = true
 		}
 	})
-	if operation == "close" && *delivers == "" && deliveryFlagSet {
+	if operation == "close" && !deliversSet && deliveryFlagSet {
 		return UsageError("--repo and --base require --delivers")
 	}
-	if operation == "close" && *delivers != "" {
+	if operation == "close" && deliversSet {
 		if body != "" {
 			return UsageError("--delivers and --reason are mutually exclusive")
 		}

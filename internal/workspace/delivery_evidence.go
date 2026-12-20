@@ -18,7 +18,9 @@ const (
 	DeliveryRepositoryNotFound = "delivery_repository_not_found"
 	DeliveryCommitInvalid      = "delivery_commit_invalid"
 	DeliveryCommitNotFound     = "delivery_commit_not_found"
+	DeliveryCommitUnreadable   = "delivery_commit_unreadable"
 	DeliveryBaseNotFound       = "delivery_base_not_found"
+	DeliverySHA256Unsupported  = "delivery_sha256_unsupported"
 	DeliveryCommitLimit        = "delivery_commit_limit"
 	DeliveryOutputLimit        = "delivery_output_limit"
 )
@@ -71,6 +73,9 @@ func resolveDeliveryRef(ctx context.Context, repo, ref, missingCode string) (str
 	if err != nil {
 		return "", err
 	}
+	if ok && len(commit) == 64 {
+		return "", &WorktreeError{Code: DeliverySHA256Unsupported, Detail: "SHA-256 delivery repositories are unsupported"}
+	}
 	if !ok || !validDeliveryCommit(commit) {
 		return "", &WorktreeError{Code: missingCode, Detail: fmt.Sprintf("delivery ref %q was not found as a SHA-1 commit", ref)}
 	}
@@ -106,7 +111,7 @@ func ReadDeliveryCommit(ctx context.Context, repo, ref string) (DeliveryCommit, 
 	}
 	fields := bytes.SplitN(out, []byte{0}, 3)
 	if len(fields) != 3 {
-		return DeliveryCommit{}, &WorktreeError{Code: "delivery_commit_unreadable", Detail: "delivery commit metadata is incomplete"}
+		return DeliveryCommit{}, &WorktreeError{Code: DeliveryCommitUnreadable, Detail: "delivery commit metadata is incomplete"}
 	}
 	return DeliveryCommit{SHA: sha, Merge: len(strings.Fields(string(fields[0]))) > 1,
 		Subject: string(fields[1]), Trailers: splitDeliveryTrailers(string(fields[2]))}, nil
@@ -114,6 +119,9 @@ func ReadDeliveryCommit(ctx context.Context, repo, ref string) (DeliveryCommit, 
 
 // DeliveryCommitReachable reports whether commit is an ancestor of baseCommit.
 func DeliveryCommitReachable(ctx context.Context, repo, commit, baseCommit string) (bool, error) {
+	if !validDeliveryCommit(commit) || !validDeliveryCommit(baseCommit) {
+		return false, &WorktreeError{Code: DeliveryCommitNotFound, Detail: "delivery reachability requires full SHA-1 commit IDs"}
+	}
 	absolute, err := resolveDeliveryRepo(ctx, repo)
 	if err != nil {
 		return false, err
@@ -180,7 +188,7 @@ func parseDeliveryLog(data []byte) ([]DeliveryCommit, error) {
 		trailers := string(fields[2])
 		fields = fields[3:]
 		if !validDeliveryCommit(sha) {
-			return nil, &WorktreeError{Code: "delivery_commit_unreadable", Detail: "delivery Git log returned an invalid commit ID"}
+			return nil, &WorktreeError{Code: DeliveryCommitUnreadable, Detail: "delivery Git log returned an invalid commit ID"}
 		}
 		commits = append(commits, DeliveryCommit{SHA: sha, Subject: subject, Trailers: splitDeliveryTrailers(trailers)})
 	}

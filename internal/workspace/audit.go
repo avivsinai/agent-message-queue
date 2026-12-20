@@ -306,7 +306,7 @@ func resolveLocalCommit(ctx context.Context, repoRoot, ref string, overrides []s
 }
 
 func commitReachableFromWithOverrides(ctx context.Context, repoRoot, commit, baseCommit string, overrides []string) (bool, error) {
-	_, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "merge-base", "--is-ancestor", commit, baseCommit)
+	_, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "merge-base", "--is-ancestor", "--end-of-options", commit, baseCommit)
 	if err == nil {
 		return true, nil
 	}

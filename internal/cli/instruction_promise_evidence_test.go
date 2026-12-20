@@ -134,6 +134,12 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		!strings.Contains(rows[0].Proof, delivered) || !strings.Contains(rows[0].Proof, "on main") {
 		t.Fatalf("evidence rows = %#v", rows)
 	}
+	// Review finding: PR 2794 review found an unbounded --days value could
+	// overflow its duration instead of returning a usage error.
+	if _, err := runDeliveryEvidenceList(t, root, "", "--days", "3651"); err == nil ||
+		!strings.Contains(err.Error(), "between 1 and 3650") {
+		t.Fatalf("--days limit error = %v", err)
+	}
 
 	// A later real revert of the older commit withdraws its proposal too.
 	runDeliveryEvidenceGit(t, repo, "revert", "--no-edit", delivered)
@@ -141,8 +147,8 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		t.Fatalf("evidence after later reverts = %#v, %v", rows, err)
 	}
 
-	// Review finding: PR 2794 review S4 found the shared Git output bound
-	// needed a typed code and an actionable usage error.
+	// Review finding: PR 2794 review found delivery overflow was detected by
+	// matching an error string instead of a typed code.
 	largeMessage := filepath.Join(repo, "large-message.txt")
 	if err := os.WriteFile(largeMessage, []byte(strings.Repeat("x", 2<<20)+"\n\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -153,8 +159,20 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		t.Fatalf("Git output limit error = %v", err)
 	}
 
-	// Review finding: PR 2794 review found a Git lookup failure was relabeled
-	// as a missing repository instead of retaining its original diagnostic.
+	// Review finding: PR 2794 review found a SHA-256 repository was reported
+	// as a missing base instead of an unsupported object format.
+	sha256Repo := t.TempDir()
+	runDeliveryEvidenceGit(t, sha256Repo, "init", "--quiet", "--object-format=sha256", "--initial-branch=main")
+	runDeliveryEvidenceGit(t, sha256Repo, "config", "user.name", "Delivery Test")
+	runDeliveryEvidenceGit(t, sha256Repo, "config", "user.email", "delivery@example.invalid")
+	runDeliveryEvidenceGit(t, sha256Repo, "config", "maintenance.auto", "false")
+	commitDeliveryEvidence(t, sha256Repo, "sha256 base", "")
+	if _, err := runDeliveryEvidenceList(t, root, sha256Repo); err == nil || !strings.Contains(err.Error(), "uses SHA-256 commits") {
+		t.Fatalf("SHA-256 repository error = %v", err)
+	}
+
+	// Review finding: PR 2794 review found every Git failure became
+	// "repository not found", including an executable lookup failure.
 	t.Setenv("PATH", filepath.Join(repo, "missing-bin"))
 	_, err = runDeliveryEvidenceList(t, root, "")
 	if err == nil || !strings.Contains(err.Error(), "executable file not found") || strings.Contains(err.Error(), "not available") {
@@ -229,7 +247,8 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	t.Setenv("AM_ME", "")
 	root, id, current := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
-	sha := commitDeliveryEvidence(t, repo, "feat: exact delivery", id)
+	subject := "feat: exact delivery with a complete subject " + strings.Repeat("x", 80)
+	sha := commitDeliveryEvidence(t, repo, subject, id)
 	// Review finding: PR 2794 review B2 found explicit default-valued
 	// --repo/--base flags bypassed the --delivers requirement.
 	for _, extra := range [][]string{{"--repo", repo}, {"--base", "other"}, {"--repo", ".", "--base", "main"}} {
@@ -239,6 +258,14 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 			!strings.Contains(err.Error(), "--repo and --base require --delivers") {
 			t.Fatalf("flags without --delivers (%v) = %v", extra, err)
 		}
+	}
+	// Review finding: PR 2794 review found that an empty --delivers value
+	// closed the promise without a delivery check.
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
+			"--delivers", "", "--json", id, "1"})
+	}); err == nil || !strings.Contains(err.Error(), "full 40-character commit SHA") {
+		t.Fatalf("empty --delivers error = %v", err)
 	}
 	t.Chdir(repo)
 	stdout, stderr, err := captureEnvOutput(t, func() error {
@@ -256,7 +283,7 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 		result.Lifecycle.Promises[0].State != instruction.PromiseStateDone ||
 		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, sha) ||
 		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, "on main") ||
-		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, "feat: exact delivery") {
+		!strings.Contains(result.Lifecycle.Promises[0].CloseReason, subject) {
 		t.Fatalf("close result = %#v", result.Lifecycle.Promises)
 	}
 	if result.Lifecycle.State != instruction.StateOpen {
@@ -318,8 +345,8 @@ func TestInstructionPromiseCloseRefusesMergeCommit(t *testing.T) {
 func TestInstructionPromiseCloseRejectsLaterRevert(t *testing.T) {
 	t.Setenv("AM_ME", "")
 	fixture := newDeliveryCloseFixture(t)
-	// Review finding: PR 2794 review found close missed a later real revert
-	// because Git does not copy the original Delivers trailer.
+	// Review finding: PR 2794 review found a later real revert did not
+	// withdraw the original delivery because the revert has no Delivers trailer.
 	runDeliveryEvidenceGit(t, fixture.repo, "revert", "--no-edit", fixture.valid)
 	assertDeliveryCloseRefusal(t, fixture, fixture.valid, "was reverted")
 }
