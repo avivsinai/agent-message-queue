@@ -677,13 +677,14 @@ func newWakeLock(root, me string, options wakeLockAcquireOptions) (wakeLock, err
 		ttyName = "unknown"
 	}
 	lock := wakeLock{
-		PID:        os.Getpid(),
-		TTY:        ttyName,
-		Root:       canonicalWakeRoot(root),
-		Agent:      me,
-		Started:    time.Now().UTC().Format(time.RFC3339),
-		Generation: hex.EncodeToString(generationBytes),
-		WakeMode:   options.wakeMode,
+		PID:                   os.Getpid(),
+		TTY:                   ttyName,
+		Root:                  canonicalWakeRoot(root),
+		Agent:                 me,
+		Started:               time.Now().UTC().Format(time.RFC3339),
+		Generation:            hex.EncodeToString(generationBytes),
+		WakeMode:              options.wakeMode,
+		StartupHoldCapability: wakeStartupHoldMarkerV1,
 	}
 	if imagePath, imageErr := os.Executable(); imageErr == nil {
 		imagePath = strings.TrimSpace(imagePath)

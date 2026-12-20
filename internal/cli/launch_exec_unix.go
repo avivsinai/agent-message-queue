@@ -31,6 +31,17 @@ func runLaunchExec(args []string) error {
 	if err := fs.Parse(amqArgs); err != nil || len(fs.Args()) != 0 || *rootFlag == "" || *handleFlag == "" || *nonceFlag == "" || *targetFlag == "" || len(targetArgv) == 0 {
 		return ActionRequiredError("refusing incomplete private launch wrapper invocation")
 	}
+	startupHold, holdErr := adoptLaunchStartupHold()
+	if holdErr != nil {
+		return ActionRequiredError("adopt managed startup hold: %v", holdErr)
+	}
+	if startupHold != nil {
+		defer func() {
+			if startupHold != nil {
+				_ = startupHold.Close()
+			}
+		}()
+	}
 	var executionOptions *launch.PrepareExecutionOptions
 	if *executionOptionsFlag != "" {
 		decoded, err := decodeManagedExecutionOptions(*executionOptionsFlag)
@@ -75,11 +86,6 @@ func runLaunchExec(args []string) error {
 	if err != nil {
 		return ActionRequiredError("refusing managed launch execution: %v", err)
 	}
-	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
-	if err != nil {
-		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
-	}
 	if prepared.PiAlias() != "" {
 		_ = writeStderr("%s requested Pi session %s. Resuming this ID requires confirmation from the seat's wake and Pi bridge.\n", prepared.Handle, prepared.ConversationID)
 	}
@@ -91,6 +97,64 @@ func runLaunchExec(args []string) error {
 		}
 	}
 	startManagedCodexNaming(prepared, *rootFlag, time.Now())
+	startupMarker, startupHeld, markerErr := currentStartupDialogMarker(*rootFlag, *handleFlag)
+	if markerErr != nil {
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("refusing unreadable managed Startup evidence: %v", markerErr), revertErr)
+	}
+	providerArgs := prepared.TargetArgv
+	if len(providerArgs) > 0 {
+		providerArgs = providerArgs[1:]
+	}
+	missingIdentity := prepared.Provider == launch.PiProvider && prepared.ConversationID == ""
+	evidenceUnavailable := prepared.Provider == launch.PiProvider && !startupEvidenceAvailable(prepared.ProviderExecutable, providerArgs, true)
+	if startupHeld && (prepared.PreSpawnAcquire || missingIdentity || evidenceUnavailable) {
+		if err := syncStartupDialogMarkerState(*rootFlag, *handleFlag, wakeDialogMarker{}, false); err != nil {
+			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+			return errors.Join(ActionRequiredError("refusing unavailable managed Startup evidence: %v", err), revertErr)
+		}
+		startupHeld = false
+	}
+	var signalPaths []string
+	defer func() { removeStartupSignalFiles(signalPaths) }()
+	startupSignalErr := markerErr
+	if startupHeld && startupSignalErr == nil && prepared.ConversationID != "" {
+		startupMarker, startupSignalErr = bindStartupConversation(*rootFlag, *handleFlag, startupMarker, prepared.ConversationID, prepared.LaunchNonce)
+	}
+	if startupHeld && startupSignalErr == nil {
+		signalPaths, startupSignalErr = writeStartupSignalFiles(prepared, *rootFlag, *handleFlag, startupMarker)
+	}
+	if startupSignalErr != nil {
+		_ = writeStderr("startup signal unavailable for %s (%v); starting without a Startup hold\n", *handleFlag, startupSignalErr)
+		if startupHeld {
+			if err := syncStartupDialogMarkerState(*rootFlag, *handleFlag, wakeDialogMarker{}, false); err != nil {
+				revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+				return errors.Join(ActionRequiredError("refusing unavailable Startup signal setup: %v", err), revertErr)
+			}
+			startupHeld = false
+		}
+		prepared = dropStartupSignalSlots(prepared)
+	}
+	if !startupHeld {
+		prepared = dropStartupSignalSlots(prepared)
+	}
+	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
+	if err != nil {
+		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
+	}
+	if startupHold != nil {
+		if err := startupHold.Close(); err != nil {
+			revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
+			return errors.Join(ActionRequiredError("release managed startup hold: %v", err), revertErr)
+		}
+		startupHold = nil
+	}
+	if startupHeld {
+		if flushErr := flushStartupTerminalInput(); flushErr != nil {
+			_ = writeStderr("warning: cannot flush pending startup input (%v); starting provider\n", flushErr)
+		}
+	}
 	execErr := launchExecProcess(*targetFlag, resolvedArgv, environment)
 	if execErr == nil {
 		execErr = fmt.Errorf("provider exec returned without replacing process")

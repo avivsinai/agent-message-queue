@@ -61,9 +61,8 @@ type wakeDialogHookInput struct {
 }
 
 // wakeDialogMarker is the .wake.dialog content. The wake uses the file's
-// presence and mtime, and for a Startup marker its harness and cwd
-// (startupDialogClosed); tool_use_id scopes a PostToolUse close and the
-// transcript proof, and the rest is for diagnosis.
+// presence and, for non-Startup markers, its mtime; tool_use_id scopes a
+// PostToolUse close and the transcript proof, and the rest is for diagnosis.
 type wakeDialogMarker struct {
 	Schema    int    `json:"schema"`
 	Event     string `json:"event,omitempty"`
@@ -89,27 +88,30 @@ type wakeDialogMarker struct {
 	PID               int    `json:"pid,omitempty"`
 	SessionGeneration string `json:"session_generation,omitempty"`
 	PromptID          string `json:"prompt_id,omitempty"`
-	// Launch is the process amq coop exec execs into for a Codex Startup
-	// marker; only a prompt hook that descends from it releases the marker.
+	// SignalNonce names only this launch's private signal files.
+	SignalNonce string `json:"signal_nonce,omitempty"`
+	// RolloutEvidence permits Codex session_meta release on proven versions.
+	RolloutEvidence bool `json:"rollout_evidence,omitempty"`
+	// Launch is the provider process after coop exec or the managed wrapper
+	// execs it. Its exact start identity prevents PID-reuse cleanup.
 	Launch *launch.HolderIdentity `json:"launch,omitempty"`
 }
 
 // wakeDialogSourceInDir is the running wake of harnessName's dialog source.
-// It reads only through the canonical agent directory. A Claude Code
-// Startup marker reads as closed once Claude Code has recorded its trust
-// decision (a Codex one never does), so the doorbell rings without a
-// SessionStart hook. A Claude Code marker whose session transcript proves
-// its dialog gone (claudeDialogAnswered: a result for its tool call, or for
-// a permission marker a new assistant message of its own chain) is removed; a missing or
-// unreadable transcript, a busy lock or a changed marker keeps the hold
-// until the next recheck.
+// It reads only through the canonical agent directory. A Startup marker
+// holds until launch-specific provider evidence, exact provider exit, or a
+// later clear launch closes it. Unguarded managed Codex and Pi markers also
+// have a bounded evidence fallback; guarded markers never release by age.
+// For other Claude Code markers, a result for
+// the tool call or a new assistant message of its own chain can prove the
+// dialog gone; a missing or unreadable transcript, busy lock, or changed
+// marker keeps the hold until the next recheck.
 //
-// A marker that proves no open dialog (older than wakeDialogQuietHold,
-// dated in the future, unreadable, or behind a detached directory) reads as
-// unknown, and so holds input, only while the dialog guard of the harness
-// that wrote it (else harnessName) is on (dialogGuardEnabled). Without the
-// guard it reads as closed: the default wake is a plain doorbell that never
-// stays held by a marker nothing will close.
+// A non-Startup marker that proves no open dialog (older than
+// wakeDialogQuietHold, dated in the future, unreadable, or behind a detached
+// directory) reads as unknown, and so holds input, only while the dialog
+// guard of the harness that wrote it (else harnessName) is on. Without the
+// guard it reads as closed.
 func wakeDialogSourceInDir(agentDir *wakeAgentDir, harnessName string) func(time.Time) (wakeDialogState, error) {
 	return wakeDialogSourceLoggingInDir(agentDir, harnessName, func(format string, args ...any) {
 		_ = writeWakeLogLine(format, args...)
@@ -119,10 +121,14 @@ func wakeDialogSourceInDir(agentDir *wakeAgentDir, harnessName string) func(time
 // wakeDialogEvidence applies the same close and age proofs to an entry for
 // a running wake and a read-only observer. Only the running wake retires
 // a proven entry and revalidates its version under the marker lock.
+const startupEvidenceFallback = 120 * time.Second
+
 type wakeDialogEvidence struct {
 	view    wakeHoldView
 	harness string
 	startup startupDialogCache
+	handle  string
+	logf    func(string, ...any)
 	proofs  map[string]*claudeDialogProof
 	guard   dialogGuardCache
 }
@@ -162,6 +168,36 @@ func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, re
 	if host, gone := wakeDialogHostGone(raw); gone && retire(host) {
 		return wakeDialogClosed, nil
 	}
+	if readErr == nil {
+		var marker wakeDialogMarker
+		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent && marker.RolloutEvidence && marker.Launch != nil && e.view != wakeOwnerHoldView {
+			return wakeDialogOpen, nil
+		}
+		if json.Unmarshal(raw, &marker) == nil && marker.Event == wakeDialogStartupEvent && e.view == wakeOwnerHoldView {
+			if marker.Launch != nil {
+				providerState, _ := launch.InspectHolder(*marker.Launch)
+				if providerState == launch.LeaseStale && e.retireStartup(marker, retire, "provider exited; Startup closed") {
+					return wakeDialogClosed, nil
+				}
+			}
+			if codexEmbeddedStartupReady(marker) && e.retireStartup(marker, retire, "") {
+				return wakeDialogClosed, nil
+			}
+			if startupEvidenceFallbackEligible(marker) {
+				if startupFallbackDue(marker, info, now) &&
+					e.retireStartup(marker, retire, "Startup provider evidence missing for 120s; releasing the hold and removing its signal files") {
+					return wakeDialogClosed, nil
+				}
+				return wakeDialogOpen, nil
+			}
+			// Guarded Startup markers keep their existing age classification.
+			if info != nil {
+				if state, _ := classifyWakeDialogMarker(info.ModTime(), true, nil, now); state == wakeDialogOpen {
+					return wakeDialogOpen, nil
+				}
+			}
+		}
+	}
 	proof := e.proofs[entry.name]
 	if proof == nil {
 		proof = &claudeDialogProof{}
@@ -182,10 +218,49 @@ func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, re
 	return state, stateErr
 }
 
+func startupEvidenceFallbackEligible(marker wakeDialogMarker) bool {
+	switch marker.Harness {
+	case launch.CodexProvider:
+		return marker.RolloutEvidence
+	case launch.PiProvider:
+		return startupSignalNonce(marker) != ""
+	default:
+		return false
+	}
+}
+
+func startupFallbackDue(marker wakeDialogMarker, info os.FileInfo, now time.Time) bool {
+	if !startupEvidenceFallbackEligible(marker) {
+		return false
+	}
+	since := time.Time{}
+	if info != nil {
+		since = info.ModTime()
+	} else if openedAt, err := time.Parse(time.RFC3339Nano, marker.OpenedAt); err == nil {
+		since = openedAt
+	}
+	return !since.IsZero() && !since.After(now) && now.Sub(since) >= startupEvidenceFallback
+}
+
+func (e *wakeDialogEvidence) retireStartup(marker wakeDialogMarker, retire func(int) bool, reason string) bool {
+	if !retire(0) {
+		return false
+	}
+	if err := removeStartupSignalFilesForMarker(e.handle, marker); err != nil && e.logf != nil {
+		e.logf("amq wake: Startup signal cleanup failed: %v\n", err)
+	}
+	if reason != "" && e.logf != nil {
+		e.logf("amq wake: %s\n", reason)
+	}
+	return true
+}
+
 // wakeDialogSourceLoggingInDir is wakeDialogSourceInDir writing its wake log
 // lines through logf.
 func wakeDialogSourceLoggingInDir(agentDir *wakeAgentDir, harnessName string, logf func(format string, args ...any)) func(time.Time) (wakeDialogState, error) {
 	evidence := newWakeDialogEvidence(harnessName)
+	evidence.handle = filepath.Base(agentDir.path)
+	evidence.logf = logf
 	return func(now time.Time) (wakeDialogState, error) {
 		entries, err := readWakeDialogEntriesInDir(agentDir)
 		if err != nil {
@@ -343,7 +418,11 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	rootFlag := fs.String("root", "", "Root directory for the queue (default: AM_ROOT, else .amqrc discovery from the hook's cwd)")
 	harness := fs.String("harness", "claude", "Hook input of claude, codex or cursor")
 	hostPID := fs.Int("host-pid", 0, "Pid of the process that ran the hook ($PPID); a Claude Code open records it as the dialog's host")
-	usage := usageWithFlags(fs, "amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit",
+	openedAt := fs.String("opened-at", "", "Exact Startup marker opening timestamp for operator close")
+	kind := fs.String("kind", "", "Exact Startup marker kind for operator close")
+	startupToken := fs.String("startup-token", "", "Launch-local Startup signal token")
+	sessionID := fs.String("session-id", "", "Provider session for a launch-local Startup signal")
+	usage := usageWithFlags(fs, "amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit|close-startup",
 		"Claude Code hook receiver for the wake dialog guard; amq wake install-dialog-hook",
 		"installs it. Reads the hook input JSON on stdin.",
 		"",
@@ -354,37 +433,46 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 		"removes it; for codex without AM_* the seat is the one amq coop exec recorded for",
 		"the hook's session_id.",
 		"On macOS the Claude submit hook records the submitting host and closes the dialog.",
-		"Always exits 0 once the arguments parse and prints nothing.")
+		"close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.",
+		"A late provider-token close exits 0 quietly; an unmatched operator close returns not found.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
-	if fs.NArg() != 1 || (fs.Arg(0) != "open" && fs.Arg(0) != "close" && fs.Arg(0) != "submit") {
-		return UsageError("wake dialog needs exactly one of open, close or submit")
+	if fs.NArg() != 1 || (fs.Arg(0) != "open" && fs.Arg(0) != "close" && fs.Arg(0) != "submit" && fs.Arg(0) != "close-startup") {
+		return UsageError("wake dialog needs exactly one of open, close, submit or close-startup")
+	}
+	closeStartup := fs.Arg(0) == "close-startup"
+	if closeStartup && (!flagWasVisited(fs, "opened-at") || !flagWasVisited(fs, "kind")) {
+		return UsageError("wake dialog close-startup requires --opened-at and --kind")
 	}
 	open := fs.Arg(0) == "open"
-	codex := *harness == "codex"
-	turn := codex || *harness == "cursor"
-	if !turn && *harness != "claude" {
+	codex := !closeStartup && *harness == "codex"
+	turn := !closeStartup && (codex || *harness == "cursor")
+	if !closeStartup && !turn && *harness != "claude" {
 		return UsageError("wake dialog --harness must be claude, codex or cursor")
 	}
 
 	var in wakeDialogHookInput
-	inputErr := json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in)
-	if errors.Is(inputErr, io.EOF) {
-		inputErr = nil
+	if closeStartup {
 		in.emptyInput = true
+	} else {
+		inputErr := json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in)
+		if errors.Is(inputErr, io.EOF) {
+			inputErr = nil
+			in.emptyInput = true
+		}
+		if !open && inputErr != nil {
+			return nil
+		}
+		in.ownIdentity = hasOwnHookIdentity()
+		if codex && adoptCodexHookIdentity(in.SessionID) != nil {
+			return nil
+		}
 	}
 	in.hostPID = *hostPID
-	in.cursorReceiver = *harness == "cursor"
-	if !open && inputErr != nil {
-		return nil
-	}
-	in.ownIdentity = hasOwnHookIdentity()
-	if codex && adoptCodexHookIdentity(in.SessionID) != nil {
-		return nil
-	}
+	in.cursorReceiver = !closeStartup && *harness == "cursor"
 
 	root := *rootFlag
 	if root == "" {
@@ -410,10 +498,16 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	}
 	agentDir, err := openExistingWakeAgentDir(root, me)
 	if err != nil {
+		if closeStartup && *startupToken == "" {
+			return NotFoundError("exact Startup marker: %v", err)
+		}
 		return nil
 	}
 	defer func() { _ = agentDir.Close() }()
-	_ = agentDir.withFD(func(dirfd int) error {
+	closeErr := agentDir.withFD(func(dirfd int) error {
+		if closeStartup {
+			return closeStartupMarkerAt(dirfd, agentDir, *openedAt, *kind, *startupToken, *sessionID)
+		}
 		if in.cursorReceiver && fs.Arg(0) == "submit" {
 			recordWakeSubmit(dirfd, agentDir, in)
 		}
@@ -433,6 +527,12 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 		}
 		return clearWakeDialogMarker(dirfd, agentDir, in)
 	})
+	if closeStartup && *startupToken == "" && closeErr != nil {
+		if errors.Is(closeErr, errStartupMarkerNotFound) {
+			return NotFoundError("exact Startup marker not found")
+		}
+		return ActionRequiredError("Startup close evidence refused: %v", closeErr)
+	}
 	return nil
 }
 
@@ -475,11 +575,23 @@ func replaceWakeDialogMarkerAt(dirfd int, agentDir *wakeAgentDir, data []byte) e
 	return replaceWakeDialogMarkerUnlessAt(dirfd, agentDir, data, nil)
 }
 
+func replaceStartupDialogMarkerAt(dirfd int, agentDir *wakeAgentDir, data []byte) error {
+	return replaceWakeDialogMarkerUnlessDurableAt(dirfd, agentDir, data, nil, true)
+}
+
 // replaceWakeDialogMarkerUnlessAt is replaceWakeDialogMarkerAt that keeps
 // the present marker when keep accepts its bytes; the read and the
 // replacement share the marker lock. Inside a directory of entries the
 // single-file marker is its legacy entry.
 func replaceWakeDialogMarkerUnlessAt(dirfd int, agentDir *wakeAgentDir, data []byte, keep func(current []byte) bool) error {
+	return replaceWakeDialogMarkerUnlessDurableAt(dirfd, agentDir, data, keep, false)
+}
+
+func replaceStartupDialogMarkerUnlessAt(dirfd int, agentDir *wakeAgentDir, data []byte, keep func(current []byte) bool) error {
+	return replaceWakeDialogMarkerUnlessDurableAt(dirfd, agentDir, data, keep, true)
+}
+
+func replaceWakeDialogMarkerUnlessDurableAt(dirfd int, agentDir *wakeAgentDir, data []byte, keep func(current []byte) bool, durable bool) error {
 	const label = "wake dialog marker"
 	var nonce [12]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -502,6 +614,11 @@ func replaceWakeDialogMarkerUnlessAt(dirfd int, agentDir *wakeAgentDir, data []b
 		return fmt.Errorf("write %s temp: %w", label, err)
 	} else if n != len(data) {
 		return fmt.Errorf("write %s temp: %w", label, io.ErrShortWrite)
+	}
+	if durable {
+		if err := file.Sync(); err != nil {
+			return fmt.Errorf("sync %s temp: %w", label, err)
+		}
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close %s temp: %w", label, err)
@@ -533,6 +650,11 @@ func replaceWakeDialogMarkerUnlessAt(dirfd int, agentDir *wakeAgentDir, data []b
 			return fmt.Errorf("install %s: %w", label, err)
 		}
 		tempPresent = false
+		if durable {
+			if err := unix.Fsync(slotFD); err != nil {
+				return fmt.Errorf("sync %s directory: %w", label, err)
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -586,6 +708,48 @@ func removeWakeDialogMarkerIf(dirfd int, agentDir *wakeAgentDir, remove func(cur
 			return (name == "" || name == wakeDialogLegacyEntry) && remove(raw)
 		})
 	})
+}
+
+var (
+	errStartupMarkerNotFound = errors.New("exact Startup marker not found")
+	errStartupCloseEvidence  = errors.New("startup close evidence does not match")
+)
+
+// closeStartupMarkerAt removes only the operator-named Startup marker. It
+// cannot close a permission/turn marker or a newer Startup launch. Provider
+// callers ignore these errors so a late hook exits quietly.
+func closeStartupMarkerAt(dirfd int, agentDir *wakeAgentDir, openedAt, kind, startupToken, sessionID string) error {
+	sawExact, removed := false, false
+	err := removeWakeDialogMarkerIf(dirfd, agentDir, func(current []byte) bool {
+		var marker wakeDialogMarker
+		if json.Unmarshal(current, &marker) != nil || marker.Schema != 1 || marker.Event != wakeDialogStartupEvent ||
+			marker.OpenedAt != openedAt || marker.Kind != kind {
+			return false
+		}
+		sawExact = true
+		if startupToken != "" && (marker.PromptID != startupToken || marker.Launch == nil || !launch.RunsUnderProcess(*marker.Launch)) {
+			return false
+		}
+		if sessionID != "" && marker.SessionID != sessionID {
+			return false
+		}
+		if marker.Kind == claudeNativeStartupKind {
+			removed = acknowledgeClaudeNativeOperatorClose(dirfd, agentDir, marker)
+			return removed
+		}
+		removed = true
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if removed {
+		return nil
+	}
+	if sawExact {
+		return errStartupCloseEvidence
+	}
+	return errStartupMarkerNotFound
 }
 
 // clearWakeDialogMarker checks the current marker under its lock. A marker
