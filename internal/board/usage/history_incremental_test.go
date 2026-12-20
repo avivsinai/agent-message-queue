@@ -454,7 +454,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				}
 			}
 			save(tc.initial...)
-			if tc.settle {
+			if tc.name == "same stamp rewrite" || tc.name == "duplicate of a row added incrementally" {
 				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			}
 			merger := NewHistoryMerger(store)
@@ -493,10 +493,7 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if tc.settle {
-					time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
-				}
-				if tc.name == "same_stamp_rewrite" || tc.name == "duplicate of a row added incrementally" {
+				if tc.name == "same stamp rewrite" || tc.name == "duplicate of a row added incrementally" {
 					time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 				}
 				fast, err := merger.PrepareIncrementalListPrices(shipped, previous.Stats.Revision)
