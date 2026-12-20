@@ -53,8 +53,12 @@ func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResu
 	}
 	b.conversationIDs = append(b.conversationIDs, r.Plan.Agents[0].ConversationID)
 	d := b.Detect()
+	nonce := r.Plan.Agents[0].LaunchNonce
+	if r.JoinBinding != nil {
+		nonce = r.JoinBinding.LaunchNonce
+	}
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: d.Profile.Identity(), Binding: launch.BindingRecord{
-		Version: launch.BindingVersion, Backend: launch.LauncherTMux, LaunchNonce: r.Plan.Agents[0].LaunchNonce,
+		Version: launch.BindingVersion, Backend: launch.LauncherTMux, LaunchNonce: nonce,
 		Profile: d.Profile.Identity(), HostIdentity: d.HostIdentity, InstanceIdentity: d.InstanceIdentity,
 		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{{OpaqueID: "tmux:v1:pane:%1", Agent: "claude"}}},
 	}}, nil
