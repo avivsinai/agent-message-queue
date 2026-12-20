@@ -2367,7 +2367,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		if disposition == RebindClose {
 			if placement != nil {
-				if err := rebindCloseLauncherRefusal(*placement, binding); err != nil {
+				if err := rebindCloseLauncherRefusal(*placement, binding, selected); err != nil {
 					markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
 					result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
 					result.Backend, result.Detail = selected, err.Error()

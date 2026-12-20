@@ -69,15 +69,15 @@ func (s *SeatOpIntent) rexReplaceHadNoEffect(inv rexInventory, id string, bound,
 }
 
 // rebindCloseLauncherRefusal refuses a current_window rebind whose target is
-// one of the Rex blocks the close owns. A non-Rex launcher belongs to another
-// backend, which a Rex close cannot remove.
-func rebindCloseLauncherRefusal(placement Placement, binding BindingRecord) error {
-	if placement.Target != PlacementTargetCurrentWindow || placement.LauncherPane == "" || binding.Backend != LauncherRex {
+// one of the Rex blocks the close owns. Only a selected Rex backend launches
+// from a Rex block; another backend's launcher survives a Rex close.
+func rebindCloseLauncherRefusal(placement Placement, binding BindingRecord, selected string) error {
+	if selected != LauncherRex || placement.Target != PlacementTargetCurrentWindow || placement.LauncherPane == "" || binding.Backend != LauncherRex {
 		return nil
 	}
 	launcher, err := parseRexID(placement.LauncherPane, "block")
 	if err != nil {
-		return nil
+		return err
 	}
 	owned, err := rexBoundBlocks(binding)
 	if err != nil {
