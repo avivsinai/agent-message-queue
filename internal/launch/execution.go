@@ -947,6 +947,9 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	validTransition = validTransition || expected == ExecutionIdentityAcquired && next == ExecutionSpawnAttempted
 	validTransition = validTransition || expected == ExecutionSpawnAttempted && next == ExecutionAcknowledged
 	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionPending
+	// A provider can fail exec after acknowledging its spawn. Keep its
+	// attempt and original launcher proof so the reporter cannot call it created.
+	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionSpawnAttempted
 	validTransition = validTransition || expected == ExecutionSpawnAttempted && next == ExecutionPending
 	validTransition = validTransition || expected == ExecutionSpawnAttempted && next == ExecutionIdentityAcquired
 	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionIdentityAcquired
@@ -1217,7 +1220,7 @@ type launcherExecutionProof struct {
 }
 
 func currentLauncherExecutionProof() (launcherExecutionProof, error) {
-	holder, err := HolderOf(os.Getpid())
+	holder, err := executionProcessHolder(os.Getpid())
 	if err != nil {
 		return launcherExecutionProof{}, fmt.Errorf("identify acknowledging launcher: %w", err)
 	}
@@ -1245,7 +1248,13 @@ func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 		return ticket, err
 	}
 	if record.State == CapturePending {
-		return ticket, NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("pending agy conversation requires native adoption proof"))
+		if record.LaunchNonce != ticket.LaunchNonce || !validUUID(ticket.ConversationID) {
+			return ticket, errors.New("pending conversation does not match agy resume generation")
+		}
+		markMintReady(&record, ticket)
+		if err := WriteConversation(root, lease, record); err != nil {
+			return ticket, err
+		}
 	} else if record.State != CaptureReady || record.Identity.Provider != ticket.Provider || record.Identity.ID != ticket.ConversationID {
 		return ticket, errors.New("ready conversation does not match agy resume target")
 	}
@@ -1255,8 +1264,7 @@ func acknowledgeAgyResume(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 }
 
 func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
-	// A mint ticket without a backend identity keeps the commands
-	// identity.
+	// A ticket without a backend identity keeps the commands identity.
 	backend, profile := ticket.Backend, ticket.Profile
 	if backend == "" {
 		backend, profile = CommandsBackendName, CommandsProfile().Identity()
@@ -1704,7 +1712,7 @@ func AwaitParentLaunch(root *fsq.DeliveryRoot, nonce string) error {
 }
 
 // RevertExecution records a provider exec failure. It demotes only a ready
-// mint generation created by this exact ticket; an older resumed identity is
+// generation created by this exact ticket; an older resumed identity is
 // retained.
 func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
@@ -1722,7 +1730,7 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 		}
 		return fmt.Errorf("execution ticket nonce mismatch")
 	}
-	if ticket.Mode == AdapterModeMint {
+	if ticket.Mode == AdapterModeMint || (ticket.Mode == AdapterModeCapture && ticket.Provider == AgyProvider && !ticket.PreSpawnAcquire && ticket.State == ExecutionAcknowledged) {
 		record, loadErr := LoadConversation(root, handle)
 		if loadErr != nil {
 			return loadErr
@@ -1735,8 +1743,9 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 				return err
 			}
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
-			ticket.ProviderProcess, ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = nil, nil, ""
+		process, identity := ticket.ExecutionProcess, ticket.LauncherExecutableIdentity
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
+			ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = process, identity
 		})
 		return err
 	}
@@ -1752,11 +1761,7 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 			_, err = CompareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionIdentityAcquired, "spawn_failed")
 			return err
 		}
-		from := ExecutionSpawnAttempted
-		if ticket.Provider == AgyProvider && ticket.State == ExecutionAcknowledged {
-			from = ExecutionAcknowledged
-		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionSpawnAttempted, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) {
 			ticket.ProviderProcess = nil
 		})
 		return err

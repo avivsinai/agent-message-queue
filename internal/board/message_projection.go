@@ -9,6 +9,13 @@ import (
 // The publisher that writes Derived also verifies and restores optional
 // envelope fields. Older references can have timers or notify only in evidence.
 func (s Snapshot) messageEnvelope(key string) Message {
+	m, _ := s.messageEnvelopeResult(key)
+	return m
+}
+
+// messageEnvelopeResult preserves the projection's error reporting while
+// letting a retained reader distinguish evidence from a failed read.
+func (s Snapshot) messageEnvelopeResult(key string) (Message, error) {
 	m, ok := s.Messages[key]
 	if !ok && s.watch != nil {
 		ctx := context.Background()
@@ -20,17 +27,21 @@ func (s Snapshot) messageEnvelope(key string) Message {
 			if s.evidence != nil && s.evidence.err == nil {
 				s.evidence.err = err
 			}
-			return Message{}
+			return Message{}, err
 		}
 		// Project the same bodyless row and saved summary as a retained
 		// full publication. Text reads open their own verified evidence.
 		m.Body = ""
-		return m
+		return m, nil
 	}
 	if s.evidence != nil && m.Derived == nil {
-		return s.verifiedMessage(key)
+		m, ok := s.verifiedMessageStatus(key)
+		if !ok {
+			return m, s.evidence.err
+		}
+		return m, nil
 	}
-	return m
+	return m, nil
 }
 
 func (s Snapshot) messageDerived(key string) MessageDerived {

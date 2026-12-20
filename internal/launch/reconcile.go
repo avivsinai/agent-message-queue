@@ -295,7 +295,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			continue
 		}
 		adapter := request.Adapters[agent.Adapter]
-		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 			result.Agents = append(result.Agents, AgentReconcileResult{
 				Handle: agent.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: NativeAdoptionUnsupported,
 			})
@@ -1811,7 +1811,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 				continue
 			}
 			nativeSelections[key] = cfg.Handle
-			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, NativeAdoptionUnsupported
 				result.Agents = append(result.Agents, item)
 				continue
@@ -1928,7 +1928,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			if !capabilities.Resume {
 				err, capabilityRefusal = errors.New(resumeReason), resumeReason
 			} else {
-				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, request.NativeConversationInspectors)
+				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, capabilities.ProviderVersion, request.NativeConversationInspectors)
 				if err == nil {
 					disposition, adopted = DispositionResumed, true
 				}
