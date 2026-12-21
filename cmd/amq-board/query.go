@@ -15,6 +15,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
+var queryCommands = []string{"review-models", "reviewer-capacity", "stale-settled"}
+
 func runBoardQuery(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(os.Stderr, "Usage: amq-board query <review-models|reviewer-capacity|stale-settled> --root DIR [options]")

@@ -689,6 +689,29 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		}
 		return privacyCommandSpec{args: []string{child}, exit: []int{0, 1, exitActionRequired}, json: true}, true
 	}
+	if name == "query" && child != "" {
+		switch child {
+		case "review-models":
+			return privacyCommandSpec{
+				args:     []string{child, "--root", p.store.BaseRoot},
+				stdin:    `[{"session":"owner","handle":"worker","at":"2026-01-01T00:00:00Z"}]`,
+				exit:     []int{0},
+				expected: `"events"`,
+			}, true
+		case "reviewer-capacity":
+			return privacyCommandSpec{
+				args:     []string{child, "--root", p.store.BaseRoot},
+				exit:     []int{0},
+				expected: `"stations"`,
+			}, true
+		case "stale-settled":
+			return privacyCommandSpec{
+				args:     []string{child, "--root", p.store.BaseRoot, "--me", "worker", "--session", "owner", "--target-root", filepath.Join(p.store.BaseRoot, "owner"), "--dry-run"},
+				exit:     []int{0},
+				expected: `"candidates"`,
+			}, true
+		}
+	}
 	task := p.taskID("A task")
 	common := privacyCommandSpec{exit: []int{0}, allowEmpty: true}
 	switch name {
@@ -722,6 +745,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.args, common.expected = []string{"--home", p.claudeHome, "--list", "privacy-secondary-list"}, `"claude"`
 	case "catalogue":
 		common.expected = "Native goal"
+	case "query":
+		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board query", false
 	default:
 		return privacyCommandSpec{}, false
 	}
@@ -1013,6 +1038,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		nested := []string{""}
 		if name == "service" {
 			nested = append(nested, serviceCommands...)
+		}
+		if name == "query" {
+			nested = append(nested, queryCommands...)
 		}
 		for _, child := range nested {
 			spec, known := sweep.commandSpec(name, child)
