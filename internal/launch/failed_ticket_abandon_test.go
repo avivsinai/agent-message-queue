@@ -4,6 +4,7 @@ package launch
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -166,6 +167,144 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	}
 }
 
+// Regression (#2796 review N1 coverage): each of the two tmux settling-resume
+// artifact-admission calls is pinned independently. The dry-run row exercises
+// only the pre-dry-run check; the preflight row progresses artifacts after the
+// pre-lock check passes, so only the under-lock recheck can catch them.
+func TestSettlingAbsentArtifactAdmissionCalls(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		dryRun    bool
+		preflight bool
+	}{
+		{name: "pre_dry_run_check", dryRun: true},
+		{name: "under_lock_recheck", preflight: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+			dir, err := closeStateDir(f.req.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writeLastClose(dir, testLaunchNonce); err != nil {
+				t.Fatal(err)
+			}
+			_ = dir.Close()
+			_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+				t.Fatal(err)
+			}
+			var nonce string
+			f.onRespawn = func(pane, n string) string {
+				v := f.panes[pane]
+				v.generation, v.dead, v.deadTime = n, true, "99999"
+				nonce = n
+				return "dispatched"
+			}
+			if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
+				t.Fatalf("initial replacement = %+v", res)
+			}
+			retained, err := LoadExecutionTicket(f.req.Root, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Crash after the settling journal is written.
+			f.panes["%11"] = &tmuxSeatView{
+				session: "$1", window: "@1", pane: "%11", handle: "coder",
+				layout: testLaunchNonce, generation: nonce, epoch: "1",
+				serverPID: f.holder.PID, dead: true, deadTime: "99999",
+			}
+			crashReq := f.req
+			crashReq.AbandonFailed = true
+			crashReq.CrashHook = func(stage string) error {
+				if stage == "seat_settling_journal_written" {
+					return errors.New("injected settling crash")
+				}
+				return nil
+			}
+			if crashed := ReplaceSeat(crashReq); crashed.ExitCode == 0 || crashed.Reason != "crash_injected" || !journalPresent(f.req.Root) {
+				t.Fatalf("injected settling crash = %+v", crashed)
+			}
+
+			paneBefore := *f.panes["%11"]
+			conversationPath := filepath.Join(f.req.Root.Base(), conversationDir, "coder.json")
+			conversationBefore, err := os.ReadFile(conversationPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			replay := f.req // plain: no AbandonFailed, journal carries Abandon disposition.
+			replay.DryRun = row.dryRun
+			if row.preflight {
+				// Progress artifacts under the lease, after the pre-lock check.
+				replay.Preflight = func() error {
+					progressed := progressedSettlingTicket(t, f.req, retained)
+					data, err := json.MarshalIndent(progressed, "", "  ")
+					if err != nil {
+						return err
+					}
+					_, err = f.req.Root.WriteFileAtomic(executionDirectory, "coder.json", append(data, '\n'), 0o600)
+					return err
+				}
+			} else {
+				writeProgressedSettlingTicket(t, f.req, retained)
+			}
+
+			got := ReplaceSeat(replay)
+			if got.ExitCode != 6 || got.Reason != "seat_rollback_conflict" {
+				t.Fatalf("progressed replay = %+v, want seat_rollback_conflict", got)
+			}
+			if paneAfter := f.panes["%11"]; paneAfter == nil || *paneAfter != paneBefore {
+				t.Fatalf("pane changed during refused replay")
+			}
+			conversationAfter, err := os.ReadFile(conversationPath)
+			if err != nil || !bytes.Equal(conversationBefore, conversationAfter) {
+				t.Fatalf("conversation changed during refused replay: %v", err)
+			}
+		})
+	}
+}
+
+// progressedSettlingTicket builds a real progressed (pending, non-failed)
+// ticket for the settling generation, making resume artifacts inadmissible.
+func progressedSettlingTicket(t *testing.T, req SeatReplaceRequest, retained ExecutionTicket) ExecutionTicket {
+	t.Helper()
+	progressed, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
+		Provider: ClaudeProvider, ConversationID: retained.ConversationID,
+		ProjectRoot: req.ProjectRoot, SessionRoot: req.Root.Base(), Cwd: req.ProjectRoot,
+		ProviderExecutable: retained.ProviderExecutable, AMQExecutable: req.AMQPath,
+		TargetArgv: []string{retained.ProviderExecutable}, Backend: LauncherTMux, Profile: retained.Profile,
+		DeclaredInputs: declaredConversationInputs(nil, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return progressed
+}
+
+// writeProgressedSettlingTicket persists the progressed ticket under a fresh lease.
+func writeProgressedSettlingTicket(t *testing.T, req SeatReplaceRequest, retained ExecutionTicket) {
+	t.Helper()
+	progressed := progressedSettlingTicket(t, req, retained)
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(req.Root, lease, progressed); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func makePreAckCaptureFailure(t *testing.T, req SeatReplaceRequest, handle string) ExecutionTicket {
 	t.Helper()
 	ticket, err := LoadExecutionTicket(req.Root, handle)
@@ -226,16 +365,10 @@ func TestPreAckCaptureArgvFailureNeedsConsent(t *testing.T) {
 	beforeBinding, _ := LoadBinding(f.req.Root)
 	beforeConv, _ := LoadConversation(f.req.Root, "coder")
 	delete(f.panes, "%11")
-	abandon := f.req
-	abandon.AbandonFailed = true
-	abandon.DryRun = true
-	explicit := ReplaceSeat(abandon)
-	t.Logf("explicit abandoned-pane abandon=%+v", explicit)
 	plain := ReplaceSeat(f.req)
 	after, afterErr := LoadExecutionTicket(f.req.Root, "coder")
 	afterConv, _ := LoadConversation(f.req.Root, "coder")
 	afterBinding, _ := LoadBinding(f.req.Root)
-	t.Logf("plain=%+v ticket_after=%+v ticket_err=%v conversation_after=%+v binding_changed=%v", plain, after, afterErr, afterConv, !reflect.DeepEqual(beforeBinding, afterBinding))
 	if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 		t.Errorf("plain rerun = %+v, want refusal", plain)
 	}

@@ -1625,7 +1625,7 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}

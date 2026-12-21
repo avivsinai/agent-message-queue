@@ -1061,8 +1061,8 @@ func (systemPreSpawnIdentityAcquirer) Acquire(ticket ExecutionTicket, stderrOutp
 type prepareExecutionHook func(string) error
 
 // PrepareExecution performs the final envelope check and durable execution
-// acknowledgement under the exact launch nonce and handle lock. Provider
-// terminal diagnostics stay internal to this API.
+// acknowledgement under the exact launch nonce and handle lock. It cannot
+// receive operator-only provider terminal diagnostics.
 func PrepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope) (ticket ExecutionTicket, returnErr error) {
 	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, nil)
 }
@@ -1146,6 +1146,17 @@ func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTic
 	return errors.Join(argvErr, fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State))
 }
 
+// recordPrepareArgvFailure keeps the public FailExecutionArgv contract (nil
+// after a durable record) out of prepare: prepare must still fail. Success
+// yields the typed argv error; a record failure yields a non-argv error so
+// the CLI reports action-required.
+func recordPrepareArgvFailure(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, resolveErr error) error {
+	if err := failExecutionArgv(root, lease, ticket, resolveErr); err != nil {
+		return fmt.Errorf("record managed launch spawn failure: %w", err)
+	}
+	return &ArgvResolutionError{Err: resolveErr}
+}
+
 func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
 	if err != nil {
@@ -1173,7 +1184,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	if ticket.State == ExecutionPending {
 		_, resolveErr = resolveExecutionArgv(ticket, envelope.Environment, false)
 		if resolveErr != nil {
-			return ticket, failExecutionArgv(root, lease, ticket, resolveErr)
+			return ticket, recordPrepareArgvFailure(root, lease, ticket, resolveErr)
 		}
 	}
 	if seat := ticket.seatExecution(); seat != nil {
@@ -1205,7 +1216,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 				var resolveErr error
 				_, resolveErr = resolveExecutionArgv(acquired, envelope.Environment, resolveStartup)
 				if resolveErr != nil {
-					return failExecutionArgv(root, lease, acquired, resolveErr)
+					return recordPrepareArgvFailure(root, lease, acquired, resolveErr)
 				}
 				return nil
 			})
@@ -1860,12 +1871,14 @@ func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonc
 		if !preserveLauncherProof {
 			process, identity = nil, ""
 		}
-		from := ExecutionAcknowledged
-		if ticket.State == ExecutionPending {
-			// Argv resolution fails before acknowledgement; no exec happened.
-			from = ExecutionPending
+		if ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed" {
+			// Second argv/exec failure on the same generation: already recorded.
+			return nil
 		}
-		_, err = compareAndSwapExecutionTicket(root, lease, handle, from, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
+		if ticket.State != ExecutionAcknowledged && ticket.State != ExecutionPending && ticket.State != ExecutionSpawnAttempted {
+			return fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State)
+		}
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
 			ticket.ExecutionProcess, ticket.LauncherExecutableIdentity = process, identity
 		})
 		return err

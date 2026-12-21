@@ -1222,7 +1222,7 @@ func FailedSeatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool 
 }
 
 func stagedSeatTicketPending(ticket ExecutionTicket, seatNonce string) bool {
-	return ticket.LaunchNonce == seatNonce && ticket.State == ExecutionPending
+	return ticket.LaunchNonce == seatNonce && ticket.State == ExecutionPending && ticket.Reason != "spawn_failed"
 }
 
 func seatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool {

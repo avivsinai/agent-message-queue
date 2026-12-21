@@ -85,7 +85,7 @@ func runLaunchExec(args []string) error {
 	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {
 		if launch.IsArgvResolutionError(err) {
-			if failed, loadErr := launch.LoadExecutionTicket(root, *handleFlag); loadErr != nil || (!launch.FailedSeatTicketAbandonable(failed, *nonceFlag) && !launch.ArgvResolutionFailed(failed, *nonceFlag)) {
+			if failed, loadErr := launch.LoadExecutionTicket(root, *handleFlag); loadErr != nil || !launch.FailedSeatTicketAbandonable(failed, *nonceFlag) {
 				return ActionRequiredError("recover managed launch spawn failure: %v", errors.Join(err, loadErr))
 			}
 			return WithExitCode(ExitError, err)
