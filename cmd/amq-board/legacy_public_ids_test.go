@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -20,6 +22,25 @@ func legacyNativeAliasForTest(raw string) (string, bool) {
 	namespace := rest[:separator]
 	sum := sha256.Sum256([]byte("container\x00" + source + "\x00" + namespace))
 	return source + ":" + hex.EncodeToString(sum[:6]) + rest[separator:], true
+}
+
+var (
+	legacyAliasCoverage   = map[string]bool{}
+	legacyAliasCoverageMu sync.Mutex
+)
+
+func checkLegacyAliasCoverage() error {
+	legacyAliasCoverageMu.Lock()
+	defer legacyAliasCoverageMu.Unlock()
+	if len(legacyAliasCoverage) == 0 {
+		return nil
+	}
+	for _, source := range []string{"claude-tasks", "codex-goals"} {
+		if !legacyAliasCoverage[source] {
+			return errors.New("no " + source + " legacy alias checked")
+		}
+	}
+	return nil
 }
 
 func testLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
@@ -63,11 +84,12 @@ func testLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
 			checked[source] = true
 		}
 	}
-	for _, source := range []string{selectedSource} {
-		if !checked[source] {
-			t.Errorf("no %s legacy alias checked", source)
-		}
+	if !checked[selectedSource] {
+		t.Errorf("no %s legacy alias checked", selectedSource)
 	}
+	legacyAliasCoverageMu.Lock()
+	legacyAliasCoverage[selectedSource] = true
+	legacyAliasCoverageMu.Unlock()
 }
 
 func TestLegacyTaskRefreshCommandFindsCurrentAliasForClaude(t *testing.T) {

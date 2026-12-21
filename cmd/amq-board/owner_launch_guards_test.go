@@ -64,6 +64,7 @@ func TestOwnerDispatchRefusalReportsValidatorSubprocessFailure(t *testing.T) {
 }
 
 func TestSubmitOwnerLaunchRefusesLiveUnboundSessionBeforeRunner(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "single_launch_worker", func(f *answerFixture) { f.useAMQRead = true })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -143,6 +144,7 @@ func main() {
 }
 
 func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -208,6 +210,7 @@ func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
 }
 
 func TestSubmitOwnerLaunchRefusesEndedRequest(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -223,6 +226,7 @@ func TestSubmitOwnerLaunchRefusesEndedRequest(t *testing.T) {
 }
 
 func TestSubmitOwnerLaunchRefusesSeatPinnedAuthority(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "worker" })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {

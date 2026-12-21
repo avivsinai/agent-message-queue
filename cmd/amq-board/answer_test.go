@@ -449,6 +449,7 @@ func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 }
 
 func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","obligation_max_age":"1ns"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -485,6 +486,7 @@ func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
 }
 
 func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "asker" })
 	page := httptest.NewRecorder()
 	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
@@ -583,6 +585,7 @@ func testOwnerAnswerReportsValidatorFailure(t *testing.T, name, mode, want strin
 }
 
 func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = thread.HumanHandle })
 	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
 	if w.Code != http.StatusOK {
@@ -596,38 +599,48 @@ func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
 // A browser answer is delivered through the original reply route, including
 // a free answer outside the options the asker offered.
 func TestOwnerAnswerDeliversInTheOriginalThreadOption(t *testing.T) {
-	testOwnerAnswerDeliversInTheOriginalThread(t, 0)
+	t.Parallel()
+	testOwnerAnswerDeliversInTheOriginalThread(t, "option")
 }
 func TestOwnerAnswerDeliversInTheOriginalThreadOwnWords(t *testing.T) {
-	testOwnerAnswerDeliversInTheOriginalThread(t, 1)
+	t.Parallel()
+	testOwnerAnswerDeliversInTheOriginalThread(t, "own words")
 }
 func TestOwnerAnswerDeliversInTheOriginalThreadLong(t *testing.T) {
-	testOwnerAnswerDeliversInTheOriginalThread(t, 2)
+	t.Parallel()
+	testOwnerAnswerDeliversInTheOriginalThread(t, "long answer")
 }
 func TestOwnerAnswerDeliversInTheOriginalThreadExactLimit(t *testing.T) {
-	testOwnerAnswerDeliversInTheOriginalThread(t, 3)
+	t.Parallel()
+	testOwnerAnswerDeliversInTheOriginalThread(t, "exact byte limit")
 }
 func TestOwnerAnswerDeliversInTheOriginalThreadEscapedLimit(t *testing.T) {
-	testOwnerAnswerDeliversInTheOriginalThread(t, 4)
+	t.Parallel()
+	testOwnerAnswerDeliversInTheOriginalThread(t, "escaped text at byte limit")
 }
 func TestOwnerAnswerDeliversInTheOriginalThreadDisconnect(t *testing.T) {
-	testOwnerAnswerDeliversInTheOriginalThread(t, 5)
+	t.Parallel()
+	testOwnerAnswerDeliversInTheOriginalThread(t, "disconnect")
 }
 
-func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected int) {
-	exe := buildAnswerCLI(t)
-	for i, tc := range []struct{ name, field, body string }{
+func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected string) {
+	t.Helper()
+	if selected == "disconnect" {
+		testOwnerAnswerDisconnect(t)
+		return
+	}
+	for _, tc := range []struct{ name, field, body string }{
 		{"option", "option", "Later"},
 		{"own words", "text", "@neither: choose another time"},
 		{"long answer", "text", strings.Repeat("x", 5<<10)},
 		{"exact byte limit", "text", strings.Repeat("x", 64<<10)},
 		{"escaped text at byte limit", "text", strings.Repeat("\x01", 64<<10)},
 	} {
-		if i != selected {
+		if tc.name != selected {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			f := newAnswerFixture(t, exe, "")
+			f := newAnswerFixture(t, buildAnswerCLI(t), "")
 			body, err := json.Marshal(tc.body)
 			if err != nil {
 				t.Fatal(err)
@@ -647,34 +660,37 @@ func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected int) {
 			}
 		})
 	}
+}
+
+func testOwnerAnswerDisconnect(t *testing.T) {
+	t.Helper()
 	// Security review of x36b.1 observed a disconnected browser killing
 	// the reply process before it could write the owner's outbox.
-	if selected == 5 {
-		t.Run("disconnect after dispatch", func(t *testing.T) {
-			ctx, disconnect := context.WithCancel(t.Context())
-			defer disconnect()
-			started := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { disconnect() }))
-			defer started.Close()
-			f := newAnswerFixture(t, exe, started.URL)
-			req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`).WithContext(ctx)
-			w := f.serve(req)
-			answers := f.answers(t)
-			var sent []thread.Entry
-			raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "owner"), "--id", "publish", "--agents", "user", "--json")
-			if err := json.Unmarshal(raw, &sent); err != nil {
-				t.Fatal(err)
-			}
-			sent = slices.DeleteFunc(sent, func(e thread.Entry) bool { return e.Kind != "answer" })
-			if ctx.Err() == nil || w.Code != 200 || len(answers) != 1 || len(sent) != 1 || sent[0].ID != answers[0].ID {
-				t.Fatalf("disconnect at reply start: HTTP %d, asker inbox %d, owner outbox %d", w.Code, len(answers), len(sent))
-			}
-		})
-	}
+	t.Run("disconnect after dispatch", func(t *testing.T) {
+		ctx, disconnect := context.WithCancel(t.Context())
+		defer disconnect()
+		started := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { disconnect() }))
+		defer started.Close()
+		f := newAnswerFixture(t, buildAnswerCLI(t), started.URL)
+		req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`).WithContext(ctx)
+		w := f.serve(req)
+		answers := f.answers(t)
+		var sent []thread.Entry
+		raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "owner"), "--id", "publish", "--agents", "user", "--json")
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			t.Fatal(err)
+		}
+		sent = slices.DeleteFunc(sent, func(e thread.Entry) bool { return e.Kind != "answer" })
+		if ctx.Err() == nil || w.Code != 200 || len(answers) != 1 || len(sent) != 1 || sent[0].ID != answers[0].ID {
+			t.Fatalf("disconnect at reply start: HTTP %d, asker inbox %d, owner outbox %d", w.Code, len(answers), len(sent))
+		}
+	})
 }
 
 // An overrule is a todo on the original decision, delivered to its decider.
 // A second click resolves the same record under the action lock and refuses.
 func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Replied != "" {
 		t.Fatalf("decided fixture = %+v", f.model.Inbox.Decided)
@@ -710,56 +726,62 @@ func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
 
 // Acceptance of agent-message-queue-x36b.20: a base-root decision had no
 // overrule, and ordinary owner answers shared the missing requester route.
-func TestOwnerAnswerWorksInBaseRoot(t *testing.T) { testOwnerAnswerAndOverruleWorkInBaseRoot(t, false) }
+func TestOwnerAnswerWorksInBaseRoot(t *testing.T) {
+	t.Parallel()
+	testOwnerAnswerAndOverruleWorkInBaseRoot(t, false)
+}
 func TestOwnerOverruleWorksInBaseRoot(t *testing.T) {
+	t.Parallel()
 	testOwnerAnswerAndOverruleWorkInBaseRoot(t, true)
 }
-func testOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T, selected bool) {
-	exe := buildAnswerCLI(t)
-	for _, decision := range []bool{selected} {
-		t.Run(map[bool]string{false: "answer", true: "overrule"}[decision], func(t *testing.T) {
-			f := newAnswerFixtureMode(t, exe, "", decision, true, "")
-			action, option := "answer", "Later"
-			if decision {
-				action, option = "overrule", "Today"
-				if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].NoOverrule != "" {
-					t.Fatalf("base record has no overrule: %+v", f.model.Inbox.Decided)
-				}
-			}
-			good := `{"action":"` + action + `","item":"$ITEM","option":"` + option + `"}`
-			req := f.request(good)
-			req.Header.Del("X-AMQ-Write-Token")
-			if w := f.serve(req); w.Code != 403 {
-				t.Fatalf("missing token HTTP %d", w.Code)
-			}
-			if w := f.serve(f.request(good)); w.Code != 200 {
-				t.Fatalf("%s HTTP %d: %s", action, w.Code, w.Body.String())
-			}
-			var replies []thread.Entry
-			if decision {
-				var entries []thread.Entry
-				raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
-				if err := json.Unmarshal(raw, &entries); err != nil {
-					t.Fatal(err)
-				}
-				for _, e := range entries {
-					if e.Kind == "todo" {
-						replies = append(replies, e)
-					}
-				}
-			} else {
-				replies = f.answers(t)
-			}
-			if len(replies) != 1 || replies[0].Thread != "publish" || !slices.Equal(replies[0].Refs, []string{f.opener}) {
-				t.Fatalf("base-root replies %+v", replies)
-			}
-			if decision {
-				if w := f.serve(f.request(good)); w.Code != 409 {
-					t.Fatalf("second overrule HTTP %d", w.Code)
-				}
-			}
-		})
+func testOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T, decision bool) {
+	t.Helper()
+	name := "answer"
+	if decision {
+		name = "overrule"
 	}
+	t.Run(name, func(t *testing.T) {
+		f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", decision, true, "")
+		action, option := "answer", "Later"
+		if decision {
+			action, option = "overrule", "Today"
+			if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].NoOverrule != "" {
+				t.Fatalf("base record has no overrule: %+v", f.model.Inbox.Decided)
+			}
+		}
+		good := `{"action":"` + action + `","item":"$ITEM","option":"` + option + `"}`
+		req := f.request(good)
+		req.Header.Del("X-AMQ-Write-Token")
+		if w := f.serve(req); w.Code != 403 {
+			t.Fatalf("missing token HTTP %d", w.Code)
+		}
+		if w := f.serve(f.request(good)); w.Code != 200 {
+			t.Fatalf("%s HTTP %d: %s", action, w.Code, w.Body.String())
+		}
+		var replies []thread.Entry
+		if decision {
+			var entries []thread.Entry
+			raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
+			if err := json.Unmarshal(raw, &entries); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if e.Kind == "todo" {
+					replies = append(replies, e)
+				}
+			}
+		} else {
+			replies = f.answers(t)
+		}
+		if len(replies) != 1 || replies[0].Thread != "publish" || !slices.Equal(replies[0].Refs, []string{f.opener}) {
+			t.Fatalf("base-root replies %+v", replies)
+		}
+		if decision {
+			if w := f.serve(f.request(good)); w.Code != 409 {
+				t.Fatalf("second overrule HTTP %d", w.Code)
+			}
+		}
+	})
 }
 
 // A reciprocal peer decision has a different project root even when its
@@ -813,13 +835,28 @@ func sendPeerDecisionForOwner(t *testing.T, project, base string, runner execRun
 // Acceptance of agent-message-queue-x36b.21, from the post-merge board audit
 // 1715_sibling_handle_in_same_thread: every route verifies and answers the
 // original decider, not a same-named handle that received other thread mail.
-func TestOverruleFindsTheDeciderNamedSession(t *testing.T)   { testOverruleFindsTheDecider(t, 0) }
-func TestOverruleFindsTheDeciderSibling(t *testing.T)        { testOverruleFindsTheDecider(t, 1) }
-func TestOverruleFindsTheDeciderMultiRecipient(t *testing.T) { testOverruleFindsTheDecider(t, 2) }
-func TestOverruleFindsTheDeciderBaseRoot(t *testing.T)       { testOverruleFindsTheDecider(t, 3) }
-func TestOverruleFindsTheDeciderPeerProject(t *testing.T)    { testOverruleFindsTheDecider(t, 4) }
-func testOverruleFindsTheDecider(t *testing.T, selected int) {
-	for i, tc := range []struct {
+func TestOverruleFindsTheDeciderNamedSession(t *testing.T) {
+	t.Parallel()
+	testOverruleFindsTheDecider(t, "named_session")
+}
+func TestOverruleFindsTheDeciderSibling(t *testing.T) {
+	t.Parallel()
+	testOverruleFindsTheDecider(t, "sibling_session")
+}
+func TestOverruleFindsTheDeciderMultiRecipient(t *testing.T) {
+	t.Parallel()
+	testOverruleFindsTheDecider(t, "multi_recipient")
+}
+func TestOverruleFindsTheDeciderBaseRoot(t *testing.T) {
+	t.Parallel()
+	testOverruleFindsTheDecider(t, "base_root")
+}
+func TestOverruleFindsTheDeciderPeerProject(t *testing.T) {
+	t.Parallel()
+	testOverruleFindsTheDecider(t, "peer_project")
+}
+func testOverruleFindsTheDecider(t *testing.T, selected string) {
+	for _, tc := range []struct {
 		name         string
 		expectedRoot func(*answerFixture) string
 	}{
@@ -829,7 +866,7 @@ func testOverruleFindsTheDecider(t *testing.T, selected int) {
 		{"base_root", func(f *answerFixture) string { return f.rootDir }},
 		{"peer_project", func(f *answerFixture) string { return filepath.Join(f.projectDir, "peer", ".agent-mail", "owner") }},
 	} {
-		if i != selected {
+		if tc.name != selected {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -869,6 +906,7 @@ func testOverruleFindsTheDecider(t *testing.T, selected int) {
 // Regression from the post-merge audit 1713_receipt_belongs_to_exact_answer,
 // agent-message-queue-x36b.22: only a receipt for the answer itself proves read.
 func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
 	send := func(body string) string {
@@ -919,6 +957,7 @@ func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 // A descendant overrule carries the first decision in its inherited refs.
 // The first decision's click must still pass the source-of-record recheck.
 func TestOwnerOverruleRecheckUsesDirectParent(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t), func(f *answerFixture) {
 		var second struct{ ID string }
 		raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Descendant chose Later", "--thread", "publish", "--refs", f.opener, "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json")
@@ -958,6 +997,7 @@ func TestOwnerOverruleRecheckUsesDirectParent(t *testing.T) {
 // Store-gate review: a live quiet-watch stamp authorizes the same fresh read
 // the page offers, not a new answer on missing or foreign evidence.
 func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -987,9 +1027,11 @@ func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
 // refuses transport, authority, and shape cases; the overrule face refuses
 // decision cases. One table, one "delivered nothing" check per mode.
 func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
+	t.Parallel()
 	testOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t, false)
 }
 func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
+	t.Parallel()
 	testOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t, true)
 }
 func testOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T, answer bool) {
@@ -1132,6 +1174,7 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 // The page renders live controls only with authority and keeps the copy
 // commands as its static fallback.
 func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].ID == f.key || strings.Contains(f.model.Inbox.Decided[0].ID, f.rootDir) {
 		t.Fatal("decision fixture did not project an opaque public selection key")
@@ -1163,6 +1206,7 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 }
 
 func TestOwnerAnswerOneWayRefusesUnsignedRequests(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
 	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
 		t.Fatalf("unsigned one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
@@ -1173,6 +1217,7 @@ func TestOwnerAnswerOneWayRefusesUnsignedRequests(t *testing.T) {
 }
 
 func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
 	if len(f.model.Inbox.Items) != 1 || f.model.Inbox.Items[0].Door != board.DoorOneWay {
 		t.Fatalf("one-way fixture did not project: %+v", f.model.Inbox.Items)
@@ -1280,6 +1325,7 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 }
 
 func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
+	t.Parallel()
 	textFixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
 	textAnswer := board.AnswerRequest{Action: "answer", Item: textFixture.model.Inbox.Items[0].ID, Text: "Later"}
 	textAnswer.SetSignoffProof("", "credential")
@@ -1302,6 +1348,7 @@ func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
 // so the page keeps the item without options and the answer is refused
 // with nothing sent.
 func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
+	t.Parallel()
 	exe := buildAnswerCLI(t)
 	patched := 0
 	f := newAnswerFixture(t, exe, "", func(f *answerFixture) {

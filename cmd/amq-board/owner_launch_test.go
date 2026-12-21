@@ -234,6 +234,7 @@ func TestOwnerLaunchRefusesBaseReservationBeforeReservation(t *testing.T) {
 }
 
 func TestOwnerLaunchLogsIndeterminateResult(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	q := ownerLaunchTestQuestion(board.ActionCloseSession, "A-000000000014", "selected")
 	if _, found, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {

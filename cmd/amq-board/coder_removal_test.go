@@ -23,6 +23,7 @@ import (
 )
 
 func TestCoderRemovalMessagePlan(t *testing.T) {
+	t.Parallel()
 	plan := coderRemovalMessagePlan("/base", "alpha", "worker-1", "captain", "A-12345678-abcdefabcdef")
 	if plan.root != "/base/alpha" || plan.session != "alpha" || plan.thread != "p2p/captain__user" || plan.recipient != "captain" {
 		t.Fatalf("routing = %+v", plan)
@@ -194,6 +195,7 @@ func requireNoCoderRemovalSideEffects(t *testing.T, f *answerFixture, id string)
 }
 
 func TestOwnerCoderRemovalSendsReplaysAndPreservesTeam(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	before, err := team.ReadAll(f.store.BaseRoot)
 	if err != nil {
@@ -262,6 +264,7 @@ func TestOwnerCoderRemovalSendsReplaysAndPreservesTeam(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalNewIDReplacesUndeliveredPendingRequest(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	first := coderRemovalRequest(modelChangeTestID("abcabcabcabc"))
 	if _, replay, err := f.store.ReserveOwnerCoderRemoval(first, currentCoderRemovalScope(t, f)); err != nil || replay {
@@ -317,6 +320,7 @@ func updateCoderRemovalTeamRecord(t *testing.T, f *answerFixture, update func(*t
 }
 
 func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(*testing.T, *answerFixture)
@@ -363,6 +367,7 @@ func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalRechecksRecordLeadAgainstLiveLead(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	q := coderRemovalRequest(modelChangeTestID("abcdabcdabcd"))
 	plan := coderRemovalActionPlan(f.store.BaseRoot, q.Session, q.Handle, "different-lead", q.ActionID)
@@ -373,6 +378,7 @@ func TestOwnerCoderRemovalRechecksRecordLeadAgainstLiveLead(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalRefusesAgentShellAndSeatPin(t *testing.T) {
+	t.Parallel()
 	for _, marker := range sessionguard.AgentSessionMarkers() {
 		t.Run(marker, func(t *testing.T) {
 			t.Parallel()
@@ -393,6 +399,7 @@ func TestOwnerCoderRemovalRefusesAgentShellAndSeatPin(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalTimeoutNeverResends(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -417,6 +424,7 @@ func TestOwnerCoderRemovalTimeoutNeverResends(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalRefusesWhenOldQuestionSearchFails(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	first := coderRemovalRequest(modelChangeTestID("135791357913"))
 	if _, replay, err := f.store.ReserveOwnerCoderRemoval(first, currentCoderRemovalScope(t, f)); err != nil || replay {
@@ -442,6 +450,7 @@ func TestOwnerCoderRemovalRefusesWhenOldQuestionSearchFails(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalRecoversCommittedQuestion(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -470,6 +479,7 @@ func TestOwnerCoderRemovalRecoversCommittedQuestion(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalNewIDRecoversPendingQuestion(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -543,6 +553,7 @@ func TestOwnerCoderRemovalNewGenerationSendsNewQuestion(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalConcurrentRequests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		different bool
@@ -571,6 +582,7 @@ func TestOwnerCoderRemovalConcurrentRequests(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalRoutesEachSessionToItsOwnLead(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	betaRoot := filepath.Join(f.store.BaseRoot, "beta")
 	f.run("init", "--root", betaRoot, "--agents", "beta-lead,beta-1")
@@ -656,6 +668,7 @@ func mutateCoderRemovalJournal(t *testing.T, f *answerFixture, id string, mutate
 }
 
 func TestOwnerCoderRemovalJournalGuardFailuresRefuse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(*testing.T, *answerFixture)
@@ -743,6 +756,7 @@ func TestOwnerCoderRemovalJournalGuardFailuresRefuse(t *testing.T) {
 
 // Regression: PR #2213 review, a sent result must keep its reservation identity.
 func TestOwnerCoderRemovalSentResultActionIDMustMatch(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	id := modelChangeTestID("456745674566")
 	mutateCoderRemovalJournal(t, f, id, func(record *board.OwnerActionRecord) {
@@ -756,6 +770,7 @@ func TestOwnerCoderRemovalSentResultActionIDMustMatch(t *testing.T) {
 }
 
 func TestOwnerCoderRemovalCorruptJournalFailsClosed(t *testing.T) {
+	t.Parallel()
 	f := newModelChangeFixture(t)
 	q := coderRemovalRequest(modelChangeTestID("456745674567"))
 	if _, replay, err := f.store.ReserveOwnerCoderRemoval(q, currentCoderRemovalScope(t, f)); err != nil || replay {

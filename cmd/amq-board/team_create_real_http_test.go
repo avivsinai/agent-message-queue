@@ -22,12 +22,12 @@ import (
 // The controller proof replaces only typed launch operations. Queue init,
 // session creation, setup, setup apply, and owner delivery use the real CLI.
 // No provider or terminal process is started.
-func realTeamCreateProof(ctx context.Context, t *testing.T, mode string, fixtureDir string) (serverURL, readToken string) {
+func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (serverURL, readToken string) {
 	t.Helper()
-	return realTeamCreateProofWithFixture(ctx, t, newTeamRealCLIFixture(t), mode, fixtureDir)
+	return realTeamCreateProofWithFixture(ctx, t, newTeamRealCLIFixture(t), fixtureDir)
 }
 
-func realTeamCreateProofWithFixture(ctx context.Context, t *testing.T, f teamRealCLIFixture, mode, fixtureDir string) (serverURL, readToken string) {
+func realTeamCreateProofWithFixture(ctx context.Context, t *testing.T, f teamRealCLIFixture, fixtureDir string) (serverURL, readToken string) {
 	t.Helper()
 	f.state.Input.Results[0].Result.AMQ = &board.AMQContext{Sessions: []board.SessionInfo{{Name: "operations"}}}
 	f.state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}
@@ -132,27 +132,6 @@ func realTeamCreateProofWithFixture(ctx context.Context, t *testing.T, f teamRea
 		}
 		return board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: fmt.Sprintf("A-%08x-%012x", start, n), Payload: string(payload)}
 	}
-	if mode == "choice-only" {
-		choiceOnly := makeRequest("choice-abort", "choice", 1)
-		result := post(choiceOnly, http.StatusConflict)
-		if result.Indeterminate || len(result.Choices) != 1 {
-			t.Fatalf("real required choice = %+v", result)
-		}
-		choiceOnly.Item = result.Choices[0].ActionID
-		choiceOnly.Option = string(launchapi.DecisionAbort)
-		aborted := post(choiceOnly, http.StatusConflict)
-		if aborted.Reason == "" || aborted.Indeterminate || aborted.Replayed {
-			t.Fatalf("real abort = %+v", aborted)
-		}
-		savedAbort, found, err := f.store.LookupOwnerAction(choiceOnly)
-		if err != nil || !found || !savedAbort.Terminal || savedAbort.State != teamRefused {
-			t.Fatalf("saved abort = %+v, found=%t, err=%v", savedAbort, found, err)
-		}
-		if replay := post(choiceOnly, http.StatusConflict); !replay.Replayed || replay.Reason != aborted.Reason {
-			t.Fatalf("abort replay = %+v, first=%+v", replay, aborted)
-		}
-		return
-	}
 	first := makeRequest("alpha-real", "example", 1)
 	firstResult := post(first, http.StatusOK)
 	if firstResult.ID == "" || firstResult.Recipient != "alpha-real-lead" || firstResult.Indeterminate {
@@ -173,6 +152,25 @@ func realTeamCreateProofWithFixture(ctx context.Context, t *testing.T, f teamRea
 	mission, err := f.env.Run.Run(ctx, f.base, []string{"amq", "read", "--root", filepath.Join(f.base, "alpha-real"), "--me", "alpha-real-lead", "--id", firstResult.ID, "--json"})
 	if err != nil || !bytes.Contains(mission, brief[1:len(brief)-1]) {
 		t.Fatalf("real Mission read = %s, error=%v", mission, err)
+	}
+
+	choice := makeRequest("choice-abort", "choice", 2)
+	choiceResult := post(choice, http.StatusConflict)
+	if choiceResult.Indeterminate || len(choiceResult.Choices) != 1 {
+		t.Fatalf("real required choice = %+v", choiceResult)
+	}
+	choice.Item = choiceResult.Choices[0].ActionID
+	choice.Option = string(launchapi.DecisionAbort)
+	aborted := post(choice, http.StatusConflict)
+	if aborted.Reason == "" || aborted.Indeterminate || aborted.Replayed {
+		t.Fatalf("real abort = %+v", aborted)
+	}
+	savedAbort, found, err := f.store.LookupOwnerAction(choice)
+	if err != nil || !found || !savedAbort.Terminal || savedAbort.State != teamRefused {
+		t.Fatalf("saved abort = %+v, found=%t, err=%v", savedAbort, found, err)
+	}
+	if replay := post(choice, http.StatusConflict); !replay.Replayed || replay.Reason != aborted.Reason {
+		t.Fatalf("abort replay = %+v, first=%+v", replay, aborted)
 	}
 
 	plan, err := decodeTeamCreatePlan(firstRecord.Payload, firstRequest, f.store)
@@ -241,14 +239,14 @@ func runRealTeamCLI(ctx context.Context, t *testing.T, f teamRealCLIFixture, arg
 }
 
 func TestTeamCreateRealCLIAndHTTPBrowserFixture(t *testing.T) {
-	if os.Getenv("AMQ_NEWTEAM_BROWSER_FIXTURE_ONLY") != "1" {
-		t.Skip("set AMQ_NEWTEAM_BROWSER_FIXTURE_ONLY=1 to retain browser fixture")
+	if os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR") == "" {
+		t.Skip("set AMQ_NEWTEAM_REAL_PROOF_DIR to retain a real browser fixture")
 	}
 	// Fail inside the real fixture before the package timeout loses the step.
 	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
 	t.Cleanup(cancel)
 	f := newTeamRealCLIFixture(t)
-	realTeamCreateProofWithFixture(ctx, t, f, "fixture-only", f.projects["example"])
+	realTeamCreateProofWithFixture(ctx, t, f, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
 }
 
 func writeTeamProof(t *testing.T, dir, name string, data []byte) {
@@ -288,10 +286,12 @@ func waitForRealTeamBrowser(t *testing.T, dir string) {
 	}
 }
 
-func TestTeamCreateRealCLIAndHTTPCreate(t *testing.T) {
-	realTeamCreateProof(t.Context(), t, "", "")
-}
-
-func TestTeamCreateRealCLIAndHTTPChoice(t *testing.T) {
-	realTeamCreateProof(t.Context(), t, "choice-only", "")
+func TestTeamCreateRealCLIAndHTTP(t *testing.T) {
+	if os.Getenv("AMQ_NEWTEAM_BROWSER_FIXTURE_ONLY") == "1" {
+		t.Skip("serving an already-proven real controller fixture for the browser")
+	}
+	// Fail inside the real fixture before the package timeout loses the step.
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
+	t.Cleanup(cancel)
+	realTeamCreateProof(ctx, t, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
 }

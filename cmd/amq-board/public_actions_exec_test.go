@@ -19,6 +19,7 @@ import (
 // wrote a different queue. Execute the printed text with a poisoned parent
 // routing environment so the command must establish its own route.
 func TestPublicReadCommandsKeepTheirSession(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "worker", "--to", "asker", "--kind", "status", "--notify", "passive", "--thread", "publish", "--body", "Wrong session status")
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Read == nil {
@@ -53,6 +54,7 @@ func TestPublicReadCommandsKeepTheirSession(t *testing.T) {
 }
 
 func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		anotherProject bool
@@ -105,6 +107,7 @@ func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
 }
 
 func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, session string
 		base, foreign bool

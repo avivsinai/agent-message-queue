@@ -16,20 +16,8 @@ import (
 // The printed command's directory is derived from the AMQ root, which may be
 // outside the project. Sync must not authorize bd unless that directory
 // resolves to the same database acquisition.
-func TestBeadCommandsRequireMatchingSyncDirectoryForProjectRoot(t *testing.T) {
-	testBeadCommandsRequireMatchingSyncDirectory(t)
-}
-
-func TestBeadCommandsRequireMatchingSyncDirectoryForExternalRoot(t *testing.T) {
-	testBeadCommandsRequireMatchingSyncDirectory(t)
-}
-
-func TestBeadCommandsRequireMatchingSyncDirectoryForHostileSync(t *testing.T) {
-	testBeadCommandsRequireMatchingSyncDirectory(t)
-}
-
-func testBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
-	selected := map[string]string{"TestBeadCommandsRequireMatchingSyncDirectoryForProjectRoot": "project root", "TestBeadCommandsRequireMatchingSyncDirectoryForExternalRoot": "external root", "TestBeadCommandsRequireMatchingSyncDirectoryForHostileSync": "hostile sync beads environment"}[t.Name()]
+func TestBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
+	t.Parallel()
 	buildAMQTestBinary()
 	bin := t.TempDir()
 	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
@@ -71,9 +59,6 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 		{name: "external root", externalRoot: true},
 		{name: "hostile sync beads environment", hostileSync: true},
 	} {
-		if tc.name != selected {
-			continue
-		}
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
 			home := filepath.Join(work, "home")

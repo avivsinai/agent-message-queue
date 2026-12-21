@@ -42,10 +42,10 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 	}
 }
 
-func testBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T, identities []boardOwnerIdentity) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, identities, 0, 8)
+func testBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T, identityIndices ...int) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, identityIndices, 0, 8)
 }
-func testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t *testing.T, identities []boardOwnerIdentity, firstCommand, lastCommand int) {
+func testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t *testing.T, identityIndices []int, firstCommand, lastCommand int) {
 	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
@@ -89,13 +89,15 @@ func testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t *testing.T, identiti
 		t.Fatalf("run %v: %v", args, err)
 		return -1, ""
 	}
-	if len(identities) == 0 {
-		identities = boardOwnerIdentities(fixture.store.BaseRoot)
+	identities := boardOwnerIdentities(fixture.store.BaseRoot)
+	selected := identities
+	if identityIndices != nil {
+		selected = make([]boardOwnerIdentity, 0, len(identityIndices))
+		for _, index := range identityIndices {
+			selected = append(selected, identities[index])
+		}
 	}
-	if t.Name() == "TestBoardOwnerCommandsEnforceOwnerProofIdentitySessionRoot" {
-		identities = identities[len(identities)-1:]
-	}
-	for _, identity := range identities {
+	for _, identity := range selected {
 		for _, command := range commands[firstCommand:lastCommand] {
 			t.Run(identity.name+"/"+command.name, func(t *testing.T) {
 				freshHome := t.TempDir()
@@ -402,30 +404,38 @@ func boardOwnerTreeDigest(t *testing.T, root string) string {
 }
 
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityCoderPin(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, boardOwnerIdentities(t.TempDir())[:1], 0, 7)
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, []int{0}, 0, 7)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityCoderPinRetro(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, boardOwnerIdentities(t.TempDir())[:1], 7, 8)
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, []int{0}, 7, 8)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityEmptyPin(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[1:2])
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 1)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityNoncanonicalAndClaude(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[2:4])
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 2, 3)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityClaudeChildren(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[4:6])
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 4, 5)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityAgentMarkers(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[6:8])
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 6, 7)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityPiAndAgentPin(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[8:10])
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 8, 9)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentityManaged(t *testing.T) {
-	identities := boardOwnerIdentities(t.TempDir())
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, identities[10:12])
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 10, 11)
 }
 func TestBoardOwnerCommandsEnforceOwnerProofIdentitySessionRoot(t *testing.T) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, nil)
+	t.Parallel()
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 12)
 }

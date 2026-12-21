@@ -69,7 +69,17 @@ func (r privacyMissingBodyRunner) RunLimited(ctx context.Context, dir string, ar
 var (
 	privacyBoardOnce sync.Once
 	privacyBoardExe  string
+	privacyMarkers   = map[string]struct{}{}
+	privacyMarkerMu  sync.Mutex
+	privacySweepRan  bool
+	privacyLeakHits  = map[knownPrivacyLeak]int{}
 )
+
+func addPrivacyMarker(class string) {
+	privacyMarkerMu.Lock()
+	defer privacyMarkerMu.Unlock()
+	privacyMarkers[class] = struct{}{}
+}
 
 func buildPrivacyBoard() string {
 	buildAMQTestBinary()
@@ -649,6 +659,7 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 	t.Helper()
 	face := privacyLeakFace(t.Name())
 	for class, marker := range p.markers {
+		addPrivacyMarker(class)
 		fields := privacyLeakLocations(output, marker, class)
 		if len(fields) == 0 && bytes.Contains(output, []byte(marker)) {
 			fields = []string{"unparsed"}
@@ -658,6 +669,7 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 			if slices.Contains(knownPrivacyLeaks, leak) {
 				p.knownMu.Lock()
 				p.knownHits[leak]++
+				privacyLeakHits[leak]++
 				p.knownMu.Unlock()
 				continue
 			}
@@ -793,11 +805,25 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 	return common, true
 }
 
-func checkCommandRegistry(t *testing.T) {
+var (
+	commandRegistryOnce sync.Once
+	commandRegistryErr  error
+)
+
+func checkCommandRegistryOnce(t *testing.T) {
 	t.Helper()
+	commandRegistryOnce.Do(func() {
+		commandRegistryErr = validateCommandRegistry()
+	})
+	if commandRegistryErr != nil {
+		t.Fatal(commandRegistryErr)
+	}
+}
+
+func validateCommandRegistry() error {
 	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(amqBoardTestPackageDir(), "main.go"), nil, 0)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	live := map[string]bool{}
 	for _, command := range boardCommands {
@@ -827,7 +853,7 @@ func checkCommandRegistry(t *testing.T) {
 				return true
 			})
 			if reads != 1 || dispatches != 1 {
-				t.Errorf("runWithIO reads args[0] %d times through %d dispatches; every live verb must use the one registry", reads, dispatches)
+				return fmt.Errorf("runWithIO reads args[0] %d times through %d dispatches; every live verb must use the one registry", reads, dispatches)
 			}
 		case *ast.GenDecl:
 			for _, spec := range decl.Specs {
@@ -861,16 +887,17 @@ func checkCommandRegistry(t *testing.T) {
 		for _, verb := range strings.Split(fields[1], "|") {
 			verbs++
 			if !live[verb] {
-				t.Errorf("documented verb %q is missing from boardCommands", verb)
+				return fmt.Errorf("documented verb %q is missing from boardCommands", verb)
 			}
 			if verb == "service" && (len(fields) < 3 || !slices.Contains(serviceCommands, fields[2])) {
-				t.Errorf("documented service subcommand is missing from serviceCommands: %q", line)
+				return fmt.Errorf("documented service subcommand is missing from serviceCommands: %q", line)
 			}
 		}
 	}
 	if verbs == 0 {
-		t.Fatal("the CLI usage yielded no live command registrations")
+		return errors.New("the CLI usage yielded no live command registrations")
 	}
+	return nil
 }
 
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiersViews(t *testing.T) {
@@ -902,26 +929,35 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiersLegacy(t *testing.T) {
 }
 
 func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group string) {
+	// The privacy process and fake CLI setup below replace HOME and PATH.
 	fakeTools := t.TempDir()
 	fakeAMQ := "#!/bin/sh\necho 'privacy sweep executed fake PATH amq' >&2\nexit 97\n"
 	if err := os.WriteFile(filepath.Join(fakeTools, "amq"), []byte(fakeAMQ), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fakeTools+string(os.PathListSeparator)+os.Getenv("PATH"))
-	checkCommandRegistry(t)
+	checkCommandRegistryOnce(t)
 	if len(knownPrivacyLeaks) != knownPrivacyLeakEntries {
 		t.Fatalf("known privacy leak count = %d, want %d; shrink the list and its count together", len(knownPrivacyLeaks), knownPrivacyLeakEntries)
 	}
+	selected := false
 	run := func(name string, test func(*testing.T)) {
 		if group == name {
+			selected = true
 			t.Run(name, test)
 		}
 	}
 	sweep := newPrivacySweep(t)
+	privacyMarkerMu.Lock()
+	privacySweepRan = true
+	privacyMarkerMu.Unlock()
 	t.Cleanup(func() {
 		for _, leak := range knownPrivacyLeaks {
-			if sweep.knownHits[leak] == 0 {
-				t.Errorf("stale known privacy leak; delete this ratchet entry: %+v", leak)
+			sweep.knownMu.Lock()
+			hits := sweep.knownHits[leak]
+			sweep.knownMu.Unlock()
+			if hits == 0 {
+				t.Errorf("known privacy leak %+v was not exercised in group %q", leak, group)
 			}
 		}
 	})
@@ -1106,9 +1142,14 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 		}
 	})
 	if group == "commands" || group == "bindings" {
+		selected = true
 		var publicBindingKey string
 		for _, command := range boardCommands {
 			name := command.name
+			isBinding := name == "bind-claude-list" || name == "unbind-claude-list"
+			if (group == "bindings") != isBinding {
+				continue
+			}
 			nested := []string{""}
 			if name == "service" {
 				nested = append(nested, serviceCommands...)
@@ -1325,6 +1366,9 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 		}
 		assertClean := func(label string, output []byte) {
 			t.Helper()
+			for _, class := range []string{"actual-home", "legacy-codex-home", "legacy-account-home", "claude-version", "unbound-list", "native-control"} {
+				addPrivacyMarker(class)
+			}
 			for _, value := range rawValues {
 				if bytes.Contains(output, []byte(value)) {
 					t.Errorf("%s publishes legacy value %q", label, value)
@@ -1383,6 +1427,32 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 			t.Fatalf("worker inbox has no Claude floor notice: %s", delivered)
 		}
 	})
+	if !selected {
+		t.Fatalf("unknown privacy sweep group %q", group)
+	}
+}
+
+func checkPrivacyRatchet() error {
+	privacyMarkerMu.Lock()
+	defer privacyMarkerMu.Unlock()
+	if !privacySweepRan {
+		return nil
+	}
+	for _, leak := range knownPrivacyLeaks {
+		if privacyLeakHits[leak] == 0 {
+			return fmt.Errorf("stale known privacy leak; delete this ratchet entry: %+v", leak)
+		}
+	}
+	for _, marker := range []string{
+		"claude-list", "unbound-list", "codex-thread", "native-session", "conversation-id",
+		"home", "project-dir", "actual-home", "home-folder", "absent-list", "native-gap-injection",
+		"native-control", "legacy-codex-home", "legacy-account-home", "claude-version",
+	} {
+		if _, ok := privacyMarkers[marker]; !ok {
+			return fmt.Errorf("privacy fixture marker %q was not exercised", marker)
+		}
+	}
+	return nil
 }
 
 func privacyFormat(args []string) string {

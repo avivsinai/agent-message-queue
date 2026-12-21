@@ -470,13 +470,18 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 }
 
 func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
-	testTeamNewTrustDriftRefusesBeforeApply(t, 0, 4)
+	// teamNewPreviewFixture calls clearTeamOwnerEnvironment, which uses t.Setenv.
+	testTeamNewTrustDriftRefusesBeforeApply(t,
+		"trust requirement removed", "trust requirement added", "trust question", "executable identity")
 }
 func TestTeamNewTrustDriftRefusesBeforeApplyParticipant(t *testing.T) {
-	testTeamNewTrustDriftRefusesBeforeApply(t, 4, 8)
+	testTeamNewTrustDriftRefusesBeforeApply(t,
+		"wrapper identity", "approvals reviewer", "terminal only reason", "bypass arguments")
 }
-func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, first, last int) {
-	for i, test := range []struct {
+func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, selected ...string) {
+	t.Helper()
+	selectedRows := 0
+	for _, test := range []struct {
 		name, fact          string
 		withoutInitialTrust bool
 		mutate              func(*launchapi.PrepareResultV1, *launchapi.PrepareParticipantDetails)
@@ -505,9 +510,10 @@ func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, first, last int) {
 			participant.BypassArgs = []string{"--changed"}
 		}},
 	} {
-		if i < first || i >= last {
+		if !slices.Contains(selected, test.name) {
 			continue
 		}
+		selectedRows++
 		t.Run(test.name, func(t *testing.T) {
 			fixture, repository, request := teamNewPreviewFixture(t)
 			cfg, _ := loadConfig(fixture.project)
@@ -575,6 +581,9 @@ func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, first, last int) {
 				t.Fatalf("drift result = %+v, apply calls = %d", result, applyCalls)
 			}
 		})
+	}
+	if selectedRows != len(selected) {
+		t.Fatalf("selected %d trust-drift rows, want %d", selectedRows, len(selected))
 	}
 }
 
