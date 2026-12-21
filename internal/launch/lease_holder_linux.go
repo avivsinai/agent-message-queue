@@ -3,8 +3,11 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,17 +27,60 @@ func inspectProcessPlatform(pid int) processInfo {
 		info.InspectError = err
 		return info
 	}
+	return inspectProcessStatAt("/proc", pid, info, data)
+}
+
+func inspectProcessStatAt(proc string, pid int, info processInfo, data []byte) processInfo {
 	token, state, err := linuxProcIdentity(string(data))
 	if err != nil {
 		info.InspectError = err
 		return info
 	}
-	if state == "Z" {
-		info.Running = false
+	if state == "Z" || state == "X" {
+		info.StartToken = token
+		live, err := linuxAnyTaskLive(proc, pid)
+		if err != nil {
+			info.InspectError = err
+			return info
+		}
+		info.Running = live
 		return info
 	}
 	info.StartToken = token
 	return info
+}
+
+func linuxAnyTaskLive(proc string, pid int) (bool, error) {
+	dir, err := os.Open(filepath.Join(proc, strconv.Itoa(pid), "task"))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		entries, err := dir.ReadDir(128)
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			data, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "task", entry.Name(), "stat"))
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return false, err
+			}
+			_, state, err := linuxProcIdentity(string(data))
+			if err != nil {
+				return false, err
+			}
+			if state != "Z" && state != "X" {
+				return true, nil
+			}
+		}
+	}
 }
 
 func linuxProcIdentity(stat string) (startToken string, state string, err error) {
