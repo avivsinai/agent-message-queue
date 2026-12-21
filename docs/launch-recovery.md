@@ -6,10 +6,11 @@ a crash cannot turn that gap into permission to spawn a duplicate layout.
 
 ## Resume after a host reboot
 
-Run `amq launch resume --all --dry-run` to preview saved layouts. Run
-`amq launch resume --all` to start the eligible sessions. Both forms accept
-`--json`, and `amq session list --json` reports reboot eligibility for named
-sessions in the selected base. To start only one current-project session, run
+After a host reboot, run **`amq launch resume --all`** to start every eligible
+session. Add `--dry-run` to preview saved layouts without starting them. Both
+forms accept `--json`, and `amq session list --json` reports reboot eligibility
+and this resume remedy for named sessions in the selected base. To start only
+one current-project session, run
 `amq launch resume --session NAME --if-generation NONCE` with the eligible
 generation from `session list --json`; a changed or ineligible binding exits 6
 without creating a layout. On `outside_session_pin` or

@@ -114,7 +114,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		Conversation:      TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}},
 		sessionLaunchView: sessionLaunchView{CloseOutcome: "already_closed", LaunchState: "Closed", ResumeAction: &pageSessionAction{Session: "beta", Enabled: true}},
 	}}}
-	spec := ViewSpec{ID: "team", Title: "Teams", nav: primaryNav, page: func(_ *pageData, _ Model) any { return view }}
+	spec := ViewSpec{ID: "team", Title: "Teams", route: "teams", nav: primaryNav, page: func(_ *pageData, _ Model) any { return view }}
 	inbox := ViewSpec{ID: "inbox", Title: "Inbox", nav: primaryNav, page: func(_ *pageData, model Model) any { return buildInboxPage(model.Inbox, model.GeneratedAt) }}
 	data := buildPage(Model{}, "")
 	var page bytes.Buffer
@@ -125,7 +125,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	if count := strings.Count(out, `<span class="team-index-state">Closed</span>`); count != 1 {
 		t.Fatalf("Closed index markers = %d, want only the closed team", count)
 	}
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `<nav class="team-index" aria-label="Teams">`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `<span class="team-index-state">Closed</span>`, `id="team/beta" data-team-name="beta" data-team-session="beta">`, `<h2 class="team-session-heading">beta <span class="station-word station-unknown"`} {
+	for _, expected := range []string{`<h1 id="heading-teams" data-team-title>alpha</h1>`, `<nav class="team-index" aria-label="Teams">`, `href="#team%2falpha" data-view-link="teams"`, `href="#team%2fbeta" data-view-link="teams"`, `<span class="team-index-state">Closed</span>`, `id="team/beta" data-team-name="beta" data-team-session="beta">`, `<h2 class="team-session-heading">beta <span class="station-word station-unknown"`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}
@@ -143,9 +143,15 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 			t.Errorf("rendered Team lacks %q", expected)
 		}
 	}
-	for _, forbidden := range []string{"<form", "<button", "Long body <script>", "~/project", "Activity running", "General lead", "No report among the displayed messages.", "/team#", `data-nav-hook="teams"`, `data-team-session="beta" hidden`} {
+	for _, forbidden := range []string{"<form", "Long body <script>", "~/project", "Activity running", "General lead", "No report among the displayed messages.", "/team#", `data-nav-hook="teams"`, `data-team-session="beta" hidden`} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("read-only Team rendered %q", forbidden)
+		}
+	}
+	markup := withoutEmbeddedAssets(out)
+	for _, action := range []string{"data-owner-send-form", "data-launch-start", "data-coder-remove"} {
+		if strings.Contains(markup, action) {
+			t.Errorf("read-only Team rendered owner action %q", action)
 		}
 	}
 	bodyAt := strings.Index(out, "Long body &lt;script&gt;")
@@ -158,7 +164,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 			t.Errorf("rendered owner question lacks %q", raw)
 		}
 	}
-	if strings.Count(out, "<a href=\"#view-inbox\">Answer in the Inbox</a>") != 1 {
+	if strings.Count(out, "<a href=\"#inbox\">Answer in the Inbox</a>") != 1 {
 		t.Fatal("only the waiting question should link to Inbox")
 	}
 	var withoutInbox bytes.Buffer

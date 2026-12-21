@@ -151,7 +151,7 @@ func TestOwnerAuditReviewPageEscapesBodyAndPreservesLines(t *testing.T) {
 			t.Fatalf("unescaped review content: %s", bad)
 		}
 	}
-	if !strings.Contains(text, "First &lt;script&gt;alert(2)&lt;/script&gt;\nSecond line") || !strings.Contains(text, `href="./#view-inbox"`) {
+	if !strings.Contains(text, "First &lt;script&gt;alert(2)&lt;/script&gt;\nSecond line") || !strings.Contains(text, `href="./#inbox"`) {
 		t.Fatalf("review page lost text or navigation: %s", text)
 	}
 	at, err := time.Parse(time.RFC3339Nano, "2026-12-10T03:48:06.553609Z")

@@ -285,9 +285,9 @@ func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
 		pinned.Run = runner
 		live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(t.Context(), fixture.store, pinned), Gate: ownerGate(t.Context(), fixture.store, pinned, nil), Now: time.Now,
 			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-			Build: func(context.Context, board.FileConfig, bool) board.Model { return fixture.model },
+			Build: func(context.Context, board.FileConfig) board.Model { return fixture.model },
 			Logf:  func(format string, args ...any) { fmt.Fprintf(&fixture.log, format, args...) }}
-		live.Refresh(t.Context(), false)
+		live.Refresh(t.Context())
 		handler := live.Handler("read", actionHost)
 		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
 		response := httptest.NewRecorder()

@@ -203,10 +203,6 @@ func TestModelChangeRequestVisibilityAndJournalFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := authenticated.String()
-	start, end := strings.Index(page, `id="view-coders"`), strings.Index(page, `id="view-floor"`)
-	if start < 0 || end <= start || strings.Contains(page[start:end], "data-model-change") {
-		t.Fatal("Coders is no longer read-only")
-	}
 	if !strings.Contains(page, `data-write-token="fixture-authority"`) || strings.Count(page, `class="coders-change-form"`) != 5 {
 		t.Fatalf("declared model choices did not produce only authenticated team controls: %d", strings.Count(page, `class="coders-change-form"`))
 	}
@@ -222,8 +218,8 @@ func TestModelChangeRequestVisibilityAndJournalFailure(t *testing.T) {
 	if !strings.Contains(page, `class="coders-change-form"`) || !strings.Contains(page, `type="submit" hidden`) {
 		t.Fatal("model-change form is not closed initially")
 	}
-	if strings.Count(page[start:end], `<th scope="col">`) != 5 || !strings.Contains(page, `aria-expanded="false"`) {
-		t.Fatal("the five-column read-only Coders layout is missing")
+	if !strings.Contains(page, `aria-expanded="false"`) {
+		t.Fatal("the model-change controls do not start closed")
 	}
 	var static strings.Builder
 	if err := WriteHTML(&static, model, ""); err != nil {
@@ -238,6 +234,7 @@ func TestModelChangeRequestVisibilityAndJournalFailure(t *testing.T) {
 		t.Fatalf("reserve: %v %v", replay, err)
 	}
 	snapshot.prepareCoders(&model)
+	snapshot.fillTeam(&model)
 	if model.Coders.Rows[0].ModelRequest == nil || model.Coders.Rows[0].ModelRequest.State != "unknown" || model.Coders.Rows[0].ModelAlias != "fast" {
 		t.Fatalf("pending reservation lost unknown state or invented a model change: %+v", model.Coders.Rows[0])
 	}

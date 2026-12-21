@@ -436,9 +436,6 @@ func coderTeamHref(canView func(string) bool, session string) string {
 	if canView("team") {
 		return "#" + teamSessionID(session)
 	}
-	if canView("floor") {
-		return "#floor-" + floorSessionAnchor(session)
-	}
 	return ""
 }
 

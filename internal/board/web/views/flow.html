@@ -1,12 +1,18 @@
-{{with .Data}}
-<section class="view view-flow" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
-  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1>
+{{$section := .}}{{with .Data}}
+<section class="view view-flow" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}}>
+  <div class="view-heading"><div><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
     <p class="flow-counts">{{$hasWork := false}}{{range .Stages}}{{if .Count}}{{$hasWork = true}}<span>{{.Count}} <span class="stage-name">{{.Title}}</span></span> {{end}}{{end}}{{if not $hasWork}}<span>No work recorded.</span>{{end}}</p>
   </div></div>
   <section class="attention" aria-labelledby="needs-you">
     <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}{{if $.HasView "inbox"}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you in the Inbox</span></a>{{else}}<span class="attention-line"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you</span></span>{{end}}{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}}{{if $.HasView "inbox"}} <span class="attention-go" aria-hidden="true">→</span>{{end}}{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
   </section>
-  {{template "coverage" (coverageArgs .Coverage ($.HasView "sources"))}}
+  {{template "coverage" (coverageArgs .Coverage ($.HasView "status"))}}
+  <nav class="tabs" aria-label="Work sections">
+    <a href="#work" data-work-tab="board">Board</a>
+    <a href="#work/done" data-work-tab="done">Done <span class="tcount is-plain">{{len .Done}}</span></a>
+    <a href="#work/retro" data-work-tab="retro">Retro</a>
+  </nav>
+  <section data-work-panel="board" id="work-board">
   <div class="flow-tools">
   <details class="stage-rules"><summary><span class="flow-legend">{{.Legend}}</span> <span class="rules-link">How stages are decided</span></summary><div class="detail-content">
     <p>Each card is in one stage. The first rule that matches decides it.</p>
@@ -18,7 +24,7 @@
       <li><strong>Ready</strong>: assigned and not started, and nothing blocks it.</li>
       <li><strong>Backlog</strong>: everything else that is current: open with no assignee, paused, or admitted by you.</li>
     </ol>
-    <p>A task and pull request share a card when the tracker links the PR or the PR carries a matching Bead trailer. A plain mention leaves the cards separate. Needs you is a flag, not a stage: it says who acts next. {{if $.HasView "history"}}Older finished work is in <a href="#view-history">History</a>.{{end}}</p>
+    <p>A task and pull request share a card when the tracker links the PR or the PR carries a matching Bead trailer. A plain mention leaves the cards separate. Needs you is a flag, not a stage: it says who acts next. Older finished work is in <a href="#work/done">Done</a>.</p>
   </div></details>
   <label class="search search-inline"><span>Search Flow</span><input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label>
   </div>
@@ -26,9 +32,38 @@
     <section class="stage stage-{{.ID}}{{if eq .Count 0}} is-empty{{end}}" aria-labelledby="stage-{{.ID}}">
       <h2 class="stage-head" id="stage-{{.ID}}"><span class="stage-mark" aria-hidden="true"></span><span class="stage-word">{{.Title}}</span> <span class="stage-count">{{.Count}}</span></h2>
       {{if .Cards}}<ul class="stage-cards">{{range .Cards}}{{template "card" (stripArgs "flow" .)}}{{end}}</ul>{{else}}<p class="stage-empty">{{.Empty}}</p>{{end}}
-      {{if and .More ($.HasView "history")}}<a class="stage-more" href="#view-history">{{.More}}</a>{{end}}
+      {{if .More}}<a class="stage-more" href="#work/done">{{.More}}</a>{{end}}
     </section>{{end}}
   </div>
+  {{template "dispatch-work" (dispatchWorkArgs "work" .Dispatch $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
+  {{template "work-projects" $section}}
+  {{template "work-roadmap" $section}}
+  </section>
+  <section class="work-done" data-work-panel="done" id="work/done" aria-labelledby="heading-done"><div class="view-heading"><div><h2 id="heading-done">Done</h2><p class="view-description">Tasks that shipped, were completed, were cancelled, or are no longer tracked.</p></div></div>
+    {{if .DoneNote}}<p class="request-note">{{.DoneNote}}</p>{{end}}
+    <div class="list">{{range .Done}}<div class="row"><h3 class="row-title">{{if .Link}}<a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a>{{else}}{{.Title}}{{end}}</h3>
+      <p class="row-meta"><span class="state-tag{{if eq .Finished "Shipped"}} is-good{{end}}">{{.Finished}}</span>{{if .TeamLink}}<a href="{{.TeamLink}}">{{.Session}}</a>{{else if .Session}}<span>{{.Session}}</span>{{end}}{{if .Owner}}<span>{{.Owner}}</span>{{end}}{{if .HasFinishedAt}}<span>Finished <time datetime="{{.FinishedAt}}">{{.FinishedText}}</time></span>{{else if .HasUpdatedAt}}<span>Last update <time datetime="{{.UpdatedAt}}">{{.UpdatedText}}</time></span>{{end}}</p>
+    <details class="item-details"><summary>Evidence and commands</summary>{{template "strip" (stripArgs "history" .Strip)}}</details>
+    </div>{{else}}<div class="empty"><h2>Nothing finished yet.</h2><p>Tasks show up here when they ship, finish, are cancelled, or stop being tracked.</p></div>{{end}}</div>
+  </section>
+  <section data-work-panel="retro" id="work/retro" aria-labelledby="heading-retro">
+    <div class="view-heading"><div><h2 id="heading-retro">Retro</h2><p class="view-description">How the last two weeks went: how fast agents answered and finished, and how long you waited.</p></div></div>
+    <div class="retro-bar"><p>Runs {{.Retro.Schedule}}. Last run: {{.Retro.LastRun}}.{{if .Retro.Next}} Next: {{.Retro.Next}}.{{end}}</p>{{if and $.WriteToken .Retro.CanRun}}<button type="button" class="btn ghost small" data-retro-run>Run now</button>{{end}}</div>
+    <p class="answer-result" role="status" data-retro-result></p>
+    {{if .Retro.Error}}<p class="read-error">{{.Retro.Error}}</p>{{end}}
+    {{if .Retro.Warning}}<p class="org-warn">{{.Retro.Warning}}</p>{{end}}
+    {{if .Retro.HasResult}}<div class="stats">
+      <div><p class="stat-n">{{.Retro.OwnerWait}}</p><p class="stat-l">Your average wait</p></div>
+      <div><p class="stat-n">{{.Retro.Requests}}</p><p class="stat-l">Requests</p></div>
+      <div><p class="stat-n">{{.Retro.Open}}</p><p class="stat-l">Items still open</p></div>
+    </div>
+    <p class="muted small">First reply: time from a request to the agent’s first answer. Done: time until the request was closed. Follow-ups: times someone had to ask again. Each pair is median / longest.</p>
+    <div class="table-wrap"><table class="stack"><caption>Requests sent to each agent</caption><thead><tr><th scope="col">Agent</th><th scope="col" class="r">Requests</th><th scope="col" class="r">Still open</th><th scope="col" class="r">First reply</th><th scope="col" class="r">Done</th><th scope="col" class="r">Follow-ups</th></tr></thead>
+      <tbody>{{range .Retro.Seats}}<tr><th scope="row">{{.Handle}}<span class="cell-sub">{{.Session}}</span></th><td class="r" data-label="Requests">{{.Requests}}</td><td class="r" data-label="Still open">{{.Open}}</td><td class="r" data-label="First reply, median / longest">{{.FirstReply}}</td><td class="r" data-label="Done, median / longest">{{.Done}}</td><td class="r" data-label="Follow-ups">{{.FollowUps}}</td></tr>{{end}}</tbody></table></div>
+    <p class="retro-line">Questions asked through AMQ vs left in chat: <strong>{{.Retro.AMQQuestions}}</strong> through AMQ, <strong>{{.Retro.DialogQuestions}}</strong> left in chat.</p>
+    {{if .Retro.AskRouteNote}}<p class="muted small">{{.Retro.AskRouteNote}}</p>{{end}}
+    {{else}}<div class="list"><div class="empty"><h2>No retro result is stored.</h2><p>The scheduler stores a result after its next run.</p></div></div>{{end}}
+  </section>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}

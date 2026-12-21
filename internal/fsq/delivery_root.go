@@ -554,7 +554,7 @@ func (r *DeliveryRoot) ensureAgentDirs(agent string, mode durability) error {
 // destination holds its control lock and the transfer fence is closed.
 // Ordinary writers must use EnsureAgentDirs or EnsureAgentDirsSynced.
 func (r *DeliveryRoot) EnsureAgentDirsTransfer(session, agent string) error {
-	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session) || session == "threads") {
+	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session)) {
 		return fmt.Errorf("invalid mailbox session %q", session)
 	}
 	dirs, err := r.mailboxDirs(session, agent)
@@ -960,6 +960,22 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 		}
 	}
 	return committedPath, nil
+}
+
+// writeFileAtomicBatchFile syncs the file's data before its rename. Its batch
+// caller syncs the directory once after all renames, so no pre-rename directory
+// barrier is needed.
+func (r *DeliveryRoot) writeFileAtomicBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) error {
+	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+	tmpPath := filepath.Join(dir, tmpName)
+	finalPath := filepath.Join(dir, filename)
+	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
+		return err
+	}
+	if err := r.root.Rename(tmpPath, finalPath); err != nil {
+		return r.cleanupTemp(tmpPath, err)
+	}
+	return nil
 }
 
 // WriteHeartbeatFile replaces a root-relative heartbeat: a file its writer

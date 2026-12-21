@@ -71,6 +71,9 @@ func TestInspectRebootOffersOnlyPreviousBootSeatRecovery(t *testing.T) {
 	if state.Status != "eligible" || state.Reason != "present_layout_seat_recovery" {
 		t.Fatalf("InspectReboot() = %+v; want previous-boot seat recovery", state)
 	}
+	if state.Remedy != "Run amq launch resume --all to restore eligible sessions after a reboot." {
+		t.Fatalf("InspectReboot() remedy = %q", state.Remedy)
+	}
 }
 
 func TestPreviousBootRecoveryReconcilesOnce(t *testing.T) {

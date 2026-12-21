@@ -21,16 +21,10 @@ import (
 // `amq-board sync --watch` acquires them.
 const ServeEvery = 60 * time.Second
 
-// ManualEvery is the least time between two forced refreshes: a press of
-// refresh within it of the last forced one is coalesced into that one.
-const ManualEvery = 60 * time.Second
-
 // buildKey identifies what the retained bytes depend on: the published
 // facts, the configuration, the history window, and the minute bucket that
 // ages clock-bound values. An unchanged key means a request reuses the bytes as they are.
-// Force is not part of it: a press of refresh always re-encodes, because
-// only a forced run re-reads the configuration into a forced model. The
-// clock bucket moves within a minute of facts, as ServeEvery names it.
+// The clock bucket moves within a minute of facts, as ServeEvery names it.
 type buildKey struct {
 	generation   uint64
 	bucket       int64
@@ -40,8 +34,8 @@ type buildKey struct {
 }
 
 // Live is the state of `amq-board serve`: the last built model, its JSON and
-// page bytes, and the configuration it was built from. At most one refresh
-// runs at a time; a tick or a press that finds one running joins it instead of
+// page bytes, and the configuration it was built from. At most one read
+// runs at a time; a read that finds one running joins it instead of
 // starting another.
 //
 // Each refresh re-reads the configuration. A valid change applies to that
@@ -65,9 +59,13 @@ func (v liveView) copy() liveView {
 }
 
 type Live struct {
-	WriteToken   string
+	WriteToken string
+	// StoreDir is the server-owned board state directory used for trusted recents.
+	StoreDir     string
 	AnswerNotice string
-	Submit       SubmitAnswer
+	// OwnerWriteRefusal applies the server's current owner-write authority.
+	OwnerWriteRefusal func() (string, bool)
+	Submit            SubmitAnswer
 	// Gate handles only strict tool-approval decisions through the server's
 	// authenticated action-gate root and fleet-membership records.
 	Gate SubmitGateDecision
@@ -81,6 +79,8 @@ type Live struct {
 	SignoffReason string
 	Dialog        SubmitDialogAnswer
 	DialogSignoff DialogSignoffBinder
+	// RetroRun runs the scheduler's manual path under the same claim.
+	RetroRun func(context.Context) (bool, error)
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
 	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
 	// TeamCreateDigest verifies the confirmed preview and binds this credential
@@ -89,20 +89,15 @@ type Live struct {
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
-	// published snapshot here and reads no source. force is true for a
-	// press of refresh.
-	Build func(ctx context.Context, cfg FileConfig, force bool) Model
+	// published snapshot here and reads no source.
+	Build func(ctx context.Context, cfg FileConfig) Model
 	// ReadyBytes probes whether retained page/model/pane bytes still match
 	// the current publication, configuration and clock bucket. Nil preserves
 	// explicit Refresh behavior.
 	ReadyBytes func(ctx context.Context, cfg Config, generation uint64, bucket int64) bool
-	// RequestAcquire asks only a watch-owned source pass. serve itself never
-	// forks acquisition. The model used to decide is this reader's projection.
-	RequestAcquire func(Model) error
-	Now            func() time.Time
-	Logf           func(format string, args ...any)
-	// Ctx is the life of the view. A refresh that a press starts runs under
-	// it, so its reads end when the view ends.
+	Now        func() time.Time
+	Logf       func(format string, args ...any)
+	// Ctx is the life of the view. Reads end when the view ends.
 	Ctx context.Context
 
 	mu sync.Mutex
@@ -114,7 +109,6 @@ type Live struct {
 	signoff      signoffState
 	running      bool
 	refreshDone  chan struct{} // closed by the refresh that owns running
-	lastForce    time.Time
 	model        Model
 	modelJSON    []byte
 	modelSeq     uint64
@@ -133,50 +127,18 @@ type Live struct {
 	deprecationsReported map[string]bool
 }
 
-// Refresh runs one refresh now and returns true, or returns false at once
+// Refresh runs one read now and returns true, or returns false at once
 // when one is already running.
-func (l *Live) Refresh(ctx context.Context, force bool) bool {
-	return l.refresh(ctx, force, "")
+func (l *Live) Refresh(ctx context.Context) bool {
+	return l.refresh(ctx, "")
 }
 
-func (l *Live) refresh(ctx context.Context, force bool, window string) bool {
-	if !l.begin(force) {
+func (l *Live) refresh(ctx context.Context, window string) bool {
+	if !l.begin() {
 		return false
 	}
-	_ = l.runWindow(ctx, force, window)
+	_ = l.runWindow(ctx, window)
 	return true
-}
-
-// Request is a press of refresh: it requests any needed source pass, joins
-// a running refresh, coalesces into
-// a forced refresh less than ManualEvery old, or starts a forced refresh in
-// the background. It never waits for the sources.
-func (l *Live) Request() string {
-	l.mu.Lock()
-	m := l.model
-	switch {
-	case l.running:
-		l.mu.Unlock()
-		if l.RequestAcquire != nil {
-			if err := l.RequestAcquire(m); err != nil {
-				l.Logf("source refresh not requested: %v", err)
-			}
-		}
-		return "joined"
-	case !l.lastForce.IsZero() && l.Now().Sub(l.lastForce) < ManualEvery:
-		l.mu.Unlock()
-		return "coalesced"
-	}
-	l.running, l.lastForce = true, l.Now()
-	l.refreshDone = make(chan struct{})
-	l.mu.Unlock()
-	if l.RequestAcquire != nil {
-		if err := l.RequestAcquire(m); err != nil {
-			l.Logf("source refresh not requested: %v", err)
-		}
-	}
-	go l.run(l.Ctx, true)
-	return "started"
 }
 
 // Wait returns when no refresh runs. After Ctx ends, a serve that waits here
@@ -220,7 +182,7 @@ func (l *Live) Loop(ctx context.Context, _ time.Duration) {
 	<-ctx.Done()
 }
 
-func (l *Live) begin(force bool) bool {
+func (l *Live) begin() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.running {
@@ -228,9 +190,6 @@ func (l *Live) begin(force bool) bool {
 	}
 	l.running = true
 	l.refreshDone = make(chan struct{})
-	if force {
-		l.lastForce = l.Now()
-	}
 	return true
 }
 
@@ -263,8 +222,8 @@ func (l *Live) beforeRead(window string) liveView {
 		if l.Ctx.Err() != nil {
 			return l.currentView()
 		}
-		if l.begin(false) {
-			return l.runWindow(l.Ctx, false, window)
+		if l.begin() {
+			return l.runWindow(l.Ctx, window)
 		}
 		l.Wait()
 	}
@@ -359,9 +318,7 @@ func historyWindowInput(window string) string {
 	return defaultHistoryWindow
 }
 
-func (l *Live) run(ctx context.Context, force bool) { _ = l.runWindow(ctx, force, "") }
-
-func (l *Live) runWindow(ctx context.Context, force bool, window string) liveView {
+func (l *Live) runWindow(ctx context.Context, window string) liveView {
 	l.gateMu.RLock()
 	defer l.gateMu.RUnlock()
 	defer func() {
@@ -374,7 +331,7 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	start := time.Now()
 	window = historyWindowInput(window)
 	cfg := l.ReloadConfig()
-	if !force && l.onRequest && l.ReadyBytes != nil {
+	if l.onRequest && l.ReadyBytes != nil {
 		l.mu.Lock()
 		key := l.key
 		l.mu.Unlock()
@@ -389,7 +346,7 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 			}
 		}
 	}
-	m := l.Build(ctx, cfg, force)
+	m := l.Build(ctx, cfg)
 	if ctx.Err() != nil {
 		// The view is ending; a model of cancelled reads is not kept.
 		return l.currentView()
@@ -418,6 +375,7 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 		l.Logf("refresh: pane not encoded: %v", err)
 		return l.currentView()
 	}
+	m.RetroRunEnabled = m.RetroRunEnabled && l.retroRunEnabled()
 	var page bytes.Buffer
 	if err := writeLiveHTML(&page, m, l.WriteToken, l.AnswerNotice); err != nil {
 		l.Logf("refresh: page not rendered: %v", err)
@@ -435,11 +393,7 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	l.haveKey = true
 	l.mu.Unlock()
 	result := view.copy()
-	how := "refresh"
-	if force {
-		how = "forced refresh"
-	}
-	l.Logf("%s took %s", how, time.Since(start).Round(time.Millisecond))
+	l.Logf("refresh took %s", time.Since(start).Round(time.Millisecond))
 	return result
 }
 
@@ -526,7 +480,7 @@ const bareRootHelp = `<!doctype html>
 // exception; every board-data route lives under the token:
 // /<token>/ (the page), /<token>/model.json (the last built model, the same
 // JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
-// /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
+// /<token>/review?event=<id> (the
 // retained source of a current owner-audit question), and POST /<token>/actions. A
 // path without the exact token is 404. A Host other than host or the same-port
 // localhost/127.0.0.1 alias is refused against DNS rebinding. An authenticated
@@ -574,8 +528,16 @@ func (l *Live) Handler(token, host string) http.Handler {
 			l.handleSignoffAnswer(w, r, host)
 			return
 		}
+		if rest == "retro/run" && r.URL.EscapedPath() == "/"+token+"/retro/run" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.RetroRun != nil {
+			l.handleRetroRun(w, r, r.Host)
+			return
+		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {
 			l.handleAnswer(w, r, r.Host)
+			return
+		}
+		if rest == "folders" && r.URL.EscapedPath() == "/"+token+"/folders" && l.WriteToken != "" {
+			l.handleFolderBrowser(w, r, r.Host)
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -629,11 +591,6 @@ func (l *Live) Handler(token, host string) http.Handler {
 			_, _ = w.Write(data)
 		case "review":
 			l.writeOwnerAuditReview(w, r)
-		case "refresh":
-			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-			h.Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusAccepted)
-			_ = json.NewEncoder(w).Encode(map[string]string{"refresh": l.Request()})
 		default:
 			http.NotFound(w, r)
 		}

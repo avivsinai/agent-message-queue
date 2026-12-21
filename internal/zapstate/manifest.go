@@ -77,7 +77,7 @@ func Safe(name string) bool {
 }
 
 func Session(name string) bool {
-	return name != "" && name != "threads" && !fsq.BaseOwnsDirName(name) && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
+	return name != "" && !fsq.BaseOwnsDirName(name) && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
 
 func validTime(value string) bool { _, err := time.Parse(time.RFC3339Nano, value); return err == nil }

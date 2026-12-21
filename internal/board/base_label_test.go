@@ -10,7 +10,7 @@ import (
 // directly under the base root. The Floor must label that group "base
 // root": an empty label would push every base seat into an unnamed
 // section above the named sessions and make the preamble unreadable.
-func TestFloorLabelsTheBaseRootGroup(t *testing.T) {
+func TestBaseRootLabelsInMachineTextAndInbox(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
 	m := Model{Config: cfg, GeneratedAt: now}
@@ -51,31 +51,8 @@ func TestFloorLabelsTheBaseRootGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if !strings.Contains(html, `id="floor--base"`) || !strings.Contains(html, `aria-labelledby="floor--base"`) {
-		t.Errorf("page floor: unnamed base-root group's heading id and section label are floor--base")
-	}
-	if !strings.Contains(html, `>base root <span class="stage-count">`) {
-		t.Errorf("page floor: base-root group heading still renders the human-readable label 'base root'")
-	}
-	if strings.Contains(html, `id="floor-base root"`) || strings.Contains(html, `id="floor-base"`) {
-		t.Errorf("the unnamed group's id must not be a value a valid session name can produce")
-	}
 	// Inbox mail row + OldMail row.
 	if !strings.Contains(html, `"mail/inbox-`) && !strings.Contains(html, `>base root</`) {
 		t.Errorf("page inbox: mail for the owners must name the base-root session; got no 'base root' label")
-	}
-	// Crew (roster) sections.
-	if !strings.Contains(html, `<h2>base root</h2>`) {
-		t.Errorf("page crew (roster / quiet mailboxes): base-root section's <h2> base root </h2> is missing")
-	}
-	// Waiting bay gate line.
-	if strings.Contains(html, `<li>: `) {
-		t.Errorf("page waiting: the operator-gate line must not begin ': unread message' on an empty session label")
-	}
-	if !strings.Contains(html, `base root: 1 unread message`) {
-		t.Errorf("page waiting: operator gate for the base root names it")
-	}
-	if strings.Contains(html, `<h3 class="title"`) && !strings.Contains(html, `<h3 class="title">base root</h3>`) {
-		t.Errorf("page inbox mail heading for the base-root session is blank or renamed")
 	}
 }

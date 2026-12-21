@@ -273,7 +273,7 @@ func TestHomeTextSeparatesDecisionsAndNamesEmptyGroups(t *testing.T) {
 	}
 }
 
-func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
+func TestHTMLKeepsInboxFirstAndEscapesOwnerText(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{
 		Items:   []OwnerItem{{ID: "hostile", Title: `<img src=x onerror="bad">`, Kind: "question", Since: now}},
@@ -287,25 +287,17 @@ func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
 	if !strings.Contains(html, `data-default-view="inbox"`) {
 		t.Fatal("Home changed the Inbox landing view")
 	}
-	inboxAt := strings.Index(html, `id="view-inbox"`)
-	homeAt := strings.Index(html, `id="view-home"`)
-	flowAt := strings.Index(html, `id="view-flow"`)
-	if inboxAt < 0 || homeAt <= inboxAt || flowAt <= homeAt {
-		t.Fatalf("view order is not Inbox, Home, Flow: %d, %d, %d", inboxAt, homeAt, flowAt)
+	inboxAt := strings.Index(html, `id="inbox"`)
+	flowAt := strings.Index(html, `id="work"`)
+	if inboxAt < 0 || flowAt <= inboxAt {
+		t.Fatalf("view order is not Inbox, Work: %d, %d", inboxAt, flowAt)
 	}
-	home := html[homeAt:flowAt]
-	// The intro and Needs-you section use the same group spacing as the
-	// later Home sections.
-	if !strings.Contains(home, `<p class="view-description request-group">`) {
-		t.Error("Home intro does not give Needs you the standard section spacing")
+	inbox := html[inboxAt:flowAt]
+	if strings.Contains(inbox, `<img src=x`) || !strings.Contains(inbox, `&lt;img src=x`) {
+		t.Fatal("Inbox did not escape projected text")
 	}
-	if strings.Contains(home, `<img src=x`) || !strings.Contains(home, `&lt;img src=x`) {
-		t.Fatal("Home did not escape projected text")
-	}
-	for _, want := range []string{"Needs you", "Decided without you", "Open Flow", "Open Floor"} {
-		if !strings.Contains(home, want) {
-			t.Errorf("Home lacks %q", want)
-		}
+	if !strings.Contains(inbox, `class="inbox-layout"`) {
+		t.Error("Inbox lacks its owner-item layout")
 	}
 }
 
@@ -315,14 +307,14 @@ func TestLiveUpdateReloadsRegisteredPage(t *testing.T) {
 	model := Model{Generation: 1, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{ID: "q", Title: "First reading", Kind: "question", Since: now}}}}
 	live := &Live{
 		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model { return model },
+		Build: func(context.Context, FileConfig) Model { return model },
 		Now:   func() time.Time { return now }, Logf: func(string, ...any) {}, Ctx: context.Background(),
 	}
 	live.ReadyBytes = func(_ context.Context, _ Config, generation uint64, _ int64) bool {
 		return generation == model.Generation
 	}
 	live.ReadRequests()
-	live.Refresh(context.Background(), false)
+	live.Refresh(context.Background())
 	handler := live.Handler(token, host)
 	get := func(path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
