@@ -3,8 +3,11 @@
 A command takes admission for the queue family before its first portable write.
 A process that serves a queue continuously holds a writer lease. A writer
 without either gets `ZAP_UNADMITTED` from the storage guard on a registered
-queue. An unregistered queue uses the shared registration lock during writes
-so registration cannot publish a marker partway through a guarded operation.
+queue. The storage guard is active in each binary that registers `zapfence`:
+`amq`, `amq-acp`, `amq-board`, `amq-bridge`, `amq-chatwatch`, `amq-keepalive`,
+`amq-remote`, and `amq-zap`. An unregistered queue uses the shared registration
+lock during writes so registration cannot publish a marker partway through a
+guarded operation.
 
 A closing gate refuses new work and waits for current owners to release
 their admissions. `TestClosingGateDrainsExistingWriters` exercises the barrier.

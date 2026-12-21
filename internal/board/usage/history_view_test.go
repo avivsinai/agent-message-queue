@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 func TestHistoryViewRejectsNativeBillingFigures(t *testing.T) {
@@ -51,9 +49,7 @@ func TestWriteHistoryViewStreamsEncoderBytes(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			view := HistoryViewSnapshot{Schema: HistoryViewSchema, SourceTime: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
-				Merge: HistoryMerge{Buckets: test.buckets, Stats: HistoryMergeStats{Rows: len(test.buckets), Revision: 3}},
-				Pass: &edge.HistoryPass{State: "complete", StartedAt: time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC),
-					FinishedAt: time.Date(2026, 12, 9, 11, 1, 0, 0, time.UTC), ErrorCodes: []string{}},
+				Merge:      HistoryMerge{Buckets: test.buckets, Stats: HistoryMergeStats{Rows: len(test.buckets), Revision: 3}},
 				ErrorCodes: []string{"history_full"}}
 			var want, got bytes.Buffer
 			if err := json.NewEncoder(&want).Encode(view); err != nil {

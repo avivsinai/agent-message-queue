@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Regression tests for the review P1 rulings: filter and shallow
 // refusals, destination-filesystem collisions, per-worktree membership,

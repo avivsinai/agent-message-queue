@@ -3774,7 +3774,7 @@ Trust confirmation is scoped to the selected session: unchanged declarations kee
 
 Options:
   -abandon-failed
-        Settle an unresolved unprogressed dead replacement pane for this handle only
+        Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal
   -dry-run
         Inspect without locking, retiring wakes, or mutating terminals
   -handle string

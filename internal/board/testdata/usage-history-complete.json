@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "merge": {
     "Buckets": [
       {
@@ -59,11 +59,6 @@
       }
     ],
     "Stats": {"Elapsed": 32000000, "CacheHit": true, "Rows": 5, "Revision": 42, "More": false, "Full": false, "UnindexedFiles": 0}
-  },
-  "pass": {
-    "state": "complete", "files_discovered": 48, "files_read": 2, "files_reused": 46,
-    "bytes_read": 96000, "more": false, "unknown_version_responses": 0,
-    "malformed_rows": 0, "started_at": "2026-12-15T14:29:55Z", "finished_at": "2026-12-15T14:30:00Z", "error_codes": []
   },
   "source_time": "2026-12-15T14:30:00Z",
   "error_codes": []

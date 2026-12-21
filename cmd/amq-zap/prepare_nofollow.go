@@ -12,8 +12,8 @@ import (
 	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // prepareDirNoFollow creates root/rel one component at a time, syncing each
@@ -174,12 +174,12 @@ func preparePlanParents(root string, plan *zaptx.Plan) error {
 	}
 	for _, w := range plan.Worktrees {
 		if w.Stage != "" {
-			if err := workspace.ZapRequireSameDevice(w.Stage, w.Target, "stage", "target"); err != nil {
+			if err := zapworktree.ZapRequireSameDevice(w.Stage, w.Target, "stage", "target"); err != nil {
 				return err
 			}
 		}
 		if w.Displaced != "" {
-			if err := workspace.ZapRequireSameDevice(w.Target, w.Displaced, "target", "displaced"); err != nil {
+			if err := zapworktree.ZapRequireSameDevice(w.Target, w.Displaced, "target", "displaced"); err != nil {
 				return err
 			}
 		}

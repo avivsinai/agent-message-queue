@@ -217,13 +217,11 @@ func TestLaunchSeatAddRealRexDirectAndRoleHooks(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is required for the fake Rex CLI")
 	}
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	binDir := t.TempDir()
 	amqBinary := filepath.Join(binDir, "amq")
-	buildTestAMQ(t, repo, amqBinary)
+	if err := os.Link(sharedTestAMQ(t), amqBinary); err != nil {
+		t.Fatal(err)
+	}
 	processes := writeSeatAddFakeRex(t, binDir)
 	t.Cleanup(func() { stopSeatAddFakeTerminalProcesses(t, processes) })
 	project := t.TempDir()

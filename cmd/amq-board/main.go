@@ -26,8 +26,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 

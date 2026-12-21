@@ -9,8 +9,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // Status reads evidence. Recover replays durable operations; abort acts only before grant.
@@ -84,7 +84,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		} else if view.Role == zaptx.Source {
 			err = errSourcePreGrantRecovery(*root, tx)
 		} else {
-			err = zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
+			err = zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: zapworktree.InstallWorktrees})
 		}
 		if err != nil {
 			code := exitcode.ExitActionRequired
