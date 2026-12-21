@@ -1,17 +1,15 @@
-// Package dirwatch reports changes to directory entries without interpreting
-// filenames, guaranteeing O(D) file descriptors (D+3) with O_NOFOLLOW|O_DIRECTORY
-// plus Fstat inode binding and periodic Lstat ancestor-rename checks on macOS,
-// and O_PATH plus /proc/self/fd validation with explicit IN_Q_OVERFLOW ->
-// ErrOverflow on Linux. Measured on macOS 27.2.1 (arm64) across 50 watched
-// directories (a 10-seat fleet) with 0, 500, and 2,500 files, dirwatch held
-// steady at 53 FDs (1.00/0.79/1.56 ms open, 141/80/85 µs median latency),
-// whereas fsnotify (kqueue) opened one FD per directory and child file
-// (73/573/2,573 FDs, 2.72/10.11/60.59 ms open, 178/326/2,830 µs median latency),
-// exceeding the default macOS ulimit -n=256 on a small active queue. fsnotify
-// stays in amq-bridge because bridge watches a small transfer directory tree
-// and relies on per-file event names to discover new subdirectories and arm
-// outbound dials, whereas amq-board watches dozens of high-file-count fleet
-// directories and needs only directory-level invalidation.
+// Package dirwatch reports that a directory changed, without file names.
+//
+// On macOS and Linux, Open refuses a symlink in the final path component,
+// binds each path to its inode, and rechecks the path every 30 seconds.
+// ErrOverflow reports a full change queue, or a kernel queue overflow on
+// Linux. Other platforms return errors.ErrUnsupported.
+//
+// The board watches queue directories that can hold many files. On macOS this
+// package holds one descriptor per directory plus three; fsnotify also opens
+// one per child entry. Linux holds three descriptors in total, and one
+// implementation serves both platforms while amq-bridge keeps fsnotify for
+// per-file event names on its transfer directory tree.
 package dirwatch
 
 import (
