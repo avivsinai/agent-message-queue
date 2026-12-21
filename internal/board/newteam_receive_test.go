@@ -535,7 +535,8 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 			ActionID: actionID, Session: "example-team", Reason: "setup preview failed",
 		}},
 		{Name: "retryable failed undo", Status: 502, Want: "retry_undo", Answer: AnswerResult{
-			ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true, Reason: "launch undo did not complete; retry this action",
+			ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true,
+			Reason: "launch undo did not complete; retry this action to finish closing the session and removing only this team's files",
 		}},
 	}
 	raw, err := json.Marshal(cases)
@@ -586,7 +587,8 @@ for (const item of cases) {
   } else if (item.Want === "terminal" || item.Want === "refusal") {
     if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": terminal outcome kept the attempt locked: "+actual);
   } else if (item.Want === "retry_undo") {
-    if (presented || !savedUncertain || !start.disabled || cleared !== 0 || !lastError || !lastText.includes(item.Answer.reason) || !lastText.includes("amq team new --action-id "+actionID)) throw new Error(item.Name+": compensation did not require CLI inspection: "+actual);
+    const wanted=item.Answer.reason+" Next step: amq team new --action-id "+actionID+".";
+    if (presented || !savedUncertain || !start.disabled || cleared !== 0 || !lastError || lastText !== wanted) throw new Error(item.Name+": compensation did not show one readable retry command: "+actual);
   } else {
     if (presented || savedUncertain || start.disabled || cleared !== 0 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": retry lost its action or disabled Start: "+actual);
   }

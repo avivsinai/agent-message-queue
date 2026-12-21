@@ -1037,8 +1037,10 @@
       }
       if (reply.indeterminate) {
         if (reply.outcome === "compensating") {
-          markUncertain(value, id, (reply.reason || "Launch undo did not complete.") +
-            " Next step: amq team new --action-id " + id);
+          pendingChoice = null; renderChoices();
+          saveAttempt(value, id, true);
+          showResult((reply.reason || "Launch undo did not complete.") +
+            " Next step: amq team new --action-id " + id + ".", true);
         } else {
           markUncertain(value, id, reply.reason || "The team action is uncertain.");
         }

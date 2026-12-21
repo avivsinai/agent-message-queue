@@ -81,21 +81,21 @@ structured identity controls how source records are grouped.
   nothing, and one corrupt dialog never hides the others.
 - New team uses schema-2 Preview and confirmed Start: team name, exact Mission,
   one configured repository alias, a managed launcher, and independent provider
-  and full-model choices for the lead and each coder. Claude, Codex, agy, and Pi
-  use the selected repository's configured catalogs. If the default lead model
-  is absent, the form selects no model and requires an explicit choice. Preview
-  shows the computed authority before any passkey. Only a real native launch
-  choice adds another decision after Start. The form does not offer consultants,
-  permission flags, or saved-default writes. Recent and detected folders come
-  from the authenticated local folder endpoint. A configured root selects by
-  name. An unconfigured folder shows the existing terminal root-add command
-  and never writes configuration. Folder paths are presentation-only and never
-  enter the launch payload. The browser lists folders only, without file names
-  or contents. Typed paths stay under the owner home, with hidden paths, `..`,
-  escaping symlinks, and outside paths refused. It does not scan the disk for
-  repositories. At the 200-entry bound it says more folders are not shown,
-  without claiming those are the first 200 by name. Static HTML keeps the
-  configured choices and does not call the endpoint.
+  and full-model choices for the lead and each coder. Claude, Codex, agy, and
+  Pi use the selected repository's configured catalogs. If the default lead
+  model is absent, the form selects no model and requires an explicit choice.
+  Preview shows the computed authority before any passkey. Only a real native
+  launch choice adds another decision after Start. The form does not offer
+  consultants, permission flags, or saved-default writes. Recent and detected
+  folders come from the authenticated local folder endpoint. A configured root
+  selects by name. An unconfigured folder shows the existing terminal root-add
+  command and never writes configuration. Folder paths are presentation-only
+  and never enter the launch payload. The browser lists folders only, without
+  file names or contents. Typed paths stay under the owner home, with hidden
+  paths, `..`, escaping symlinks, and outside paths refused. It does not scan
+  the disk for repositories. At the 200-entry bound it says more folders are
+  not shown, without claiming those are the first 200 by name. Static HTML
+  keeps the configured choices and does not call the endpoint.
 - Work shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
