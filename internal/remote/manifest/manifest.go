@@ -462,7 +462,7 @@ func validateLinks(f File) error {
 		case names[l.Name]:
 			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q is declared twice", l.Name)}
 		}
-		if err := validRelayURL(l.URL); err != nil {
+		if err := relayurl.ValidateSocket(l.URL); err != nil {
 			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q: %v", l.Name, err)}
 		}
 		names[l.Name] = true
@@ -542,7 +542,7 @@ func validateRelay(f File, targets map[string]bool) error {
 	if f.SchemaVersion != RelaySchemaVersion {
 		return &ErrInvalidRelay{Reason: fmt.Sprintf("a relay object needs schema_version %d", RelaySchemaVersion)}
 	}
-	if err := validRelayURL(r.URL); err != nil {
+	if err := relayurl.ValidateSocket(r.URL); err != nil {
 		return &ErrInvalidRelay{Reason: err.Error()}
 	}
 	if r.Self != "" && !validHex64(r.Self) {
@@ -626,11 +626,7 @@ func validHex64(s string) bool {
 
 // ValidSocketURL accepts wss://, and ws:// only to a loopback host, with no
 // userinfo: the rule for every socket the endpoint dials.
-func ValidSocketURL(raw string) error { return validRelayURL(raw) }
-
-func validRelayURL(raw string) error {
-	return relayurl.ValidateSocket(raw)
-}
+func ValidSocketURL(raw string) error { return relayurl.ValidateSocket(raw) }
 
 // withUnknownKeys encodes f, carrying over every top-level key of the file
 // at path that this binary does not know. A newer binary may have written

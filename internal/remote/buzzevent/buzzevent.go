@@ -45,13 +45,13 @@ var (
 // WebSocket stack. Its id serialization is byte-identical to the pinned nostr
 // library's event id serialization.
 type Event struct {
-	ID        string     `json:"id"`
-	PubKey    string     `json:"pubkey"`
-	CreatedAt int64      `json:"created_at"`
-	Kind      int        `json:"kind"`
-	Tags      [][]string `json:"tags"`
-	Content   string     `json:"content"`
-	Sig       string     `json:"sig"`
+	ID        string
+	PubKey    string
+	CreatedAt int64
+	Kind      int
+	Tags      [][]string
+	Content   string
+	Sig       string
 }
 
 // Parse decodes one JSON-encoded signed event object. It requires valid UTF-8,

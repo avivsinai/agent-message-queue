@@ -69,18 +69,25 @@ func TestRemotePackagesDoNotLinkACP(t *testing.T) {
 	}
 }
 
-// TestAMQCLIDoesNotImportNostrOrRelay keeps the core amq CLI binary free of
-// Nostr relay and WebSocket client stacks.
+// TestAMQCLIDoesNotImportNostrOrRelay keeps the non-relay command binaries free
+// of Nostr relay and WebSocket client stacks through module packages.
 func TestAMQCLIDoesNotImportNostrOrRelay(t *testing.T) {
 	graph := loadImportGraph(t)
-	amqCmd := module + "/cmd/amq"
-	for _, forbidden := range []string{
-		module + "/internal/relay",
-		"fiatjaf.com/nostr",
-		"github.com/coder/websocket",
+	for _, cmd := range []string{
+		"cmd/amq",
+		"cmd/amq-board",
+		"cmd/amq-acp",
+		"cmd/amq-zap",
 	} {
-		if chain := graph.prodChainToPrefix(amqCmd, forbidden); chain != nil {
-			t.Errorf("cmd/amq reaches %s: %s", forbidden, strings.Join(chain, " -> "))
+		cmdPkg := module + "/" + cmd
+		for _, forbidden := range []string{
+			module + "/internal/relay",
+			"fiatjaf.com/nostr",
+			"github.com/coder/websocket",
+		} {
+			if chain := graph.prodChainToPrefix(cmdPkg, forbidden); chain != nil {
+				t.Errorf("%s reaches %s: %s", cmd, forbidden, strings.Join(chain, " -> "))
+			}
 		}
 	}
 }
