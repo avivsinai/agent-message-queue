@@ -15,7 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Regression (#2796 review): an acknowledged mint provider that
+// Regression: an acknowledged mint provider that
 // fails exec must retain the existing plain-rerun and abandon-failed recovery.
 func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
@@ -96,7 +96,7 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 		t.Fatalf("abandon-failed after provider exec failure = %+v", got)
 	}
 
-	// Regression (#2796 review N1): a plain settling replay refuses progressed
+	// Regression: a plain settling replay refuses progressed
 	// artifacts before closing the pane or rewriting the conversation.
 	f.panes["%11"] = &tmuxSeatView{
 		session: "$1", window: "@1", pane: "%11", handle: "coder",
@@ -167,7 +167,7 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	}
 }
 
-// Regression (#2796 review N1 coverage): each of the two tmux settling-resume
+// Regression: each of the two tmux settling-resume
 // artifact-admission calls is pinned independently. The dry-run row exercises
 // only the pre-dry-run check; the preflight row progresses artifacts after the
 // pre-lock check passes, so only the under-lock recheck can catch them.
@@ -338,7 +338,7 @@ func makePreAckCaptureFailure(t *testing.T, req SeatReplaceRequest, handle strin
 		t.Fatalf("FailExecutionArgv = %v", err)
 	}
 	failed, err := LoadExecutionTicket(req.Root, handle)
-	if err != nil || !ArgvResolutionFailed(failed, ticket.LaunchNonce) {
+	if err != nil || failed.State != ExecutionPending || !FailedSeatTicketAbandonable(failed, ticket.LaunchNonce) {
 		t.Fatalf("capture failure ticket = %+v, err=%v", failed, err)
 	}
 	return failed
@@ -372,7 +372,7 @@ func TestPreAckCaptureArgvFailureNeedsConsent(t *testing.T) {
 	if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 		t.Errorf("plain rerun = %+v, want refusal", plain)
 	}
-	if !ArgvResolutionFailed(after, failed.LaunchNonce) || afterErr != nil {
+	if after.State != ExecutionPending || !FailedSeatTicketAbandonable(after, failed.LaunchNonce) || afterErr != nil {
 		t.Errorf("plain rerun discarded failure ticket: %+v, %v", after, afterErr)
 	}
 	if !reflect.DeepEqual(beforeConv, afterConv) || !reflect.DeepEqual(beforeBinding, afterBinding) {
@@ -431,7 +431,7 @@ func TestPreAckCapturePathBNeedsConsent(t *testing.T) {
 	if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 		t.Errorf("path B plain = %+v, want refusal", plain)
 	}
-	if afterErr != nil || !ArgvResolutionFailed(after, failed.LaunchNonce) {
+	if afterErr != nil || after.State != ExecutionPending || !FailedSeatTicketAbandonable(after, failed.LaunchNonce) {
 		t.Errorf("path B discarded failure ticket: %+v, %v", after, afterErr)
 	}
 	if !reflect.DeepEqual(beforeConv, afterConv) || !reflect.DeepEqual(beforeBinding, afterBinding) {

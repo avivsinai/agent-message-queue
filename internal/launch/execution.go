@@ -1115,12 +1115,6 @@ func FailExecutionArgv(root *fsq.DeliveryRoot, handle, nonce string, argvErr err
 	return failExecutionArgv(root, lease, ticket, argvErr)
 }
 
-// ArgvResolutionFailed identifies a pre-acknowledgement argv failure. Unlike
-// an acknowledged provider exec failure, its ticket settles as spawn_failed.
-func ArgvResolutionFailed(ticket ExecutionTicket, nonce string) bool {
-	return ticket.LaunchNonce == nonce && ticket.State == ExecutionPending && ticket.Reason == "spawn_failed"
-}
-
 func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, argvErr error) error {
 	argvErr = &ArgvResolutionError{Err: argvErr}
 	if ticket.State == ExecutionPending {
@@ -1148,13 +1142,37 @@ func failExecutionArgv(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTic
 
 // recordPrepareArgvFailure keeps the public FailExecutionArgv contract (nil
 // after a durable record) out of prepare: prepare must still fail. Success
-// yields the typed argv error; a record failure yields a non-argv error so
-// the CLI reports action-required.
+// yields the typed argv error; a record failure yields an error that is NOT
+// argv-typed so the CLI reports action-required (exit 6).
 func recordPrepareArgvFailure(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, resolveErr error) error {
 	if err := failExecutionArgv(root, lease, ticket, resolveErr); err != nil {
-		return fmt.Errorf("record managed launch spawn failure: %w", err)
+		// failExecutionArgv joins the argv error with the record error. Drop the
+		// argv type so a partial record does not look like a clean argv failure
+		// (which the CLI would map to exit 1 instead of action-required exit 6).
+		return fmt.Errorf("record managed launch spawn failure: %w", errors.Join(nonArgvErrors(err)...))
 	}
 	return &ArgvResolutionError{Err: resolveErr}
+}
+
+// nonArgvErrors flattens a (possibly joined) error and drops any
+// *ArgvResolutionError, leaving the underlying record failure.
+func nonArgvErrors(err error) []error {
+	var argvErr *ArgvResolutionError
+	if !errors.As(err, &argvErr) {
+		return []error{err}
+	}
+	type multiUnwrapper interface{ Unwrap() []error }
+	if u, ok := err.(multiUnwrapper); ok {
+		var out []error
+		for _, e := range u.Unwrap() {
+			out = append(out, nonArgvErrors(e)...)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	// Only the argv error was present; keep a non-typed placeholder.
+	return []error{errors.New("spawn failure record failed")}
 }
 
 func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
@@ -1871,11 +1889,14 @@ func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonc
 		if !preserveLauncherProof {
 			process, identity = nil, ""
 		}
-		if ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed" {
-			// Second argv/exec failure on the same generation: already recorded.
-			return nil
+		if ticket.State == ExecutionSpawnAttempted {
+			if ticket.Reason == "spawn_failed" {
+				// Second argv/exec failure on the same generation: already recorded.
+				return nil
+			}
+			return fmt.Errorf("execution ticket state is %q with reason %q, cannot record spawn failure", ticket.State, ticket.Reason)
 		}
-		if ticket.State != ExecutionAcknowledged && ticket.State != ExecutionPending && ticket.State != ExecutionSpawnAttempted {
+		if ticket.State != ExecutionAcknowledged && ticket.State != ExecutionPending {
 			return fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State)
 		}
 		_, err = compareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionSpawnAttempted, "spawn_failed", func(ticket *ExecutionTicket) {
@@ -1884,10 +1905,13 @@ func revertExecutionWithProof(root *fsq.DeliveryRoot, lease *Lease, handle, nonc
 		return err
 	}
 	if ticket.Mode == AdapterModeUnsupported {
-		if ticket.State == ExecutionSpawnAttempted && ticket.Reason == "spawn_failed" {
-			return nil
+		if ticket.State == ExecutionSpawnAttempted {
+			if ticket.Reason == "spawn_failed" {
+				return nil
+			}
+			return fmt.Errorf("execution ticket state is %q with reason %q, cannot record spawn failure", ticket.State, ticket.Reason)
 		}
-		if ticket.State != ExecutionAcknowledged && ticket.State != ExecutionSpawnAttempted {
+		if ticket.State != ExecutionAcknowledged {
 			return fmt.Errorf("execution ticket state is %q, cannot record spawn failure", ticket.State)
 		}
 		_, err = compareAndSwapExecutionTicket(root, lease, handle, ticket.State, ExecutionSpawnAttempted, "spawn_failed", nil)

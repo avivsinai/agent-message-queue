@@ -719,7 +719,7 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 					t.Fatalf("replacement ticket = %+v, want pending before provider exec", ticket)
 				}
 				if abandoned {
-					// Regression (#2796 review): a retained dead pane
+					// Regression: a retained dead pane
 					// reaches shared Path B settlement after a real acknowledge/revert.
 					lease, err := AcquireLease(f.req.Root, ticket.LaunchNonce)
 					if err != nil {

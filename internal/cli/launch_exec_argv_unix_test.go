@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// Regression (#2796 review): with no Startup hold, a leftover unsafe slot
+// Regression: with no Startup hold, a leftover unsafe slot
 // must be dropped before final argv resolution, never inspected or exec'd.
 func TestLaunchExecWithoutStartupHoldDropsUnsafeLeftoverSlot(t *testing.T) {
 	project := secureTempDirForTest(t)
@@ -104,7 +104,7 @@ func TestLaunchExecWithoutStartupHoldDropsUnsafeLeftoverSlot(t *testing.T) {
 	}
 }
 
-// Regression (#2796 review N2): a recorded argv failure reaches the CLI as
+// Regression: a recorded argv failure reaches the CLI as
 // exit 1; recording failures remain action-required inside FailExecutionArgv.
 func TestLaunchExecRecordedArgvFailureExitsOne(t *testing.T) {
 	project := secureTempDirForTest(t)

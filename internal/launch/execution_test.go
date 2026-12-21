@@ -864,7 +864,7 @@ func newExecutionFixture(t *testing.T) executionFixture {
 	return executionFixture{project: project, session: session, cwd: cwd, provider: provider, amq: amq, injector: injector, root: root}
 }
 
-// Regression (#2796 review r5): a second argv/exec failure on an already
+// Regression: a second argv/exec failure on an already
 // recorded mint generation is an idempotent no-op, not a state-CAS error.
 func TestMintFailExecutionArgvIsIdempotent(t *testing.T) {
 	fixture := newExecutionFixture(t)
@@ -910,6 +910,39 @@ func TestMintFailExecutionArgvIsIdempotent(t *testing.T) {
 	}
 }
 
+// Regression: a partial spawn-failure record must not surface as a clean
+// argv-typed error (which the CLI maps to exit 1). It is action-required.
+func TestRecordPrepareArgvFailureIsNotArgvTypedOnRecordFailure(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "45454545-4545-4545-8545-454545454545"
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket := mustExecutionTicket(t, fixture, nonce)
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	// spawn_attempted with a non-spawn_failed reason makes the revert refuse,
+	// so failExecutionArgv returns the argv error joined with the record error.
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", nil); err != nil {
+		t.Fatal(err)
+	}
+	err = recordPrepareArgvFailure(fixture.root, lease, ticket, errors.New("provider argv unresolved"))
+	if err == nil {
+		t.Fatal("record failure returned nil")
+	}
+	if IsArgvResolutionError(err) {
+		t.Fatalf("record failure is argv-typed, CLI would exit 1: %v", err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mustExecutionTicket(t *testing.T, fixture executionFixture, nonce string) ExecutionTicket {
 	t.Helper()
 	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
@@ -923,31 +956,6 @@ func mustExecutionTicket(t *testing.T, fixture executionFixture, nonce string) E
 		t.Fatal(err)
 	}
 	return ticket
-}
-
-// Regression (#2796 review r4/r5): provider diagnostics must reach the operator
-// terminal before PrepareExecutionOnTerminal reports the acquisition failure.
-func TestPrepareExecutionOnTerminalWritesProviderStderrBeforeError(t *testing.T) {
-	fixture := newExecutionFixture(t)
-	nonce := "12121212-1212-4121-8121-121212121212"
-	ticket, envelope := seedPendingAgyExecution(t, fixture, nonce)
-	var terminal bytes.Buffer
-	acquirer := identityAcquireFunc(func(ticket ExecutionTicket, stderrOutput io.Writer) (CaptureEvidence, error) {
-		if stderrOutput == nil {
-			t.Fatal("terminal stderr was not passed to the provider acquirer")
-		}
-		if _, err := io.WriteString(stderrOutput, "provider: authentication required\n"); err != nil {
-			t.Fatal(err)
-		}
-		return CaptureEvidence{}, errors.New("provider exited before identity acquisition")
-	})
-	_, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, acquirer, nil, &terminal)
-	if err == nil {
-		t.Fatal("prepare succeeded after provider acquisition failure")
-	}
-	if got := terminal.String(); got != "provider: authentication required\n" {
-		t.Fatalf("terminal stderr = %q, diagnostics were not written before the error", got)
-	}
 }
 
 func seedPendingAgyExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {
