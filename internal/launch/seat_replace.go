@@ -108,6 +108,25 @@ func (req SeatReplaceRequest) nativeModelStop(ticket ExecutionTicket) bool {
 	return req.Stop && req.KeepConversation && req.ModelEdit != nil && ticket.Provider == PiProvider
 }
 
+func confirmedRunningTicketModel(ticket ExecutionTicket, view tmuxSeatView) (string, bool) {
+	if view.dead || ticket.State != ExecutionAcknowledged || ticket.RecoveryAttempt != nil || ticket.LaunchNonce != view.generation || ticket.TmuxPane == nil {
+		return "", false
+	}
+	anchor := ticket.TmuxPane
+	if view.pane != anchor.Pane || view.window != anchor.Window || view.session != anchor.Session ||
+		view.layout != anchor.LayoutNonce || view.serverPID != anchor.Server.PID {
+		return "", false
+	}
+	holder := ticket.SeatExecHolder()
+	if holder == nil {
+		return "", false
+	}
+	if state, _ := InspectHolder(*holder); state != LeaseValid {
+		return "", false
+	}
+	return declaredModelValue(ticket.TargetArgv), true
+}
+
 func newSeatReplaceResult(req SeatReplaceRequest) SeatReplaceResult {
 	r := SeatReplaceResult{
 		Schema:            SeatSchema,
@@ -275,8 +294,8 @@ func seatLeaseErrorRemedy(err error) string {
 // ReplaceSeat replaces an exited retained seat. A model-only Pi replacement
 // can first stop an idle retained tmux seat through the native bridge. Path B
 // and other providers keep the live-holder refusal.
-func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
-	r = replaceSeat(req)
+func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
+	r := replaceSeat(req)
 	if r.ExitCode == 0 || r.declarationEdit == nil || !r.declarationEdit.Written {
 		return r
 	}
@@ -313,10 +332,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		req.Config = req.ModelEdit.Config
 	}
 	r.applyModelEdit(req)
-	if req.Model != "" && req.ModelEdit != nil && len(req.ModelEdit.Command) > 0 && slices.Equal(req.ModelEdit.OriginalCommand, req.ModelEdit.Command) {
-		r.refuse("model_already_applied", "the seat declaration already names the requested model; refresh before replacing again")
-		return r
-	}
 	if req.Root == nil {
 		r.refuse("runtime_unverified", "missing pinned session root")
 		return r
@@ -559,6 +574,18 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 
+	// Only the live, acknowledged execution ticket proves that the requested
+	// model already runs. The declaration may have been written by an earlier
+	// attempt whose replacement still needs recovery.
+	if hasPriorTicket && req.Model != "" {
+		if model, running := confirmedRunningTicketModel(priorTicket, view); running && model == req.Model {
+			r.SeatGeneration = priorTicket.LaunchNonce
+			r.Target.StopSeam, r.Target.StopState = "none", "still_running"
+			r.refuse("model_already_applied", "the running seat already uses the requested model; refresh before replacing again")
+			return r
+		}
+	}
+
 	// Live seats stay refused except for the existing native model-stop path.
 	if !view.dead && !req.nativeModelStop(priorTicket) {
 		reason := "seat_live_or_unverified"
@@ -661,7 +688,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Trust check (read-only on --dry-run; interactive confirmation on apply).
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -2520,7 +2547,7 @@ func resolveExecutableInPath(name, projectRoot string) (string, error) {
 // legacy project trust records. Using LoadForDigest(digest) intentionally
 // refuses a legacy fresh-only exact-plan record until confirmed once into the
 // session store so a later amq launch or resume --all is always covered.
-func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest string) (bool, string, error) {
+func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, seatNonce string) (bool, string, error) {
 	if req.TrustStore == nil {
 		return false, "untrusted_config_digest", nil
 	}
@@ -2530,6 +2557,27 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest string) (b
 	}
 	if trusted {
 		return true, "", nil
+	}
+	// A model edit preserves the authority the owner already confirmed for the
+	// current declaration. Rebuild that exact declaration and accept only when
+	// its digest is the active trust record; every other change still refuses.
+	if !req.DryRun && req.Model != "" && req.ModelEdit != nil && !req.ModelEdit.Written && declaredModelValue(req.ModelEdit.Command) == req.Model {
+		currentConfig, configErr := replaceDeclaredCommand(req.Config, req.Handle, req.ModelEdit.OriginalCommand)
+		if configErr == nil {
+			_, _, currentDigest, _, _, planErr := buildSeatReplaceFreshPlan(req, currentConfig, amqPath, seatNonce)
+			if planErr == nil {
+				currentTrusted, trustErr := isSeatReplaceDigestTrusted(req.TrustStore, currentDigest)
+				if trustErr != nil {
+					return false, "trust_state_unreadable", trustErr
+				}
+				if currentTrusted {
+					if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+						return false, "trust_state_unwritable", err
+					}
+					return true, "", nil
+				}
+			}
+		}
 	}
 	if req.DryRun || req.ConfirmTrust == nil {
 		return false, "untrusted_config_digest", nil

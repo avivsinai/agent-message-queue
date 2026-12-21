@@ -526,7 +526,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r

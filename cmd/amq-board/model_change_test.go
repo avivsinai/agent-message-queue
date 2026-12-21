@@ -79,6 +79,7 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 // Review finding: PR 2818 review found that post-stop failures and success
 // output accompanied by a command error were saved as terminal refusals.
 func TestModelReplacementOutcome(t *testing.T) {
+	t.Parallel()
 	q := board.AnswerRequest{ActionID: "A-00000000-000000000000", Session: "source", Handle: "source-1", Model: "fast", CurrentModel: "opus"}
 	const uncertainText = "The model change outcome is uncertain. Inspect the seat and replacement journal before retrying."
 	result := func(reason string) launch.SeatReplaceResult {
@@ -90,8 +91,13 @@ func TestModelReplacementOutcome(t *testing.T) {
 	success.Outcome, success.ExitCode, success.Remedy = "replaced", 0, nil
 	success.SeatGeneration, success.DeclarationReplaced = "01a4655d-6b95-4538-8fba-9cb388c5a059", true
 	success.Target.ConversationDisposition = string(launch.DispositionResumed)
+	alreadyApplied := result("model_already_applied")
+	alreadyApplied.SeatGeneration = success.SeatGeneration
+	alreadyApplied.Target.StopState = "still_running"
 	stoppedRefusal := result("seat_live_or_unverified")
 	stoppedRefusal.Target.StopState = "stopped"
+	recoveryTrustRefusal := result("untrusted_config_digest")
+	recoveryTrustRefusal.SeatGeneration = "replacement-generation"
 	type outcomeCase struct {
 		name              string
 		result            launch.SeatReplaceResult
@@ -118,8 +124,11 @@ func TestModelReplacementOutcome(t *testing.T) {
 			wantReason: "The seat changed after this request. Update the board, then retry."},
 		{name: "generation mismatch before stop", result: result("generation_mismatch"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "The seat changed after this request. Update the board, then retry."},
-		{name: "model already applied", result: result("model_already_applied"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
-			wantReason: "This seat already uses the requested model. Update the board."},
+		{name: "model already applied", result: alreadyApplied, wantState: board.OwnerActionDone, wantTerminal: true, wantCommit: true,
+			wantID: success.SeatGeneration},
+		{name: "trust confirmation before stop", result: result("untrusted_config_digest"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
+			wantReason: "This change needs trust confirmation in a terminal: run `amq launch seat replace …`"},
+		{name: "trust change during recovery", result: recoveryTrustRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "stop preconditions", result: result("stop_preconditions_unproven"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This live seat cannot change model yet. Exit the seat, then retry."},
 		{name: "external wake", result: result("wake_retire_unsupported"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
@@ -160,68 +169,84 @@ func TestModelReplacementOutcome(t *testing.T) {
 }
 
 func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
-	f := newModelChangeFixture(t)
-	state, err := f.store.ReadContext(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range state.Input.Results {
-		if state.Input.Results[i].Name == "amq" {
-			result := state.Input.Results[i].Result
-			result.AMQ.Sessions = []board.SessionInfo{{Name: "source", Close: &board.LaunchCloseState{Generation: "generation-1"}}}
-			state.Input.Results[i].Result = result
-		}
-	}
-	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input}); err != nil {
-		t.Fatal(err)
-	}
-	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
-	replacement := launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "replaced",
-		Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "01a4655d-6b95-4538-8fba-9cb388c5a059", DeclarationReplaced: true,
-		Stop: true, WaitSeconds: 15, Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}
-	raw, err := json.Marshal(replacement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := filepath.Join(t.TempDir(), "replacement.json")
-	if err := os.WriteFile(output, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runner := f.env.Run.(execRunner)
-	wrapper := filepath.Join(t.TempDir(), "amq")
-	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = launch ] && [ \"$2\" = seat ] && [ \"$3\" = replace ]; then cat " + shellQuote(output) + "; exit 0; fi\n" +
-		"exec " + shellQuote(runner.amqExe) + " \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runner.amqExe = wrapper
-	f.env.Run = runner
-	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
-		Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,
-		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-		Build: func(context.Context, board.FileConfig) board.Model { return f.model }}
-	f.handler = live.Handler("read", actionHost)
-	id := modelChangeTestID("333333333333")
-	body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus","generation":"generation-1"}`, id)
-	response := f.serve(f.request(body))
-	var result board.AnswerResult
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code != http.StatusOK || result.ID != "01a4655d-6b95-4538-8fba-9cb388c5a059" || result.Recipient != "source-1" || result.Indeterminate {
-		t.Fatalf("replacement result: HTTP %d, %+v", response.Code, result)
-	}
-	if len(ownerModelInbox(t, f)) != 0 {
-		t.Fatal("replacement sent a lead question")
-	}
-	records, err := team.List(f.store.BaseRoot)
-	if err != nil || len(records) != 1 || records[0].Coders[0].Model != "fast" {
-		t.Fatalf("replacement did not update the team declaration: %+v, %v", records, err)
-	}
-	saved, found, err := f.store.ReadOwnerAction(id)
-	if err != nil || !found || saved.State != board.OwnerActionDone || !saved.Terminal || saved.ModelChange != nil || len(saved.Payload) == 0 {
-		t.Fatalf("saved replacement: %+v, %v, %v", saved, found, err)
+	t.Parallel()
+	seatGeneration := "01a4655d-6b95-4538-8fba-9cb388c5a059"
+	for _, tc := range []struct {
+		name        string
+		replacement launch.SeatReplaceResult
+		commandExit int
+	}{
+		{name: "replaced", replacement: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "replaced",
+			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, DeclarationReplaced: true,
+			Stop: true, WaitSeconds: 15, Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}},
+		// PR #2818 review: a confirmed running model must update the team record.
+		{name: "already applied", commandExit: 6, replacement: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
+			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, Reason: "model_already_applied", ExitCode: 6,
+			Stop: true, WaitSeconds: 15, Target: launch.SeatReplaceTarget{StopState: "still_running"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newModelChangeFixture(t)
+			state, err := f.store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range state.Input.Results {
+				if state.Input.Results[i].Name == "amq" {
+					result := state.Input.Results[i].Result
+					result.AMQ.Sessions = []board.SessionInfo{{Name: "source", Close: &board.LaunchCloseState{Generation: "generation-1"}}}
+					state.Input.Results[i].Result = result
+				}
+			}
+			if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input}); err != nil {
+				t.Fatal(err)
+			}
+			f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
+			raw, err := json.Marshal(tc.replacement)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(t.TempDir(), "replacement.json")
+			if err := os.WriteFile(output, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := f.env.Run.(execRunner)
+			wrapper := filepath.Join(t.TempDir(), "amq")
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" = launch ] && [ \"$2\" = seat ] && [ \"$3\" = replace ]; then cat " + shellQuote(output) + "; exit " + fmt.Sprint(tc.commandExit) + "; fi\n" +
+				"exec " + shellQuote(runner.amqExe) + " \"$@\"\n"
+			if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runner.amqExe = wrapper
+			f.env.Run = runner
+			live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
+				Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,
+				Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
+				Build: func(context.Context, board.FileConfig) board.Model { return f.model }}
+			f.handler = live.Handler("read", actionHost)
+			id := modelChangeTestID("333333333333")
+			body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus","generation":"generation-1"}`, id)
+			response := f.serve(f.request(body))
+			var result board.AnswerResult
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusOK || result.ID != seatGeneration || result.Recipient != "source-1" || result.Indeterminate {
+				t.Fatalf("replacement result: HTTP %d, %+v", response.Code, result)
+			}
+			if len(ownerModelInbox(t, f)) != 0 {
+				t.Fatal("replacement sent a lead question")
+			}
+			records, err := team.List(f.store.BaseRoot)
+			if err != nil || len(records) != 1 || records[0].Coders[0].Model != "fast" {
+				t.Fatalf("replacement did not update the team declaration: %+v, %v", records, err)
+			}
+			saved, found, err := f.store.ReadOwnerAction(id)
+			if err != nil || !found || saved.State != board.OwnerActionDone || !saved.Terminal || saved.ModelChange != nil || len(saved.Payload) == 0 {
+				t.Fatalf("saved replacement: %+v, %v, %v", saved, found, err)
+			}
+		})
 	}
 }
 
@@ -636,6 +661,7 @@ func TestOwnerModelChangeSavesKnownRefusalWithoutSending(t *testing.T) {
 // Review finding: PR 2818 review found that replacement did not pin the plan
 // root or the launch generation shown to the owner.
 func TestPlanOwnerModelReplacementPinsRootAndGeneration(t *testing.T) {
+	t.Parallel()
 	model := board.Model{
 		Coders:         &board.CodersView{Rows: []board.CoderRow{{Session: "team-one", Handle: "worker", Role: "coder", TeamLead: "lead", ModelAlias: "opus", ModelChoices: []string{"fast", "opus"}}}},
 		LaunchSessions: []board.SessionInfo{{Name: "team-one", Close: &board.LaunchCloseState{Generation: "generation-1"}}},

@@ -1287,15 +1287,23 @@
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.id) {
           form.dataset.delivery = "sent";
-          report("Replaced with " + requested + " for " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". The saved conversation resumed; reported model IDs confirm the running model.", false);
+          if (reply.outcome === "already_applied") {
+            report("Already using " + requested + " for " + reply.recipient + ". The team record is up to date.", false);
+          } else {
+            report("Replaced with " + requested + " for " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". The saved conversation resumed; reported model IDs confirm the running model.", false);
+          }
           delete form.dataset.actionId;
           delete form.dataset.draft;
           clearModel(form);
           setModelToggle(modelToggleFor(form), false);
         } else if (reply && reply.indeterminate) {
-          report("Result unknown. Inspect the saved thread after updating the board.", true);
-        } else { report(reply && reply.reason || "No response. Retry the same request; the board prevents a duplicate send.", true); }
-      } catch (_) { report("No response. Retry the same request; the board prevents a duplicate send.", true); }
+          report("Result unknown. " + (reply.reason || "Inspect the seat and replacement journal before retrying."), true);
+        } else if (reply && reply.reason) {
+          report(reply.reason, true);
+          delete form.dataset.actionId;
+          clearModel(form);
+        } else { report("No response. Retry with the same action id; the board prevents a duplicate action.", true); }
+      } catch (_) { report("No response. Retry with the same action id; the board prevents a duplicate action.", true); }
       finally {
         delete form.dataset.busy;
         button.removeAttribute("aria-busy");

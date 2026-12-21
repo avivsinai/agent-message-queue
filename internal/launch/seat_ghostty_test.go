@@ -92,7 +92,7 @@ func newGhosttySeatFixture(t *testing.T, handles []string, target string, paneAb
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trusted, reason, tErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest); tErr != nil || !trusted {
+	if trusted, reason, tErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExec, testLaunchNonce); tErr != nil || !trusted {
 		t.Fatalf("pre-trust failed: trusted=%v reason=%s err=%v", trusted, reason, tErr)
 	}
 

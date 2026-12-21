@@ -66,6 +66,10 @@ func validModelAlias(value string) bool {
 	return value != "" && len(value) <= 256 && value == strings.TrimSpace(value) && !hasControl(value)
 }
 
+func validLaunchGeneration(value string) bool {
+	return value != "" && len(value) <= 256 && value == strings.TrimSpace(value) && !hasControl(value)
+}
+
 func validModelChangeShape(q AnswerRequest) bool {
 	return validModelChangeAction(q, ActionChangeModel, "question")
 }
@@ -77,7 +81,7 @@ func validModelChangeExecutionShape(q AnswerRequest) bool {
 func validModelChangeAction(q AnswerRequest, action, kind string) bool {
 	generationValid := q.Generation == ""
 	if action == ActionChangeModelExecute {
-		generationValid = validModelAlias(q.Generation)
+		generationValid = validLaunchGeneration(q.Generation)
 	}
 	return q.Action == action && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
 		q.Kind == kind && validHandle(q.Handle) && q.Handle != reservedHuman &&

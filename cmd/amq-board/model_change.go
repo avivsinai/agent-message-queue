@@ -25,11 +25,11 @@ func submitOwnerModelChange(ctx context.Context, store board.Store, env board.En
 	return runOwnerAction(ctx, store, env, state, q, ownerModelChangeSpec(), versionMatches)
 }
 
-func modelReplacementPlan(base, session, handle, lead, target, generation string) ownerActionPlan {
+func modelReplacementPlan(base, session, handle, recipient, target, generation string) ownerActionPlan {
 	root := filepath.Join(base, session)
 	argv := []string{"amq", "launch", "seat", "replace", "--root", root, "--handle", handle,
 		"--model", target, "--keep-conversation", "--stop", "--wait", "15s", "--if-generation", generation, "--json"}
-	return ownerActionPlan{root: root, session: session, recipient: lead, argv: argv}
+	return ownerActionPlan{root: root, session: session, recipient: recipient, argv: argv}
 }
 
 // modelMessagePlan uses only checked team facts and a fixed action marker.
@@ -208,8 +208,8 @@ func ownerModelReplacementSpec() ownerActionSpec {
 	}
 	spec.checkThread = nil
 	spec.recover = nil // A pending replacement never signals or replaces blindly.
-	spec.indeterminateText = "model replacement is indeterminate; inspect the seat and replacement journal before retrying"
-	spec.expiredText = "action id is older than the retention window; inspect the seat and replacement journal before retrying"
+	spec.indeterminateText = "The model replacement is indeterminate. Inspect the seat and replacement journal before retrying."
+	spec.expiredText = "This action ID is older than the retention window. Inspect the seat and replacement journal before retrying."
 	spec.replay = func(q board.AnswerRequest, saved board.OwnerActionRecord) (board.AnswerResult, bool) {
 		if saved.State == board.OwnerActionRefused && saved.Terminal && saved.Result.Reason != "" {
 			result := saved.Result
@@ -250,7 +250,7 @@ func ownerModelReplacementSpec() ownerActionSpec {
 			recordPlan.resume = true // An identical target is already the desired team state.
 			if err := recordModelChange(storeBaseRoot(plan), recordPlan, q); err != nil {
 				return ownerActionOutcome{payload: modelReplacementPayload(q), result: board.AnswerResult{ActionID: q.ActionID,
-					Indeterminate: true, Reason: "The seat restarted with the new model, but the team model declaration could not be updated. Inspect the team declaration before retrying."}}
+					Indeterminate: true, Reason: "The seat is using the new model, but the team model declaration could not be updated. Inspect the team declaration before retrying."}}
 			}
 		}
 		return outcome
@@ -279,8 +279,8 @@ func definiteModelReplacementRefusal(reason string) (string, bool) {
 		return "This seat has an open prompt. Answer it, then retry.", true
 	case "stale_epoch", "generation_mismatch":
 		return "The seat changed after this request. Update the board, then retry.", true
-	case "model_already_applied":
-		return "This seat already uses the requested model. Update the board.", true
+	case "untrusted_config_digest":
+		return "This change needs trust confirmation in a terminal: run `amq launch seat replace …`", true
 	case "stop_preconditions_unproven":
 		return "This live seat cannot change model yet. Exit the seat, then retry.", true
 	case "wake_retire_unsupported":
@@ -303,11 +303,15 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		return uncertain(modelReplacementUncertainText)
 	}
 	if replaced.Schema != launch.SeatSchema || replaced.Operation != launch.SeatOpReplace || replaced.Session != q.Session || replaced.Handle != q.Handle || replaced.Model != q.Model {
-		return uncertain("model replacement returned a different seat or model")
+		return uncertain("The board could not confirm this seat's model change. Inspect the seat and replacement journal before retrying.")
+	}
+	if replaced.Reason == "model_already_applied" && replaced.ExitCode == 6 && replaced.SeatGeneration != "" && replaced.Target.StopState == "still_running" {
+		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
+			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle, Outcome: "already_applied"}}
 	}
 	if replaced.ExitCode == 0 && cmdErr == nil {
 		if replaced.Outcome != "replaced" || !replaced.DeclarationReplaced || replaced.SeatGeneration == "" || replaced.Target.ConversationDisposition != string(launch.DispositionResumed) {
-			return uncertain("model replacement did not confirm the resumed model declaration")
+			return uncertain("The seat did not confirm the saved conversation and new model. Inspect the seat and replacement journal before retrying.")
 		}
 		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
 			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle}}
@@ -324,6 +328,11 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		}
 	}
 	if replaced.Target.StopState == "stopped" {
+		return uncertain(modelReplacementUncertainText)
+	}
+	// Initial trust refusals have no replacement generation. Recovery checks
+	// after dispatch do, and remain indeterminate because the old seat stopped.
+	if replaced.Reason == "untrusted_config_digest" && replaced.SeatGeneration != "" {
 		return uncertain(modelReplacementUncertainText)
 	}
 	if reason, definite := definiteModelReplacementRefusal(replaced.Reason); definite {

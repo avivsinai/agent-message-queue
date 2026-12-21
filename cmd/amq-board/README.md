@@ -978,15 +978,17 @@ open team record supplies the displayed current alias through
 applies. A missing, closed or changed declaration refuses with HTTP 409 before
 a journal reservation exists.
 
-The action runs one `amq launch seat replace --root <session-root> --handle
-<handle> --model <alias> --keep-conversation --stop --wait 15s
---if-generation <generation> --json`. It does not send the lead a model-change
-question. After a confirmed replacement, it
-updates only that seat's `Seat.Model` through `team.EnsureRecord`, which
-appends the change to `team.ModelAt` history. The old model remains in force
-before the change time. Clearing a model is not offered. A definite refusal
-leaves the team record unchanged. If the seat replaced but the team record
-update failed, the action stays indeterminate and never retries blindly.
+The action runs one `amq launch seat replace --root <session-root> --handle <handle> --model <alias> --keep-conversation --stop --wait 15s --if-generation <generation> --json`.
+It does not send the lead a model-change question. A model-only edit inherits
+an exact trust record for the current declaration; any other declaration
+change still needs trust confirmation in a terminal. After a confirmed
+replacement, or after the live execution ticket confirms that the model
+already runs, the action updates only that seat's `Seat.Model` through
+`team.EnsureRecord`, which appends the change to `team.ModelAt` history. The
+old model remains in force before the change time. Clearing a model is not
+offered. A definite refusal leaves the team record unchanged. If the seat is
+using the new model but the team record update failed, the action stays
+indeterminate and never retries blindly.
 
 A live Pi seat uses the existing native conditional stop: exact generation,
 idle TUI, empty editor, no extension prompt, and a fresh recheck immediately
@@ -995,13 +997,16 @@ stopping Pi. An external inject-via wake refuses before shutdown. The
 replacement also requires a dead old pane and stale old-holder leases before
 it resumes the saved conversation. Every failure after a proven stop keeps its
 specific reason and stays indeterminate. Only allowlisted refusals before the
-native stop are definite. An already-applied model refuses before another
-stop. Other live providers and path B live holders keep their existing
-refusals; exited supported seats use the ordinary exact-ID resume path.
+native stop are definite. A live, acknowledged ticket for the requested model
+updates the team record without another stop. Other live providers and live
+holders in terminal tabs keep their existing refusals; exited supported seats
+use the ordinary exact-ID resume path.
 
 A committed result shows `Replaced with <alias>; conversation resumed`; an
 identical replay does not run the command again. A definite refusal also
-replays without another command. A pending or ambiguous replacement stays
+replays without another command when its exact action ID is retried. The
+browser clears that ID after showing the refusal, so the next click starts a
+new attempt. A pending or ambiguous replacement keeps its ID, stays
 indeterminate and never retries blindly. A declaration change is not proof
 that the provider's reported model IDs changed.
 
