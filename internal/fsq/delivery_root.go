@@ -98,10 +98,18 @@ func SetPackageSyncDirFaultForTest(fn func(dir string) error) (restore func()) {
 	return func() { packageSyncDirFaultForTest = prev }
 }
 
-// stateBatchOpenCollisionForTest rejects one staged temp open after its name
-// is selected. The test owns a file at that name and proves cleanup does not
+// stateBatchOpenCollisionForTest prepares one staged temp name so its real
+// O_EXCL open fails. The test owns that file and proves cleanup does not
 // remove a file this batch never created.
 var stateBatchOpenCollisionForTest func(name string) error
+
+var syncDirPlatformFaultForTest func() error
+
+// SetSyncDirPlatformFaultForTest injects the real platform directory
+// sync result before unsupported-error mapping. Restore with a nil fn.
+func SetSyncDirPlatformFaultForTest(fn func() error) {
+	syncDirPlatformFaultForTest = fn
+}
 
 // packageFileSyncFaultForTest, when set, makes every file-content sync in this
 // package (syncFile) fail with the injected error (out-of-package regression hook

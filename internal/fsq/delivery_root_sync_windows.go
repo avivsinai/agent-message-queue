@@ -11,6 +11,9 @@ func (r *DeliveryRoot) syncDir(dir string) error {
 	if packageSyncDirFaultForTest != nil {
 		return packageSyncDirFaultForTest(r.displayPath(dir))
 	}
+	if syncDirPlatformFaultForTest != nil {
+		return syncDirPlatformFaultForTest()
+	}
 	return r.syncDirPlatform(dir)
 }
 

@@ -45,23 +45,62 @@ func TestWriteStateFilesDarwinRealErrnoFallsBack(t *testing.T) {
 }
 
 func TestWriteStateFilesDarwinOneRawBarrierPerBatch(t *testing.T) {
+	// Review #2812 r5: count the real post-publish platform sync too, so the
+	// r3 pre-publish r.syncDir + raw full flush shape cannot pass this row.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(root, "evidence"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	previous := stateBatchFullFsyncFaultForTest
-	calls := 0
-	stateBatchFullFsyncFaultForTest = func() error { calls++; return nil }
+	rawCalls := 0
+	stateBatchFullFsyncFaultForTest = func() error { rawCalls++; return nil }
 	defer func() { stateBatchFullFsyncFaultForTest = previous }()
+	previousSync := syncDirPlatformFaultForTest
+	platformSyncs := 0
+	syncDirPlatformFaultForTest = func() error { platformSyncs++; return nil }
+	defer func() { syncDirPlatformFaultForTest = previousSync }()
+	if err := WriteStateFiles(root, []StateFile{
+		{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600},
+		{Name: "evidence/two.json", Data: []byte("two"), Perm: 0o600},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rawCalls != 1 || platformSyncs != 1 {
+		t.Fatalf("raw pre-publish calls = %d, platform directory syncs = %d; want 1 and 1", rawCalls, platformSyncs)
+	}
+}
+
+func TestWriteStateFilesDarwinOneFileKeepsMainPath(t *testing.T) {
+	// Review #2812 r5: one file must not add a raw directory full flush.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "evidence"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := stateBatchFullFsyncFaultForTest
+	rawCalls := 0
+	stateBatchFullFsyncFaultForTest = func() error { rawCalls++; return nil }
+	defer func() { stateBatchFullFsyncFaultForTest = previous }()
+	previousSync := syncDirPlatformFaultForTest
+	platformSyncs := 0
+	syncDirPlatformFaultForTest = func() error { platformSyncs++; return nil }
+	defer func() { syncDirPlatformFaultForTest = previousSync }()
 	if err := WriteStateFiles(root, []StateFile{{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600}}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("raw pre-publish barrier calls = %d, want 1", calls)
+	if rawCalls != 0 || platformSyncs != 1 {
+		t.Fatalf("one-file raw calls = %d, platform directory syncs = %d; want 0 and 1", rawCalls, platformSyncs)
 	}
 }
 
 func TestWriteStateFilesUnsupportedPostPublishSyncSucceeds(t *testing.T) {
+	// Protect main's contract: unsupported directory sync after publish is nil.
+	// Review #2812 r4 M2: the injected EINVAL must reach the real mapping.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -69,25 +108,32 @@ func TestWriteStateFilesUnsupportedPostPublishSyncSucceeds(t *testing.T) {
 	previousBarrier := stateBatchFullFsyncFaultForTest
 	stateBatchFullFsyncFaultForTest = func() error { return nil }
 	defer func() { stateBatchFullFsyncFaultForTest = previousBarrier }()
-	previousSync := stateBatchPlatformSyncFaultForTest
+	previousSync := syncDirPlatformFaultForTest
 	syncs := 0
-	stateBatchPlatformSyncFaultForTest = func() error {
+	syncDirPlatformFaultForTest = func() error {
 		syncs++
 		if syncs == 1 {
 			return nil
 		}
 		return syscall.EINVAL
 	}
-	defer func() { stateBatchPlatformSyncFaultForTest = previousSync }()
+	defer func() { syncDirPlatformFaultForTest = previousSync }()
 	if err := WriteStateFiles(root, []StateFile{
 		{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600},
 		{Name: "evidence/two.json", Data: []byte("two"), Perm: 0o600},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if syncs != 2 {
+		t.Fatalf("platform sync calls = %d, want root setup plus one post-publish sync", syncs)
+	}
 	for _, name := range []string{"one.json", "two.json"} {
-		if _, err := os.Stat(filepath.Join(root, "evidence", name)); err != nil {
+		data, err := os.ReadFile(filepath.Join(root, "evidence", name))
+		if err != nil {
 			t.Fatal(err)
+		}
+		if string(data) != name[:3] {
+			t.Fatalf("%s data = %q", name, data)
 		}
 	}
 }

@@ -59,9 +59,6 @@ func TestWriteStateFilesDirectorySyncFailureNamesParent(t *testing.T) {
 	}
 	parent := filepath.Join(root, "evidence")
 	failCall := 1
-	if runtime.GOOS == "darwin" {
-		failCall = 2
-	}
 	calls := 0
 	restore := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {

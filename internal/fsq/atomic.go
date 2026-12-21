@@ -31,10 +31,11 @@ func (e *StateBatchPathError) Error() string {
 }
 
 // WriteStateFiles writes independent files in one directory through one pinned
-// root. Stage all temporary files, apply one pre-publish durability barrier,
-// rename in order, then sync the parent once. A successful barrier commits the
-// batch: every later failure reports CommittedDurabilityError. A final name
-// never points at data that is not durable. Readers see only whole files.
+// root. Stage all temporary files, apply one Darwin-only pre-publish barrier
+// for batches of more than one file, rename in order, then sync the parent
+// once. A successful barrier commits the batch: every later failure reports
+// CommittedDurabilityError. A final name never points at data that is not
+// durable. Readers see only whole files.
 func WriteStateFiles(root string, files []StateFile) error {
 	if len(files) == 0 {
 		return nil
@@ -75,16 +76,17 @@ func WriteStateFiles(root string, files []StateFile) error {
 				return cleanupStaged(err)
 			}
 		}
-		// Darwin's initial fsync needs this full-flush barrier. Linux and
-		// Windows already full-flushed each file; the barrier also protects
-		// their batch directory entries before publication.
-		if err := r.syncStateBatchBarrier(dir); err != nil {
-			if !isStateBatchBarrierUnsupported(err) {
-				return cleanupStaged(err)
-			}
-			for i := range staged {
-				if err := r.fullFlushStateBatchFile(filepath.Join(dir, staged[i])); err != nil {
+		// One file keeps main's path: its initial sync is already a full flush.
+		// Larger Darwin batches need one full-flush barrier after plain fsync.
+		if len(files) > 1 {
+			if err := r.syncStateBatchBarrier(dir); err != nil {
+				if !isStateBatchBarrierUnsupported(err) {
 					return cleanupStaged(err)
+				}
+				for i := range staged {
+					if err := r.fullFlushStateBatchFile(filepath.Join(dir, staged[i])); err != nil {
+						return cleanupStaged(err)
+					}
 				}
 			}
 		}
