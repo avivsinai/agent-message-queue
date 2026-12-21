@@ -525,65 +525,20 @@ inert, so old and new binaries share one record set. `<legacy>` is
 Windows, else `~/.local/state/amq`. `XDG_STATE_HOME` does not move `~/.amq`.
 
 Old records keyed by device number are neither read nor deleted: a reboot can
-renumber a device, so the first new launch asks for trust once. Running
-`amq doctor --migrate-home` moves `<legacy>/launch` to `~/.amq/state/launch`
-in one rename; `--dry-run` shows the plan first. See
-[Migration safety](#migration-safety).
-
-## Migration safety
-
-`amq doctor --migrate-home` also moves the keepalive home. Check the dry run,
-stop the supervisor without uninstalling it, stop amq-remote and every
-keepalive process, and upgrade or remove every binary the dry run names:
-
-```sh
-launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-keepalive
-launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-remote
-amq doctor --migrate-home --dry-run
-amq doctor --migrate-home
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist
-```
-
-On Linux use `systemctl --user stop|start amq-remote.service`; restart a
-keepalive supervisor with no `--registry`, or with
-`--registry ~/.amq/keepalive/registry.json`. Programs embedding `launchapi`
-cannot be checked: one below the version floor recreates the legacy directory
-and triggers another trust prompt.
-
-Checks and moves are independent for launch trust and keepalive. Fix and rerun
-the part that the command's per-part JSON results report as refused; exit 6
-can accompany a completed move of the other part. Preflight blockers prevent
-that part from starting; a failure while applying a part can leave completed
-steps in place. Use that part's status and completed-step list to guide the
-rerun. Binary version checks read the file on `PATH`
-without executing it; an unreadable version refuses. Any amq-keepalive or
-amq-remote process, at any version, blocks the move, as do a loaded service,
-a held lock, a mismatched supervisor plist or symlink, a lower-floor executable
-on `PATH` or in a service or hook, or a move across filesystems. An interrupted
-move resumes on rerun; a recreated registry is removed only when it is empty
-and no process holds its lock files. If both launch directories exist, remove
-only `~/.amq/state/launch` and migrate again, accepting new trust prompts for
-the projects it holds; never delete `<legacy>/launch`. Avoid launches during
-migration because an old process can recreate that conflict.
+renumber a device, so the first new launch asks for trust once. To move
+`<legacy>/launch` to `~/.amq/state/launch`, stop running AMQ launches and move
+the directory manually in one rename while `~/.amq/state/launch` does not exist.
 
 ## Keepalive home
 
 `amq-keepalive` keeps its registry, hook script, hook log and adapter state in
-`~/.amq/keepalive`. The legacy `~/.amq-keepalive` remains authoritative until
-`amq doctor --migrate-home` moves it in one rename, as described in
-[Migration safety](#migration-safety). A symlink or non-directory at either
-path is refused. If both exist, every default-path command refuses until one
-is removed; a supervisor explicitly started with `--registry` keeps its own
-path.
-
-The migration rewrites `--registry` in the supervisor plist and the
-SessionStart hooks in `$CLAUDE_CONFIG_DIR/settings.json` (default
-`~/.claude/settings.json`) and `$CODEX_HOME/hooks.json` (default
-`~/.codex/hooks.json`). An installed, stopped supervisor is bootstrapped only
-when the home moved or the plist was rewritten. Otherwise the command prints any needed manual start
-instruction. Registered seats and their wakes do not change. Follow that
-instruction and start amq-remote again after the move, without running
-`amq-keepalive uninstall` first because that removes the plist.
+`~/.amq/keepalive`. A legacy `~/.amq-keepalive` remains authoritative until you
+move it manually to `~/.amq/keepalive` while the supervisor job, `amq-remote`
+login service, and any `amq-keepalive`/`amq-remote` processes are stopped, then
+update any explicit `--registry` path in the supervisor plist or hooks and
+restart the services. A symlink or non-directory at either path is refused. If
+both exist, every default-path command refuses until one is removed; a
+supervisor explicitly started with `--registry` keeps its own path.
 
 ## Darwin wake restart stages
 
