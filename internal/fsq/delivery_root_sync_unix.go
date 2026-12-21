@@ -24,6 +24,9 @@ func (r *DeliveryRoot) syncDirPlatform(dir string) error {
 		return err
 	}
 	syncErr := file.Sync()
+	if syncDirPlatformFaultForTest != nil {
+		syncErr = syncDirPlatformFaultForTest()
+	}
 	closeErr := file.Close()
 	if syncErr != nil {
 		if isSyncUnsupported(syncErr) {
