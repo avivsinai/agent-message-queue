@@ -50,7 +50,9 @@ authenticator type.
 Registration is refused before consent when the recorded board of this
 project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
 IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
-the same reason before signing and keep their terminal answer commands.
+the same reason before signing and keep their terminal answer commands. On an
+IPv4-only board, a gated permission dialog hides its signed Allow control,
+shows the same reason, and keeps a working Deny.
 
 After consent, one kernel file lock per owner profile serializes changes. A
 second mutation fails fast with `another passkey change is running`. The lock
@@ -163,6 +165,8 @@ recovery does not resend notices for ongoing incidents.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
+
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
 
 The page-header links select one local-history window for machine-wide totals, teams/models and By project. They also select the matching 5 h or 7 d project/fleet presentation. For 30 d and All, plan limits remain visible and the page explains that the board has no matching project/fleet window. Model JSON keeps the full project source facts; window selection does not recollect them. The lower project/fleet card reports its separate account and status-line sources, with native or list-price estimates, so its seat figures can differ from local history. The combined page keeps one Plan limits card and one visible By model table. Local-history models take precedence; account-facts models remain when machine totals are unavailable. Standalone Cost keeps its existing account and limits presentation. The project/fleet money line, when shown, precedes the price date and limit bars.
@@ -183,16 +187,37 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
-Narrow screens keep the compact bar and dismissible More menu. There is no
+The HTML uses one navigation tree as a desktop sidebar at 861 px and above.
+Narrow screens use the board menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
-Every face keeps the Floor and Cost names. Teams sits in the main navigation;
-Floor sits under More. An index inside the Teams page lists each admitted team,
+Machine faces keep their registered IDs. The HTML routes are New team, Inbox,
+Teams, Work, Rules, Health, and Usage; Floor and Cost remain machine-view IDs.
+An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
 remains available through its index link. No tokenless path redirects to a
 token-bearing address. Print removes navigation and gives every view a
 full-width column.
+
+Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
+from other completed, cancelled, and no-longer-tracked work, and preserves the
+existing evidence and commands in closed details. It shows the 25 most recently
+updated of N tasks when history exceeds that cap. Retro reads stored measured
+request and owner-wait facts. Its schedule runs on every second Monday at
+06:30 in the owner's time zone, on the first production sync or board read
+after the slot, when the last run is at least 13 days old. Static HTML never
+runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
+the default is off. The authenticated **Run now** POST computes without sending
+mail and does not move the schedule anchor. A board without full owner-write
+authority, including a seat pin, agent environment, or failed owner guard, hides
+Run now and refuses its direct POST before the run starts. A held claim reports `a retro
+run is in progress`. In serve, corrupt schedule state and claims appear on Retro
+as sanitized errors. Sync logs them.
+
+Rules includes applied rule-written Tool permissions and their existing Forget
+commands. Pending permission questions remain in Inbox. Health orders its
+sections as Problems, Sources, and This Mac. Only the status projection's lead
+problems appear in Problems; partial source reads stay in Sources.
 
 The Team page also shows a read-only chart from the same team records and
 seat projection. A coop-exec session is admitted by an exact live current
@@ -212,13 +237,16 @@ The summary counts unique seats, waiting questions, running seats, and
 unreadable teams. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
-lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
+lead to waiting seats. Links use Inbox targets; an omitted Inbox row opens
 the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
 Drag pans, and arrow keys pan when the frame itself has focus. Control or
 Command with the wheel and two-touch pinch zoom. Plus and minus zoom and zero
 fits on the focused frame. Buttons provide the same zoom and Fit actions plus
-Canvas and List. Focus reveals an off-screen card, and page replacement
-restores its frame position. Phone, print, and no-script views retain the list.
+Canvas and List. Desktop List is a flat server-rendered table of the
+coordinator, team agents, and non-team stations, with state, current owned
+work, last recorded activity, and filters. Team rows open the original article;
+non-team rows open their own server-rendered section in the side panel. Focus reveals an off-screen card, and page replacement restores its
+frame position. Phone, print, and no-script views retain the nested list.
 The chart adds no execution controls or another data read.
 Team panel behavior, interaction, accessibility, and fallbacks follow the
 [board product contract](../../internal/board/web/PRODUCT.md).
@@ -226,7 +254,25 @@ Team panel behavior, interaction, accessibility, and fallbacks follow the
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
-`<hub>/<team>`. It is available from the board page and from `--view newteam`
+`<hub>/<team>`. Its form keeps the schema-1 payload: a configured repository
+alias and coder model aliases, with no unsupported per-seat agent, consultant,
+permission, or saved-default controls. **Recent and detected** uses the
+authenticated `GET /<token>/folders` endpoint. A configured folder selects its
+repository by name. An unconfigured folder shows the existing `amq-board team
+roots add <path> ...` guidance and never adds a root. Browser paths are
+presentation-only and never enter the launch payload. Its JSON response has
+`path`, optional `parent`, `repositories`, `folders`, and `truncated`.
+Repository entries have `name`, `why`, optional `path`, `git`, and `used_at`.
+Folder entries have `name`, `path`, and `git`. Refused or unprobed roots omit
+`path` and `git` rather than exposing a path or claiming Git status.
+
+The endpoint requires the separate write token, lists folders only, and does
+not scan the disk for repositories. Typed paths stay under the owner home;
+hidden paths, `..`, outside paths, and escaping symlinks are refused. Internal
+symlinks must be relative. At 200 entries it reports `more folders not shown`
+without claiming an alphabetical prefix. Static HTML never calls the endpoint.
+
+It is available from the board page and from `--view newteam`
 when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
 `team.roots` is refused because repository roots and launch authority do not
 belong to untrusted repository configuration. Add a legacy root from an
@@ -655,8 +701,7 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 ## Decisions
 
-Open **More → Decisions** for the read-only history, or run
-`amq-board --view decisions`.
+Run `amq-board --view decisions` for the read-only history.
 
 Decisions lists retained `kind: decision` records, including two-way
 and one-way records that are not eligible for the Inbox window. It excludes
@@ -1134,7 +1179,7 @@ path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
-Open **More → Standing orders** on the live board to add, withdraw or change
+Open **Rules** on the live board to add, withdraw or change
 an active order. An order can address all project seats, one role, or one
 session. Text, JSON and HTML show the audience; legacy orders remain
 project-wide. Scope controls delivery, not authorization. Read the same orders
@@ -1158,7 +1203,7 @@ list are advisory context; agents decide how to act on the orders.
 
 ## Projects
 
-Open **More → Projects** for read-only project cards with areas, piece chips,
+Open **Work → Projects** for read-only project cards with areas, piece chips,
 lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
 when one exists. Team tags link only when the Team view exists.
 
@@ -1183,7 +1228,7 @@ for the v1 storage and validation contract.
 
 ## Roadmap
 
-Open **More → Roadmap** for a separate table of project areas and pieces by
+Open **Work → Roadmap** for a table of project areas and pieces by
 state. Each project area is one row. Its columns are `Done`, `PR open`,
 `Being built`, `Waiting on you`, `Not started`, then `Failed` and any other
 in-use piece state. Piece order is preserved within a cell, with waits or the
@@ -1207,7 +1252,7 @@ read-only.
 
 ## Models
 
-Open **More → Models** to compare delivered-task quality and cost by model,
+Open **Usage → Models** to compare delivered-task quality and cost by model,
 team and task size for the report's window. The table shows first-pass rate,
 mean rework rounds, takeover rate, escapes, false done, and cost per accepted
 task. `tasks.delivered` is the delivery cohort; `tasks.awaiting_review` counts
@@ -2079,7 +2124,8 @@ Native acquisition does not use model inference.
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
-`3m`), `shipped_window` (default `7d`), `owner_question_reminder` (default
+`3m`), `shipped_window` (default `7d`), `retro_mail` (default `false`),
+`owner_question_reminder` (default
 unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
 `decided_window` (default 24 h), and user-only
@@ -2087,19 +2133,21 @@ unset), `answer_hold` (default `15s`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
-The user-only `title` and `appearance` keys control the visible page name and
-default theme. For example, `{"title":"Team board","appearance":"light"}`
-shows that title and uses light mode when the browser has no saved Appearance
-choice. `appearance` accepts `light`, `dark`, or `system`; a saved browser
-choice still wins. The title changes no project identity or route.
+The user-only `title` key controls the visible page name without changing
+project identity or routes. The board uses one light theme and has no saved
+theme choice.
 
 The optional `pages` and `landing_view` keys control the view registry. For example,
-`{"pages":["home","decisions","inbox"],"landing_view":"home"}`
+`{"pages":["inbox","flow","orders"],"landing_view":"inbox"}`
 renders only those three HTML pages, in that flat navigation order, and
-lands on Home. Every listed HTML page is primary, even when it normally sits
-under More. `landing_view` must name a listed HTML view. The old `nav_layout`
-key remains valid but is deprecated and has no effect: desktop always uses the
-sidebar, while narrow screens keep the compact layout.
+lands on Inbox. `landing_view` must name a listed HTML view. The `nav_layout`
+key is ignored as an unknown key, with no warning or stored behavior. Retired
+`pages` and `landing_view` IDs migrate with one warning per file: `home`,
+`decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;
+`projects`, `roadmap`, and `history` become `flow`; `instructions` becomes
+`orders`; `models` becomes `cost`; `sources` becomes `status`. Duplicate mapped IDs are removed in their original
+order. Desktop always uses the sidebar, while narrow screens keep the compact
+layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,
@@ -2132,19 +2180,11 @@ raw list ID or Codex alias with a raw goal namespace reports `task not found`
 from `--task`. A retired unsalted public alias reports the exact `amq-board
 catalogue` command for finding its current keyed form. Use the
 `task-...` card ID or the new public alias printed by the board. Without these keys, the
-registry and Inbox landing stay unchanged. With `pages` set, Inbox, Requests,
-Decisions, and Standing orders show their waiting, open, total, and active
-counts in the navigation. Every configured page has an icon, and the
-Appearance control sits in a collapsed Settings item below the page list.
-Desktop sidebars use a sticky full-height tinted column. The page list
-scrolls without moving the static Owner footer. The display title or project
-name is the main sidebar title and wraps instead of truncating; AMQ
-is its small product label. Snapshot status sits inside the column, Settings stays above Owner, and
-rows have end-aligned counts. The stale banner stays full width above both
-columns, and the sidebar uses the remaining viewport height.
-Home omits text that names an unlisted Floor view. A view can provide one of
-the named `nav-new-team` or `nav-teams` template hooks; these templates
-render nothing until such a view is registered.
+registry and Inbox landing stay unchanged. Navigation groups are New team,
+Needs you (Inbox), Your teams (Teams, Work, Rules), and This Mac (Health,
+Usage). Inbox and Teams show their real waiting or needs-a-look counts. The
+sidebar uses a sticky full-height column on desktop and a native menu on narrow
+screens. The quiet header shows publication freshness and update failures.
 
 Codex plan limits use its installed app-server interface and the
 existing bounded collector cache; Claude Code, pi and agy publish no
@@ -2162,11 +2202,10 @@ tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
-Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
-decisions made without the owner, Flow stages and Floor states, with links
-to those full views. Every figure comes from
-the published usage view. The page shows publication freshness and
+Inbox. Its seven HTML routes are New team, Inbox, Teams, Work, Rules, Health,
+and Usage. Work contains the board, dispatch actions, Projects, Roadmap, and
+Done. Rules contains standing rules and owner instructions. Usage contains
+cost and model outcomes. Every figure comes from the published model. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
@@ -2174,19 +2213,17 @@ projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
 armed or held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
-A deferred publication leaves an Update button and applies after the
-interaction ends. A hidden tab keeps only the newest publication and
+A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
-announcement per minute. Refresh drops a source request in the watch's store; automatic
-updates add no source reads. A failed poll keeps the existing snapshot
-with a visible source error.
+announcement per minute. Try again performs the same normal bounded read as
+automatic polling and adds no source read. A failed poll keeps the existing
+snapshot with a visible source error.
 
-Every page is one `ViewSpec`: a model projection, a named
-`web/views/<id>.html` template, a text writer, and JSON fields. Home shares
-that list for HTML, text and `--view home [--json]`. Its projection reads the
-same published model as the other views; it acquires no source and has no
-separate poll. The server renders every partial into the page, so Update
-replaces Home with every other section.
+Every view is one `ViewSpec`: a model projection, a text writer, and JSON
+fields. HTML views also name a `web/views/<id>.html` template. CLI-only views
+keep their text and JSON faces without an HTML section. Projections read the
+same published model and acquire no source. The server renders every HTML
+partial into the page, so an update replaces every section together.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 64 KiB as `user` through a per-start token. When
@@ -2353,8 +2390,8 @@ quiet minutes. On watch passes, the directory check skips only the history
 listing. Both the fast path and the ten-minute reconciliation reuse immutable
 envelopes after admission. An in-place edit to an admitted mailbox file is
 therefore not reread. An inbox rename or newly delivered message changes the
-directory and triggers the normal listing. An open page never requests a pass: sources with no local
-event can appear up to ten minutes older until its Refresh control is used.
+directory and triggers the normal listing. An open page never requests a pass: sources with no local event can appear
+up to ten minutes older.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
@@ -2380,12 +2417,11 @@ current-option checks as a board answer. The popup does not bypass one-way
 door sign-off or any mailbox guard. Popup failures are logged and do not stop
 source refreshes.
 
-Reads never fork a source pass. An explicit update or a command read whose
+Reads never fork a source pass. A command read whose
 confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's
 added directory watch reacts to it while the root is reachable. This request
 file is evidence-free and does not change the viability contract. A fatal
-read-only error on a command still exits nonzero; an HTTP refresh returns
-asynchronously. The page meanwhile probes the written generation and renders
+read-only error on a command still exits nonzero. The page meanwhile probes the written generation and renders
 the current view. The panel retains its existing `pane.json` polls and runs
 no acquisition, initialization or worker.
 

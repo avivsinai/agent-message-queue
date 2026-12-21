@@ -2,12 +2,15 @@ package board
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -19,12 +22,75 @@ const (
 )
 
 var (
-	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamAliasPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	newTeamModelPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamNamePattern    = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9\-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
+	newTeamNameExpression = regexp.MustCompile(newTeamNamePattern)
+	newTeamReservedNames  = makeNewTeamReservedNames()
 )
 
+func makeNewTeamReservedNames() map[string]string {
+	baseNames := fsq.BaseOwnsDirNames()
+	names := make(map[string]string, len(baseNames)+1)
+	for _, name := range append(baseNames, "collab") {
+		names[name] = newTeamReservedNameError(name)
+	}
+	return names
+}
+
+func newTeamReservedNameError(name string) string {
+	return fmt.Sprintf("team name %q is reserved", name)
+}
+
+// NormalizeTeamName derives the default name from a repository alias and
+// applies the same validation as an explicitly supplied team name.
+func NormalizeTeamName(repositoryName string) (string, error) {
+	var normalized strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(repositoryName) {
+		valid := teamNameRune(r) && r != '-'
+		if !valid {
+			if normalized.Len() == 0 || lastDash {
+				continue
+			}
+			normalized.WriteByte('-')
+			lastDash = true
+			continue
+		}
+		normalized.WriteRune(r)
+		lastDash = false
+	}
+	name := strings.Trim(normalized.String(), "-")
+	if len(name) > newTeamNameMaxBytes {
+		name = strings.Trim(name[:newTeamNameMaxBytes], "-")
+	}
+	if name == "" {
+		return "", fmt.Errorf("cannot derive a team name from repository %q", repositoryName)
+	}
+	if err := ValidateTeamName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// ValidateTeamName checks a normalized team name and identifies reserved aliases.
+func ValidateTeamName(name string) error {
+	if !newTeamNameExpression.MatchString(name) {
+		return fmt.Errorf("invalid team name %q", name)
+	}
+	if message, reserved := newTeamReservedNames[name]; reserved {
+		return errors.New(message)
+	}
+	return nil
+}
+
+func teamNameRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-'
+}
+
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
-// by the server and is deliberately absent from the three New team faces.
+// by the server. Folder-browser paths are presentation-only: creation selects
+// this trusted repository by name and never accepts a path from the browser.
 type TeamRepository struct {
 	Name               string                       `json:"name"`
 	ProjectRoot        string                       `json:"project_root"`
@@ -104,6 +170,8 @@ type NewTeamView struct {
 	MaxCoders         int                 `json:"max_coders"`
 	MissionCharacters int                 `json:"mission_max_characters"`
 	NameBytes         int                 `json:"name_max_bytes"`
+	NamePattern       string              `json:"name_pattern"`
+	ReservedNames     map[string]string   `json:"reserved_names"`
 	Repositories      []newTeamRepository `json:"repositories"`
 }
 
@@ -253,6 +321,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
+		NamePattern: newTeamNamePattern, ReservedNames: maps.Clone(newTeamReservedNames),
 		Repositories: []newTeamRepository{},
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {

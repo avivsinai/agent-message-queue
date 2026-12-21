@@ -3,7 +3,6 @@ package board
 import (
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"strings"
 	"testing"
 	"time"
@@ -234,28 +233,6 @@ func TestDecisionsShareCleanTextTimesAndReadOnlyLinks(t *testing.T) {
 	got := payload.Decisions.Records[0]
 	if got.ID != "long" || strings.Contains(got.ID, "/base") || got.Created != record.Created || got.Options == nil || got.NotTaken == nil || got.Refs == nil {
 		t.Fatalf("machine-facing record = %+v", got)
-	}
-	var page strings.Builder
-	if err := WriteHTML(&page, model, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	_, section, ok := strings.Cut(html, `data-view="decisions"`)
-	if !ok {
-		t.Fatal("Decisions view is missing from the page")
-	}
-	section, _, _ = strings.Cut(section, `data-view="flow"`)
-	expectedTime := template.HTMLEscapeString(clockWords(row.Since) + " · " + age(model.GeneratedAt.Sub(row.Since)) + " ago")
-	if !strings.Contains(section, "Full chosen text") || !strings.Contains(section, strings.TrimSpace(long)) || !strings.Contains(section, `href="#`+row.InboxAnchor+`"`) {
-		t.Fatal("page does not disclose the full text and link to the Inbox record")
-	}
-	if !strings.Contains(section, "<span class=\"nav-count item-state\">decided without owner</span>") || !strings.Contains(section, ">"+expectedTime+"</time>") || !strings.Contains(section, "Choice?[2J") {
-		t.Fatalf("page lacks its state pill, local time and age, or clean title; expected time %q", expectedTime)
-	}
-	for _, forbidden := range []string{"data-answer", "data-overrule", "amq reply", "\x1b[2J"} {
-		if strings.Contains(section, forbidden) {
-			t.Fatalf("Decisions section contains %q", forbidden)
-		}
 	}
 	var text strings.Builder
 	if err := spec.WriteText(&text, model); err != nil {

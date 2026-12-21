@@ -107,7 +107,7 @@ func TestProjectMetadataRefreshesWithoutChangingCoreFacts(t *testing.T) {
 		t.Fatal("a companion record was persisted into the board snapshot")
 	}
 	cfg := board.FileConfig{Board: board.DefaultConfig()}
-	cache := serveSnapshot{store: &f.store, now: clock}
+	cache := serveSnapshot{store: &f.store, now: clock, retro: retroSchedulerForFixture(f.store)}
 	logf := func(string, ...any) {}
 	served := cache.load(t.Context(), cfg, logf, func() {})
 	if served.Projects == nil || served.Projects.State != "ready" || served.Projects.Projects[0].Title != "First public title" {

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -318,7 +319,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 }
 
 // SetSignoffUnavailable removes page answer controls from one-way cards and
-// leaves their terminal actions beside the visible reason.
+// signed dialog approvals, and leaves terminal actions beside the visible reason.
 func SetSignoffUnavailable(model *Model, reason string) {
 	// The serve cache hands out its model by value: write only to copies.
 	refuse := func(items []OwnerItem) []OwnerItem {
@@ -326,6 +327,27 @@ func SetSignoffUnavailable(model *Model, reason string) {
 		for index := range items {
 			if items[index].Door == DoorOneWay && items[index].question != nil {
 				items[index].signoffUnavailable = true
+				items[index].NoAnswer = reason
+			}
+			if items[index].dialog != nil && items[index].dialog.Permission && items[index].dialog.ApprovalOption != "" {
+				route := *items[index].dialog
+				approvalOption := route.ApprovalOption
+				options := slices.Clone(items[index].Options)
+				optionNumbers := slices.Clone(route.OptionNumbers)
+				route.ApprovalOption = ""
+				if len(options) != len(optionNumbers) {
+					options, optionNumbers = nil, nil
+				} else {
+					for i := len(options) - 1; i >= 0; i-- {
+						if strconv.Itoa(optionNumbers[i]) == approvalOption {
+							options = slices.Delete(options, i, i+1)
+							optionNumbers = slices.Delete(optionNumbers, i, i+1)
+						}
+					}
+				}
+				items[index].Options = options
+				route.OptionNumbers = optionNumbers
+				items[index].dialog = &route
 				items[index].NoAnswer = reason
 			}
 			if items[index].permissionLearning {

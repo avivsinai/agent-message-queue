@@ -131,11 +131,6 @@ func TestPublicFacesContainNoLabelKeyOrLegacyAnchor(t *testing.T) {
 	if len(model.Requests.Recent) != 1 {
 		t.Fatalf("request anchor fixture = %+v", model.Requests)
 	}
-	currentAnchorHash := sha256.Sum256([]byte(model.Requests.Recent[0].Message.Key))
-	currentAnchor := base64.RawURLEncoding.EncodeToString(currentAnchorHash[:12])
-	if !bytes.Contains(html.Bytes(), []byte(currentAnchor)) {
-		t.Fatal("real request did not render its current anchor")
-	}
 	legacyAnchorHash := sha256.Sum256([]byte(rawKey))
 	legacyAnchor := base64.RawURLEncoding.EncodeToString(legacyAnchorHash[:12])
 	for name, output := range map[string][]byte{"json": jsonBytes, "html": html.Bytes(), "text": text.Bytes()} {

@@ -184,6 +184,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i] = template
 		}
 	}
+	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
+		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require at least one coder seat; pass --coders greater than 0")
+	}
 	for i := range coderSeats {
 		if options.harness != "" {
 			coderSeats[i].Harness = options.harness
@@ -217,7 +220,12 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
-		name = repository.Name
+		name, err = board.NormalizeTeamName(repository.Name)
+		if err != nil {
+			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
+		}
+	} else if err := board.ValidateTeamName(name); err != nil {
+		return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 	}
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: repository.Name, Mission: mission, Seats: seats, Launcher: launcher}
 	raw, err := json.Marshal(request)
@@ -412,8 +420,8 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
-		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
+	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
+		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(writer, "Trust token: %s\n", preview.TrustToken); err != nil {
@@ -477,7 +485,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	flags := flag.NewFlagSet("amq-board team new", flag.ContinueOnError)
 	var options teamNewOptions
-	flags.StringVar(&options.name, "name", "", "team name (defaults to repository name)")
+	flags.StringVar(&options.name, "name", "", "team name (default: normalized repository name; repeated dashes collapse, edge dashes are trimmed)")
 	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path")
 	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id")
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")

@@ -132,10 +132,6 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 			t.Errorf("Team does not contain %q", want)
 		}
 	}
-	floor := page.String()[strings.Index(page.String(), `id="view-floor"`):strings.Index(page.String(), `id="view-team"`)]
-	if strings.Contains(floor, "session-launch") || strings.Contains(floor, "data-launch-start") {
-		t.Fatal("Floor kept a launch control after the actions moved to Team")
-	}
 	if strings.Contains(page.String(), "ZgotmplZ") {
 		t.Fatal("launch action payload was rejected by html/template")
 	}

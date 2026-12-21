@@ -37,6 +37,7 @@ type TeamOrgNode struct {
 	WaitingCount int    `json:"waiting_count"`
 	PromptNote   string `json:"prompt_note"`
 	Target       string `json:"target,omitempty"`
+	HTMLTarget   string `json:"html_target,omitempty"`
 	teamName     string
 	questions    []TeamOwnerQuestion
 }
@@ -53,7 +54,6 @@ type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
 	coordinators map[string][]RosterAgent
 	inboxLinks   map[string]string
-	floor        bool
 	inboxView    bool
 	now          time.Time
 	freshFor     time.Duration
@@ -79,7 +79,6 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
 		coordinators: map[string][]RosterAgent{},
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
-		floor:        teamOrgViewEnabled(m.Config, "floor"),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
 		now:          m.GeneratedAt,
 		freshFor:     FreshnessWindow(m.Config),
@@ -224,7 +223,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
-	station, hasStation := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
+	station := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
 	if station.Dialog != nil {
 		switch station.Dialog.State {
 		case "open":
@@ -248,9 +247,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 			}
 		}
 	}
-	if len(face.Waiting) == 0 && index.floor && hasStation {
-		node.Target = stationPlateID(session, face.Handle)
-	}
+	node.HTMLTarget = inboxHTMLTarget(node.Target)
 	return node
 }
 
