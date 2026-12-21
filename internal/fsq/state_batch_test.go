@@ -104,6 +104,11 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 	}
 	if err := WriteStateFiles(root, files); err == nil {
 		t.Fatal("WriteStateFiles error = nil, want second rename failure")
+	} else {
+		var committed *CommittedDurabilityError
+		if !errors.As(err, &committed) {
+			t.Fatalf("error = %T %v, want CommittedDurabilityError", err, err)
+		}
 	}
 	if calls != wantCalls {
 		t.Fatalf("evidence parent directory syncs = %d, want %d after failed rename", calls, wantCalls)

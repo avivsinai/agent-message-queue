@@ -94,8 +94,9 @@ func TestWriteStateFilesDarwinOneFileKeepsFullFlush(t *testing.T) {
 	fullFlushes, plainFsyncs := 0, 0
 	stateBatchPlainFsyncForTest = func(int) error { plainFsyncs++; return nil }
 	defer func() { stateBatchPlainFsyncForTest = previousPlain }()
-	SetPackageFileSyncFaultForTest(func() error { fullFlushes++; return nil })
-	defer SetPackageFileSyncFaultForTest(nil)
+	previousFull := stateBatchFileSyncForTest
+	stateBatchFileSyncForTest = func(*os.File) error { fullFlushes++; return nil }
+	defer func() { stateBatchFileSyncForTest = previousFull }()
 	if err := WriteStateFiles(root, []StateFile{{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600}}); err != nil {
 		t.Fatal(err)
 	}
