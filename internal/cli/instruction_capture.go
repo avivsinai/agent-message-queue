@@ -27,6 +27,7 @@ func runInstructionConfigure(args []string) error {
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	const captureSetupCommand = "amq-remote instruction capture setup --root <root> --seat <seat>"
+	const captureSetupHint = "normally run '" + captureSetupCommand + "' to derive the binding from the live tab"
 	usage := usageWithFlags(fs, "amq instruction configure --seat <lead> (--enable <binding facts> | --disable) [options]",
 		"Opt one exact owner-facing lead terminal into raw evidence capture, or switch it off.",
 		"",
@@ -46,10 +47,10 @@ func runInstructionConfigure(args []string) error {
 		return nil
 	}
 	if *enable == *disable {
-		return UsageError("choose exactly one of --enable or --disable")
+		return UsageError("choose exactly one of --enable or --disable; %s", captureSetupHint)
 	}
 	if *seat == "" {
-		return UsageError("--seat names the exact owner-facing lead and is required; normally run '%s' to derive the binding from the live tab", captureSetupCommand)
+		return UsageError("--seat names the exact owner-facing lead and is required; %s", captureSetupHint)
 	}
 	if *maxRecords < 0 || *maxAge < 0 {
 		return UsageError("retention values must be positive")

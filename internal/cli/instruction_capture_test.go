@@ -345,16 +345,27 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	}
 }
 
-// Regression for bead agent-message-queue-lyyt: --enable without a seat must
-// direct the owner to setup, which derives the binding from the live tab.
+// Regression for bead agent-message-queue-lyyt and its review: both observed
+// incomplete configure invocations must direct the owner to live-tab setup.
 func TestInstructionConfigureEnableNamesCaptureSetup(t *testing.T) {
-	err := runInstructionConfigure([]string{"--enable"})
-	if GetExitCode(err) != ExitUsage {
-		t.Fatalf("configure --enable error = %v, exit = %d", err, GetExitCode(err))
-	}
-	const want = "--seat names the exact owner-facing lead and is required; normally run 'amq-remote instruction capture setup --root <root> --seat <seat>' to derive the binding from the live tab"
-	if err.Error() != want {
-		t.Fatalf("configure --enable error = %q, want %q", err, want)
+	const setup = "normally run 'amq-remote instruction capture setup --root <root> --seat <seat>' to derive the binding from the live tab"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "no flags", want: "choose exactly one of --enable or --disable; " + setup},
+		{name: "enable without seat", args: []string{"--enable"}, want: "--seat names the exact owner-facing lead and is required; " + setup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runInstructionConfigure(tc.args)
+			if GetExitCode(err) != ExitUsage {
+				t.Fatalf("configure %v error = %v, exit = %d", tc.args, err, GetExitCode(err))
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("configure %v error = %q, want %q", tc.args, err, tc.want)
+			}
+		})
 	}
 }
 
