@@ -2401,7 +2401,9 @@
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
     var detailPanel = document.querySelector("[data-team-detail]");
-    var detailScrollTop = detailPanel && !detailPanel.hidden ? detailPanel.scrollTop : null;
+    var detailSession = detailPanel && !detailPanel.hidden ? detailPanel.querySelector(".team-session") : null;
+    var detailScrollTop = detailSession && detailSession.id ? detailPanel.scrollTop : null;
+    var detailSessionId = detailSession ? detailSession.id : "";
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     var cards = Array.prototype.slice.call(document.querySelectorAll("#inbox [data-question]"));
@@ -2480,9 +2482,10 @@
     restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
     function restoreDetailScroll() {
-      if (detailScrollTop === null) { return; }
+      if (detailScrollTop === null || !detailSessionId) { return; }
       var nextDetail = document.querySelector("[data-team-detail]");
-      if (nextDetail && !nextDetail.hidden) { nextDetail.scrollTop = detailScrollTop; }
+      var nextSession = nextDetail && !nextDetail.hidden ? nextDetail.querySelector(".team-session") : null;
+      if (nextSession && nextSession.id === detailSessionId) { nextDetail.scrollTop = detailScrollTop; }
     }
     restoreDetailScroll();
     restoreSnapshotScrollAnchor(scrollAnchor);

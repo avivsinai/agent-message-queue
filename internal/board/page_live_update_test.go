@@ -522,10 +522,15 @@ const nextDocument = {
   getElementById(id){if (id === "live-time") return time; return id === "content" ? {querySelector(){return null;}} : {replaceWith(){}};}
 };
 const currentContent = {querySelector(){return null;}};
+let detailPanel = {hidden:false, scrollTop:120, querySelector(s){return s === ".team-session" ? {id:"team-alpha"} : null;}};
+let nextDetailPanel = null;
 const context = {
   document:{
     body:{dataset:{}},
-    querySelector(selector){return selector === "[data-write-token]" ? null : null;},
+    querySelector(selector){
+      if (selector === "[data-team-detail]") return detailPanel;
+      return selector === "[data-write-token]" ? null : null;
+    },
     querySelectorAll(selector){
       if (selector === "main#content > section.view") return [oldView];
       if (selector === "[data-dispatch-form]") return [oldForm];
@@ -537,22 +542,28 @@ const context = {
   menuButton:null,
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test", serverViews:{},
   captureSnapshotScrollAnchor(){return {x:12,y:240,id:""};}, restoreSnapshotScrollAnchor(){},
-  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();},
+  restoreContentState(){if (nextDetailPanel) { detailPanel = nextDetailPanel; }},
+  syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
   staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, menuButton:null
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
+nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === ".team-session" ? {id:"team-alpha"} : null;}};
 context.applyFreshPage({document:nextDocument, model:{generation:2, catalogue:[]}, views:[nextView]});
 assert.strictEqual(nextForm.replacement, oldForm, "the exact live dispatch form was not retained");
 assert.strictEqual(oldForm.dataset.actionId, "A-01234567-abcdef012345");
 assert.strictEqual(oldForm.dataset.draft, "saved-signature");
 assert.strictEqual(brief.value, "keep this brief");
+assert.strictEqual(detailPanel.scrollTop, 120, "same team did not keep its detail panel scroll offset");
 nextForm.replacement = null;
 nextForm.dataset.expect = "changed-assignment";
+nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === ".team-session" ? {id:"team-beta"} : null;}};
 context.applyFreshPage({document:nextDocument, model:{generation:3, catalogue:[]}, views:[nextView]});
 assert.strictEqual(nextForm.replacement, null, "a changed assignment retained an obsolete retry form");
+assert.strictEqual(detailPanel.scrollTop, 0, "a different team inherited the old detail panel scroll offset");
 `
 	runPageScript(t, harness, block)
 }

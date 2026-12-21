@@ -51,10 +51,9 @@ func TestBoardPageLayout(t *testing.T) {
 		}
 	})
 
-	// Regression for bead agent-message-queue-kufz: the narrow desktop Teams
-	// detail panel must stack into one column with a bounded chat scroller,
-	// shared .btn classes must own button colors/states and wrap cleanly, and
-	// every board button (templates and JS) must use a shared board class.
+	// Regression for bead agent-message-queue-kufz: check the single-column
+	// Teams detail panel rule, shared board classes on template and JavaScript
+	// buttons, and primary button placement.
 	t.Run("teams detail panel stacks and buttons use shared classes", func(t *testing.T) {
 		styledClasses := map[string]bool{
 			"btn": true, "chip": true, "linkish": true, "scrim": true,

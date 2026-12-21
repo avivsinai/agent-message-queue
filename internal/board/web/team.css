@@ -103,5 +103,6 @@
 @media print {
   .team-thread { height: auto; max-height: none; }
   .team-chat { overflow: visible; padding: 0; }
+  .team-compose { display: none; }
 }
 .team-detail .team-compose { position: static; padding: .625rem 0 0; background: none; }
