@@ -106,7 +106,7 @@ func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	harness := `
 const vm = require("vm");
 const viewPanes = [];
-const view = {dataset:{}, hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; if (s === "[data-team-chat]") return viewPanes; return [];}};
+const view = {dataset:{}, hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; if (s === "[data-team-chat]") return viewPanes; if (s === '.team-index [data-view-link="teams"]') return links.slice(0, 2); return [];}};
 const articles = [];
 const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
 const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
@@ -130,7 +130,7 @@ assert.strictEqual(beta.hidden, false, "beta hidden");
 assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
 assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
 assert.strictEqual(links[2].href, "#team/beta", "top-level Teams link");
-assert.strictEqual(links[2].attrs["aria-current"], "page", "Teams aria-current");
+assert.strictEqual(links[2].attrs["aria-current"], undefined, "team script owns the sidebar marker");
 assert.strictEqual(chartSelections.at(-1), "beta", "valid team chart selection");
 context.window.location.hash = "#team/missing";
 context.window.amqRestoreTeamChat(view);
@@ -159,6 +159,37 @@ const unseen = {scrollTop:0, scrollHeight:1000, clientHeight:100, dataset:{teamC
 const unseenMoving = {querySelectorAll(s){return s === "[data-team-chat]" ? [unseen] : [];}};
 context.window.amqMoveTeamChat(unseenMoving, {insertBefore(){}}, null);
 assert.strictEqual(unseen.scrollTop, 1000, "a never-shown chat opened at its oldest message");
+`
+	runPageScript(t, harness, string(data))
+}
+
+// Team selection must not mark the sidebar Teams link while Work is current.
+func TestTeamScriptLeavesWorkSidebarLinkCurrent(t *testing.T) {
+	data, err := os.ReadFile("web/team.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+function link(view, href) {
+  return {dataset:{viewLink:view}, href, attrs:{"aria-current":"page"},
+    getAttribute(name){return name === "href" ? this.href : this.attrs[name];},
+    setAttribute(name, value){this.attrs[name]=value;if(name === "href")this.href=value;},
+    removeAttribute(name){delete this.attrs[name];}};
+}
+const work = link("work", "#work"), teams = link("teams", "#teams");
+delete teams.attrs["aria-current"];
+const view = {dataset:{}, hasAttribute(){return false;}, querySelector(){return null;}, querySelectorAll(s){return s === ".team-session" ? [article] : [];}};
+const article = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha",teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
+const document = {readyState:"complete", addEventListener(){}, getElementById(){return null;},
+  querySelector(s){if(s === 'section[data-view="teams"]')return view;if(s === "[data-primary-team]")return teams;return null;},
+  querySelectorAll(s){return s === '[data-view-link="teams"]' ? [teams] : [];}};
+const context = {document, window:{location:{hash:"#work"}}};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+assert.strictEqual(work.attrs["aria-current"], "page", "Work lost its current marker");
+assert.strictEqual(teams.attrs["aria-current"], undefined, "Teams is also current on Work");
 `
 	runPageScript(t, harness, string(data))
 }

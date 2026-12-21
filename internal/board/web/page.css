@@ -24,7 +24,14 @@ html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--fog);color:var(--ink);font:16px/1.5 var(--ui);font-kerning:normal;-webkit-font-smoothing:antialiased}
 a{color:var(--teal);text-underline-offset:.18em;text-decoration-thickness:1px}
 a:hover{color:var(--teal-hover)}
-button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{font:inherit;color:inherit}
+h1,h2,h3,p,ul,dl{margin:0}
+button{min-height:2.75rem;padding:.625rem .875rem;border:1px solid var(--control);border-radius:var(--r-s);background:var(--paper);color:var(--teal);font:inherit;font-weight:500;line-height:1.2;cursor:pointer}
+button:where(:hover){background:var(--teal-wash)}
+button:where(:disabled){background:var(--wash);color:var(--muted);cursor:not-allowed}
+button[aria-busy="true"]{cursor:wait}
+.linkish,.team-org-card-open,.team-org-name-toggle{min-height:0}
+.linkish{padding:0;border:0;background:none;font-weight:inherit;text-decoration:underline;text-underline-offset:.18em}
 :focus-visible{outline:3px solid var(--teal);outline-offset:2px;border-radius:4px}
 [hidden]{display:none!important}
 .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
@@ -84,7 +91,7 @@ main:focus{outline:none}
 .btn.ghost{border-color:transparent;background:transparent;color:var(--teal)}
 .btn.ghost:hover{background:var(--teal-wash);color:var(--teal-hover)}
 .btn.small{min-height:34px;padding:5px 10px;font-size:15px}
-.btn.is-failed{color:var(--red-ink);border-color:var(--red-ink)}
+button.is-failed{color:var(--red-ink);border-color:var(--red-ink)}
 .btn svg{width:16px;height:16px}
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
@@ -169,7 +176,7 @@ h2.section .aside{font-weight:400;color:var(--muted);font-size:15px;margin-left:
   .topbar{flex-wrap:wrap}
   .upd-word{display:none}
   .live-fail{flex-basis:100%}
-  .tabs{scrollbar-width:thin}
+  .tabs{flex-wrap:wrap;overflow-x:visible}
   h1{font-size:30px}
   .lead{font-size:22px}
   .row{padding:14px 16px}
@@ -286,9 +293,6 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 :is(.view-inbox, .view-flow, .view-cost) .view-heading h1 { color: var(--ink); font: 500 2rem/1.15 var(--font-display); letter-spacing: 0; }
 .inbox-layout { display: grid; gap: clamp(1.5rem, 3vw, 3rem); }
 .inbox-decisions, .inbox-mail { min-width: 0; }
-@media (min-width: 1200px) {
-  .inbox-layout:has(.inbox-mail) { grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr); }
-}
 
 .view-headline + .request-note { margin-top: .25rem; }
 .request-note { margin-top: .5rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
@@ -662,7 +666,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .flow-tools > details > summary { color: var(--muted); font-size: .875rem; }
 .flow-tools > details > summary::before { color: var(--accent); }
 .search-inline { display: flex; align-items: center; gap: .75rem; width: auto; }
-.search-inline input { width: 20rem; }
+.search-inline input { flex: 1 1 12rem; min-width: 0; max-width: 20rem; }
 .flow-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.5rem; margin-bottom: 1.5rem; }
 .flow-notes > .coverage { margin-bottom: 0; }
 .flow-notes > details > summary { padding-block: .625rem; }
@@ -850,7 +854,6 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
   .machine-model-table-wrap .machine-model-table tr { display: table-row; padding: 0; }
   .machine-model-table-wrap .machine-model-table th,
   .machine-model-table-wrap .machine-model-table td { display: table-cell; padding: .625rem .75rem; text-align: left; white-space: normal; }
-  .machine-model-table-wrap .machine-model-table tbody th { overflow-wrap: anywhere; }
   .machine-model-table-wrap .machine-model-table td.num { text-align: right; white-space: normal; }
   .machine-model-table-wrap .machine-model-table .num { text-align: right; }
   .machine-seat-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .375rem 1rem; padding: .75rem 1rem; }

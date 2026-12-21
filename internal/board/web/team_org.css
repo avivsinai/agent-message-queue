@@ -7,6 +7,7 @@
 .team-org-tree, .team-org-tree ul { list-style: none; margin: 0; padding: 0; }
 .team-org-tree { display: flex; flex-wrap: wrap; align-items: stretch; gap: 28px; }
 .team-org-tree > .team-org-root, .team-org-tree > .team-org-missing { flex-basis: 100%; }
+.team-org-tree > .team-org-missing { padding-left: 16px; }
 .team-org-root::before { content: ""; position: absolute; top: 100%; left: 0; right: 0; border-top: 2px solid var(--control); }
 .team-org-root::after, .team-org-team::before { content: ""; position: absolute; left: 4px; border-left: 2px solid var(--control); }
 .team-org-root::after { top: 100%; height: 28px; }
@@ -34,7 +35,7 @@
 .team-org-target { position: relative; z-index: 2; display: inline-flex; align-items: center; min-height: 2.75rem; margin-top: 2px; font-size: 12px; text-decoration: underline; }
 .team-org-workspace { min-width: 0; }
 .team-detail { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.team-detail-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.team-detail-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; background: var(--surface); }
 .team-detail-bar h2 { margin: 0; }
 .team-agent.is-selected { border-radius: 8px; background: var(--tint); }
 .team-coordinator-detail { margin-bottom: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
@@ -81,9 +82,11 @@
 .team-list [data-team-list-row] { cursor: pointer; }
 .team-list [data-team-list-row]:has(button[aria-expanded="true"]) { background: var(--teal-wash); }
 .team-list .cell-sub { display: block; margin-top: 3px; }
-@media screen and (min-width: 601px) {
+@media screen and (min-width: 1200px) {
   .team-org-workspace.is-panel-open { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,360px); align-items: start; gap: 16px; }
   .team-org-workspace.is-panel-open .team-detail { max-height: clamp(420px,65vh,760px); overflow: auto; }
+}
+@media screen and (min-width: 601px) {
   .team-org[data-team-org-enhanced="true"] .team-org-controls { display: flex; }
   .team-org[data-team-org-enhanced="true"].is-canvas .team-org-canvas-hint { display: block; }
   .team-org.is-list .team-org-canvas-frame { display: none; }

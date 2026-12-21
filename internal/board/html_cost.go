@@ -562,7 +562,7 @@ func fleetCostHeadline(u *UsageView, now time.Time) string {
 
 func fleetCostHeadlineWithoutQuota(u *UsageView) string {
 	if u == nil || len(u.Fleet) == 0 {
-		return "No token usage is recorded in this snapshot."
+		return ""
 	}
 	if splitsUsageKinds(u) {
 		var parts []string

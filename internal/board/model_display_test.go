@@ -39,6 +39,20 @@ func TestDeclaredModelLabelRules(t *testing.T) {
 	}
 }
 
+func TestTeamOrgModelUsesObservationWithoutDeclaration(t *testing.T) {
+	page := TeamSessionPage{Session: "alpha", Agents: []teamAgentFace{{
+		Handle: "coder", Role: "coder", ObservedModel: &ObservedModel{Model: "claude-opus-5-5"},
+	}}}
+	updateSeatModelLabels(&page, "")
+	org := buildTeamOrg(Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{page}}})
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart coder is missing: %+v", org)
+	}
+	if got, want := org.Teams[0].Coders[0].Model, "claude-opus-5-5"; got != want {
+		t.Fatalf("chart model = %q, want observed model %q", got, want)
+	}
+}
+
 func TestTeamModelLabelsShareTextAndHTML(t *testing.T) {
 	model := Model{Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", Model: "opus"}},

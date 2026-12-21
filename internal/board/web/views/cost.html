@@ -26,7 +26,7 @@
           </li>{{end}}
         </ul>{{end}}{{if .WindowNotice}}<p class="cost-note">No account limits reported.</p>{{end}}
       {{end}}
-      {{if not .ProjectSource}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}
+      {{if not .ProjectSource}}{{if not .HasUsage}}<p class="request-note">No token usage is recorded in this snapshot.</p>{{else}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}{{end}}
       {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
       {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
         <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>

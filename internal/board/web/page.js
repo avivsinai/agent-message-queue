@@ -264,7 +264,6 @@
     if (current === "rules") { applyPermissionFilter(chosen, permissionFilter); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
-      if (current === "teams" && link.dataset.viewLink === "teams") { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
@@ -2161,7 +2160,7 @@
   var liveMessage = "", liveError = false, liveWaiting = false;
   function liveAge() {
     if (isNaN(publishedAt)) { return "the existing snapshot"; }
-    var seconds = Math.max(0, Math.round((Date.now() - publishedAt) / 1000));
+    var seconds = Math.max(0, Math.round((Date.now() - (isNaN(confirmedAt) ? publishedAt : confirmedAt)) / 1000));
     if (seconds < 60) { return seconds + " s ago"; }
     return ageText(seconds * 1000) + " ago";
   }

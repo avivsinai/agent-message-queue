@@ -55,7 +55,7 @@
     });
     var primary = document.querySelector("[data-primary-team]");
     if (primary) { primary.setAttribute("href", selected ? "#" + selected.id : "#teams"); }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-view-link="teams"]'), function (link) {
+    Array.prototype.forEach.call(view.querySelectorAll('.team-index [data-view-link="teams"]'), function (link) {
       if (selected && decodedFragment(link.getAttribute("href")) === "#" + selected.id) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });

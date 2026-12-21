@@ -218,8 +218,12 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 }
 
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
+	model := face.modelDisplay
+	if model == "" {
+		model = face.Model
+	}
 	node := TeamOrgNode{
-		Session: session, Handle: clean(face.Handle), Model: clean(face.Model),
+		Session: session, Handle: clean(face.Handle), Model: clean(model),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
