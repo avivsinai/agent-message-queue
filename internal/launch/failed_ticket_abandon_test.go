@@ -15,7 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Regression: an acknowledged mint provider that
+// Regression (post-merge audit of #2782): an acknowledged mint provider that
 // fails exec must retain the existing plain-rerun and abandon-failed recovery.
 func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
@@ -96,7 +96,7 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 		t.Fatalf("abandon-failed after provider exec failure = %+v", got)
 	}
 
-	// Regression: a plain settling replay refuses progressed
+	// Regression (post-merge audit of #2782): a plain settling replay refuses progressed
 	// artifacts before closing the pane or rewriting the conversation.
 	f.panes["%11"] = &tmuxSeatView{
 		session: "$1", window: "@1", pane: "%11", handle: "coder",
@@ -167,7 +167,7 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	}
 }
 
-// Regression: each of the two tmux settling-resume
+// Regression (post-merge audit of #2782): each of the two tmux settling-resume
 // artifact-admission calls is pinned independently. The dry-run row exercises
 // only the pre-dry-run check; the preflight row progresses artifacts after the
 // pre-lock check passes, so only the under-lock recheck can catch them.
