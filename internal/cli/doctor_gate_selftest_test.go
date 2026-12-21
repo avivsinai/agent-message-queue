@@ -138,34 +138,22 @@ func TestDoctorGateSelfTestRealInstalledHookIsReadOnly(t *testing.T) {
 		t.Skip("uses the installed Unix hook command")
 	}
 	bin := buildDoctorGateRemote(t)
-	for _, direct := range []bool{true, false} {
-		name := "direct check"
-		if !direct {
-			name = "full doctor"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			home := t.TempDir()
-			writeDoctorGatePolicy(t, home)
-			if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
-				t.Fatal(err)
-			}
-			mode := "doctor"
-			if direct {
-				mode = "direct"
-			}
-			command := exec.Command(os.Args[0], "-test.run=^TestDoctorGateSelfTestReadOnlyHelper$")
-			command.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AMQ_TEST_DOCTOR_READ_ONLY="+mode)
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("read-only helper: %v\n%s", err, output)
-			}
-		})
+	home := t.TempDir()
+	writeDoctorGatePolicy(t, home)
+	if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
+		t.Fatal(err)
+	}
+	// The installed-hook proof needs a real process boundary so the prepared
+	// HOME survives TestMain's isolation. One child runs both phases serially.
+	command := exec.Command(os.Args[0], "-test.run=^TestDoctorGateSelfTestReadOnlyHelper$")
+	command.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AMQ_TEST_DOCTOR_READ_ONLY=1")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("read-only helper: %v\n%s", err, output)
 	}
 }
 
 func TestDoctorGateSelfTestReadOnlyHelper(t *testing.T) {
-	mode := os.Getenv("AMQ_TEST_DOCTOR_READ_ONLY")
-	if mode == "" {
+	if os.Getenv("AMQ_TEST_DOCTOR_READ_ONLY") == "" {
 		t.Skip("subprocess helper")
 	}
 	home, err := os.UserHomeDir()
@@ -173,24 +161,26 @@ func TestDoctorGateSelfTestReadOnlyHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := doctorGateTree(t, home)
-	if mode == "direct" {
-		check := checkGateHookSelfTest()
-		if check.Status != "ok" || !strings.Contains(check.Message, "6 canned calls passed") {
-			t.Fatalf("gate self-test = %+v", check)
-		}
-	} else {
-		stdout, stderr, err := captureEnvOutput(t, func() error { return runDoctor([]string{"--json"}) })
-		if err != nil || stderr != "" {
-			t.Fatalf("doctor: err=%v stderr=%s", err, stderr)
-		}
-		var result doctorResult
-		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-			t.Fatalf("decode doctor output: %v\n%s", err, stdout)
-		}
-		check := findDoctorCheck(t, result.Checks, "Claude gate self-test")
-		if check.Status != "ok" {
-			t.Fatalf("doctor gate check = %+v", check)
-		}
+	check := checkGateHookSelfTest()
+	if check.Status != "ok" || !strings.Contains(check.Message, "6 canned calls passed") {
+		t.Fatalf("gate self-test = %+v", check)
+	}
+	if after := doctorGateTree(t, home); !reflect.DeepEqual(after, before) {
+		t.Fatalf("direct check changed HOME: before=%v after=%v", before, after)
+	}
+
+	before = doctorGateTree(t, home)
+	stdout, stderr, err := captureEnvOutput(t, func() error { return runDoctor([]string{"--json"}) })
+	if err != nil || stderr != "" {
+		t.Fatalf("doctor: err=%v stderr=%s", err, stderr)
+	}
+	var result doctorResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("decode doctor output: %v\n%s", err, stdout)
+	}
+	check = findDoctorCheck(t, result.Checks, "Claude gate self-test")
+	if check.Status != "ok" {
+		t.Fatalf("doctor gate check = %+v", check)
 	}
 	if after := doctorGateTree(t, home); !reflect.DeepEqual(after, before) {
 		t.Fatalf("doctor changed HOME: before=%v after=%v", before, after)
