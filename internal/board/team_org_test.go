@@ -180,7 +180,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 	var text strings.Builder
 	writeTeam(&text, m.TeamPage)
-	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model — waits for you — 1 question") {
+	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model requested · not yet reported — waits for you — 1 question") {
 		t.Fatalf("text chart does not agree: %s", text.String())
 	}
 }
