@@ -105,12 +105,6 @@ var stateBatchOpenCollisionForTest func(name string) error
 
 var syncDirPlatformFaultForTest func() error
 
-// SetSyncDirPlatformFaultForTest injects the real platform directory
-// sync result before unsupported-error mapping. Restore with a nil fn.
-func SetSyncDirPlatformFaultForTest(fn func() error) {
-	syncDirPlatformFaultForTest = fn
-}
-
 // packageFileSyncFaultForTest, when set, makes every file-content sync in this
 // package (syncFile) fail with the injected error (out-of-package regression hook
 // for durability barriers that must prove a claim file is fsynced before
