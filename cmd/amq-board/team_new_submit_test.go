@@ -132,6 +132,7 @@ func TestTeamNewRealPrepareMatchesAcrossSetupAndSubmit(t *testing.T) {
 	applyCalls := 0
 	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
 	operations.expectedTrust = &preview.Expected
+	operations.confirmedTrust = true
 	operations.prepareDetailed = launchapi.PrepareDetailed
 	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
@@ -197,6 +198,9 @@ func TestTeamNewRealSubmitRefusesBinaryDriftBeforeApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This fixture models a fresh terminal confirmation after repairing the
+	// executable; it does not carry a choice on the saved pre-choice action.
+	resumed.confirmedTrust = true
 	result = submitTeamNewActionWithApply(t.Context(), fixture.store, fixture.env, resumed, q, fakeTeamNewCommittedApply(resumed.Plan, &applyCalls))
 	if result.Reason != "" || result.Indeterminate || result.ID == "" || applyCalls != 1 {
 		t.Fatalf("remedy result = %+v, apply calls = %d", result, applyCalls)
@@ -234,6 +238,7 @@ func TestTeamNewEngineAppliesThePreviewedTrust(t *testing.T) {
 	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
 	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	operations.expectedTrust = &preview.Expected
+	operations.confirmedTrust = true
 	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 		prepared, detailed, err := prepare(ctx, request)
 		if prepared.PlanDigest != preview.PlanDigest {
@@ -358,7 +363,6 @@ func TestTeamNewLaunchChoiceReachesSubmit(t *testing.T) {
 	}
 }
 
-// Review finding: --mission - built the request before reading standard input.
 func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -385,7 +389,6 @@ func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	}
 }
 
-// Review finding: an undo resume printed a Mission-delivery protection reason.
 func TestTeamNewResumeUndoPrintsUndoProtectionReason(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -416,7 +419,6 @@ func TestTeamNewResumeUndoPrintsUndoProtectionReason(t *testing.T) {
 	}
 }
 
-// Review finding: scripted creation without defaults asked questions and returned EOF.
 func TestTeamNewYesWithoutDefaultsOrLeadRefuses(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -433,7 +435,6 @@ func TestTeamNewYesWithoutDefaultsOrLeadRefuses(t *testing.T) {
 	}
 }
 
-// Review finding: a resume after launch commit sent Mission with Ctrl-C and SIGHUP live.
 func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	calls := 0
@@ -448,16 +449,23 @@ func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	}
 }
 
-// Review finding: Enter granted trust without naming that authority in the prompt.
-func TestTeamNewConfirmationPromptGrantsTrust(t *testing.T) {
+func TestTeamNewConfirmationPromptAndPreviewNameAuthority(t *testing.T) {
 	input := newTeamNewInput(strings.NewReader(""))
 	input.trustConfirmation, input.trustSession = true, "alpha"
 	if prompt := teamNewConfirmationPrompt(input); !strings.Contains(prompt, "Enter to grant trust for alpha") {
 		t.Fatalf("prompt = %q", prompt)
 	}
+	preview := teamNewPreview{trustConfirmation: true, Prepared: launchapi.PrepareResultV1{
+		Preview: launchapi.PreviewV1{Authority: []string{"alpha-lead: disables Claude Code permission prompts"}},
+		RequiredActions: []launchapi.RequiredActionV1{{Kind: launchapi.RequiredActionTrustConfirmation,
+			Authority: []string{"alpha-lead: disables Claude Code permission prompts"}}},
+	}}
+	var output bytes.Buffer
+	if err := printTeamNewPreview(&output, preview); err != nil || strings.Count(output.String(), "alpha-lead: disables Claude Code permission prompts") != 1 {
+		t.Fatalf("authority preview = %q, %v", output.String(), err)
+	}
 }
 
-// Review finding: corrupt team configuration was reported as an unconfigured root.
 func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	for _, test := range []struct{ name, raw, want string }{
 		{name: "file", raw: "{", want: "using defaults"},
@@ -478,7 +486,6 @@ func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	}
 }
 
-// Review finding: the documented mixed-provider example was not configured by roots add.
 func TestTeamNewDocumentedClaudeDefaults(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "claude")
 	t.Chdir(fixture.project)
@@ -748,4 +755,16 @@ func TestTeamNewDeclineAndInputRefusals(t *testing.T) {
 			t.Fatalf("missing choice error=%v output=%q", err, stdout.String())
 		}
 	})
+}
+
+func TestTeamChoicesMatchIgnoresAuthorityText(t *testing.T) {
+	a := []board.TeamCreateChoice{{ActionID: "sha256:abc", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}}}
+	b := []board.TeamCreateChoice{{ActionID: "sha256:abc", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}, Authority: []string{"different wording"}}}
+	if !teamChoicesMatch(a, b) {
+		t.Fatal("choices differing only in authority text should match")
+	}
+	c := []board.TeamCreateChoice{{ActionID: "sha256:def", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}}}
+	if teamChoicesMatch(a, c) {
+		t.Fatal("different action IDs should not match")
+	}
 }

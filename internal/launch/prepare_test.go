@@ -51,6 +51,16 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	if !slices.Equal(kinds, []RequiredActionKind{ActionStaleConversation, ActionTrustConfirmation}) {
 		t.Fatalf("action kinds = %v", kinds)
 	}
+	plain, err := digestCanonical(prepareSubject{Actions: prepareSubjectActions(first.RequiredActions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	displayActions := prepareSubjectActions(first.RequiredActions)
+	displayActions[0].Authority = []string{"display-only text"}
+	redigested, err := digestCanonical(prepareSubject{Actions: displayActions})
+	if err != nil || redigested != plain {
+		t.Fatalf("authority display text changed subject digest: %q, %q, %v", redigested, plain, err)
+	}
 	for _, action := range first.RequiredActions {
 		if !validDigest(action.ActionID) {
 			t.Fatalf("action ID = %q", action.ActionID)
@@ -58,6 +68,30 @@ func TestPrepareOwningLayerIsZeroWriteAndBuildsTypedActions(t *testing.T) {
 	}
 	if got := first.Participants[0].Command.Argv[len(first.Participants[0].Command.Argv)-1]; got != "${launch_nonce}" {
 		t.Fatalf("static command placeholder = %q", got)
+	}
+	fixture.request.Participants[0].BypassArgs = []string{"--dangerously-skip-permissions"}
+	if err := os.Remove(ConversationPath(fixture.sessionRoot, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	_, executable := testExecutable(t, ClaudeProvider)
+	fixture.request.Participants[0].Executable = executable
+	dependencies := fixture.dependencies(&prepareTestBackend{})
+	dependencies.AdapterFor = func(provider, executable string) HarnessAdapter { return NewClaudeAdapter(executable) }
+	trust, err := Prepare(context.Background(), fixture.request, dependencies)
+	if err != nil || trust.Authority == nil || len(trust.RequiredActions) != 1 || trust.RequiredActions[0].Kind != ActionTrustConfirmation {
+		t.Fatalf("trust Prepare = %#v, %v", trust, err)
+	}
+	want := []string{"claude: disables Claude Code permission prompts (--dangerously-skip-permissions)"}
+	if !slices.Equal(trust.RequiredActions[0].Authority, want) || !slices.Equal(trust.Authority, want) {
+		t.Fatalf("trust authority = action %q, reconcile %q, want %q", trust.RequiredActions[0].Authority, trust.Authority, want)
+	}
+
+	fixture.request.Participants[0].BypassArgs = nil
+	fixture.request.Participants[0].Wrapper = &Wrapper{Executable: "/usr/bin/env", Args: []string{"MODE=team"}}
+	wrapped, err := Prepare(context.Background(), fixture.request, fixture.dependencies(&prepareTestBackend{}))
+	if err != nil || len(wrapped.RequiredActions) != 1 || !slices.Equal(wrapped.RequiredActions[0].Authority,
+		[]string{`claude: runs through wrapper /usr/bin/env with args ["MODE=team"]`}) {
+		t.Fatalf("wrapper trust authority = %#v, %v", wrapped.RequiredActions, err)
 	}
 }
 

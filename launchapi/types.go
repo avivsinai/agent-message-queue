@@ -243,8 +243,12 @@ const (
 	DecisionAcceptDegraded    DecisionChoiceV1 = "accept_degraded"
 )
 
+// RequiredActionV1 describes one decision required before Apply. Authority is
+// the exact scope that the selected decision grants; callers display it with
+// the choice instead of deriving permission from the action kind alone.
 type RequiredActionV1 struct {
 	Detail           string               `json:"detail,omitempty"`
+	Authority        []string             `json:"authority,omitempty"`
 	ActionID         string               `json:"action_id"`
 	Kind             RequiredActionKindV1 `json:"kind"`
 	Handles          []string             `json:"handles,omitempty"`
@@ -277,10 +281,14 @@ type ParticipantPreviewV1 struct {
 	PlannedOutcome string              `json:"planned_outcome"`
 }
 
+// PreviewV1 is the exact prepared subject. Authority describes the launch as
+// a whole, including commands and resume behavior; RequiredActionV1.Authority
+// describes any additional decision-specific grant.
 type PreviewV1 struct {
 	Target       TargetV1                 `json:"target"`
 	Backend      string                   `json:"backend"`
 	Profile      string                   `json:"profile"`
+	Authority    []string                 `json:"authority,omitempty"`
 	Participants []ParticipantPreviewV1   `json:"participants"`
 	Roster       RosterDriftV1            `json:"roster"`
 	Capabilities []ProviderCapabilitiesV1 `json:"capabilities"`

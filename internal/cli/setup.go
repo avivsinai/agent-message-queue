@@ -41,6 +41,7 @@ type setupPreview struct {
 	QueueRoot          string                      `json:"queue_root"`
 	DefaultSession     string                      `json:"default_session"`
 	Agents             []launch.ProjectAgentConfig `json:"agents"`
+	Authority          []string                    `json:"authority,omitempty"`
 	External           []string                    `json:"external,omitempty"`
 	Roles              []launch.RoleSource         `json:"roles,omitempty"`
 	Layout             launch.LayoutIntent         `json:"layout"`
@@ -561,6 +562,27 @@ func (state setupState) preview() (setupPreview, error) {
 		Explanations:       append([]string(nil), state.explanations...),
 		Changes:            append(make([]setupChange, 0, len(state.changes)), state.changes...),
 	}
+	authorityAgents := slices.Clone(preview.Agents)
+	for i := range authorityAgents {
+		if authorityAgents[i].Adapter != "" {
+			authorityAgents[i].Adapter = setupAdapterIdentity(authorityAgents[i].Adapter)
+		}
+		if len(authorityAgents[i].Command) == 0 || authorityAgents[i].Adapter == launch.ACPProvider {
+			continue
+		}
+		provider := authorityAgents[i].Adapter
+		if provider == "" {
+			var err error
+			provider, err = launch.ManagedProvider(authorityAgents[i].Command[0])
+			if err != nil {
+				return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+			}
+		}
+		if _, _, err := launch.PartitionStaticProviderArgs(provider, authorityAgents[i].Command[1:]); err != nil {
+			return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+		}
+	}
+	preview.Authority = projectAuthorityLines(launch.ProjectConfig{Agents: authorityAgents})
 	digest, err := setupPreviewDigest(preview)
 	if err != nil {
 		return setupPreview{}, err
@@ -612,7 +634,7 @@ func printSetupPreview(preview setupPreview) error {
 	if err := writeStdout("Set up AMQ in %s\n\n", preview.ProjectRoot); err != nil {
 		return err
 	}
-	if err := printAuthorityBlock(projectAuthorityLines(launch.ProjectConfig{Agents: preview.Agents})); err != nil {
+	if err := printAuthorityBlock(preview.Authority); err != nil {
 		return err
 	}
 	if err := writeStdout("Agents:\n"); err != nil {

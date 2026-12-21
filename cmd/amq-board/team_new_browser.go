@@ -182,8 +182,8 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 	preview := teamNewBrowserPreview{Version: 1, ActionID: actionID, Request: string(rawRequest),
 		PreviewedAt: confirmation.PreviewedAt, ExpiresAt: previewedAt.Add(teamNewBrowserPreviewTTL).Format(time.RFC3339Nano),
 		ConfirmationDigest: digest, ProjectRoot: created.ProjectRoot, Launcher: created.Launcher, Outcome: created.Outcome,
-		Reason: created.Reason, TrustToken: created.TrustToken, PasskeyRequired: created.Expected.TrustRequired,
-		Seats: created.Seats}
+		Reason: created.Reason, TrustToken: created.TrustToken,
+		PasskeyRequired: created.Expected.TrustRequired, Seats: created.Seats}
 	if preview.PasskeyRequired {
 		preview.TrustQuestion = "Create this team only with the exact prepared commands and approval behavior shown. Any change requires a new preview."
 	}
@@ -283,14 +283,21 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 		if replay, ok := teamReplay(saved, request); ok {
 			return replay
 		}
-		reason := saved.Result.Reason
-		if reason == "" {
-			reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+		// A launch-prepared action has a pending choice; continue to
+		// submitTeamNewActionWithApply to process it.
+		if saved.State != teamLaunchPrepared {
+			reason := saved.Result.Reason
+			if reason == "" {
+				reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+			}
+			result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
+			result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
+			return result
 		}
-		result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
-		result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
-		return result
 	}
+	// A pending signed Start continues through the exact prepared preview.
+	// The answer's action ID and choice are part of the saved request, not
+	// a new Start; submitTeamCreate resumes only its prepared state.
 	previewedAt, err := teamNewBrowserConfirmationTime(start, env.Now())
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
