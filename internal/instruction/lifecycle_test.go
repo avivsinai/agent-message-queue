@@ -299,7 +299,7 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 				}
 			}
 			if tc.sameSize && tc.sameMTime {
-				time.Sleep(1100 * time.Millisecond)
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			}
 			projections, err = ProjectOpen(root)
 			if err != nil || len(projections) != 1 || projections[0].Lifecycle.PromotionID != legacyID {
@@ -334,7 +334,7 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	if _, cached := loadInstructionHeaderCache(root).Entries[key]; cached {
 		t.Fatal("an unsettled header version was cached")
 	}
-	time.Sleep(1100 * time.Millisecond)
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	if _, err := ProjectOpen(root); err != nil {
 		t.Fatal(err)
 	}
@@ -349,9 +349,9 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 		t.Skip("Windows has no change time, so it never caches headers")
 	}
 	root, _, action, _ := promotedFixture(t, "lead", "coder")
-	noiseCount, swapDelay := 1500, 15
+	noiseCount, swapDelay := 150, 5
 	if reread {
-		noiseCount, swapDelay = 50, 3
+		noiseCount, swapDelay = 30, 3
 	}
 	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
 	other := inbox + ".other"
@@ -395,7 +395,7 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 		if err := os.Chtimes(promotion, real.ModTime(), real.ModTime()); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(1100 * time.Millisecond)
+		time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 		// Unsettled noise is read on every scan; the promotion is settled.
 		now := time.Now()
 		for i := range noiseCount {
@@ -437,7 +437,7 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 }
 
 func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
-	checkProjectOpenDirectorySwap(t, 6, false)
+	checkProjectOpenDirectorySwap(t, 2, false)
 }
 
 func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {

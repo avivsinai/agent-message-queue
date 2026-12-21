@@ -224,11 +224,13 @@ func TestReaderStaysInsideItsBudget(t *testing.T) {
 	})
 	t.Run("large directory", func(t *testing.T) {
 		// The clock runs out after the second check: on the listing of a
-		// directory with three batches of entries, that is before the third
-		// batch, so no session below it is listed.
+		// directory with more than two batches of entries, that is before the
+		// third batch, so no session below it is listed.
 		root := t.TempDir()
 		for i := 0; i < 3*listBatch; i++ {
-			writeFile(t, filepath.Join(root, fmt.Sprintf("d%04d", i), "s.jsonl"), "{}")
+			if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("d%04d", i)), 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		t0 := time.Now()
 		calls := 0

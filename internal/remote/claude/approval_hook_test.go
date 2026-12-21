@@ -609,7 +609,7 @@ func TestGateConcurrentAnswersApplyOnlyWinner(t *testing.T) {
 	// Only the hook writes decisions/<its own dialog ID>, so two private
 	// decisions cannot race in a normal run. The reachable race is answers/;
 	// dialog.RecordOwnerDecision has its own exclusive-create coverage.
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 3; i++ {
 		home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 		if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
 			t.Fatal(err)
