@@ -3,8 +3,6 @@
 package cli
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 
@@ -14,16 +12,12 @@ import (
 )
 
 func codexSeatStatusFence(thread string) string {
-	if thread == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("codex\x00" + thread))
-	return hex.EncodeToString(sum[:16])
+	return seatStatusFence("codex", thread)
 }
 
-// codexSeatStatusHostAllowed binds the receiver's shell to the provider that
-// ran it. The installed hook command stays unchanged; its process tree is the
-// additional evidence, not a new flag or a provider-trust change.
+// codexSeatStatusHostAllowed accepts activity only when the receiver shell is
+// the recorded provider or runs below it. A valid wake lock is authoritative;
+// the direct no-wake environment is only a fallback.
 func codexSeatStatusHostAllowed(root, me string) bool {
 	host := wakeDialogHookHost(os.Getppid())
 	if host == nil {
@@ -38,8 +32,7 @@ func codexSeatStatusHostAllowed(root, me string) bool {
 			expected := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
 			return launch.ProcessRunsUnder(host.PID, expected)
 		}
-		// An ownerless lock names no Codex process to prove the shell against.
-		return false
+		return inspection.Lock.PID > 0 && launch.ProcessRunsUnder(inspection.Lock.PID, *host)
 	}
 	var owner seatHostOwner
 	if json.Unmarshal([]byte(os.Getenv(envSeatHostOwner)), &owner) != nil || owner.Handle != me {

@@ -15,12 +15,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 const (
 	// coopHookMarker starts every co-op hook command; uninstall and doctor
 	// find AMQ's entries by it.
-	coopHookMarker = "AMQ_COOP_HOOK=1 "
+	coopHookMarker = seatstatus.CoopHookMarker
 	// coopSessionStartSources skips fork: a fork keeps its parent's context.
 	coopSessionStartSources = "startup|resume|clear|compact"
 )
@@ -140,7 +141,7 @@ func coopWaitHook(bin, store, event, matcher string) hookfile.CommandHook {
 // on Stop, and an older amq exits 2 on the unknown verb.
 // The stop entry has a marker of its own: the editor owns one entry per
 // marker and event chain, and the async wait hook already owns the first.
-const codexStopHookMarker = "AMQ_COOP_STOP_HOOK=1 "
+const codexStopHookMarker = seatstatus.CodexCoopStopHookMarker
 
 const (
 	codexCoopHookLabel     = "AMQ mail notice"
@@ -274,6 +275,8 @@ func runCoopInstallHooks(args []string) error {
 		"The attended-stop hook runs synchronously at a turn end and shows unread",
 		"mail as a warning, without a block or continuation; reinstall and approve",
 		"it to add this entry to an earlier hook installation.",
+		"With AMQ_SEAT_STATUS=1, these plain co-op hooks also record Codex running",
+		"and idle in presence hook_activity.",
 		"",
 		"Running again keeps the same entries and replaces entries of another amq",
 		"binary. Other settings and hooks are not changed. It also lists old project",

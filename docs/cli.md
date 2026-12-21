@@ -3150,6 +3150,8 @@ installation adds this entry at the next install; approve it in Codex.
 The attended-stop hook runs synchronously at a turn end and shows unread
 mail as a warning, without a block or continuation; reinstall and approve
 it to add this entry to an earlier hook installation.
+With AMQ_SEAT_STATUS=1, these plain co-op hooks also record Codex running
+and idle in presence hook_activity.
 
 Running again keeps the same entries and replaces entries of another amq
 binary. Other settings and hooks are not changed. It also lists old project

@@ -505,8 +505,9 @@ adds a seat warning and does not block the launch.
 Codex reports through the existing user-level co-op `UserPromptSubmit` and
 `Stop` hooks when the switch is `1`. Those hooks must already be installed and
 approved in `$CODEX_HOME/hooks.json`; without them Codex reports no seat
-status. The switch does not change the hook commands, hook trust, provider
-argv, or launch plan arguments. A prompt marks the seat running and Stop marks
+status. Launch warns when the entries are absent. Approval in Codex `/hooks` is
+the user's step. The switch does not change the hook commands, hook trust,
+provider argv, or launch plan arguments. A prompt marks the seat running and Stop marks
 it idle.
 
 Adding the opt-in key changes the Claude or Codex launch plan and requires

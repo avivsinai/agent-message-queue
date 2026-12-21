@@ -206,8 +206,9 @@ output, setup preview digests, plan digests, and trust digests do not change.
   adds optional events when the admitted Claude version supports them.
   Codex uses the existing user-level co-op prompt and Stop hooks. Those hooks
   must already be installed and approved in `$CODEX_HOME/hooks.json`; without
-  them Codex reports no seat status. The switch changes no hook bytes, hook
-  trust, or provider argv. Adding it changes `env_overlay` and the plan trust
+  them Codex reports no seat status. Launch warns when the entries are absent.
+  Approval in Codex `/hooks` is the user's step. The switch changes no hook
+  bytes, hook trust, or provider argv. Adding it changes `env_overlay` and the plan trust
   digest, so the first unattended launch returns `untrusted_config_digest`
   until the owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,

@@ -84,6 +84,7 @@ func (adapter *CodexAdapter) planDaemon(request PlanRequest, thread, socket stri
 		Handle: request.Handle, Argv: argv, Cwd: request.Cwd,
 		AdapterMode: AdapterModeCapture, ResumePolicy: request.ResumePolicy, LaunchNonce: request.LaunchNonce, ConversationID: thread,
 		PreSpawnAcquire: true, DynamicArgv: []DynamicArg{{Index: identityIndex, Kind: DynamicArgConversationID}},
+		SeatStatusWarning: codexSeatStatusWarning(request),
 	}
 	input := request.ResumeInput
 	inputSource := InputSourceResume
