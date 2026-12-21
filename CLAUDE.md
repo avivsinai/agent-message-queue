@@ -111,11 +111,10 @@ and remote-session imports, and fact discovery delegates Git reads to
 `internal/workspace`), `internal/actiongate` (persisted per-request owner
 approval state under `extensions/actiongate/state.json`), `internal/permlearn`
 (sanitized permission-prompt learning, consent, and rule registry), and
-`internal/remote/claude` (`ApplyLearningAutoAllow`, which adds an
-owner-consented `autoMode.allow` entry when the owner answers a learning
-question on the board or through remote control, and removes it on
-`permissions forget`, without setting or changing `defaultMode` or
-permission-mode flags).
+`internal/remote/claude` (adds an owner-consented `autoMode.allow` entry when
+the owner answers a learning question on the board or through remote control,
+and removes it on `permissions forget`, without setting or changing
+`defaultMode` or permission-mode flags).
 
 Mailbox layout:
 
