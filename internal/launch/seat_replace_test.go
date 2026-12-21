@@ -608,8 +608,7 @@ func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	}
 }
 
-// Review finding: copying the stop plan's empty seam dropped stop_seam for an
-// exited seat, while the released result reported none.
+// An exited seat with no stop plan keeps stop_seam as none.
 func TestReplaceSeatExitedStopKeepsNoneSeam(t *testing.T) {
 	fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	fixture.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
@@ -624,8 +623,8 @@ func TestReplaceSeatExitedStopKeepsNoneSeam(t *testing.T) {
 	}
 }
 
-// Review finding: ordinary exited replacement must keep seat_state_changed;
-// only a proven native stop may rewrite that outcome.
+// Ordinary exited replacement keeps seat_state_changed; only a proven native
+// stop may rewrite that outcome.
 func TestReplaceSeatOrdinaryStateChangeKeepsReason(t *testing.T) {
 	fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	fixture.onRespawn = func(string, string) string { return "refused" }
@@ -635,20 +634,19 @@ func TestReplaceSeatOrdinaryStateChangeKeepsReason(t *testing.T) {
 	}
 }
 
-// Review finding: live Pi model replacement had no native conditional-stop
-// path even though the existing close command already proved that path.
+// Live Pi model replacement uses the existing native conditional-stop path.
 func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "")
 }
 
-// Review finding: a wake-retirement failure after native shutdown left the old
-// seat stopped while the result looked like an ordinary pre-stop refusal.
+// A wake-retirement failure after native shutdown reports the stopped-seat
+// outcome instead of an ordinary pre-stop refusal.
 func TestReplaceSeatModelStopReportsStoppedNotReplaced(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "wake")
 }
 
-// Review finding: a confirmation failure after dispatch must retain its
-// specific unconfirmed outcome instead of claiming the new model did not start.
+// A confirmation failure after dispatch retains its specific unconfirmed
+// outcome instead of claiming the new model did not start.
 func TestReplaceSeatModelStopPreservesPostDispatchUnconfirmed(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "confirm")
 }
