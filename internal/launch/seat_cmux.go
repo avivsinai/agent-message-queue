@@ -1625,6 +1625,9 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
@@ -1669,7 +1672,7 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 			r.refuse("lease_unavailable", "inspect the current launch lease before retrying")
 			return r
 		}
-		if settlement.Disposition == SeatSettlementAbandon {
+		if req.AbandonFailed || settlement.Disposition == SeatSettlementAbandon {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_abandon_failed", "would_abandon_failed", 0, false
 		} else {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_settle_absent", "would_settle_absent", 0, false

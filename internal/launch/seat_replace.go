@@ -1523,7 +1523,7 @@ func refuseFailedSeatWithoutAbandon(req SeatReplaceRequest, op *SeatOpIntent, r 
 		r.refuse("ticket_unverified", err.Error())
 		return true
 	}
-	if !hasTicket || !FailedSeatTicketAbandonable(ticket, op.SeatNonce) || req.AbandonFailed {
+	if !hasTicket || !FailedSeatTicketAbandonable(ticket, op.SeatNonce) || req.AbandonFailed || op.abandonConsented() {
 		return false
 	}
 	r.refuse("seat_replace_unfinished", fmt.Sprintf("replacement provider exec failed; run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", req.Session, op.Handle))
@@ -1593,6 +1593,9 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 	}
 
 	// Verify target ticket & conversation admissibility on retry (unprogressed or already settled).
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
@@ -1643,7 +1646,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 			r.refuse("lease_unavailable", "inspect the current launch lease before retrying")
 			return r
 		}
-		if settlement.Disposition == SeatSettlementAbandon {
+		if req.AbandonFailed || settlement.Disposition == SeatSettlementAbandon {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_abandon_failed", "would_abandon_failed", 0, false
 		} else {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_settle_absent", "would_settle_absent", 0, false
@@ -1855,6 +1858,13 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 // --abandon-failed. The consent is written under the lease before the
 // post-lease artifact recheck, so every later check and the ticket unlink read
 // consent from the journal only. It returns the journal to use downstream.
+// recordSettlingAbsentAbandonConsent records the operator's Abandon decision in
+// the settling journal under the lease. Consent outlives a refused run: if a
+// later check in this run refuses (conversation load, holder liveness, wake),
+// the consent stays in the journal and the next plain rerun finishes the
+// abandon. This matches the accepted crash case between the consent write and
+// the ticket unlink. The settlement is copied from the journal's own settlement
+// so it cannot drift from the creator; only Disposition is set to Abandon.
 func recordSettlingAbsentAbandonConsent(req SeatReplaceRequest, lease *Lease, liveJournal LaunchJournal) (LaunchJournal, error) {
 	if !req.AbandonFailed || liveJournal.SeatOp.abandonConsented() {
 		return liveJournal, nil
@@ -1862,7 +1872,9 @@ func recordSettlingAbsentAbandonConsent(req SeatReplaceRequest, lease *Lease, li
 	op := liveJournal.SeatOp
 	settling := liveJournal
 	settlingOp := *op
-	settlingOp.Settlement = buildSeatOpSettlement(op.Baseline, op.Handle, op.TargetRevision, SeatSettlementAbandon)
+	settlement := *op.Settlement
+	settlement.Disposition = SeatSettlementAbandon
+	settlingOp.Settlement = &settlement
 	settling.SeatOp = &settlingOp
 	if err := WriteJournal(req.Root, lease, settling); err != nil {
 		return liveJournal, err

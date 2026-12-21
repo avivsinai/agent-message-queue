@@ -70,7 +70,7 @@ func TestSettlingAbsentReplayRecordsAbandonConsent(t *testing.T) {
 
 		// Plain rerun refuses and preserves everything.
 		plain := ReplaceSeat(f.replace)
-		if plain.ExitCode != 6 || plain.Reason != "seat_rollback_conflict" {
+		if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 			t.Fatalf("plain settling rerun = %+v", plain)
 		}
 		after, loadErr := LoadExecutionTicket(f.replace.Root, "coder")
@@ -81,6 +81,15 @@ func TestSettlingAbsentReplayRecordsAbandonConsent(t *testing.T) {
 		afterConversation, _ := LoadConversation(f.replace.Root, "coder")
 		if !reflect.DeepEqual(beforeBinding, afterBinding) || !reflect.DeepEqual(beforeConversation, afterConversation) {
 			t.Fatalf("plain rerun mutated binding or conversation")
+		}
+
+		// The abandon dry-run must report would_abandon_failed, matching the
+		// real abandon run (the request consent must reach the dry-run branch).
+		dryAbandon := f.replace
+		dryAbandon.DryRun = true
+		dryAbandon.AbandonFailed = true
+		if got := ReplaceSeat(dryAbandon); got.ExitCode != 0 || got.Outcome != "would_abandon_failed" {
+			t.Fatalf("dry-run abandon = %+v, want would_abandon_failed", got)
 		}
 
 		// Abandon rerun retires the failed ticket, keeps binding and conversation.
@@ -145,7 +154,7 @@ func TestSettlingAbsentReplayRecordsAbandonConsent(t *testing.T) {
 
 		// The failed evidence still needs explicit consent: the plain rerun refuses.
 		plain := ReplaceSeat(f.replace)
-		if plain.ExitCode != 6 || plain.Reason != "seat_rollback_conflict" {
+		if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 			t.Fatalf("plain rerun with pending/spawn_failed = %+v", plain)
 		}
 		// The abandon rerun recovers the pending/spawn_failed ticket.
@@ -210,7 +219,7 @@ func TestSettlingAbsentReplayRecordsAbandonConsent(t *testing.T) {
 			t.Fatal(err)
 		}
 		plain := ReplaceSeat(f.replace)
-		if plain.ExitCode != 6 || plain.Reason != "seat_rollback_conflict" {
+		if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 			t.Fatalf("plain settling rerun = %+v", plain)
 		}
 		after, loadErr := LoadExecutionTicket(f.root, "coder")
@@ -293,7 +302,7 @@ func TestSettlingAbsentReplayRecordsAbandonConsent(t *testing.T) {
 			t.Fatal(err)
 		}
 		plain := ReplaceSeat(f.replace)
-		if plain.ExitCode != 6 || plain.Reason != "seat_rollback_conflict" {
+		if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 			t.Fatalf("plain settling rerun = %+v", plain)
 		}
 		after, loadErr := LoadExecutionTicket(f.replace.Root, "coder")
@@ -321,6 +330,139 @@ func TestSettlingAbsentReplayRecordsAbandonConsent(t *testing.T) {
 			t.Fatalf("prior conversation not preserved: %+v err=%v", conv, err)
 		}
 	})
+	t.Run("consent_outlives_interrupted_abandon", func(t *testing.T) {
+		// An abandon run records consent under the lease, then is interrupted
+		// before the ticket unlink. The next plain rerun must finish the abandon.
+		f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		f.base.wrapper = func(_, _ string) {}
+		crashMutated := f.replace
+		crashMutated.CrashHook = func(stage string) error {
+			if stage == "seat_rex_mutated" {
+				return errors.New("crash at mutated")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(crashMutated); res.Reason != "crash_injected" {
+			t.Fatalf("setup = %+v", res)
+		}
+		j, err := LoadJournal(f.replace.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tab := f.base.fake.launched()
+		target := "block:" + strings.TrimPrefix(j.SeatOp.NewResource, rexBlockPrefix)
+		tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == target })
+
+		settlingReq := f.replace
+		settlingReq.CrashHook = func(stage string) error {
+			if stage == "seat_rex_settling_written" {
+				return errors.New("crash after settling journal")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(settlingReq); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("settling setup = %+v", res)
+		}
+		j, err = LoadJournal(f.replace.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
+
+		// The abandon run writes consent, then crashes before the unlink.
+		abandonCrash := f.replace
+		abandonCrash.AbandonFailed = true
+		abandonCrash.CrashHook = func(stage string) error {
+			if stage == "seat_settling_conv_restored" {
+				return errors.New("crash after consent write")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(abandonCrash); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("interrupted abandon = %+v", res)
+		}
+		j, err = LoadJournal(f.replace.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !j.SeatOp.abandonConsented() {
+			t.Fatalf("consent was not persisted after interruption: %+v", j.SeatOp)
+		}
+
+		// The plain rerun (no --abandon-failed) finishes the abandon.
+		if got := ReplaceSeat(f.replace); got.ExitCode != 0 || got.Outcome != "abandoned_failed" {
+			rem := ""
+			if got.Remedy != nil {
+				rem = *got.Remedy
+			}
+			t.Fatalf("plain rerun after interrupted abandon = exit=%d reason=%s remedy=%q", got.ExitCode, got.Reason, rem)
+		}
+		if _, err := LoadExecutionTicket(f.replace.Root, "coder"); err == nil {
+			t.Fatal("failed ticket survived consent-outlives rerun")
+		}
+	})
+
+	t.Run("tmux", func(t *testing.T) {
+		f := newPathBSeatFixture(t, false)
+		f.onNewWindow = func(pane, _, _ string) {
+			f.mu.Lock()
+			delete(f.panes, pane)
+			f.mu.Unlock()
+		}
+		// Initial replacement observes the vanished pane and exits unconfirmed.
+		if res := ReplaceSeat(f.req); res.ExitCode != 6 {
+			t.Fatalf("initial replacement = %+v", res)
+		}
+		// A plain rerun writes an ordinary (non-Abandon) settling journal, then
+		// crashes before applying the settling steps.
+		crash := f.req
+		crash.CrashHook = func(stage string) error {
+			if stage == "seat_settling_journal_written" {
+				return errors.New("crash after ordinary settling journal")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(crash); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("settling crash = %+v", res)
+		}
+		j, err := LoadJournal(f.req.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.SeatOp.Phase != SeatOpPhaseSettlingAbsent || j.SeatOp.abandonConsented() {
+			t.Fatalf("journal = %+v", j.SeatOp)
+		}
+		failProviderExecForTest(t, f.req.Root, "coder", j.SeatOp.SeatNonce)
+
+		// Plain rerun refuses with the actionable abandon remedy.
+		plain := ReplaceSeat(f.req)
+		if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
+			t.Fatalf("plain settling rerun = %+v", plain)
+		}
+
+		// Abandon dry-run reports would_abandon_failed.
+		dry := f.req
+		dry.DryRun = true
+		dry.AbandonFailed = true
+		if got := ReplaceSeat(dry); got.ExitCode != 0 || got.Outcome != "would_abandon_failed" {
+			t.Fatalf("tmux abandon dry-run = %+v, want would_abandon_failed", got)
+		}
+
+		// Abandon rerun records consent and retires the failed ticket.
+		abandon := f.req
+		abandon.AbandonFailed = true
+		if got := ReplaceSeat(abandon); got.ExitCode != 0 || got.Outcome != "abandoned_failed" {
+			rem := ""
+			if got.Remedy != nil {
+				rem = *got.Remedy
+			}
+			t.Fatalf("tmux abandon rerun = exit=%d reason=%s remedy=%q", got.ExitCode, got.Reason, rem)
+		}
+		if _, err := LoadExecutionTicket(f.req.Root, "coder"); err == nil {
+			t.Fatal("tmux abandon retained failed ticket")
+		}
+	})
+
 }
 
 // recordPendingSpawnFailedTicket records a nonce-matched pending/spawn_failed
