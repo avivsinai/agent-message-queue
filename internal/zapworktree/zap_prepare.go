@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 // ZapPreparedWorktree records one worktree staged for a transfer, before any
@@ -19,14 +20,14 @@ type ZapPreparedWorktree struct {
 // ZapGitCommonDir returns the canonical common dir only when path is the
 // checkout's own top level, not an arbitrary directory inside it.
 func ZapGitCommonDir(ctx context.Context, path string) (string, error) {
-	identity, err := worktreeGitIdentity(ctx, path)
+	identity, err := workspace.WorktreeGitIdentity(ctx, path)
 	if err != nil {
 		return "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve the common dir of %s: %v", path, err)
 	}
-	if !sameWorktreePath(identity.topLevel, path) {
+	if !workspace.SameWorktreePath(identity.TopLevel, path) {
 		return "", zapRefuse("UNSUPPORTED_LAYOUT", "%s is not the top level of its Git checkout", path)
 	}
-	return identity.commonDir, nil
+	return identity.CommonDir, nil
 }
 
 // ZapWorktreeAdminDir returns the real git dir of a worktree, resolving the
@@ -109,14 +110,14 @@ func ZapInspectWorktreeAgainst(ctx context.Context, worktree, priorIndex, finalI
 // ZapLinkedWorktreeIdentity verifies the selected checkout and its complete
 // linked administrative binding to commonDir.
 func ZapLinkedWorktreeIdentity(ctx context.Context, path, commonDir string) error {
-	identity, err := worktreeGitIdentity(ctx, path)
-	if err != nil || !sameWorktreePath(identity.topLevel, path) || !sameWorktreePath(identity.commonDir, commonDir) {
+	identity, err := workspace.WorktreeGitIdentity(ctx, path)
+	if err != nil || !workspace.SameWorktreePath(identity.TopLevel, path) || !workspace.SameWorktreePath(identity.CommonDir, commonDir) {
 		return zapRefuse("UNSUPPORTED_LAYOUT", "%s is not a linked checkout of the selected repository", path)
 	}
-	if sameWorktreePath(identity.gitDir, identity.commonDir) {
+	if workspace.SameWorktreePath(identity.GitDir, identity.CommonDir) {
 		return zapRefuse("UNSUPPORTED_LAYOUT", "%s is the main checkout, not a linked worktree", path)
 	}
-	if err := verifyLinkedWorktreeIdentity(path, identity); err != nil {
+	if err := workspace.VerifyLinkedWorktreeIdentity(path, identity); err != nil {
 		return zapRefuse("UNSUPPORTED_LAYOUT", "invalid linked worktree identity at %s: %v", path, err)
 	}
 	return nil
@@ -125,11 +126,11 @@ func ZapLinkedWorktreeIdentity(ctx context.Context, path, commonDir string) erro
 // ZapGitCheckoutIsMain reports whether Git's administrative directory is the
 // common directory, rather than inferring the main checkout from its path.
 func ZapGitCheckoutIsMain(ctx context.Context, path string) (bool, string, error) {
-	identity, err := worktreeGitIdentity(ctx, path)
-	if err != nil || !sameWorktreePath(identity.topLevel, path) {
+	identity, err := workspace.WorktreeGitIdentity(ctx, path)
+	if err != nil || !workspace.SameWorktreePath(identity.TopLevel, path) {
 		return false, "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot identify Git checkout %s", path)
 	}
-	return sameWorktreePath(identity.gitDir, identity.commonDir), identity.commonDir, nil
+	return workspace.SameWorktreePath(identity.GitDir, identity.CommonDir), identity.CommonDir, nil
 }
 
 // ZapPrepareBranchTargets checks destination refs before a fresh prepare.
@@ -153,7 +154,7 @@ func ZapPrepareBranchTargets(ctx context.Context, checkout string, entries []Zap
 			return zapRefuse("BRANCH_CONFLICT", "branch %s is checked out in another worktree of the destination", entry.Branch)
 		}
 		resolved, err := runZapGit(ctx, checkout, "rev-parse", "--verify", "--quiet", zapBranchRef(entry.Branch))
-		if err != nil && !gitExitOne(err) {
+		if err != nil && !workspace.GitExitOne(err) {
 			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect destination branch: %v", err)
 		}
 		if err == nil && strings.TrimSpace(resolved.String()) != entry.HeadOID {
@@ -180,7 +181,7 @@ func ZapWorktreeBranchOld(ctx context.Context, worktree, branch string) (string,
 	}
 	out, err := runZapGit(ctx, worktree, "rev-parse", "--verify", "--quiet", zapBranchRef(branch))
 	if err != nil {
-		if gitExitOne(err) {
+		if workspace.GitExitOne(err) {
 			return "absent", nil
 		}
 		return "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect parked branch: %v", err)

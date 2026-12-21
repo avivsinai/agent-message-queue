@@ -1,12 +1,13 @@
-package workspace
+package zapworktree
 
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 // VerifyZapScope compares the bytes read through the workspace directory
@@ -26,17 +27,17 @@ func VerifyZapScope(ctx context.Context, dir string, data []byte) error {
 // ZapCheckTransferSource requires a linked checkout with a matching Git
 // backlink. A separate Git directory alone does not make a checkout movable.
 func ZapCheckTransferSource(ctx context.Context, path, declared, repoID string) error {
-	admin, err := worktreeGitIdentity(ctx, path)
+	admin, err := workspace.WorktreeGitIdentity(ctx, path)
 	if err != nil {
 		return zapRefuse("WORKTREE_UNREADABLE", "cannot identify %s: %v", declared, err)
 	}
-	if !sameWorktreePath(admin.topLevel, path) {
+	if !workspace.SameWorktreePath(admin.TopLevel, path) {
 		return zapRefuse("NOT_A_WORKTREE", "%s is not a checkout root", declared)
 	}
-	if sameWorktreePath(admin.gitDir, admin.commonDir) {
+	if workspace.SameWorktreePath(admin.GitDir, admin.CommonDir) {
 		return zapRefuse("UNSUPPORTED_LAYOUT", "%s is the main checkout of %s; zap moves linked worktrees only", declared, repoID)
 	}
-	if err := verifyLinkedWorktreeIdentity(path, admin); err != nil {
+	if err := workspace.VerifyLinkedWorktreeIdentity(path, admin); err != nil {
 		return zapRefuse("NOT_A_WORKTREE", "cannot verify linked checkout %s: %v", declared, err)
 	}
 	return nil
@@ -131,9 +132,9 @@ func ZapPlanWorktrees(ctx context.Context, repo string, selected []string) ([]Za
 // a validated tracker URL. It never writes repository state or returns the
 // remote's diagnostic output.
 func ZapTrackerRemoteReachable(ctx context.Context, address string) bool {
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", address, "HEAD")
+	cmd := workspace.GitCommand(ctx, "ls-remote", "--", address, "HEAD")
 	cmd.Dir = string(filepath.Separator)
-	cmd.Env = append(StableGitEnvironment(os.Environ()), "GIT_ALLOW_PROTOCOL=ssh:https",
+	cmd.Env = append(workspace.StableGitEnvironment(os.Environ()), "GIT_ALLOW_PROTOCOL=ssh:https",
 		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no")
 	cmd.WaitDelay = time.Second
 	return cmd.Run() == nil

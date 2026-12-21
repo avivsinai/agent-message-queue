@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // zap worktree export/import round-trip and refusal tests (slice Z1). The
 // tests build real repositories and run real Git plumbing; they stay under

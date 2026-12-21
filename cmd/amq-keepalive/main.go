@@ -9,7 +9,12 @@ import (
 	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/app"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 

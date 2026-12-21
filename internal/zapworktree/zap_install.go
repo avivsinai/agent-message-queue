@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 import (
 	"bytes"
@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -193,11 +193,11 @@ func observePlannedWorktree(ctx context.Context, path string, identities ...work
 
 func secureDisplacedWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 	reason := "amq-zap-displaced:" + planWorktreeTx(w.Stage)
-	actual, err := worktreeGitIdentity(ctx, w.Displaced)
+	actual, err := workspace.WorktreeGitIdentity(ctx, w.Displaced)
 	if err != nil {
 		return err
 	}
-	admin := actual.gitDir
+	admin := actual.GitDir
 	locked, err := os.ReadFile(filepath.Join(admin, "locked"))
 	if err == nil && strings.TrimSpace(string(locked)) != reason {
 		return zapRefuse("REPAIR_REQUIRED", "displaced worktree has a different lock reason")
@@ -212,8 +212,8 @@ func secureDisplacedWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 	} else if _, attachedErr := VerifyZapWorktreeIdentity(ctx, ZapWorktreeIdentity{Path: w.Displaced, Head: w.PriorHead, Branch: w.PriorBranch, ContentDigest: w.PriorContentDigest, IndexTree: w.PriorIndexDigest}); attachedErr != nil {
 		return attachedErr
 	} else {
-		cmd := exec.CommandContext(ctx, "git", "--git-dir="+admin, "update-ref", "--no-deref", "HEAD", w.PriorHead)
-		cmd.Env = StableGitEnvironment(os.Environ())
+		cmd := workspace.GitCommand(ctx, "--git-dir="+admin, "update-ref", "--no-deref", "HEAD", w.PriorHead)
+		cmd.Env = workspace.StableGitEnvironment(os.Environ())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return zapRefuse("REPAIR_REQUIRED", "cannot detach displaced worktree at its recorded commit: %v: %s", err, out)
 		}

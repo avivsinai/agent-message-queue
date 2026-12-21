@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 	"golang.org/x/sys/unix"
 )
 
@@ -83,7 +83,7 @@ func syncStagedTree(b *fsq.DeliveryRoot, stageRoot string) error {
 		}
 		return err
 	}
-	if err := workspace.ZapSyncTree(path); err != nil {
+	if err := zapworktree.ZapSyncTree(path); err != nil {
 		return fmt.Errorf("STAGING_FAILED: sync staged tree: %v", err)
 	}
 	return nil

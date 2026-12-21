@@ -12,8 +12,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // handleRe matches the historical safe single-component handle character set.
@@ -241,7 +239,7 @@ func AgentFollowUps(root, agent string) string {
 }
 
 func EnsureRootDirs(root string) error {
-	release, guardErr := zapfence.Guard(root)
+	release, guardErr := guardWrite(root)
 	if guardErr != nil {
 		return guardErr
 	}
@@ -300,7 +298,7 @@ func EnsureRootDirs(root string) error {
 }
 
 func EnsureAgentDirs(root, agent string) error {
-	release, guardErr := zapfence.Guard(root)
+	release, guardErr := guardWrite(root)
 	if guardErr != nil {
 		return guardErr
 	}
