@@ -12,9 +12,17 @@ import (
 
 // A completed quiet watch confirms an older publication without changing
 // any fact's measurement time. Every face accepts its current confirmation.
-func TestCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
+func TestCurrentPublicationStampMakesEveryFaceFreshForAnswer(t *testing.T) {
+	testCurrentPublicationStampMakesEveryFaceFresh(t)
+}
+
+func TestCurrentPublicationStampMakesEveryFaceFreshForOverrule(t *testing.T) {
+	testCurrentPublicationStampMakesEveryFaceFresh(t)
+}
+
+func testCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
 	cli := buildAnswerCLI(t)
-	for _, action := range []string{"answer", "overrule"} {
+	for _, action := range []string{map[string]string{"TestCurrentPublicationStampMakesEveryFaceFreshForAnswer": "answer", "TestCurrentPublicationStampMakesEveryFaceFreshForOverrule": "overrule"}[t.Name()]} {
 		t.Run(action, func(t *testing.T) {
 			decision := action == "overrule"
 			f := newAnswerFixtureMode(t, cli, "", decision, false, "")

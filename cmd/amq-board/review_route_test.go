@@ -18,7 +18,6 @@ import (
 // Exercise the forge response, configured route and actual recipient mailbox
 // together, including a rerun before the board has observed the delivery.
 func TestContributorReviewFollowsThePushedHead(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	ctx := context.Background()
 	_, env, err := resolveBoardSelection(ctx, f.env, boardSelection{session: "source", me: "asker"})

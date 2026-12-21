@@ -17,7 +17,6 @@ import (
 )
 
 func TestSelectedCardAttachmentUsesPublicMessageKey(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	public := ""
 	for _, item := range f.model.Inbox.Items {
@@ -57,7 +56,6 @@ func TestSelectedCardAttachmentUsesPublicMessageKey(t *testing.T) {
 }
 
 func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadView(t.Context())
 	if err != nil {

@@ -42,7 +42,10 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 	}
 }
 
-func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
+func testBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T, identities []boardOwnerIdentity) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, identities, 0, 8)
+}
+func testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t *testing.T, identities []boardOwnerIdentity, firstCommand, lastCommand int) {
 	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
@@ -69,7 +72,6 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{name: "unbind-claude-list", args: []string{"unbind-claude-list", "--binding-key", "fixture-binding"}},
 		{name: "retro assign", args: []string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker"}},
 	}
-	identities := boardOwnerIdentities(base)
 	run := func(home string, env []string, args []string) (int, string) {
 		t.Helper()
 		command := exec.Command(boardExe, args...)
@@ -87,8 +89,14 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		t.Fatalf("run %v: %v", args, err)
 		return -1, ""
 	}
+	if len(identities) == 0 {
+		identities = boardOwnerIdentities(fixture.store.BaseRoot)
+	}
+	if t.Name() == "TestBoardOwnerCommandsEnforceOwnerProofIdentitySessionRoot" {
+		identities = identities[len(identities)-1:]
+	}
 	for _, identity := range identities {
-		for _, command := range commands {
+		for _, command := range commands[firstCommand:lastCommand] {
 			t.Run(identity.name+"/"+command.name, func(t *testing.T) {
 				freshHome := t.TempDir()
 				before := boardOwnerTreeDigest(t, base)
@@ -162,6 +170,7 @@ func TestBoardOwnerActionSeamsEnforceOwnerProofIdentity(t *testing.T) {
 
 func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	identities := boardOwnerIdentities(fixture.store.BaseRoot)
 	id := ownerSendTestID("A-0000000000aa")
 	awayPayload := fmt.Sprintf(`{"started_at":%q,"until":%q}`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
 	awayReturnPayload := `{"id":"away-id"}`
@@ -185,7 +194,7 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 		{"action": board.ActionGateDeny, "action_id": id, "item": "g-0123456789abcdef0123456789abcdef"},
 		{"action": board.ActionInstructionAccept, "action_id": id, "item": "capture-1", "expect": "deviation-1"},
 	}
-	for _, identity := range boardOwnerIdentities(fixture.store.BaseRoot) {
+	for _, identity := range identities {
 		for _, fields := range actions {
 			t.Run(identity.name+"/"+fields["action"], func(t *testing.T) {
 				clearBoardOwnerIdentity(t)
@@ -390,4 +399,33 @@ func boardOwnerTreeDigest(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityCoderPin(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, boardOwnerIdentities(t.TempDir())[:1], 0, 7)
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityCoderPinRetro(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, boardOwnerIdentities(t.TempDir())[:1], 7, 8)
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityEmptyPin(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[1:2])
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityNoncanonicalAndClaude(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[2:4])
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityClaudeChildren(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[4:6])
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityAgentMarkers(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[6:8])
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityPiAndAgentPin(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, boardOwnerIdentities(t.TempDir())[8:10])
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentityManaged(t *testing.T) {
+	identities := boardOwnerIdentities(t.TempDir())
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, identities[10:12])
+}
+func TestBoardOwnerCommandsEnforceOwnerProofIdentitySessionRoot(t *testing.T) {
+	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, nil)
 }

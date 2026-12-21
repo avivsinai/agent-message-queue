@@ -416,6 +416,16 @@ func TestWatchUnrecordedRetryDoesNotReopenEvidence(t *testing.T) {
 }
 
 func TestWatchUnrecordedMemoRefreshTriggers(t *testing.T) {
+	testWatchUnrecordedMemoRefreshTriggers(t, false)
+}
+func TestWatchUnrecordedMemoRefreshTriggersAfterPublication(t *testing.T) {
+	testWatchUnrecordedMemoRefreshTriggers(t, true)
+}
+func testWatchUnrecordedMemoRefreshTriggers(t *testing.T, afterPublication bool) {
+	if afterPublication {
+		testWatchUnrecordedMemoRefreshTriggersAfterPublication(t)
+		return
+	}
 	t.Run("slow interval ignores a closed history gate", func(t *testing.T) {
 		clearOwnerActionTestEnvironment()
 		run := watchInstructionRunWithCapture(t, "3", false)
@@ -470,6 +480,9 @@ func TestWatchUnrecordedMemoRefreshTriggers(t *testing.T) {
 			t.Fatalf("outside publication ran %d reads", got)
 		}
 	})
+}
+
+func testWatchUnrecordedMemoRefreshTriggersAfterPublication(t *testing.T) {
 	t.Run("history capture after source read refreshes again", func(t *testing.T) {
 		clearOwnerActionTestEnvironment()
 		run := watchInstructionRunWithCapture(t, "7", true)

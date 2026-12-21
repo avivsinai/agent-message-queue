@@ -51,7 +51,6 @@ func postOwnerSend(f *answerFixture, body string) board.AnswerResult {
 }
 
 func TestOwnerSendDeliversAndReplaysItsSavedResult(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := ownerSendTestID("A-0123456789ab")
 	w := f.serve(f.request(ownerSendBody(id, "Please inspect this")))
@@ -92,7 +91,6 @@ func TestOwnerSendDeliversAndReplaysItsSavedResult(t *testing.T) {
 }
 
 func TestOwnerSendNamedSessionRequiresPublishedLead(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
 	// Publish the named roster without assigning any seat the lead role.
 	refreshFixtureLaunchSnapshot(t, f)
@@ -118,7 +116,6 @@ func TestOwnerSendNamedSessionRequiresPublishedLead(t *testing.T) {
 }
 
 func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	responses := make(chan int, 2)
 	for range 2 {
@@ -132,7 +129,6 @@ func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
 }
 
 func TestOwnerSendKeepsTypedMetadataInsideTheValidatedCommand(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	body := strings.TrimSuffix(ownerSendBody("A-131313131313", "Inspect the baseline"), "}") + `,"context":{"event":"retro-fix"},"labels":["retro-fix"]}`
 	if w := f.serve(f.request(body)); w.Code != http.StatusBadRequest || len(ownerSends(t, f)) != 0 {
@@ -178,7 +174,6 @@ func TestOwnerSendKeepsTypedMetadataInsideTheValidatedCommand(t *testing.T) {
 }
 
 func TestOwnerSendQuestionKind(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	request := strings.Replace(ownerSendBody("A-555555555555", "Question"), `"kind":"todo"`, `"kind":"question"`, 1)
 	if w := f.serve(f.request(request)); w.Code != 200 || ownerSends(t, f)[0].Kind != "question" {
@@ -187,7 +182,6 @@ func TestOwnerSendQuestionKind(t *testing.T) {
 }
 
 func TestOwnerSendPendingReservationRefusesRetry(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-0123456789ab"), Handle: "worker", Kind: "todo", Text: "Never dispatched"}
 	if _, replay, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || replay {
@@ -217,7 +211,6 @@ func TestOwnerSendPendingReservationRefusesRetry(t *testing.T) {
 }
 
 func TestOwnerSendExpiredIDRequiresInspectionWithoutAnotherSend(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := fmt.Sprintf("A-%08x-0123456789ab", time.Now().Add(-31*24*time.Hour).UTC().Unix()/60)
 	w := f.serve(f.request(ownerSendBody(id, "Do not retry an expired reservation")))
@@ -241,7 +234,6 @@ func TestOwnerSendExpiredIDRequiresInspectionWithoutAnotherSend(t *testing.T) {
 }
 
 func TestOwnerSendFutureIDRefusesBeforeDelivery(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := fmt.Sprintf("A-%08x-0123456789ab", time.Now().Add(time.Minute).UTC().Unix()/60)
 	w := f.serve(f.request(ownerSendBody(id, "A future attempt is not sent")))
@@ -254,7 +246,6 @@ func TestOwnerSendFutureIDRefusesBeforeDelivery(t *testing.T) {
 }
 
 func TestOwnerSendRefusesSeatPinBeforeDelivery(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "worker" })
 	w := f.serve(f.request(ownerSendBody("A-0123456789ab", "From the owner")))
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "pinned to seat worker") {
@@ -266,7 +257,6 @@ func TestOwnerSendRefusesSeatPinBeforeDelivery(t *testing.T) {
 }
 
 func TestOwnerSendGuardRefusals(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -322,7 +312,6 @@ func TestOwnerSendGuardRefusals(t *testing.T) {
 }
 
 func TestOwnerSendReservedHumanDoesNotReserve(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := ownerSendTestID("A-0123456789ab")
 	request := strings.Replace(ownerSendBody(id, "Not sent"), `"handle":"worker"`, `"handle":"user"`, 1)
@@ -335,7 +324,6 @@ func TestOwnerSendReservedHumanDoesNotReserve(t *testing.T) {
 }
 
 func TestOwnerSendPredispatchRefusalDoesNotReserve(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -352,7 +340,6 @@ func TestOwnerSendPredispatchRefusalDoesNotReserve(t *testing.T) {
 }
 
 func TestOwnerSendUnreadableRosterRefuses(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	config := filepath.Dir(f.rootDir) + "/meta/config.json"
 	if err := os.WriteFile(config, []byte("{"), 0o600); err != nil {
@@ -461,7 +448,6 @@ func ownerChildSends(t *testing.T, f *answerFixture, root, handle string) []thre
 }
 
 func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	otherRoot := filepath.Join(filepath.Dir(f.rootDir), "other")
 	f.run("init", "--root", otherRoot, "--agents", "other-only,user")
@@ -502,15 +488,33 @@ func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
 	}
 }
 
-func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct{ name, id, handle string }{
+func TestOwnerSendRequiresTheSelectedTeamLeadClosed(t *testing.T) {
+	testOwnerSendRequiresTheSelectedTeamLead(t, 0)
+}
+func TestOwnerSendRequiresTheSelectedTeamLeadCoder(t *testing.T) {
+	testOwnerSendRequiresTheSelectedTeamLead(t, 1)
+}
+func TestOwnerSendRequiresTheSelectedTeamLeadNonTeam(t *testing.T) {
+	testOwnerSendRequiresTheSelectedTeamLead(t, 2)
+}
+func TestOwnerSendRequiresTheSelectedTeamLeadChanged(t *testing.T) {
+	testOwnerSendRequiresTheSelectedTeamLead(t, 3)
+}
+func TestOwnerSendRequiresTheSelectedTeamLeadTwoLeads(t *testing.T) {
+	testOwnerSendRequiresTheSelectedTeamLead(t, 4)
+}
+
+func testOwnerSendRequiresTheSelectedTeamLead(t *testing.T, selected int) {
+	for i, test := range []struct{ name, id, handle string }{
 		{name: "closed team", id: "A-ccd123456789", handle: ownerTestLead},
 		{name: "coder recipient", id: "A-ddc123456789", handle: ownerTestCoder},
 		{name: "published non-team session", id: "A-eec123456789", handle: "worker"},
 		{name: "live lead changed without republish", id: "A-ffc123456789", handle: ownerTestLead},
 		{name: "two live leads", id: "A-abc12345678a", handle: ownerTestLead},
 	} {
+		if i != selected {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			f := newAnswerFixture(t, buildAnswerCLI(t), "")
 			if test.name != "published non-team session" {
@@ -543,7 +547,6 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 }
 
 func TestOwnerSendIsolatesAnUnreadableTeamRecord(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
 	openOwnerTestTeam(t, f)
@@ -622,7 +625,6 @@ func TestTeamSendRecordClosedState(t *testing.T) {
 }
 
 func TestOwnerSendRefusesClientMetadata(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := ownerSendTestID("A-ada123456789")
 	before := len(ownerSends(t, f))
@@ -646,7 +648,6 @@ func TestOwnerSendRefusesClientMetadata(t *testing.T) {
 }
 
 func TestOwnerSendRefusesUnknownAndPathLikeSessions(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	publishOwnerSendRoster(t, f)
 	for _, test := range []struct {
@@ -670,7 +671,6 @@ func TestOwnerSendRefusesUnknownAndPathLikeSessions(t *testing.T) {
 }
 
 func TestOwnerSendRequestRefusals(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := ownerSendTestID("A-0123456789ab")
 	for _, tc := range []struct{ name, body string }{

@@ -22,8 +22,9 @@ func legacyNativeAliasForTest(raw string) (string, bool) {
 	return source + ":" + hex.EncodeToString(sum[:6]) + rest[separator:], true
 }
 
-func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
-	sweep := newPrivacySweep(t)
+func testLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
+	selectedSource := map[string]string{"TestLegacyTaskRefreshCommandFindsCurrentAliasForClaude": "claude-tasks", "TestLegacyTaskRefreshCommandFindsCurrentAliasForCodex": "codex-goals"}[t.Name()]
+	sweep := newTaskRecoverySweepForSources(t, selectedSource)
 	state, err := sweep.store.Read()
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +33,14 @@ func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
 	checked := map[string]bool{}
 	for id, task := range state.Tasks {
 		for _, raw := range task.Aliases {
+			source, _, _ := strings.Cut(raw, ":")
+			if source != selectedSource {
+				continue
+			}
 			legacy, ok := legacyNativeAliasForTest(raw)
 			if !ok {
 				continue
 			}
-			source, _, _ := strings.Cut(raw, ":")
 			out, code := sweep.runInput(t, "", "--task", legacy, "--json")
 			if code != 2 || !strings.Contains(string(out), "this ID is from an older board version; run amq-board catalogue to get the current one") {
 				t.Fatalf("legacy %s exited %d: %s", source, code, out)
@@ -59,9 +63,17 @@ func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
 			checked[source] = true
 		}
 	}
-	for _, source := range []string{"codex-goals", "claude-tasks"} {
+	for _, source := range []string{selectedSource} {
 		if !checked[source] {
 			t.Errorf("no %s legacy alias checked", source)
 		}
 	}
+}
+
+func TestLegacyTaskRefreshCommandFindsCurrentAliasForClaude(t *testing.T) {
+	testLegacyTaskRefreshCommandFindsCurrentAlias(t)
+}
+
+func TestLegacyTaskRefreshCommandFindsCurrentAliasForCodex(t *testing.T) {
+	testLegacyTaskRefreshCommandFindsCurrentAlias(t)
 }
