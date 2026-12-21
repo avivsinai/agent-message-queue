@@ -18,8 +18,6 @@ func historyEntries(count int, reason string) []PromiseRedate {
 // The writer bound refuses a re-date when the stored history, including the
 // candidate entry, exceeds the count or the total reason size. Readers
 // accept any length, so nothing else calls this.
-// Review finding: PR 2794 fixture audit found that the history-bound test used
-// promises with empty text, which production never writes.
 func TestCheckPromiseHistoryBound(t *testing.T) {
 	long := strings.Repeat("r", MaxPromiseTextBytes)
 	for name, tt := range map[string]struct {

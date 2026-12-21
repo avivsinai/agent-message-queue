@@ -115,7 +115,7 @@ func seedAdditionalDeliveryPromise(t *testing.T, root, eventID string) (string, 
 
 func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	t.Setenv("AM_ME", "")
-	root, id, current := seedInstructionPromiseCLI(t)
+	root, id, _ := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
 	delivered := commitDeliveryEvidence(t, repo, "feat: standing delivery", id)
 	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "merge-side")
@@ -142,7 +142,11 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		!strings.Contains(err.Error(), "between 1 and 3650") {
 		t.Fatalf("--days limit error = %v", err)
 	}
+}
 
+func TestInstructionPromiseEvidenceRefusesSHA256Repository(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, id, current := seedInstructionPromiseCLI(t)
 	// Review finding: PR 2794 review found a SHA-256 repository was reported
 	// as a missing base instead of an unsupported object format.
 	sha256Repo := t.TempDir()
@@ -171,6 +175,9 @@ func TestInstructionPromiseEvidenceWithdrawsLaterRevert(t *testing.T) {
 	root, id, _ := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
 	delivered := commitDeliveryEvidence(t, repo, "feat: standing delivery", id)
+	if rows, err := runDeliveryEvidenceList(t, root, repo); err != nil || len(rows) != 1 || rows[0].Commit != delivered {
+		t.Fatalf("evidence before later revert = %#v, %v", rows, err)
+	}
 	// Review finding: PR 2794 review found a later real revert did not
 	// withdraw the original delivery because the revert has no Delivers trailer.
 	runDeliveryEvidenceGit(t, repo, "revert", "--no-edit", delivered)

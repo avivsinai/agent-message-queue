@@ -477,8 +477,7 @@ lifecycle compare-and-swap. `close_reason` stores the full commit ID, base name,
 and subject as the assignee's delivery claim, not independent proof that the
 work landed. A subject stays whole unless the close reason would exceed the
 64 KiB promise text limit; a longer subject ends at a rune boundary with `…`.
-No automatic
-close path exists.
+No automatic close path exists.
 
 Each re-date requires a reason and appends the previous due time to history.
 From the third re-date onward, the reader requires a non-empty escalation ID
