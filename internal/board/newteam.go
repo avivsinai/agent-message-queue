@@ -202,6 +202,7 @@ type newTeamWriterRepository struct {
 	DefaultHarness   string                `json:"default_harness"`
 	DefaultModel     string                `json:"default_model"`
 	DefaultCoders    []string              `json:"default_coders"`
+	Reason           string                `json:"reason,omitempty"`
 	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
 	Launchers        []string              `json:"launchers"`
 	Harnesses        []newTeamHarness      `json:"harnesses"`
@@ -336,7 +337,7 @@ func newTeamWriterRepositories(repositories []TeamRepository) []newTeamWriterRep
 	rows := make([]newTeamWriterRepository, 0, len(repositories))
 	for _, repository := range repositories {
 		row := newTeamWriterRepository{Name: repository.Name, DefaultHarness: repository.Harness, DefaultModel: repository.LeadModel(),
-			DefaultCoders: append([]string{}, repository.DefaultCoders...), Harnesses: []newTeamHarness{}}
+			DefaultCoders: append([]string{}, repository.DefaultCoders...), Launchers: []string{}, Harnesses: []newTeamHarness{}}
 		for index, alias := range repository.DefaultCoders {
 			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
 		}
@@ -352,6 +353,9 @@ func newTeamWriterRepositories(repositories []TeamRepository) []newTeamWriterRep
 			}
 		}
 		slices.Sort(harnesses)
+		if len(row.Launchers) == 0 {
+			row.Reason = "No managed launcher is configured for this repository."
+		}
 		for _, harness := range harnesses {
 			catalog := repository.HarnessModels[harness]
 			if harness == repository.Harness {

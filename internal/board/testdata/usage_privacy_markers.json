@@ -16,6 +16,7 @@
     "newTeamWriterRepository.DefaultHarness",
     "newTeamWriterRepository.DefaultModel",
     "newTeamWriterRepository.DefaultCoders",
+    "newTeamWriterRepository.Reason",
     "newTeamWriterRepository.Launchers",
     "newTeamWriterRepository.Harnesses",
     "newTeamHarness.Harness",

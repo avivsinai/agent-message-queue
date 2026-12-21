@@ -580,9 +580,13 @@
     function showFolderGuidance(alias, path) {
       var guidance = page.querySelector("[data-folder-guidance]");
       guidance.hidden = !!alias;
-      var example = (config.repositories || []).find(function (repo) { return repo.harness && repo.models && repo.models.length; });
-      var modelFlags = example ? " --model " + folderShellPart(example.models[0].alias + "=" + example.models[0].id) + " --default-coder " + folderShellPart(example.models[0].alias) : "";
-      page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness " + folderShellPart(example ? example.harness : "claude") + " --launcher tmux" + modelFlags;
+      var example = (config.writer_repositories || []).find(function (repo) {
+        var entry = catalog(repo, repo.default_harness);
+        return entry && entry.models.length;
+      });
+      var models = example ? catalog(example, example.default_harness).models : [];
+      var modelFlags = models.length ? " --model " + folderShellPart(models[0].alias + "=" + models[0].id) + " --default-coder " + folderShellPart(models[0].alias) : "";
+      page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness " + folderShellPart(example ? example.default_harness : "claude") + " --launcher tmux" + modelFlags;
     }
     function catalog(repo, harness) {
       return repo && (repo.harnesses || []).find(function (entry) { return entry.harness === harness; });
@@ -823,6 +827,7 @@
       if (characters > config.mission_max_characters) { return "Mission exceeds " + config.mission_max_characters + " characters."; }
       if (value.seats.length - 1 > config.max_followers) { return "At most " + config.max_followers + " followers are allowed."; }
       var repo = repository(value.repository);
+      if (!Array.isArray(repo.launchers) || repo.launchers.length === 0) { return repo.reason || "No managed launcher is configured for this repository."; }
       if (!repo.launchers.includes(value.launcher)) { return "Choose a configured launcher."; }
       if (value.seats.some(function (seat, index) {
         var wrongType = index === 0 ? seat.type !== "lead" : seat.type === "lead" || !config.seat_types.includes(seat.type);
@@ -837,7 +842,7 @@
     function saveAttempt(value, id, uncertain) {
       var store = readStore(), sig = signature(value);
       store.attempts = store.attempts.filter(function (record) { return record.signature !== sig; });
-      store.attempts.push({signature:sig, id:id, uncertain:!!uncertain, preview:prepared});
+      store.attempts.push({signature:sig, id:id, uncertain:!!uncertain});
       writeStore(draft(), store.attempts);
     }
     function clearAttempt(value) {
@@ -894,7 +899,8 @@
         !/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(reply.payload.action_id) || !/^[0-9a-f]{64}$/.test(reply.payload.confirmation_digest || "") ||
         !Array.isArray(reply.payload.seats)) { return false; }
       prepared = reply.payload;
-      previewText("[data-new-team-preview-root]", prepared.project_root + " · " + prepared.launcher);
+      previewText("[data-new-team-preview-root]", [prepared.project_root, prepared.launcher, prepared.outcome].filter(Boolean).join(" · "));
+      previewText("[data-new-team-preview-reason]", prepared.reason);
       var list = page.querySelector("[data-new-team-preview-seats]");
       list.replaceChildren();
       prepared.seats.forEach(function (seat) {
@@ -911,6 +917,7 @@
           seat.wrapper && "Wrapper: " + seat.wrapper, seat.wrapper_identity && "Wrapper identity: " + seat.wrapper_identity,
           seat.approval_reviewer && "Approvals reviewer: " + seat.approval_reviewer,
           seat.terminal_only_reason && "Terminal only: " + seat.terminal_only_reason,
+          seat.env_overlay_keys && seat.env_overlay_keys.length && "Environment keys: " + seat.env_overlay_keys.join(", "),
           seat.bypass_args && seat.bypass_args.length && "Approval bypass: " + seat.bypass_args.join(" ")].filter(Boolean);
         facts.forEach(function (fact) {
           var line = document.createElement("p"); line.textContent = fact; card.appendChild(line);
@@ -989,7 +996,7 @@
         var repo = repository(repoField.value);
         renderRows(repo, repo.default_coders || []);
         renderLead();
-        launcherField.value = repo.launchers[0];
+        launcherField.value = repo.launchers.length ? repo.launchers[0] : "";
       }
       if (event.target === leadHarness) { fillModels(leadModel, repository(repoField.value), leadHarness.value, ""); }
       if (event.target.matches(".newteam-seat-harness")) {
@@ -1003,7 +1010,7 @@
         showFolderGuidance(selected.name, "");
         renderRows(selected, selected.default_coders || []);
         renderLead();
-        launcherField.value = selected.launchers[0];
+        launcherField.value = selected.launchers.length ? selected.launchers[0] : "";
       }
       if (event.target.matches("[data-folder-custom]")) {
         repoField.value = "";
@@ -1106,7 +1113,7 @@
     var repo = repository(repoField.value);
     renderLead();
     if (!selected || !renderSavedSeats(repo, selected.seats)) { renderRows(repo, repo.default_coders || []); }
-    if (selected && repo.launchers.includes(selected.launcher)) { launcherField.value = selected.launcher; }
+    if (selected && repo.launchers.length && repo.launchers.includes(selected.launcher)) { launcherField.value = selected.launcher; }
     update(false);
     if (live && page.dataset.writeToken) { loadFolders("~", "", false); }
   }

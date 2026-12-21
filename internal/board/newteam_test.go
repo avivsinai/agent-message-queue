@@ -107,6 +107,28 @@ func TestNewTeamWriterProjectionOffersEveryConfiguredProvider(t *testing.T) {
 	}
 }
 
+// Review finding: New team form review found that a root without a managed launcher returned a null launcher list and no per-root reason.
+func TestNewTeamWriterProjectionRootWithoutLauncher(t *testing.T) {
+	repository := newTeamTestRepositories()[0]
+	repository.LauncherPreference = nil
+	validated, err := ValidateSchema2TeamRepository(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := newTeam([]TeamRepository{validated}, nil)
+	if len(view.WriterRepositories) != 1 {
+		t.Fatalf("writer repositories = %+v", view.WriterRepositories)
+	}
+	got := view.WriterRepositories[0]
+	if got.Launchers == nil || len(got.Launchers) != 0 || !strings.Contains(got.Reason, "managed launcher") {
+		t.Fatalf("root without launcher = %+v", got)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil || !strings.Contains(string(raw), `"launchers":[]`) {
+		t.Fatalf("empty launchers JSON = %s, %v", raw, err)
+	}
+}
+
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TeamRoots = newTeamTestRepositories()
