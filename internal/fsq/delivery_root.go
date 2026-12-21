@@ -962,20 +962,27 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 	return committedPath, nil
 }
 
-// writeFileAtomicBatchFile syncs the file's data before its rename. Its batch
-// caller syncs the directory once after all renames, so no pre-rename directory
-// barrier is needed.
-func (r *DeliveryRoot) writeFileAtomicBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) error {
-	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+// writeStateBatchFile stages a file without publishing it. The caller owns
+// the batch-wide durability barrier and temporary-file cleanup.
+func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) (tmpName string, err error) {
+	tmpName = fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)
-	finalPath := filepath.Join(dir, filename)
-	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
-		return err
+	file, err := r.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return tmpName, err
 	}
-	if err := r.root.Rename(tmpPath, finalPath); err != nil {
-		return r.cleanupTemp(tmpPath, err)
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	if err = write(file); err != nil {
+		return tmpName, err
 	}
-	return nil
+	if err = flushStateBatchFile(file); err != nil {
+		return tmpName, err
+	}
+	return tmpName, nil
 }
 
 // WriteHeartbeatFile replaces a root-relative heartbeat: a file its writer

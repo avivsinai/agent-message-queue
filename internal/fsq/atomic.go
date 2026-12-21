@@ -31,8 +31,9 @@ func (e *StateBatchPathError) Error() string {
 }
 
 // WriteStateFiles writes independent files in one directory through one pinned
-// root. Each file's contents are synced before it is renamed, then the parent
-// directory is synced once after every file reaches its final name.
+// root. Stage all temporary files, apply one pre-publish durability barrier,
+// rename in order, then sync the parent once. A final name never points at
+// data that is not durable. Readers see only whole files.
 func WriteStateFiles(root string, files []StateFile) error {
 	if len(files) == 0 {
 		return nil
@@ -53,20 +54,44 @@ func WriteStateFiles(root string, files []StateFile) error {
 	}
 	committed := false
 	return withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
-		var writeErr error
-		for _, file := range files {
+		staged := make([]string, len(files))
+		published := make([]bool, len(files))
+		cleanupStaged := func(primary error) error {
+			for i := range files {
+				if staged[i] == "" || published[i] {
+					continue
+				}
+				primary = r.cleanupTemp(filepath.Join(dir, staged[i]), primary)
+			}
+			return primary
+		}
+		for i, file := range files {
 			_, fileName := filepath.Split(file.Name)
-			if err := r.writeFileAtomicBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
+			tmpName, err := r.writeStateBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
 				return writeAll(w, file.Data)
-			}); err != nil {
+			})
+			staged[i] = tmpName
+			if err != nil {
+				return cleanupStaged(err)
+			}
+		}
+		if err := r.syncDir(dir); err != nil {
+			return cleanupStaged(err)
+		}
+		var writeErr error
+		for i, file := range files {
+			_, fileName := filepath.Split(file.Name)
+			if err := r.root.Rename(filepath.Join(dir, staged[i]), filepath.Join(dir, fileName)); err != nil {
 				writeErr = err
 				break
 			}
+			published[i] = true
 			committed = true
 		}
 		syncErr := r.syncDir(dir)
 		committedPath := r.displayPath(dir)
 		if writeErr != nil {
+			writeErr = cleanupStaged(writeErr)
 			if syncErr != nil && committed {
 				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
 			}
@@ -75,7 +100,7 @@ func WriteStateFiles(root string, files []StateFile) error {
 		if syncErr != nil && committed {
 			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}
 		}
-		return nil
+		return syncErr
 	})
 }
 
