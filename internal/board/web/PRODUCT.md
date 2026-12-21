@@ -79,10 +79,15 @@ structured identity controls how source records are grouped.
   action digest covering the request and binding. Permission Deny takes two clicks; Allow and one-way answers
   need signed owner approval. Corrupt dialogs and "Answer in terminal" write
   nothing, and one corrupt dialog never hides the others.
-- New team keeps the current schema-1 launch payload: team name, exact Mission,
-  one configured repository alias, and coder model aliases. It does not offer
-  unsupported per-seat agents, consultants, permission flags, or saved-default
-  writes. Recent and detected folders come from the authenticated local folder
+- New team uses schema-2 Preview and confirmed Start: team name, exact Mission,
+  one configured repository alias, a managed launcher, and independent provider
+  and full-model choices for the lead and each coder. Claude, Codex, agy, and Pi
+  use the selected repository's configured catalogs. If the default lead model
+  is absent, the form selects no model and requires an explicit choice. Preview
+  shows the computed authority before any passkey. Only a real native launch
+  choice adds another decision after Start. The form does not offer consultants,
+  permission flags, or saved-default writes. Recent and detected folders come
+  from the authenticated local folder
   endpoint. A configured root selects by name. An unconfigured folder shows
   the existing terminal root-add command and never writes configuration.
   Folder paths are presentation-only and never enter the launch payload.

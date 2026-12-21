@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,7 +24,8 @@ func teamNewBrowserPageFunction(t *testing.T, source, name, next string) string 
 	return source[start:end]
 }
 
-// Review finding: New team form review found that a hand-copied Preview fixture accepted values the producer cannot write and could not detect renamed display keys.
+// PR #2816 review: a hand-copied Preview fixture accepted values the producer
+// cannot write and could not detect renamed display keys or missing authority.
 func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -41,9 +43,12 @@ func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, _, err := authority.buildPreview(t.Context(), fixture.store, fixture.env, fixture.state, request, actionID, fixture.env.Now())
+	preview, created, err := authority.buildPreview(t.Context(), fixture.store, fixture.env, fixture.state, request, actionID, fixture.env.Now())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(preview.Authority, created.Prepared.Preview.Authority) {
+		t.Fatalf("browser authority = %q, CLI authority = %q", preview.Authority, created.Prepared.Preview.Authority)
 	}
 	if !preview.PasskeyRequired || len(preview.Seats) < 2 {
 		t.Fatalf("producer Preview = %+v", preview)
@@ -51,6 +56,12 @@ func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	expected := []string{strings.Join([]string{preview.ProjectRoot, preview.Launcher, preview.Outcome}, " · "), preview.TrustQuestion}
 	if preview.Reason != "" {
 		expected = append(expected, preview.Reason)
+	}
+	if len(preview.Authority) != 0 {
+		expected = append(expected, "Authority:")
+		for _, line := range preview.Authority {
+			expected = append(expected, "  "+line)
+		}
 	}
 	if len(preview.Seats[0].BypassArgs) == 0 {
 		t.Fatalf("producer Preview has no approval bypass: %+v", preview.Seats[0])

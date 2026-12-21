@@ -15,17 +15,20 @@ import (
 )
 
 func TestPrintLaunchPlanAuthorityPrecedesJSON(t *testing.T) {
+	wrapper := &launch.Wrapper{Executable: "/bin/sh", Args: []string{"--profile", "team-gateway"}}
 	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{
 		Handle: "coder", Adapter: launch.ClaudeProvider,
-		Command: []string{"claude", "--dangerously-skip-permissions"},
+		Command: []string{"claude", "--dangerously-skip-permissions"}, Wrapper: wrapper,
 	}}}
-	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Argv: []string{"claude", "--dangerously-skip-permissions"}}}}
+	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider,
+		Argv: []string{"/bin/sh", "--profile", "team-gateway", "claude", "--dangerously-skip-permissions"}, Wrapper: wrapper}}}
 	for _, dryRun := range []bool{false, true} {
 		output, err := captureStdout(t, func() error { return printLaunchPlan(plan, cfg, "sha256:test", dryRun) })
 		if err != nil {
 			t.Fatal(err)
 		}
-		authority := strings.Index(output, "Authority:\n  coder: disables Claude Code permission prompts")
+		authority := strings.Index(output, "Authority:\n  coder: runs through wrapper /bin/sh with args [\"--profile\",\"team-gateway\"]\n"+
+			"  coder: disables Claude Code permission prompts")
 		plan := strings.Index(output, "Launch plan (")
 		if authority < 0 || plan < 0 || authority > plan {
 			t.Fatalf("authority/plan order = %d/%d in %s", authority, plan, output)
@@ -35,7 +38,7 @@ func TestPrintLaunchPlanAuthorityPrecedesJSON(t *testing.T) {
 
 func TestSetupPreviewAuthorityPrecedesAgents(t *testing.T) {
 	preview := setupPreview{
-		ProjectRoot: "/repo", Digest: "sha256:test",
+		ProjectRoot: "/repo", Digest: "sha256:test", Authority: []string{"coder: disables Codex approval prompts and sandbox enforcement (--yolo)"},
 		Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.CodexProvider, Command: []string{"codex", "--yolo"}}},
 		Layout: launch.LayoutIntent{Type: launch.LayoutColumns}, LauncherPreference: []string{launch.LauncherCommands},
 	}
@@ -162,30 +165,9 @@ func TestRunLaunchDryRunJSONHasNoAuthorityPrefix(t *testing.T) {
 	}
 }
 
-func TestPlanAuthorityLinesDeclarationCheck(t *testing.T) {
-	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--dangerously-skip-permissions"}}}}
-	known := launch.AgentPlan{Handle: "coder", Argv: []string{"claude", "--dangerously-skip-permissions"}}
-	for _, test := range []struct {
-		name        string
-		agents      []launch.AgentPlan
-		wantLines   int
-		wantErrCode int
-	}{
-		{name: "declared", agents: []launch.AgentPlan{known}, wantLines: 1},
-		{name: "unknown_plan_agent", agents: []launch.AgentPlan{known, {Handle: "intruder"}}, wantErrCode: ExitActionRequired},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			lines, err := planAuthorityLines(launch.Plan{Agents: test.agents}, cfg)
-			if GetExitCode(err) != test.wantErrCode || len(lines) != test.wantLines {
-				t.Fatalf("planAuthorityLines = %q, error=%v; want %d lines and exit %d", lines, err, test.wantLines, test.wantErrCode)
-			}
-		})
-	}
-}
-
 func TestAuthorityBlockOmittedWithoutAuthority(t *testing.T) {
 	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--permission-mode", "plan"}}}}
-	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Argv: []string{"claude", "--permission-mode", "plan"}}}}
+	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider, Argv: []string{"claude", "--permission-mode", "plan"}}}}
 	output, err := captureStdout(t, func() error { return printLaunchPlan(plan, cfg, "sha256:test", true) })
 	if err != nil {
 		t.Fatal(err)

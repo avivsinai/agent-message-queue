@@ -156,7 +156,7 @@ func (adapter *CodexAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 		AdapterMode: AdapterModeCapture, ResumePolicy: request.ResumePolicy, LaunchNonce: request.LaunchNonce,
 		DynamicArgv: identity,
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, InputSourceInitial); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -212,7 +212,7 @@ func (adapter *CodexAdapter) PlanResume(request ResumeRequest) (AgentPlan, error
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: append(identity, DynamicArg{Index: len(argv) - 1, Kind: DynamicArgConversationID}),
 	}
-	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+	if err := appendInitialInput(&plan, request.ResumeInput, InputSourceResume); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {

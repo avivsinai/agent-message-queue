@@ -1309,6 +1309,7 @@
     "SubjectDigest": false,
     "LaunchGeneration": false,
     "Choices": false,
+    "Decisions": false,
     "Mission": false
   },
   "team_defaults": {

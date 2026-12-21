@@ -629,7 +629,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .path-go input { font-family: var(--font-code); }
 @media (max-width: 600px) {
   .newteam-coder { grid-template-columns: minmax(0, 1fr) auto; }
-  .newteam-coder-name { grid-column: 1 / -1; }
+  .newteam-coder-name { grid-column: 1; }
   .newteam-seat-type, .newteam-seat-harness, .newteam-coder-select { grid-column: 1 / -1; }
   .newteam-remove { grid-column: 2; grid-row: 1; align-self: center; }
   .newteam-seat { grid-template-columns: 1fr; }

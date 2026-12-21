@@ -58,13 +58,15 @@ func TestTeamRepositoryAgyRootLoads(t *testing.T) {
 	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Harness != "agy" {
 		t.Fatalf("agy root = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
 	}
+	// PR #2816 review: an agy-only root disappeared from the form and its
+	// initialization stopped the rest of the page script.
 	view := newTeam(cfg.Board.TeamRoots, nil)
-	if view.Available || len(view.Repositories) != 0 {
-		t.Fatalf("schema-1 view offers agy root: %+v", view)
+	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].Harness != "agy" {
+		t.Fatalf("schema-2 form does not offer its agy root: %+v", view)
 	}
 }
 
-func TestNewTeamWriterProjectionOffersEveryConfiguredProvider(t *testing.T) {
+func TestNewTeamProjectionOffersEveryConfiguredProvider(t *testing.T) {
 	repository := newTeamTestRepositories()[0]
 	repository.HarnessModels = map[string]map[string]string{
 		"codex": {"gpt": "gpt-5.5"},
@@ -85,30 +87,31 @@ func TestNewTeamWriterProjectionOffersEveryConfiguredProvider(t *testing.T) {
 		}
 	}
 	view := newTeam([]TeamRepository{repository, agy}, nil)
-	if !view.WriterAvailable || len(view.WriterRepositories) != 2 || len(view.Repositories) != 1 {
-		t.Fatalf("writer/legacy repositories = %+v", view)
+	if !view.Available || len(view.Repositories) != 2 {
+		t.Fatalf("form repositories = %+v", view)
 	}
-	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxFollowers != TeamCreateMaxFollowers {
-		t.Fatalf("writer seat contract = %+v", view)
+	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxCoders != TeamCreateMaxFollowers {
+		t.Fatalf("form seat contract = %+v", view)
 	}
-	if got := view.WriterRepositories[0]; len(got.Harnesses) != 4 || got.Harnesses[0].Harness != "agy" ||
+	if got := view.Repositories[0]; len(got.Harnesses) != 4 || got.Harnesses[0].Harness != "agy" ||
 		len(got.Launchers) != 1 || got.Launchers[0] != "ghostty" {
-		t.Fatalf("writer catalogs or launchers = %+v", got)
+		t.Fatalf("form catalogs or launchers = %+v", got)
 	}
-	if got := view.WriterRepositories[1]; len(got.Harnesses) != 1 || got.Harnesses[0].Harness != "agy" || got.Harnesses[0].Models[0].ID != "gemini-3-pro" {
-		t.Fatalf("agy writer root = %+v", got)
+	if got := view.Repositories[1]; len(got.Harnesses) != 1 || got.Harnesses[0].Harness != "agy" || got.Harnesses[0].Models[0].ID != "gemini-3-pro" {
+		t.Fatalf("agy form root = %+v", got)
 	}
-	legacy, err := json.Marshal(view.Repositories)
+	encoded, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(legacy), "agy-root") || !strings.Contains(string(legacy), `"lead_model":"claude-opus-5-5"`) {
-		t.Fatalf("legacy projection changed: %s", legacy)
+	if !strings.Contains(string(encoded), "agy-root") || strings.Contains(string(encoded), "writer_") || strings.Contains(string(encoded), "max_followers") {
+		t.Fatalf("parallel form projections remain: %s", encoded)
 	}
 }
 
-// Review finding: New team form review found that a root without a managed launcher returned a null launcher list and no per-root reason.
-func TestNewTeamWriterProjectionRootWithoutLauncher(t *testing.T) {
+// PR #2816 review: a root without a managed launcher returned a null launcher
+// list and no per-root reason.
+func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {
 	repository := newTeamTestRepositories()[0]
 	repository.LauncherPreference = nil
 	validated, err := ValidateSchema2TeamRepository(repository)
@@ -116,10 +119,10 @@ func TestNewTeamWriterProjectionRootWithoutLauncher(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := newTeam([]TeamRepository{validated}, nil)
-	if len(view.WriterRepositories) != 1 {
-		t.Fatalf("writer repositories = %+v", view.WriterRepositories)
+	if len(view.Repositories) != 1 {
+		t.Fatalf("form repositories = %+v", view.Repositories)
 	}
-	got := view.WriterRepositories[0]
+	got := view.Repositories[0]
 	if got.Launchers == nil || len(got.Launchers) != 0 || !strings.Contains(got.Reason, "managed launcher") {
 		t.Fatalf("root without launcher = %+v", got)
 	}
@@ -134,7 +137,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	cfg.TeamRoots = newTeamTestRepositories()
 	model := Model{Config: cfg}
 	view := newTeam(cfg.TeamRoots, nil)
-	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "claude-opus-5-5" {
+	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "" {
 		t.Fatalf("New team projection = %+v", view)
 	}
 	models := view.Repositories[0].Models
@@ -161,14 +164,14 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		}
 	}
 	at := -1
-	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a seat", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
+	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
 		next := strings.Index(section, want)
 		if next <= at {
 			t.Fatalf("New team section order is wrong near %q", want)
 		}
 		at = next
 	}
-	for _, want := range []string{"Your words go to the lead as its first message.", "data-folder-browser", "data-folder-recent", "data-folder-root-command", "Coder 1", "Model of follower 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it."} {
+	for _, want := range []string{"Your words go to the lead as its first message.", "data-folder-browser", "data-folder-recent", "data-folder-root-command", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
 		if !strings.Contains(section+pageJS, want) {
 			t.Errorf("New team is missing %q", want)
 		}
@@ -189,8 +192,18 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 			t.Fatalf("%s exposed a repository path", name)
 		}
 	}
-	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":"claude-opus-5-5"`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
+	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":""`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
 		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
+	}
+}
+
+func TestNewTeamNarrowRemoveSharesCoderRow(t *testing.T) {
+	// PR #2816 review: the narrow layout put the remove button on a row above
+	// the coder name instead of beside it.
+	media := pageCSS[strings.Index(pageCSS, "@media (max-width: 600px)"):]
+	if !strings.Contains(media, ".newteam-coder-name { grid-column: 1; }") ||
+		!strings.Contains(media, ".newteam-remove { grid-column: 2; grid-row: 1;") {
+		t.Fatal("narrow coder name and remove button do not share row one")
 	}
 }
 

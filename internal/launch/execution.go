@@ -602,6 +602,7 @@ func clonePlannedInitialInput(input *PlannedInitialInput) *PlannedInitialInput {
 		return nil
 	}
 	cloned := *input
+	cloned.Source = "" // Source is display-only; not part of the execution ticket.
 	return &cloned
 }
 

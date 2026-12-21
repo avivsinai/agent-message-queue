@@ -1,6 +1,8 @@
 package launch
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -40,7 +42,7 @@ func TestAuthorityLinesProviderWording(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := ProjectAgentConfig{Handle: "coder", Adapter: test.provider, Command: append([]string{test.provider}, test.args...)}
-			if got := AuthorityLines(config, nil); !reflect.DeepEqual(got, []string{test.want}) {
+			if got := AuthorityLines(config); !reflect.DeepEqual(got, []string{test.want}) {
 				t.Fatalf("AuthorityLines = %q, want %q", got, test.want)
 			}
 		})
@@ -51,23 +53,22 @@ func codexMailboxesTokenWithPrefix() string {
 	return codexMailboxesArgPrefix + codexMailboxesToken
 }
 
-func TestAuthorityLinesUsesFinalPlan(t *testing.T) {
+func TestPlanAuthorityLinesUsesFinalPlan(t *testing.T) {
 	wrapper := &Wrapper{Executable: "/bin/sh", Args: []string{"--yolo"}}
-	config := ProjectAgentConfig{Handle: "coder", Adapter: CodexProvider, Command: []string{"codex"}, Wrapper: wrapper}
-	plan := &AgentPlan{Handle: "coder", Argv: []string{"/bin/sh", "--yolo", "codex", "--search"}, Wrapper: wrapper, ApprovalReviewer: "guardian_subagent"}
+	plan := AgentPlan{Handle: "coder", Provider: CodexProvider, Argv: []string{"/bin/sh", "--yolo", "codex", "--search"}, Wrapper: wrapper, ApprovalReviewer: "guardian_subagent"}
 	want := []string{
 		`coder: runs through wrapper /bin/sh with args ["--yolo"]`,
 		"coder: enables Codex web search (--search)",
 		"coder: lets an automatic reviewer decide Codex approval requests (approvals_reviewer=guardian_subagent)",
 	}
-	if got := AuthorityLines(config, plan); !reflect.DeepEqual(got, want) {
-		t.Fatalf("AuthorityLines = %q, want %q", got, want)
+	got, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{plan}})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("PlanAuthorityLines = %q, error=%v; want %q", got, err, want)
 	}
 }
 
-func TestAuthorityLinesPiFinalApproval(t *testing.T) {
+func TestPlanAuthorityLinesPiFinalApproval(t *testing.T) {
 	project, executable := testExecutable(t, PiProvider)
-	config := ProjectAgentConfig{Handle: "coder", Adapter: PiProvider, Command: []string{"pi"}}
 	for _, approved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("approved_%t", approved), func(t *testing.T) {
 			agentDir := t.TempDir()
@@ -85,12 +86,14 @@ func TestAuthorityLinesPiFinalApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"coder: grants Pi project-code approval (--approve)"}
+			want := []string{"pi: grants Pi project-code approval (--approve)"}
 			if !approved {
 				want = nil
 			}
-			if got := AuthorityLines(config, &plan); !reflect.DeepEqual(got, want) {
-				t.Fatalf("AuthorityLines = %q, want %q; argv=%v", got, want, plan.Argv)
+			plan.Provider = PiProvider
+			got, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{plan}})
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("PlanAuthorityLines = %q, error=%v; want %q; argv=%v", got, err, want, plan.Argv)
 			}
 		})
 	}
@@ -99,7 +102,7 @@ func TestAuthorityLinesPiFinalApproval(t *testing.T) {
 func TestAuthorityLinesWrapperWithoutArgs(t *testing.T) {
 	config := ProjectAgentConfig{Handle: "coder", Adapter: ClaudeProvider, Command: []string{"claude"}, Wrapper: &Wrapper{Executable: "/bin/sh"}}
 	want := []string{"coder: runs through wrapper /bin/sh"}
-	if got := AuthorityLines(config, nil); !reflect.DeepEqual(got, want) {
+	if got := AuthorityLines(config); !reflect.DeepEqual(got, want) {
 		t.Fatalf("AuthorityLines = %q, want %q", got, want)
 	}
 }
@@ -115,7 +118,7 @@ func TestAuthorityLinesInputAndNoAuthority(t *testing.T) {
 		"coder: supplies committed initial instructions to Claude Code (initial_input, sha256:initial)",
 		"coder: supplies committed resume instructions to Claude Code (resume_input, sha256:resume)",
 	}
-	if got := AuthorityLines(config, nil); !reflect.DeepEqual(got, want) {
+	if got := AuthorityLines(config); !reflect.DeepEqual(got, want) {
 		t.Fatalf("AuthorityLines = %q, want %q", got, want)
 	}
 	for _, test := range []struct {
@@ -132,7 +135,7 @@ func TestAuthorityLinesInputAndNoAuthority(t *testing.T) {
 		{provider: PiProvider, args: []string{"-na"}},
 	} {
 		config := ProjectAgentConfig{Handle: "coder", Adapter: test.provider, Command: append([]string{test.provider}, test.args...)}
-		if got := AuthorityLines(config, nil); len(got) != 0 {
+		if got := AuthorityLines(config); len(got) != 0 {
 			t.Fatalf("%s %v produced authority %q", test.provider, test.args, got)
 		}
 	}
@@ -246,7 +249,7 @@ func TestAuthorityPiShortApprovalIsNotPlanInput(t *testing.T) {
 func TestAuthorityLinesQuoteWrapperAndToolText(t *testing.T) {
 	config := ProjectAgentConfig{Handle: "coder", Adapter: ClaudeProvider,
 		Command: []string{"claude", "--allowedTools", "Read\nBash"}, Wrapper: &Wrapper{Executable: "/tmp/a b\nwrapper", Args: []string{"-c", "echo\nnext", "\u0085", "\u009b", "\x7f"}}}
-	lines := AuthorityLines(config, nil)
+	lines := AuthorityLines(config)
 	if len(lines) != 2 || strings.Contains(lines[0], "\n") || strings.Contains(lines[1], "\n") {
 		t.Fatalf("authority lines contain a raw newline: %q", lines)
 	}
@@ -257,11 +260,160 @@ func TestAuthorityLinesQuoteWrapperAndToolText(t *testing.T) {
 	}
 }
 
-func TestAuthorityLinesQuotesDaemonReviewer(t *testing.T) {
-	config := ProjectAgentConfig{Handle: "coder", Adapter: CodexProvider, Command: []string{"codex"}}
-	plan := &AgentPlan{Handle: "coder", ApprovalReviewer: "auto\nreview"}
-	lines := AuthorityLines(config, plan)
+func TestPlanAuthorityLinesQuotesDaemonReviewer(t *testing.T) {
+	plan := Plan{Agents: []AgentPlan{{Handle: "coder", Provider: CodexProvider, ApprovalReviewer: "auto\nreview"}}}
+	lines, err := PlanAuthorityLines(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(lines) != 1 || strings.Contains(lines[0], "\n") || !strings.Contains(lines[0], `approvals_reviewer="auto\nreview"`) {
 		t.Fatalf("daemon reviewer line is not quoted: %q", lines)
+	}
+}
+
+func TestPlanAuthorityLinesRequiresProvider(t *testing.T) {
+	for _, provider := range []string{"", "unknown"} {
+		if _, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: provider}}}); err == nil {
+			t.Fatalf("provider %q produced an empty authority answer", provider)
+		}
+	}
+}
+
+func TestPlanAuthorityLinesIncludesInitialInput(t *testing.T) {
+	lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: ClaudeProvider,
+		InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: "sha256:initial"}}}})
+	want := []string{"coder: supplies committed initial instructions to Claude Code (initial_input, sha256:initial)"}
+	if err != nil || !reflect.DeepEqual(lines, want) {
+		t.Fatalf("authority = %q, error = %v, want %q", lines, err, want)
+	}
+}
+
+func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
+	wrapper := acpHostWrapper("amq-acp")
+	lines := AuthorityLines(ProjectAgentConfig{Handle: "agent", Adapter: ACPProvider, Wrapper: wrapper})
+	strict, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "agent", Provider: ACPProvider,
+		Argv: []string{"amq-acp", "host", "--", "agent"}, Wrapper: wrapper}}})
+	if err != nil || len(lines) != 0 || len(strict) != 0 {
+		t.Fatalf("ACP host wrapper was presented as granted authority: declaration=%q plan=%q error=%v", lines, strict, err)
+	}
+}
+
+// Input authority comes from the input the adapter actually appended, not
+// from a policy or digest match.
+func TestAdapterInputSourceLabels(t *testing.T) {
+	project, executable := testExecutable(t, ClaudeProvider)
+	adapter := NewClaudeAdapter(executable)
+	request := planRequest(project, ClaudeProvider)
+	request.AMQExecutable = executable
+	initialSum := sha256.Sum256([]byte("initial-prompt"))
+	resumeSum := sha256.Sum256([]byte("resume-prompt"))
+	request.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "initial-prompt", SHA256: "sha256:" + hex.EncodeToString(initialSum[:])}
+	request.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "resume-prompt", SHA256: "sha256:" + hex.EncodeToString(resumeSum[:])}
+
+	fresh, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.Provider = ClaudeProvider
+	freshLines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{fresh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshText := strings.Join(freshLines, "\n")
+	if !strings.Contains(freshText, "initial_input") || !strings.Contains(freshText, "sha256:"+hex.EncodeToString(initialSum[:])) {
+		t.Fatalf("fresh plan missing initial input: %q", freshText)
+	}
+	if strings.Contains(freshText, "resume_input") {
+		t.Fatalf("fresh plan showed resume input: %q", freshText)
+	}
+
+	resume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest:  request,
+		Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume.Provider = ClaudeProvider
+	resumeLines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{resume}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeText := strings.Join(resumeLines, "\n")
+	if !strings.Contains(resumeText, "resume_input") || !strings.Contains(resumeText, "sha256:"+hex.EncodeToString(resumeSum[:])) {
+		t.Fatalf("resume plan missing resume input: %q", resumeText)
+	}
+	if strings.Contains(resumeText, "initial_input") {
+		t.Fatalf("resume plan showed initial input: %q", resumeText)
+	}
+
+	claudeDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(claudeDir, "projects", "project"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adapter.probe = fakeCommandProbe{claudeDir: claudeDir}
+	fallback, err := adapter.PlanResume(ResumeRequest{PlanRequest: request,
+		Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.InitialInput == nil || fallback.InitialInput.Source != InputSourceInitial {
+		t.Fatalf("Claude --session-id fallback source = %+v", fallback.InitialInput)
+	}
+
+	codexProject, codexExecutable := testExecutable(t, CodexProvider)
+	codex := NewCodexAdapter(codexExecutable)
+	codex.probe = fakeCommandProbe{path: codexExecutable, outputs: map[string]string{
+		"--version": "codex-cli 0.147.0\n", "--help": "commands: resume",
+		"resume --help": "Usage: codex resume [OPTIONS] [SESSION_ID]",
+	}}
+	codexRequest := request
+	codexRequest.Handle = CodexProvider
+	codexRequest.ProjectRoot, codexRequest.Cwd = codexProject, codexProject
+	codexRequest.SessionRoot, codexRequest.AMQExecutable = codexProject, codexExecutable
+	for _, test := range []struct {
+		name   string
+		plan   func() (AgentPlan, error)
+		source InputSource
+	}{
+		{name: "Codex fresh", plan: func() (AgentPlan, error) { return codex.PlanFresh(codexRequest) }, source: InputSourceInitial},
+		{name: "Codex resume", plan: func() (AgentPlan, error) {
+			return codex.PlanResume(ResumeRequest{PlanRequest: codexRequest,
+				Conversation: ConversationIdentity{Provider: CodexProvider, ID: "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"}})
+		}, source: InputSourceResume},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan, err := test.plan()
+			if err != nil || plan.InitialInput == nil || plan.InitialInput.Source != test.source {
+				t.Fatalf("plan source = %+v, error=%v; want %q", plan.InitialInput, err, test.source)
+			}
+		})
+	}
+}
+
+func TestPlanInputSourceCompatibilityAndDecode(t *testing.T) {
+	for _, test := range []struct {
+		policy ResumePolicy
+		want   string
+	}{{ResumeEnabled, "resume_input"}, {ResumeFresh, "resume_input"}, {ResumeDisabled, "initial_input"}} {
+		lines, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{{Handle: "coder", Provider: ClaudeProvider,
+			ResumePolicy: test.policy, InitialInput: &PlannedInitialInput{Kind: InitialInputArgument, SHA256: "sha256:legacy"}}}})
+		if err != nil || len(lines) != 1 || !strings.Contains(lines[0], test.want) {
+			t.Fatalf("legacy policy %q authority = %q, error=%v", test.policy, lines, err)
+		}
+	}
+	plan := validPlan()
+	plan.Agents[0].InitialInput = &PlannedInitialInput{Kind: InitialInputArgument, Source: "unknown", ArgvIndex: 2,
+		SHA256: "sha256:" + fmt.Sprintf("%x", sha256.Sum256([]byte(plan.Agents[0].Argv[2])))}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Plan
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if err := decoded.Validate(); err == nil || !strings.Contains(err.Error(), "unknown input source") {
+		t.Fatalf("decoded plan accepted unknown Source: %v", err)
 	}
 }
