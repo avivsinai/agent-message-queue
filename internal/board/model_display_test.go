@@ -39,7 +39,7 @@ func TestDeclaredModelLabelRules(t *testing.T) {
 	}
 }
 
-func TestTeamOrgModelUsesObservationWithoutDeclaration(t *testing.T) {
+func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
 	page := TeamSessionPage{Session: "alpha", Agents: []teamAgentFace{{
 		Handle: "coder", Role: "coder", ObservedModel: &ObservedModel{Model: "claude-opus-5-5"},
 	}}}
@@ -48,8 +48,12 @@ func TestTeamOrgModelUsesObservationWithoutDeclaration(t *testing.T) {
 	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
 		t.Fatalf("chart coder is missing: %+v", org)
 	}
-	if got, want := org.Teams[0].Coders[0].Model, "claude-opus-5-5"; got != want {
-		t.Fatalf("chart model = %q, want observed model %q", got, want)
+	coder := org.Teams[0].Coders[0]
+	if coder.Model != "" {
+		t.Fatalf("chart model = %q, want empty without a declaration", coder.Model)
+	}
+	if got, want := coder.ModelLabel, "claude-opus-5-5"; got != want {
+		t.Fatalf("chart model label = %q, want observed model %q", got, want)
 	}
 }
 

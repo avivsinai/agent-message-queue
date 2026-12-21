@@ -219,12 +219,8 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 }
 
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
-	model := face.Model
-	if model == "" && face.ObservedModel != nil {
-		model = face.ObservedModel.Model
-	}
 	node := TeamOrgNode{
-		Session: session, Handle: clean(face.Handle), Model: clean(model), ModelLabel: clean(face.modelDisplay),
+		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
@@ -312,10 +308,14 @@ func writeTeamOrgNode(b *strings.Builder, role string, node TeamOrgNode) {
 	b.WriteString(": ")
 	b.WriteString(clean(node.Handle))
 	b.WriteString(" · ")
-	if node.Model == "" {
+	model := node.Model
+	if model == "" {
+		model = node.ModelLabel
+	}
+	if model == "" {
 		b.WriteString("model not recorded")
 	} else {
-		b.WriteString(clean(node.Model))
+		b.WriteString(clean(model))
 	}
 	b.WriteString(" — ")
 	b.WriteString(node.StateWord)

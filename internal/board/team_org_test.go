@@ -189,7 +189,7 @@ func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
 	face := teamAgentFace{Handle: "alpha-lead", Model: "declared/raw-model", modelDisplay: "declared display label",
 		ObservedModel: &ObservedModel{Model: "observed/raw-model"}}
 	node := teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
-	// The published model field keeps its released meaning; the label is additive.
+	// The published model field contains only the declaration; the label is additive.
 	if node.Model != "declared/raw-model" {
 		t.Fatalf("chart model = %q, want declared raw model", node.Model)
 	}
@@ -202,9 +202,21 @@ func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
 		t.Fatalf("chart JSON = %s, %v", raw, err)
 	}
 	face.Model = ""
+	face.modelDisplay = DeclaredModelLabel(face.Model, face.ObservedModel)
 	node = teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
-	if node.Model != "observed/raw-model" {
-		t.Fatalf("chart model without declaration = %q, want observed raw model", node.Model)
+	if node.Model != "" {
+		t.Fatalf("chart model without declaration = %q, want empty", node.Model)
+	}
+	raw, err = json.Marshal(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields = nil
+	if err := json.Unmarshal(raw, &fields); err != nil || fields["model_label"] != "observed/raw-model" {
+		t.Fatalf("chart JSON without declaration = %s, %v", raw, err)
+	}
+	if _, ok := fields["model"]; ok {
+		t.Fatalf("chart JSON without declaration contains model: %s", raw)
 	}
 }
 
