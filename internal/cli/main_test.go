@@ -74,6 +74,9 @@ func TestMain(m *testing.M) {
 	runTestHelperProcess(m)
 	guardTestProcessReplacement()
 	clearRoutingEnv()
+	if os.Getenv("AMQ_TEST_DOCTOR_READ_ONLY") != "" {
+		os.Exit(m.Run())
+	}
 
 	var cleanup testMainCleanup
 	fakeHome := isolateHome(&cleanup)

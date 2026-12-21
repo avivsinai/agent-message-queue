@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,20 +42,27 @@ func writeDoctorGatePolicyValue(t *testing.T, home, policy string) {
 	}
 }
 
+var (
+	doctorGateRemoteOnce sync.Once
+	doctorGateRemoteBin  string
+)
+
 func buildDoctorGateRemote(t *testing.T) string {
 	t.Helper()
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(t.TempDir(), "amq-remote")
-	command := exec.Command("go", "build", "-o", bin, "./cmd/amq-remote")
-	command.Dir = repo
-	command.Env = cliTestBuildEnv
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build amq-remote: %v\n%s", err, output)
-	}
-	return bin
+	doctorGateRemoteOnce.Do(func() {
+		repo, err := cliTestRepoRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		doctorGateRemoteBin = filepath.Join(cliSecureTempRoot, "doctor-gate-amq-remote")
+		command := exec.Command("go", "build", "-o", doctorGateRemoteBin, "./cmd/amq-remote")
+		command.Dir = repo
+		command.Env = cliTestBuildEnv
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("build amq-remote: %v\n%s", err, output)
+		}
+	})
+	return doctorGateRemoteBin
 }
 
 func doctorGateTree(t *testing.T, root string) map[string]string {
@@ -123,35 +131,60 @@ func TestDoctorGateSelfTestRealInstalledHookIsReadOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses the installed Unix hook command")
 	}
-	home := t.TempDir()
-	setDoctorGateSelfTestHome(t, home)
-	writeDoctorGatePolicy(t, home)
 	bin := buildDoctorGateRemote(t)
-	if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
+	for _, direct := range []bool{true, false} {
+		name := "direct check"
+		if !direct {
+			name = "full doctor"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeDoctorGatePolicy(t, home)
+			if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
+				t.Fatal(err)
+			}
+			mode := "doctor"
+			if direct {
+				mode = "direct"
+			}
+			command := exec.Command(os.Args[0], "-test.run=^TestDoctorGateSelfTestReadOnlyHelper$")
+			command.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AMQ_TEST_DOCTOR_READ_ONLY="+mode)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("read-only helper: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestDoctorGateSelfTestReadOnlyHelper(t *testing.T) {
+	mode := os.Getenv("AMQ_TEST_DOCTOR_READ_ONLY")
+	if mode == "" {
+		t.Skip("subprocess helper")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
 		t.Fatal(err)
 	}
-
 	before := doctorGateTree(t, home)
-	check := checkGateHookSelfTest()
-	if check.Status != "ok" || !strings.Contains(check.Message, "6 canned calls passed") {
-		t.Fatalf("gate self-test = %+v", check)
-	}
-	if after := doctorGateTree(t, home); !reflect.DeepEqual(after, before) {
-		t.Fatalf("direct check changed HOME: before=%v after=%v", before, after)
-	}
-
-	before = doctorGateTree(t, home)
-	stdout, stderr, err := captureEnvOutput(t, func() error { return runDoctor([]string{"--json"}) })
-	if err != nil || stderr != "" {
-		t.Fatalf("doctor: err=%v stderr=%s", err, stderr)
-	}
-	var result doctorResult
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatalf("decode doctor output: %v\n%s", err, stdout)
-	}
-	check = findDoctorCheck(t, result.Checks, "Claude gate self-test")
-	if check.Status != "ok" {
-		t.Fatalf("doctor gate check = %+v", check)
+	if mode == "direct" {
+		check := checkGateHookSelfTest()
+		if check.Status != "ok" || !strings.Contains(check.Message, "6 canned calls passed") {
+			t.Fatalf("gate self-test = %+v", check)
+		}
+	} else {
+		stdout, stderr, err := captureEnvOutput(t, func() error { return runDoctor([]string{"--json"}) })
+		if err != nil || stderr != "" {
+			t.Fatalf("doctor: err=%v stderr=%s", err, stderr)
+		}
+		var result doctorResult
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+			t.Fatalf("decode doctor output: %v\n%s", err, stdout)
+		}
+		check := findDoctorCheck(t, result.Checks, "Claude gate self-test")
+		if check.Status != "ok" {
+			t.Fatalf("doctor gate check = %+v", check)
+		}
 	}
 	if after := doctorGateTree(t, home); !reflect.DeepEqual(after, before) {
 		t.Fatalf("doctor changed HOME: before=%v after=%v", before, after)
@@ -216,7 +249,7 @@ func TestDoctorGateSelfTestTimeoutIncludesPipeDescendants(t *testing.T) {
 	setDoctorGateSelfTestHome(t, home)
 	writeDoctorGatePolicy(t, home)
 	bin := filepath.Join(home, "slow-amq-remote")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 25 &\n"), 0o700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 25\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
