@@ -23,7 +23,7 @@ var layerMembers = map[string]string{
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity internal/commanddial
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
-		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
+		internal/desktopnotice internal/dialogguard internal/execidentity
 		internal/gate internal/gateconfig internal/gatefacts internal/gatelog
 		internal/harness internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
@@ -50,7 +50,7 @@ var layerMembers = map[string]string{
 	"factory": `
 		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm internal/team`,
 	"entry": `
-		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
+		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
 		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool
 		scripts/check-parallel-global`,
 	"support": `
