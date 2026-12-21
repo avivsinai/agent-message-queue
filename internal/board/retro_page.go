@@ -72,7 +72,7 @@ func buildRetroPage(m Model, now time.Time, zone *time.Location) pageRetro {
 		return page
 	}
 	if !m.Retro.RanAt.IsZero() {
-		page.LastRun = clockWords(m.Retro.RanAt)
+		page.LastRun = clockWordsIn(m.Retro.RanAt, zone)
 	}
 	page.Next = "due now"
 	if m.Retro.LastSlot != nil {
@@ -80,7 +80,7 @@ func buildRetroPage(m Model, now time.Time, zone *time.Location) pageRetro {
 		year, month, day := local.Date()
 		next := time.Date(year, month, day+7-int(local.Weekday()), 6, 30, 0, 0, zone)
 		if next.After(now) {
-			page.Next = clockWords(next.In(zone))
+			page.Next = clockWordsIn(next, zone)
 		}
 	}
 	page.Error = m.Retro.Error

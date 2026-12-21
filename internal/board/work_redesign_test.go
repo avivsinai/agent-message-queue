@@ -51,15 +51,23 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 			t.Errorf("server hid Work %s without JavaScript", panel)
 		}
 	}
-	t.Run("old Monday slot shows following Sunday", func(t *testing.T) {
-		zone := time.UTC
-		monday := time.Date(2026, 12, 7, 6, 30, 0, 0, zone)
-		page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &monday}}, monday.Add(24*time.Hour), zone)
-		want := clockWords(time.Date(2026, 12, 13, 6, 30, 0, 0, zone))
-		if page.Next != want {
-			t.Fatalf("Next = %q, want %q", page.Next, want)
-		}
-	})
+	for _, test := range []struct {
+		name string
+		zone *time.Location
+		want string
+	}{
+		{name: "old Monday slot shows following Sunday", zone: time.UTC, want: "Dec 13, 06:30 UTC"},
+		// Review finding: PR 2806 review found that the Retro page computed the next run in the schedule zone but printed it in the machine zone.
+		{name: "next run uses schedule zone", zone: time.FixedZone("JST", 9*3600), want: "Dec 13, 06:30 JST"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			monday := time.Date(2026, 12, 7, 6, 30, 0, 0, test.zone)
+			page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &monday}}, monday.Add(24*time.Hour), test.zone)
+			if page.Next != test.want {
+				t.Fatalf("Next = %q, want %q", page.Next, test.want)
+			}
+		})
+	}
 }
 
 func TestWorkDoneKeepsHistoryLimit(t *testing.T) {
