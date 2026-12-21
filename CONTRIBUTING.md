@@ -27,11 +27,14 @@ it with `--no-verify`. If you installed an older hook, rerun the script with
 `--force` to replace it.
 
 `make check` also runs `scripts/check_public_source.py`. This local pre-push
-guard scans added lines in the staged diff and in each commit selected by
-`git log HEAD --not --remotes`. It also scans commit messages and checks author,
-committer and `Co-authored-by` addresses. It makes no network requests and does
-not add a CI step: only the local user knows which terms and work domains must
-stay private.
+guard checks the current branch and the staged diff. It scans added lines in
+each commit selected by `git log HEAD --not --remotes`, so a commit on any
+remote-tracking ref counts as published. It also scans commit messages and
+checks author, committer and `Co-authored-by` addresses. Without remote-tracking
+refs it refuses to run rather than scanning the whole history. It makes no
+network requests and runs only locally: CI runs its synthetic tests but never
+the live scan, because only the local user knows which terms and work domains
+must stay private.
 
 Set optional multi-valued Git configuration for literal, case-insensitive
 private terms and work-email domains. Git config is shared by linked worktrees

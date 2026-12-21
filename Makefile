@@ -86,7 +86,6 @@ handoff-check:
 	@bash scripts/handoff-check.sh
 
 check-public-source:
-	@python3 scripts/test_check_public_source.py
 	@python3 scripts/check_public_source.py
 
 check-handoff:
@@ -112,6 +111,7 @@ contract-check:
 check-skills:
 	@bash scripts/test_check_skills.sh
 	@python3 scripts/test_check_skill_commands.py
+	@python3 scripts/test_check_public_source.py
 	@bash scripts/check-skills.sh
 	@set -eu; \
 		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-skill-commands.XXXXXX")"; \
