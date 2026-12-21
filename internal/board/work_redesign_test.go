@@ -9,7 +9,7 @@ import (
 
 func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	slot := now.AddDate(0, 0, -9)
+	slot := time.Date(2026, 12, 6, 6, 30, 0, 0, time.Local)
 	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), RetroRunEnabled: true,
 		Historical: []Card{{ID: "done-1", Title: "Finished work"}},
 		Retro: &RetroScheduleData{LastSlot: &slot, RanAt: now, View: &RetroView{
