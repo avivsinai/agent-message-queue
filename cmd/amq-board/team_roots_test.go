@@ -46,14 +46,16 @@ func TestLoadConfigReadsUserFileOnceForSameProjectFile(t *testing.T) {
 	}
 	userPath := filepath.Join(home, ".amq", board.ConfigFile)
 	symlinkPath := filepath.Join(home, "project-board.json")
-	if err := os.Symlink(userPath, symlinkPath); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
 	for _, test := range []struct {
 		name        string
 		projectPath string
 	}{{name: "HOME project", projectPath: userPath}, {name: "symlinked project", projectPath: symlinkPath}} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.name == "symlinked project" {
+				if err := os.Symlink(userPath, symlinkPath); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
 			cfg, warnings := board.LoadConfig(userPath, test.projectPath)
 			if len(warnings) != 0 {
 				t.Fatalf("same file warnings = %v", warnings)
