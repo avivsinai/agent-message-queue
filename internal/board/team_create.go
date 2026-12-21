@@ -69,6 +69,7 @@ type TeamCreateChoice struct {
 	ActionID         string   `json:"action_id"`
 	Kind             string   `json:"kind"`
 	ReasonCode       string   `json:"reason_code"`
+	Authority        []string `json:"authority,omitempty"`
 	AllowedDecisions []string `json:"allowed_decisions"`
 }
 

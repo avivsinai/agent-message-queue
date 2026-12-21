@@ -341,7 +341,7 @@ func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, 
 	if err != nil {
 		return err
 	}
-	lines, err := planAuthorityLines(plan, cfg)
+	lines, err := launch.PlanAuthorityLines(plan)
 	if err != nil {
 		return err
 	}
@@ -355,26 +355,10 @@ func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, 
 	return writeStdout("%s\n%s\n", label, data)
 }
 
-func planAuthorityLines(plan launch.Plan, cfg launch.ProjectConfig) ([]string, error) {
-	declared := make(map[string]launch.ProjectAgentConfig, len(cfg.Agents))
-	for _, seat := range cfg.Agents {
-		declared[seat.Handle] = seat
-	}
-	var lines []string
-	for _, agent := range plan.Agents {
-		seat, ok := declared[agent.Handle]
-		if !ok {
-			return nil, ActionRequiredError("authority preview: plan agent %q is not in the launch declaration", agent.Handle)
-		}
-		lines = append(lines, launch.AuthorityLines(seat, &agent)...)
-	}
-	return lines, nil
-}
-
 func projectAuthorityLines(cfg launch.ProjectConfig) []string {
 	var lines []string
 	for _, agent := range cfg.Agents {
-		lines = append(lines, launch.AuthorityLines(agent, nil)...)
+		lines = append(lines, launch.AuthorityLines(agent)...)
 	}
 	return lines
 }

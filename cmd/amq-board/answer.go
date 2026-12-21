@@ -130,6 +130,9 @@ func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
 }
 
 func savedResultPrecedesOwnerProof(action string) bool {
+	if action == board.ActionTeamCreate || action == board.ActionTeamCreatePreview {
+		return true
+	}
 	if action == board.ActionCloseSession || action == board.ActionResumeSession {
 		return true
 	}
@@ -149,6 +152,8 @@ func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (boar
 	if lookupErr != nil || !found {
 		return board.AnswerResult{}, false
 	}
+	// A browser Start (ActionTeamCreate with a browser envelope) fails the
+	// fingerprint match inside LookupOwnerAction before reaching here.
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return board.OwnerLaunchReplay(q, saved)
 	}
