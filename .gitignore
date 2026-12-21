@@ -12,7 +12,6 @@
 *.test
 *.prof
 .amqrc
-.amq/public-source-hygiene.json
 .golangci-cache/
 __pycache__/
 

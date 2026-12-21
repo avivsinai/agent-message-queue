@@ -26,24 +26,26 @@ CLI-doc checks); if it fails, fix the issues before pushing and never bypass
 it with `--no-verify`. If you installed an older hook, rerun the script with
 `--force` to replace it.
 
-`make check` also runs `scripts/check_public_source.py`. This local-only check
-scans added staged-diff lines and commit messages in `origin/main..HEAD` for
-personal home paths and configured site-private terms. It also requires author
-and `Co-authored-by` addresses to use GitHub noreply or a recognized public mail
-domain. It makes no network requests. Fetch `origin/main` before running it.
+`make check` also runs `scripts/check_public_source.py`. This local pre-push
+guard scans added lines in the staged diff and in each commit selected by
+`git log HEAD --not --remotes`. It also scans commit messages and checks author,
+committer and `Co-authored-by` addresses. It makes no network requests and does
+not add a CI step: only the local user knows which terms and work domains must
+stay private.
 
-An optional ignored `.amq/public-source-hygiene.json` file holds one JSON object
-with `private_terms` (literal strings) and `public_email_domains` (lowercase
-domain names) arrays. Both fields are optional; unknown fields, blank terms and
-malformed JSON are errors. Do not commit this file or put real private terms in
-tests or documentation. For example:
+Set optional multi-valued Git configuration for literal, case-insensitive
+private terms and work-email domains. Git config is shared by linked worktrees
+and is never committed:
 
-```json
-{
-  "private_terms": ["local-project-label"],
-  "public_email_domains": ["public-example.org"]
-}
+```sh
+git config --add amq.publicSource.privateTerm local-project-label
+git config --add amq.publicSource.workDomain public-example.org
 ```
+
+A work-domain match includes subdomains. The gate also matches the current
+user's resolved home path and login-name path forms. Other contributors' public
+email domains are accepted. Empty configured values are errors. Do not put real
+private terms in tests or documentation.
 
 Then build and test:
 
