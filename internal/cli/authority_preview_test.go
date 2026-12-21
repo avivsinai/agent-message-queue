@@ -38,7 +38,7 @@ func TestPrintLaunchPlanAuthorityPrecedesJSON(t *testing.T) {
 
 func TestSetupPreviewAuthorityPrecedesAgents(t *testing.T) {
 	preview := setupPreview{
-		ProjectRoot: "/repo", Digest: "sha256:test",
+		ProjectRoot: "/repo", Digest: "sha256:test", Authority: []string{"coder: disables Codex approval prompts and sandbox enforcement (--yolo)"},
 		Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.CodexProvider, Command: []string{"codex", "--yolo"}}},
 		Layout: launch.LayoutIntent{Type: launch.LayoutColumns}, LauncherPreference: []string{launch.LauncherCommands},
 	}
@@ -165,24 +165,9 @@ func TestRunLaunchDryRunJSONHasNoAuthorityPrefix(t *testing.T) {
 	}
 }
 
-func TestPlanAuthorityLinesDeclarationCheck(t *testing.T) {
-	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--dangerously-skip-permissions"}}}}
-	known := launch.AgentPlan{Handle: "coder", Provider: launch.ClaudeProvider, Argv: []string{"claude", "--dangerously-skip-permissions"}}
-	for _, test := range []struct {
-		name        string
-		agents      []launch.AgentPlan
-		wantLines   int
-		wantErrCode int
-	}{
-		{name: "declared", agents: []launch.AgentPlan{known}, wantLines: 1},
-		{name: "unknown_plan_agent", agents: []launch.AgentPlan{known, {Handle: "intruder"}}, wantErrCode: ExitActionRequired},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			lines, err := planAuthorityLines(launch.Plan{Agents: test.agents}, cfg)
-			if GetExitCode(err) != test.wantErrCode || len(lines) != test.wantLines {
-				t.Fatalf("planAuthorityLines = %q, error=%v; want %d lines and exit %d", lines, err, test.wantLines, test.wantErrCode)
-			}
-		})
+func TestPlanAuthorityLinesRejectsUnknownProvider(t *testing.T) {
+	if _, err := launch.PlanAuthorityLines(launch.Plan{Agents: []launch.AgentPlan{{Handle: "intruder"}}}); err == nil {
+		t.Fatal("PlanAuthorityLines accepted a plan without provider identity")
 	}
 }
 

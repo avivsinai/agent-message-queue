@@ -583,7 +583,6 @@ func (state setupState) preview() (setupPreview, error) {
 		}
 	}
 	preview.Authority = projectAuthorityLines(launch.ProjectConfig{Agents: authorityAgents})
-	var err error
 	digest, err := setupPreviewDigest(preview)
 	if err != nil {
 		return setupPreview{}, err
@@ -635,7 +634,7 @@ func printSetupPreview(preview setupPreview) error {
 	if err := writeStdout("Set up AMQ in %s\n\n", preview.ProjectRoot); err != nil {
 		return err
 	}
-	if err := printAuthorityBlock(projectAuthorityLines(launch.ProjectConfig{Agents: preview.Agents})); err != nil {
+	if err := printAuthorityBlock(preview.Authority); err != nil {
 		return err
 	}
 	if err := writeStdout("Agents:\n"); err != nil {

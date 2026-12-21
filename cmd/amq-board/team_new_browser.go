@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 	"unicode"
@@ -42,7 +41,6 @@ type teamNewBrowserPreview struct {
 	Reason             string               `json:"reason,omitempty"`
 	TrustToken         string               `json:"trust_token"`
 	TrustQuestion      string               `json:"trust_question,omitempty"`
-	TrustRequired      bool                 `json:"trust_required"`
 	PasskeyRequired    bool                 `json:"passkey_required"`
 	Seats              []teamNewSeatPreview `json:"seats"`
 }
@@ -185,9 +183,6 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 		PreviewedAt: confirmation.PreviewedAt, ExpiresAt: previewedAt.Add(teamNewBrowserPreviewTTL).Format(time.RFC3339Nano),
 		ConfirmationDigest: digest, ProjectRoot: created.ProjectRoot, Launcher: created.Launcher, Outcome: created.Outcome,
 		Reason: created.Reason, TrustToken: created.TrustToken,
-		TrustRequired: slices.ContainsFunc(created.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
-			return action.Kind == launchapi.RequiredActionTrustConfirmation
-		}),
 		PasskeyRequired: created.Expected.TrustRequired, Seats: created.Seats}
 	if preview.PasskeyRequired {
 		preview.TrustQuestion = "Create this team only with the exact prepared commands and approval behavior shown. Any change requires a new preview."

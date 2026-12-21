@@ -119,8 +119,9 @@ type AgentPlan struct {
 	Execution    *PrepareExecutionOptions `json:"execution,omitempty"`
 	InitialInput *PlannedInitialInput     `json:"initial_input,omitempty"`
 	Wrapper      *Wrapper                 `json:"wrapper,omitempty"`
-	// Provider and SeatStatusWarning are runtime diagnostics only. They never
-	// enter JSON, a plan digest, an execution ticket, or a journal.
+	// Provider supplies the adapter identity used by the authority renderer.
+	// SeatStatusWarning is runtime diagnostics only. Neither enters JSON, a
+	// plan digest, an execution ticket, or a journal.
 	Provider          string `json:"-"`
 	SeatStatusWarning string `json:"-"`
 }

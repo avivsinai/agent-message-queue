@@ -1047,63 +1047,67 @@ func teamChoicesMatch(saved, current []board.TeamCreateChoice) bool {
 }
 
 func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest) ([]launchapi.DecisionV1, bool, error) {
-	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
-	for _, action := range prepared.RequiredActions {
-		if q.Item == action.ActionID && q.Option == string(launchapi.DecisionAbort) {
+	var selected *launchapi.RequiredActionV1
+	if q.Item != "" {
+		for i := range prepared.RequiredActions {
+			if prepared.RequiredActions[i].ActionID == q.Item {
+				selected = &prepared.RequiredActions[i]
+				break
+			}
+		}
+		if selected == nil {
+			return nil, false, errors.New("the selected choice is not available")
+		}
+		if q.Option == string(launchapi.DecisionAbort) {
 			return nil, true, nil
 		}
-		if q.Item == action.ActionID && q.Option == string(launchapi.DecisionDeny) {
-			if action.Kind == launchapi.RequiredActionTrustConfirmation {
+		if q.Option == string(launchapi.DecisionDeny) {
+			if selected.Kind == launchapi.RequiredActionTrustConfirmation {
 				return nil, true, nil
 			}
 			return nil, false, errors.New("the selected choice is not allowed for this launch action")
 		}
+		if !slices.Contains(selected.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option)) {
+			return nil, false, errors.New("the selected choice is not allowed for this launch action")
+		}
+	}
+	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
+	for _, action := range prepared.RequiredActions {
 		if action.Kind == launchapi.RequiredActionTrustConfirmation {
 			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
 				return nil, false, errors.New("exact-subject trust is unavailable")
 			}
-			if q.Item != "" && q.Item != action.ActionID {
+			if selected != nil && action.ActionID != q.Item {
 				continue
 			}
 			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
 			continue
 		}
-		if q.Item != action.ActionID {
-			// The answered action was a trust confirmation; the remaining
-			// non-trust action still needs a choice. Return the decisions
-			// collected so far so the caller can present the remaining choices.
-			if q.Item != "" {
-				return decisions, false, nil
-			}
+		if selected == nil {
 			return nil, false, errors.New("a real launch choice is still required")
 		}
-		allowed := false
-		for _, choice := range action.AllowedDecisions {
-			allowed = allowed || string(choice) == q.Option
-		}
-		if !allowed {
-			return nil, false, errors.New("the selected choice is not allowed for this launch action")
-		}
-		decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
-	}
-	// Never auto-confirm trust while answering an unknown or different
-	// action. An empty answer or this trust action's explicit confirmation
-	// is required; another action is returned for its own owner decision.
-	if q.Item != "" && len(decisions) == 0 {
-		return nil, false, nil
-	}
-	if q.Item != "" && len(decisions) > 1 {
-		found := false
-		for _, decision := range decisions {
-			if decision.ActionID == q.Item && string(decision.Choice) == q.Option {
-				found = true
-			}
-		}
-		if !found {
-			return nil, false, errors.New("the selected choice was not consumed")
+		if action.ActionID == q.Item {
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
 		}
 	}
 	return decisions, false, nil
+}
+
+// mergeTeamDecisions replaces a prior answer to the same action and preserves
+// the required-action order. Completeness is based on action identities, not
+// on the number of answers.
+func mergeTeamDecisions(saved, fresh []launchapi.DecisionV1, actions []launchapi.RequiredActionV1) []launchapi.DecisionV1 {
+	byID := make(map[string]launchapi.DecisionV1, len(saved)+len(fresh))
+	for _, decision := range slices.Concat(saved, fresh) {
+		byID[decision.ActionID] = decision
+	}
+	merged := make([]launchapi.DecisionV1, 0, len(byID))
+	for _, action := range actions {
+		if decision, ok := byID[action.ActionID]; ok {
+			merged = append(merged, decision)
+		}
+	}
+	return merged
 }
 
 func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.TeamCreateChoice, err error) {
@@ -1283,9 +1287,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			}
 			return result
 		}
-		// Preserve decisions saved during earlier choice continuations and
-		// add only the decisions from this answer.
-		decisions = append(slices.Clone(plan.Decisions), decisions...)
+		decisions = mergeTeamDecisions(plan.Decisions, decisions, prepared.RequiredActions)
 		if len(decisions) < len(prepared.RequiredActions) {
 			remaining := make([]board.TeamCreateChoice, 0)
 			decided := make(map[string]bool, len(decisions))

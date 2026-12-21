@@ -496,10 +496,7 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 			if request.RecoverExitedSeats != expectedRecovery {
 				return launchapi.PrepareResultV1{}, errors.New("team launch changed the approved recovery value")
 			}
-			actions = nil
-			if capability {
-				actions = []launchapi.RequiredActionV1{action}
-			}
+			actions = []launchapi.RequiredActionV1{action}
 			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 				Outcome: teamTestPrepareOutcome(actions), SubjectDigest: "sha256:" + strings.Repeat("4", 64),
 				Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: actions}, nil
@@ -851,7 +848,6 @@ func TestTeamCreateChoiceAndAbort(t *testing.T) {
 	}
 }
 
-// Review finding: each launch decision is independent; deny must not deadlock.
 func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	trust := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
@@ -983,7 +979,6 @@ func TestTeamCreateSignedStartConfirmsOnlyTrust(t *testing.T) {
 	}
 }
 
-// Review finding: deny rolls back the prepared launch without applying.
 func TestTeamCreateTrustDenyRefusesAndRollsBack(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	prepared := launchapi.PrepareResultV1{RequiredActions: []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),

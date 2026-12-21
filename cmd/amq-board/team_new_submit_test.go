@@ -344,55 +344,6 @@ func TestTeamNewOneEnterCreatesTeam(t *testing.T) {
 	}
 }
 
-// Review finding: confirming trust does not consume other launch choices.
-func TestTeamNewConfirmedTrustStillReturnsOtherLaunchChoices(t *testing.T) {
-	fixture, repository, request := teamNewPreviewFixture(t)
-	prepare := func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
-		prepared.Outcome = launchapi.PrepareOutcomeActionRequired
-		prepared.RequiredActions = []launchapi.RequiredActionV1{
-			{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
-				AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}},
-			{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
-				AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}},
-		}
-		return prepared, detailed, err
-	}
-	cfg, _ := loadConfig(fixture.project)
-	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, prepare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	preview.confirmedTrust = true
-	preview.afterCommit, preview.afterUndo = nil, nil
-	payload, err := json.Marshal(preview.Request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: preview.ActionID, Payload: string(payload)}
-	if _, found, err := fixture.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve found=%t err=%v", found, err)
-	}
-	applyCalls := 0
-	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
-	operations.expectedTrust = &preview.Expected
-	operations.confirmedTrust = preview.confirmedTrust
-	operations.prepareDetailed = prepare
-	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
-	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
-	if len(result.Choices) != 1 || result.Choices[0].Kind != string(launchapi.RequiredActionUnsupportedCapability) || applyCalls != 0 {
-		t.Fatalf("confirmed trust choices = %+v, applies = %d", result, applyCalls)
-	}
-	record, found, err := fixture.store.LookupOwnerAction(q)
-	if err != nil || !found || record.State != teamLaunchPrepared || record.Terminal {
-		t.Fatalf("saved non-trust choice = %+v, found=%t, err=%v", record, found, err)
-	}
-	var saved teamCreatePlan
-	if err := json.Unmarshal(record.Payload, &saved); err != nil || len(saved.Decisions) != 1 || saved.Decisions[0].ActionID != preview.Prepared.RequiredActions[0].ActionID {
-		t.Fatalf("saved decisions = %+v, err=%v", saved.Decisions, err)
-	}
-}
-
 func TestTeamNewLaunchChoiceReachesSubmit(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -412,7 +363,6 @@ func TestTeamNewLaunchChoiceReachesSubmit(t *testing.T) {
 	}
 }
 
-// Review finding: --mission - built the request before reading standard input.
 func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -439,7 +389,6 @@ func TestTeamNewMissionStdinReachesSubmittedRequest(t *testing.T) {
 	}
 }
 
-// Review finding: an undo resume printed a Mission-delivery protection reason.
 func TestTeamNewResumeUndoPrintsUndoProtectionReason(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -470,7 +419,6 @@ func TestTeamNewResumeUndoPrintsUndoProtectionReason(t *testing.T) {
 	}
 }
 
-// Review finding: scripted creation without defaults asked questions and returned EOF.
 func TestTeamNewYesWithoutDefaultsOrLeadRefuses(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	t.Chdir(fixture.project)
@@ -487,7 +435,6 @@ func TestTeamNewYesWithoutDefaultsOrLeadRefuses(t *testing.T) {
 	}
 }
 
-// Review finding: a resume after launch commit sent Mission with Ctrl-C and SIGHUP live.
 func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	fixture := newTeamCreateTestEnvWithMode(t, "")
 	calls := 0
@@ -502,23 +449,23 @@ func TestTeamNewResumeAfterCommitRunsProtection(t *testing.T) {
 	}
 }
 
-// Review finding: Enter granted trust without naming that authority in the prompt.
-func TestTeamNewConfirmationPromptGrantsTrust(t *testing.T) {
+func TestTeamNewConfirmationPromptAndPreviewNameAuthority(t *testing.T) {
 	input := newTeamNewInput(strings.NewReader(""))
 	input.trustConfirmation, input.trustSession = true, "alpha"
 	if prompt := teamNewConfirmationPrompt(input); !strings.Contains(prompt, "Enter to grant trust for alpha") {
 		t.Fatalf("prompt = %q", prompt)
 	}
-	preview := teamNewPreview{trustConfirmation: true, Prepared: launchapi.PrepareResultV1{RequiredActions: []launchapi.RequiredActionV1{{
-		Kind: launchapi.RequiredActionTrustConfirmation, Authority: []string{"alpha-lead: disables Claude Code permission prompts"},
-	}}}}
+	preview := teamNewPreview{trustConfirmation: true, Prepared: launchapi.PrepareResultV1{
+		Preview: launchapi.PreviewV1{Authority: []string{"alpha-lead: disables Claude Code permission prompts"}},
+		RequiredActions: []launchapi.RequiredActionV1{{Kind: launchapi.RequiredActionTrustConfirmation,
+			Authority: []string{"alpha-lead: disables Claude Code permission prompts"}}},
+	}}
 	var output bytes.Buffer
-	if err := printTeamNewPreview(&output, preview); err != nil || !strings.Contains(output.String(), "Authority:\n  alpha-lead: disables Claude Code permission prompts") {
+	if err := printTeamNewPreview(&output, preview); err != nil || strings.Count(output.String(), "alpha-lead: disables Claude Code permission prompts") != 1 {
 		t.Fatalf("authority preview = %q, %v", output.String(), err)
 	}
 }
 
-// Review finding: corrupt team configuration was reported as an unconfigured root.
 func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	for _, test := range []struct{ name, raw, want string }{
 		{name: "file", raw: "{", want: "using defaults"},
@@ -539,7 +486,6 @@ func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	}
 }
 
-// Review finding: the documented mixed-provider example was not configured by roots add.
 func TestTeamNewDocumentedClaudeDefaults(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "claude")
 	t.Chdir(fixture.project)
@@ -811,37 +757,6 @@ func TestTeamNewDeclineAndInputRefusals(t *testing.T) {
 	})
 }
 
-// Review finding: the text preview omitted the authority lines.
-func TestPrintTeamNewPreviewRendersAuthority(t *testing.T) {
-	var buf bytes.Buffer
-	preview := teamNewPreview{
-		Prepared: launchapi.PrepareResultV1{
-			Preview: launchapi.PreviewV1{Authority: []string{"claude: can read/write files"}},
-		},
-	}
-	if err := printTeamNewPreview(&buf, preview); err != nil {
-		t.Fatal(err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "Authority:") || !strings.Contains(output, "claude: can read/write files") {
-		t.Fatalf("preview missing authority lines: %q", output)
-	}
-}
-
-// Review finding: the text preview printed an empty Authority header.
-func TestPrintTeamNewPreviewOmitsEmptyAuthority(t *testing.T) {
-	var buf bytes.Buffer
-	preview := teamNewPreview{}
-	if err := printTeamNewPreview(&buf, preview); err != nil {
-		t.Fatal(err)
-	}
-	output := buf.String()
-	if strings.Contains(output, "Authority:") {
-		t.Fatalf("preview printed empty Authority header: %q", output)
-	}
-}
-
-// Review finding: authority wording changes locked a record at launch-prepared.
 func TestTeamChoicesMatchIgnoresAuthorityText(t *testing.T) {
 	a := []board.TeamCreateChoice{{ActionID: "sha256:abc", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}}}
 	b := []board.TeamCreateChoice{{ActionID: "sha256:abc", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}, Authority: []string{"different wording"}}}
