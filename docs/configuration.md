@@ -494,9 +494,16 @@ Claude settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in
 `.amq/launch.json`, or in launch API `env_overlay`, to opt in. An existing declaration without the key keeps its released argv and
 trust digest, with no inline hooks. The value `0` explicitly disables
 reporting. Pi's extension also stays off until `1` is present. Every
-provider without a turn-status reporter — Codex, agy, Grok, Cursor and ACP —
-refuses either value with `seat_status_unsupported`. Activation or hook-path failure adds a seat warning and
-does not block the launch.
+provider without a turn-status reporter — agy, Grok, Cursor and ACP — refuses
+either value with `seat_status_unsupported`. Activation or hook-path failure
+adds a seat warning and does not block the launch.
+
+Codex reports through the existing user-level co-op `UserPromptSubmit` and
+`Stop` hooks when the switch is `1`. Those hooks must already be installed and
+approved in `$CODEX_HOME/hooks.json`; without them Codex reports no seat
+status. The switch does not change the hook commands, hook trust, provider
+argv, or launch plan arguments. A prompt marks the seat running and Stop marks
+it idle.
 
 Adding the opt-in key changes the Claude launch plan and requires trust
 confirmation for that declaration. An unattended launch returns

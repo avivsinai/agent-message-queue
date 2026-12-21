@@ -345,7 +345,7 @@ type committedProviderGrammar struct {
 
 var committedProviderGrammars = map[string]committedProviderGrammar{
 	ClaudeProvider: {envRules: seatStatusEnvRules, argRules: claudeArgRules, bypassArgs: claudeBypassArgs},
-	CodexProvider:  {envRules: commonCommittedEnvRules, argRules: codexArgRules, bypassArgs: codexBypassArgs},
+	CodexProvider:  {envRules: seatStatusEnvRules, argRules: codexArgRules, bypassArgs: codexBypassArgs},
 	CursorProvider: {envRules: commonCommittedEnvRules, argRules: cursorArgRules, bypassArgs: cursorBypassArgs},
 	GrokProvider:   {envRules: commonCommittedEnvRules, argRules: grokArgRules, bypassArgs: grokBypassArgs},
 	PiProvider:     {envRules: seatStatusEnvRules, argRules: piArgRules, bypassArgs: piBypassArgs},
