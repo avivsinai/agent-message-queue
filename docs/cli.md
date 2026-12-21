@@ -1823,6 +1823,7 @@ Captured prompts are evidence, never automatic instructions, approval or executi
 Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.
 
 Example:
+  amq-remote instruction capture setup --root <root> --seat <seat>
   amq instruction configure --seat lead --harness claude --native-session sess-abc --target-id cc-lead --instance inst-abc --enable --json
   amq instruction configure --seat lead --disable --json
 

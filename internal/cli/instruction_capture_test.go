@@ -345,6 +345,19 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	}
 }
 
+// Regression for bead agent-message-queue-lyyt: --enable without a seat must
+// direct the owner to setup, which derives the binding from the live tab.
+func TestInstructionConfigureEnableNamesCaptureSetup(t *testing.T) {
+	err := runInstructionConfigure([]string{"--enable"})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("configure --enable error = %v, exit = %d", err, GetExitCode(err))
+	}
+	const want = "--seat names the exact owner-facing lead and is required; normally run 'amq-remote instruction capture setup --root <root> --seat <seat>' to derive the binding from the live tab"
+	if err.Error() != want {
+		t.Fatalf("configure --enable error = %q, want %q", err, want)
+	}
+}
+
 // Regression for bead agent-message-queue-9ze1: the configure --harness help
 // text named only claude even though the validator accepts pi. Assert the
 // exact help line so the test fails on pre-fix code without needing the new

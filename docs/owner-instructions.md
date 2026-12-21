@@ -63,8 +63,9 @@ binding and enables capture.
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
 owner authority from a name, role, paragraph, or the reserved `user` handle.
-Run the configuration command outside an agent session, with `AM_ME` unset
-or set to `user`:
+The command below is the manual form; normally use setup above to derive these
+binding facts from the live tab. Run the configuration command outside an agent
+session, with `AM_ME` unset or set to `user`:
 
 ```sh
 amq instruction configure --root /path/to/queue --me user \
