@@ -24,9 +24,10 @@ import (
 const (
 	claudePrintName                = "claude-print"
 	claudePrintTargetSessionPrefix = "claude-print:session:"
-	// Pass only the scoped AMQ tool allow-list; never pass --permission-mode
-	// or --dangerously-skip-permissions so the resumed session preserves the
-	// user's configured permission mode.
+	// The child passes no permission-mode flag, so the turn uses the mode from
+	// the user's settings. A mode chosen by flag when the interactive session
+	// started is not carried over. In default mode, tool calls that need
+	// approval are denied headless; only the allowed amq commands run.
 	claudePrintAllowedTools = "Bash(amq *)"
 	claudePrintAckWait      = 60 * time.Second
 	claudePrintJSONLCwdTail = 1 << 20

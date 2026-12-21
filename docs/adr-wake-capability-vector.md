@@ -74,8 +74,11 @@ or terminal supervision. These limitations are part of the public contract.
 - `claude-print` accepts only `claude-print:session:<uuid>`, never `:new`.
   It refuses a session with a live owner or uncertain owner evidence and
   serializes AMQ injections with an exclusive lock. The child uses fixed
-  `--allowedTools 'Bash(amq *)'` arguments without passing a permission-mode
-  flag, so the resumed session preserves the user's permission mode. Submitted
+  `--allowedTools 'Bash(amq *)'` arguments and passes no permission-mode flag,
+  so the turn uses the mode from the user's settings. A mode chosen by flag
+  when the interactive session started is not carried over. In default mode,
+  tool calls that need approval are denied headless; only the allowed `amq`
+  commands run. Submitted
   evidence is the matching post-init `isReplay` echo of this child's input,
   not a historical message or a completed turn. `CLAUDE_CONFIG_DIR` is
   ambient; a change requires a wake restart.

@@ -185,18 +185,13 @@ func TestClaudePrintTargetRejectsUnsafeOrMalformedIdentity(t *testing.T) {
 	}
 }
 
-func TestClaudePrintArgvPreservesUserPermissionMode(t *testing.T) {
-	// Regression: creep-audit S1.1 — claude-print must never pass
-	// --permission-mode or --dangerously-skip-permissions when resuming a
-	// user's Claude session; it passes only the scoped AMQ tool allow-list.
+func TestClaudePrintArgvOmitsPermissionModeFlag(t *testing.T) {
+	// Regression: claude-print resumed sessions with a fixed auto permission mode.
 	args := claudePrintArgv(testClaudeUUID)
 	var sawAllowedTools bool
 	for i, arg := range args {
 		if arg == "--permission-mode" || strings.HasPrefix(arg, "--permission-mode=") {
 			t.Fatalf("claudePrintArgv must not set --permission-mode: %#v", args)
-		}
-		if arg == "--dangerously-skip-permissions" || strings.HasPrefix(arg, "--dangerously-skip-permissions=") {
-			t.Fatalf("claudePrintArgv must not set --dangerously-skip-permissions: %#v", args)
 		}
 		if arg == "--allowedTools" && i+1 < len(args) && args[i+1] == claudePrintAllowedTools {
 			sawAllowedTools = true

@@ -44,10 +44,11 @@ New team is an owner-only, one-Start team/session creation flow requiring
 user-owned `team.roots` and an unpinned owner terminal (marked agent sessions are
 refused before any mutation). After launch and a fresh child-roster check, it
 sends Mission as `user` once (never re-sent on replay) and records the shared
-team metadata without Mission. If launch fails or proves the lead is absent,
-only action-created files are cleaned up and the session name remains reserved
-(choose a new name). Uncertain or in-flight mutations are indeterminate and must
-not be blindly retried. See
+team metadata without Mission. If Apply refuses before mutation, or the child
+roster proves the lead absent, the action-created files are removed and the
+session name remains reserved (choose a new name); an uncertain Apply or a
+roster read error never cleans up. Uncertain or in-flight mutations are
+indeterminate and must not be blindly retried. See
 [cmd/amq-board/README.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#new-team)
 for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 
