@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: board-plugin-${{ github.ref }}
+  group: board-plugin-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
