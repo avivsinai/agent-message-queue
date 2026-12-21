@@ -62,10 +62,31 @@ const (
 	InitialInputFile     InitialInputKind = "file"
 )
 
+// InputSource identifies which declared input the adapter appended.
+type InputSource string
+
+const (
+	InputSourceInitial InputSource = "initial"
+	InputSourceResume  InputSource = "resume"
+)
+
+// ValidateInputSource accepts an absent source for compatibility with
+// hand-built plans, but refuses unknown non-empty sources.
+func ValidateInputSource(s InputSource) error {
+	switch s {
+	case "", InputSourceInitial, InputSourceResume:
+		return nil
+	default:
+		return fmt.Errorf("unknown input source %q", s)
+	}
+}
+
 type PlannedInitialInput struct {
 	Kind      InitialInputKind `json:"kind"`
 	SHA256    string           `json:"sha256"`
 	ArgvIndex int              `json:"argv_index"`
+	// Source records which declared input the adapter appended.
+	Source InputSource `json:"source,omitempty"`
 }
 
 // Plan is the public, backend-independent execution contract. Nonce and
@@ -98,8 +119,10 @@ type AgentPlan struct {
 	Execution    *PrepareExecutionOptions `json:"execution,omitempty"`
 	InitialInput *PlannedInitialInput     `json:"initial_input,omitempty"`
 	Wrapper      *Wrapper                 `json:"wrapper,omitempty"`
-	// SeatStatusWarning is runtime diagnostics only. It never enters a plan
-	// digest, execution ticket, or journal.
+	// Provider supplies the adapter identity used by the authority renderer.
+	// SeatStatusWarning is runtime diagnostics only. Neither enters JSON, a
+	// plan digest, an execution ticket, or a journal.
+	Provider          string `json:"-"`
 	SeatStatusWarning string `json:"-"`
 }
 
@@ -255,6 +278,12 @@ func (a AgentPlan) validate() error {
 		}
 	}
 	if a.InitialInput != nil {
+		if err := ValidateInputSource(a.InitialInput.Source); err != nil {
+			return err
+		}
+		if a.ResumePolicy == ResumeFresh && a.InitialInput.Source == InputSourceResume {
+			return fmt.Errorf("fresh plan cannot contain resume input")
+		}
 		if a.InitialInput.Kind != InitialInputArgument {
 			return fmt.Errorf("invalid initial input kind %q", a.InitialInput.Kind)
 		}

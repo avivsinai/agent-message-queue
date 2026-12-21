@@ -168,7 +168,7 @@ func TestTeamCreateAbortCallerPreservesRetryAndPermanentOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			choices, _, err := teamLaunchChoices(prepared)
+			choices, err := teamLaunchChoices(prepared)
 			if err != nil || len(choices) != 1 {
 				t.Fatalf("prepared choices = %+v, error=%v", choices, err)
 			}

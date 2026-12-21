@@ -190,21 +190,21 @@ func (a reconcileAdapter) PlanFresh(req PlanRequest) (AgentPlan, error) {
 			return AgentPlan{}, err
 		}
 		plan := AgentPlan{
-			Handle: req.Handle, Argv: []string{"/usr/bin/true", "-c", notify}, Cwd: req.Cwd,
+			Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", "-c", notify}, Cwd: req.Cwd,
 			AdapterMode: a.mode, ResumePolicy: req.ResumePolicy, LaunchNonce: req.LaunchNonce,
 		}
 		return plan, plan.Validate()
 	}
 	if a.preSpawnAcquire {
 		plan := AgentPlan{
-			Handle: req.Handle, Argv: []string{"/usr/bin/true", "--resume", preSpawnConversationPlaceholder}, Cwd: req.Cwd,
+			Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", "--resume", preSpawnConversationPlaceholder}, Cwd: req.Cwd,
 			AdapterMode: a.mode, ResumePolicy: req.ResumePolicy, LaunchNonce: req.LaunchNonce, PreSpawnAcquire: true,
 			DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}},
 		}
 		return plan, plan.Validate()
 	}
 	plan := AgentPlan{
-		Handle: req.Handle, Argv: []string{"/usr/bin/true", req.LaunchNonce}, Cwd: req.Cwd,
+		Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", req.LaunchNonce}, Cwd: req.Cwd,
 		AdapterMode: a.mode, ResumePolicy: req.ResumePolicy, LaunchNonce: req.LaunchNonce,
 		DynamicArgv: []DynamicArg{{Index: 1, Kind: DynamicArgLaunchNonce}},
 	}
@@ -220,14 +220,14 @@ func (a reconcileAdapter) PlanResume(req ResumeRequest) (AgentPlan, error) {
 			return AgentPlan{}, err
 		}
 		plan := AgentPlan{
-			Handle: req.Handle, Argv: []string{"/usr/bin/true", "resume", "-c", notify, req.Conversation.ID}, Cwd: req.Cwd,
+			Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", "resume", "-c", notify, req.Conversation.ID}, Cwd: req.Cwd,
 			AdapterMode: a.mode, ResumePolicy: ResumeEnabled, LaunchNonce: req.LaunchNonce, ConversationID: req.Conversation.ID,
 			DynamicArgv: []DynamicArg{{Index: 4, Kind: DynamicArgConversationID}},
 		}
 		return plan, plan.Validate()
 	}
 	plan := AgentPlan{
-		Handle: req.Handle, Argv: []string{"/usr/bin/true", req.Conversation.ID}, Cwd: req.Cwd,
+		Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", req.Conversation.ID}, Cwd: req.Cwd,
 		AdapterMode: a.mode, ResumePolicy: ResumeEnabled, LaunchNonce: req.LaunchNonce,
 		ConversationID: req.Conversation.ID,
 		DynamicArgv:    []DynamicArg{{Index: 1, Kind: DynamicArgConversationID}},
