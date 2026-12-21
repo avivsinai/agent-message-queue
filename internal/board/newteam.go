@@ -389,7 +389,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
 		NamePattern: newTeamNamePattern, ReservedNames: maps.Clone(newTeamReservedNames),
 		Repositories: []newTeamRepository{}, WriterAvailable: len(writerRepositories) > 0,
-		SeatTypes: []string{"lead", "coder"}, MaxFollowers: newTeamMaxCoders,
+		SeatTypes: []string{"lead", "coder"}, MaxFollowers: TeamCreateMaxFollowers,
 		WriterRepositories: newTeamWriterRepositories(writerRepositories),
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {

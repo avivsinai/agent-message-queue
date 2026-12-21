@@ -88,7 +88,7 @@ func TestNewTeamWriterProjectionOffersEveryConfiguredProvider(t *testing.T) {
 	if !view.WriterAvailable || len(view.WriterRepositories) != 2 || len(view.Repositories) != 1 {
 		t.Fatalf("writer/legacy repositories = %+v", view)
 	}
-	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxFollowers != newTeamMaxCoders {
+	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxFollowers != TeamCreateMaxFollowers {
 		t.Fatalf("writer seat contract = %+v", view)
 	}
 	if got := view.WriterRepositories[0]; len(got.Harnesses) != 4 || got.Harnesses[0].Harness != "agy" ||
