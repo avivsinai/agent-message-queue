@@ -1065,21 +1065,23 @@ name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. Every usage row keeps total `cache_write` intact and exposes its
-recorded lifetime split through five optional JSON fields (an absent key
-means zero): `cache_write_5m` (explicitly recorded 5-minute cache writes),
+recorded lifetime split through seven optional JSON fields:
+`cache_write_5m` (explicitly recorded 5-minute cache writes),
 `cache_write_1h` (explicitly recorded 1-hour cache writes),
-`cache_write_unknown_ttl` (cache writes whose lifetime was not recorded,
-including Codex transcripts, legacy snapshots, and the non-1h remainder of
-pi records that report only `cacheWrite1h`, so `cache_write_5m +
-cache_write_1h + cache_write_unknown_ttl` always equals `cache_write` on
-counted rows), `cache_write_5m_list_price_usd`, and
-`cache_write_1h_list_price_usd` (independent table list-price costs for the
-explicit 5m and 1h subsets, with `cache_write_5m_unpriced_tokens` and
-`cache_write_1h_unpriced_tokens` counting explicitly split tokens on unpriced
-models). The Usage text view prints a `cache writes by seat` line beside the
-seat cost block, the Cost web table renders a `Cache writes (5m / 1h)`
-column, and seat tooltips show the token split beside total cache writes
-without folding cache reads into `fresh` or altering recorded provider costs.
+`cache_write_unknown_ttl` (cache writes whose lifetime was not recorded),
+`cache_write_5m_list_price_usd`, `cache_write_1h_list_price_usd`
+(independent table list-price costs for the explicit 5m and 1h subsets),
+`cache_write_5m_unpriced_tokens`, and `cache_write_1h_unpriced_tokens`.
+An absent token key means zero. An absent `_list_price_usd` key means that
+bucket has no table price, and its tokens are counted in the matching
+`_unpriced_tokens` field. Unknown-TTL writes include Codex transcripts,
+legacy snapshots, and the non-1h remainder of pi records that report only
+`cacheWrite1h`, so `cache_write_5m + cache_write_1h +
+cache_write_unknown_ttl` always equals `cache_write` on counted rows. The
+Usage text view prints a `cache writes by seat` line beside the seat cost
+block, the Cost web table renders a `Cache writes (5m / 1h)` column, and
+seat tooltips show the token split beside total cache writes without
+folding cache reads into `fresh` or altering recorded provider costs.
 On a seat with two account kinds, money, shares and medians stay
 within a kind or are withheld when attribution is not established. Each model has a trailing row per billing kind. Shared models keep
 subscription estimates, metered amounts, internal tokens and unknown-kind

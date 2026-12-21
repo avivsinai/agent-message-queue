@@ -558,8 +558,11 @@ func cacheWriteSplitText(u Usage, kind usage.AccountKind) string {
 		return ""
 	}
 	tokensOnly := kind == usage.KindInternal
+	listSuffix := ""
+	if hasRecordedCost(u) {
+		listSuffix = " list price"
+	}
 	var parts []string
-	hasListDollars := false
 	addBucket := func(label string, tokens, unpriced int64, usd *float64) {
 		if tokens <= 0 {
 			return
@@ -569,12 +572,11 @@ func cacheWriteSplitText(u Usage, kind usage.AccountKind) string {
 			return
 		}
 		if usd != nil {
-			hasListDollars = true
 			if unpriced > 0 {
-				parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+" + "+si(unpriced)+" not priced)")
+				parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+listSuffix+" + "+si(unpriced)+" not priced)")
 				return
 			}
-			parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+")")
+			parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+listSuffix+")")
 			return
 		}
 		parts = append(parts, label+" "+si(tokens)+" (not priced)")
@@ -585,9 +587,6 @@ func cacheWriteSplitText(u Usage, kind usage.AccountKind) string {
 		parts = append(parts, "unknown TTL "+si(wUnk))
 	}
 	out := strings.Join(parts, " · ")
-	if hasListDollars && hasRecordedCost(u) {
-		out += " (list price)"
-	}
 	if u.Partial {
 		out += " or more"
 	}
