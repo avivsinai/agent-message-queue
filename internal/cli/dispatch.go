@@ -12,8 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -40,11 +39,17 @@ func dispatchTool(argv []string) ([]byte, error) {
 	return raw, err
 }
 
-func runDispatch(args []string) error {
-	return dispatchWithTools(args, dispatchTool, syncSharedPR)
+func readWorkspaceOrigin() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return workspace.OriginURL(ctx, ".")
 }
 
-func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR func(source.DispatchPR) error) error {
+func runDispatch(args []string) error {
+	return dispatchWithOrigin(args, dispatchTool, readWorkspaceOrigin, syncSharedPR)
+}
+
+func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readOrigin func() (string, error), syncPR func(dispatch.DispatchPR) error) error {
 
 	if len(args) == 0 || isHelp(args[0]) {
 		return printGroupUsage(findCommand("dispatch"))
@@ -155,12 +160,12 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 			return UsageError("unknown disposition %q", r.Disposition)
 		}
 	}
-	svc := dispatch.Services{PullRequest: func(item, ref string, n int) (source.DispatchPR, error) {
-		return source.ReadDispatchPR(run, item, ref, n, action == "finish")
+	svc := dispatch.Services{PullRequest: func(item, ref string, n int) (dispatch.DispatchPR, error) {
+		return dispatch.ReadDispatchPR(run, readOrigin, item, ref, n, action == "finish")
 	}}
 	if action == "land" {
-		svc.CheckLanding = func(pr source.DispatchPR) error { return source.ReadLandingChecks(run, pr) }
-		svc.Merge = func(pr source.DispatchPR) error {
+		svc.CheckLanding = func(pr dispatch.DispatchPR) error { return dispatch.ReadLandingChecks(run, pr) }
+		svc.Merge = func(pr dispatch.DispatchPR) error {
 			_, err := run([]string{"gh", "pr", "merge", strconv.Itoa(pr.Number), "--repo", pr.Repo, "--squash", "--match-head-commit", pr.Head})
 			return err
 		}
@@ -210,7 +215,9 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 				}
 				defer func() { _ = authority.Close() }()
 			}
-			svc.LoadReviewModels = func() (*board.Snapshot, func(), error) { return loadDispatchReviewModels(authority) }
+			svc.LoadReviewModels = func(events []boardcontract.ReviewModelEvent) (*boardcontract.ReviewModelsResponse, error) {
+				return loadDispatchReviewModels(authority, events)
+			}
 		}
 		if body != "" {
 			r.Body, err = readBody(body, false)
@@ -284,7 +291,7 @@ func checkAssignmentProjectConfig(rc amqrcResult) error {
 	return nil
 }
 
-func syncSharedPR(pr source.DispatchPR) error {
+func syncSharedPR(pr dispatch.DispatchPR) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	return workspace.SyncMerged(ctx, ".", pr.Origin, pr.Base, pr.Commit)

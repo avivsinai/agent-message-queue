@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -61,7 +62,6 @@ const reservedHuman = thread.HumanHandle
 var (
 	messageIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 	labelRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
-	shellSafeRe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 )
 
 func newAction(label string, argv ...string) Action {
@@ -128,15 +128,7 @@ func projectCommandIsolated(sessionRoot, session, me string, argv []string) stri
 // control characters before any value reaches argv, so no line ends inside a
 // quote.
 func Quote(argv []string) string {
-	parts := make([]string, len(argv))
-	for i, a := range argv {
-		if shellSafeRe.MatchString(a) {
-			parts[i] = a
-		} else {
-			parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
-	}
-	return strings.Join(parts, " ")
+	return boardcontract.Quote(argv)
 }
 
 func validHandle(h string) bool { return fsq.ValidateHandle(h) == nil }

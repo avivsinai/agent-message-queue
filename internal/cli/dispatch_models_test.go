@@ -10,7 +10,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -103,7 +102,7 @@ func TestDispatchLandRequiresConfirmedDifferentModel(t *testing.T) {
 			forge := landingTestForge{state: "OPEN"}
 			out, _, err := captureEnvOutput(t, func() error {
 				args := []string{"land", "item", "--me", reviewer, "--root", root, "--pr", "7", "--head", landingTestHead, "--tracker", "none", "--json"}
-				return dispatchWithTools(args, forge.run, func(source.DispatchPR) error { return nil })
+				return dispatchWithTools(args, forge.run, func(dispatch.DispatchPR) error { return nil })
 			})
 			var landed dispatch.Result
 			if e := json.Unmarshal([]byte(out), &landed); e != nil || landed.Landing == nil {

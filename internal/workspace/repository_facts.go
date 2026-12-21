@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+// OriginURL returns the configured URL of the origin remote in cwd.
+func OriginURL(ctx context.Context, cwd string) (string, error) {
+	return gitText(ctx, cwd, "remote", "get-url", "origin")
+}
+
 // PushTarget is the remote and branch selected by @{push}.
 type PushTarget struct {
 	Remote string `json:"remote,omitempty"`

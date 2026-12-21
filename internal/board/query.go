@@ -1,0 +1,219 @@
+package board
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+func readBoardHostIDFile(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("board host identity: %w; run amq-board sync to initialize it", err)
+	}
+	identity := strings.TrimSpace(string(raw))
+	decoded, err := hex.DecodeString(identity)
+	if len(identity) != 32 || err != nil || len(decoded) != 16 {
+		return "", errors.New("board host identity is corrupt; recovery required")
+	}
+	return identity, nil
+}
+
+func openVerifiedBoardView(ctx context.Context, baseRoot string) (Snapshot, Config, Freshness, error) {
+	identity, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		return Snapshot{}, Config{}, Freshness{}, err
+	}
+	home, err := amqhome.Dir()
+	if err != nil {
+		return Snapshot{}, Config{}, Freshness{}, err
+	}
+	host, err := readBoardHostIDFile(filepath.Join(home, "board-host-id"))
+	if err != nil {
+		return Snapshot{}, Config{}, Freshness{}, fmt.Errorf("board host: %w", err)
+	}
+	store, err := NewStore(baseRoot, identity, host)
+	if err != nil {
+		return Snapshot{}, Config{}, Freshness{}, err
+	}
+	cfg, warnings := LoadConfig(filepath.Join(home, ConfigFile), "")
+	if len(warnings) > 0 {
+		return Snapshot{}, Config{}, Freshness{}, fmt.Errorf("board config: %s", strings.Join(warnings, ", "))
+	}
+	s, err := store.ReadView(ctx)
+	if err != nil {
+		return Snapshot{}, Config{}, Freshness{}, fmt.Errorf("read board publication: %w; refresh the board and retry", err)
+	}
+	freshness := store.Freshness()
+	if err := CheckFreshnessAt(s, cfg.Board, time.Now(), freshness); err != nil {
+		return Snapshot{}, Config{}, Freshness{}, err
+	}
+	return s, cfg.Board, freshness, nil
+}
+
+// QueryReviewModels reads the published board view for baseRoot and evaluates
+// source coverage plus ModelAt for each requested seat event.
+func QueryReviewModels(ctx context.Context, baseRoot string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
+	s, _, _, err := openVerifiedBoardView(ctx, baseRoot)
+	if err != nil {
+		return boardcontract.ReviewModelsResponse{}, err
+	}
+	resp := boardcontract.ReviewModelsResponse{
+		SnapshotNow: s.Input.Now,
+		Events:      make([]boardcontract.ReviewModelResult, len(events)),
+	}
+	for _, source := range s.Input.Results {
+		if source.Name == "amq" {
+			r := source.Result
+			if r.Status == StatusOK && !r.ReadFailed && !r.Coverage.Partial() && r.AMQ != nil {
+				resp.AMQComplete = true
+				resp.AMQObservedAt = r.ObservedAt
+			}
+			break
+		}
+	}
+	usageReady := s.Usage != nil && s.UsageState != UsageOff && s.Usage.HeldSince.IsZero() && len(s.Usage.Fleet) > 0
+	var minWindow time.Time
+	if usageReady {
+		for _, row := range s.Usage.Fleet {
+			if row.Partial {
+				usageReady = false
+				break
+			}
+			if minWindow.IsZero() || row.WindowTo.Before(minWindow) {
+				minWindow = row.WindowTo
+			}
+		}
+	}
+	if usageReady {
+		for _, account := range s.Usage.Accounts {
+			if account.Partial || account.Unlisted || !account.Listed {
+				usageReady = false
+				break
+			}
+		}
+	}
+	resp.UsageReady = usageReady
+	if usageReady {
+		resp.UsageWindowMin = minWindow
+	}
+	for i, ev := range events {
+		m := s.ModelAt(usage.RosterKey{Session: ev.Session, Handle: ev.Handle}, ev.At)
+		resp.Events[i] = boardcontract.ReviewModelResult{
+			Status: m.Status,
+			Model:  m.Model,
+			Reason: m.Reason,
+		}
+	}
+	return resp, nil
+}
+
+// QueryReviewerCapacity reads the published board view for baseRoot and
+// projects station readiness for automatic reviewer selection.
+func QueryReviewerCapacity(ctx context.Context, baseRoot string) (boardcontract.ReviewerCapacityResponse, error) {
+	s, cfg, freshness, err := openVerifiedBoardView(ctx, baseRoot)
+	if err != nil {
+		return boardcontract.ReviewerCapacityResponse{}, err
+	}
+	now := time.Now().UTC()
+	model := s.ProjectCheck(cfg, now, freshness)
+	if err := s.EvidenceError(); err != nil {
+		return boardcontract.ReviewerCapacityResponse{}, err
+	}
+	resp := boardcontract.ReviewerCapacityResponse{
+		Stale:    model.Stale,
+		Stations: make([]boardcontract.ReviewerStation, 0, len(model.Stations)),
+	}
+	for i := range model.Sources {
+		if model.Sources[i].Name == "amq" {
+			src := model.Sources[i]
+			resp.AMQReady = src.Status == StatusOK && !src.Partial && !src.ReadFailed && !src.ObservedAt.IsZero() && !src.ObservedAt.After(now)
+			resp.AMQObservedAt = src.ObservedAt
+			break
+		}
+	}
+	for _, st := range model.Stations {
+		resp.Stations = append(resp.Stations, boardcontract.ReviewerStation{
+			Session:     st.Session,
+			Handle:      st.Handle,
+			State:       string(st.State),
+			StateWhy:    st.StateWhy,
+			DialogOpen:  st.Dialog != nil && st.Dialog.State == "open",
+			WakeLive:    st.Wake.Live,
+			OpenReviews: model.OpenReviews(st),
+		})
+	}
+	return resp, nil
+}
+
+// QueryStaleSettled reads the published board request projection for baseRoot
+// and selects stale-resolved obligations matching me/session/callerRoot/owedBy.
+func QueryStaleSettled(ctx context.Context, baseRoot, me, session, callerRoot string, owedBy []string, dryRun bool) (boardcontract.StaleSettledResponse, error) {
+	identity, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		return boardcontract.StaleSettledResponse{}, err
+	}
+	home, err := amqhome.Dir()
+	if err != nil {
+		return boardcontract.StaleSettledResponse{}, err
+	}
+	hostID, err := readBoardHostIDFile(filepath.Join(home, "board-host-id"))
+	if err != nil {
+		return boardcontract.StaleSettledResponse{}, err
+	}
+	store, err := NewStore(baseRoot, identity, hostID)
+	if err != nil {
+		return boardcontract.StaleSettledResponse{}, err
+	}
+	var snapshot Snapshot
+	read := "verified publication"
+	if dryRun {
+		read = "request view"
+		snapshot, err = store.ReadView(ctx)
+	} else {
+		snapshot, err = store.ReadPublication(ctx, Snapshot{})
+	}
+	if err != nil {
+		return boardcontract.StaleSettledResponse{}, fmt.Errorf("read the board request projection (%s): %w; run amq-board sync to refresh it", read, err)
+	}
+	now := time.Now().UTC()
+	boardCfg := DefaultConfig()
+	if loaded, warnings := LoadConfig(filepath.Join(home, ConfigFile), ""); len(warnings) == 0 {
+		boardCfg = loaded.Board
+	} else if !dryRun {
+		return boardcontract.StaleSettledResponse{}, fmt.Errorf("board configuration cannot authorize settlement: %s", strings.Join(warnings, "; "))
+	}
+	if !dryRun {
+		if err := CheckFreshnessAt(snapshot, boardCfg, now, store.Freshness()); err != nil {
+			return boardcontract.StaleSettledResponse{}, fmt.Errorf("refuse stale-resolved settlement: %w", err)
+		}
+		if err := snapshot.EvidenceError(); err != nil {
+			return boardcontract.StaleSettledResponse{}, fmt.Errorf("refuse stale-resolved settlement from unreadable board evidence: %w; run amq-board sync", err)
+		}
+	}
+	selected := SettledRequests(snapshot.RequestViewWithConfig(boardCfg, now), me, session, callerRoot, owedBy)
+	resp := boardcontract.StaleSettledResponse{
+		Candidates: make([]boardcontract.StaleSettledCandidate, 0, len(selected)),
+	}
+	for _, c := range selected {
+		resp.Candidates = append(resp.Candidates, boardcontract.StaleSettledCandidate{
+			Thread:        c.Request.Message.Thread,
+			Reason:        c.Reason,
+			SettleCommand: c.Request.SettleCommand,
+			SettleBy:      c.Request.SettleBy,
+			Settlement:    c.Settlement,
+			NotYours:      c.NotYours,
+		})
+	}
+	return resp, nil
+}

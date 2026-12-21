@@ -1,0 +1,97 @@
+package boardcontract
+
+import "time"
+
+// Station states checked by reviewer capacity selection.
+const (
+	StationDialog     = "waits_on_dialog"
+	StationLimit      = "limit_reached"
+	StationModelError = "model_error"
+	StationStalled    = "stalled"
+	StationOff        = "off"
+	StationUnknown    = "unknown"
+)
+
+const settledRequestBody = "This request needs nothing more; this done marker closes only its own request."
+
+// SettledReplyBody is the body carried by the board's exact settlement reply.
+func SettledReplyBody() string { return settledRequestBody }
+
+// Participant identifies one AMQ actor in a board projection.
+type Participant struct {
+	Project string `json:"project,omitempty"`
+	Session string `json:"session"`
+	Handle  string `json:"handle"`
+}
+
+// Settlement is the exact reply plan for one stale-resolved request.
+type Settlement struct {
+	RequestID string `json:"request_id"`
+	Root      string `json:"root"`
+	Session   string `json:"session,omitempty"`
+	OwedBy    string `json:"owed_by"`
+	Requester string `json:"requester,omitempty"`
+	Reason    string `json:"reason"`
+}
+
+// ReviewModelEvent identifies one seat action whose model needs confirmation.
+type ReviewModelEvent struct {
+	Session string    `json:"session"`
+	Handle  string    `json:"handle"`
+	At      time.Time `json:"at"`
+}
+
+// ReviewModelResult is the board's confirmation status for one ReviewModelEvent.
+type ReviewModelResult struct {
+	Status string `json:"status"`
+	Model  string `json:"model,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ReviewModelsResponse is the published board evidence needed by dispatch land
+// to verify different-model reviews.
+type ReviewModelsResponse struct {
+	AMQComplete    bool                `json:"amq_complete"`
+	AMQObservedAt  time.Time           `json:"amq_observed_at,omitzero"`
+	SnapshotNow    time.Time           `json:"snapshot_now,omitzero"`
+	UsageReady     bool                `json:"usage_ready"`
+	UsageWindowMin time.Time           `json:"usage_window_min,omitzero"`
+	Events         []ReviewModelResult `json:"events"`
+}
+
+// ReviewerStation is the minimal station state needed to select an eligible
+// reviewer for automatic amq handoff.
+type ReviewerStation struct {
+	Session     string `json:"session"`
+	Handle      string `json:"handle"`
+	State       string `json:"state"`
+	StateWhy    string `json:"state_why,omitempty"`
+	DialogOpen  bool   `json:"dialog_open,omitempty"`
+	WakeLive    bool   `json:"wake_live,omitempty"`
+	OpenReviews int    `json:"open_reviews,omitempty"`
+}
+
+// ReviewerCapacityResponse is the published board capacity snapshot returned by
+// amq-board query reviewer-capacity.
+type ReviewerCapacityResponse struct {
+	Stale         bool              `json:"stale"`
+	AMQReady      bool              `json:"amq_ready"`
+	AMQObservedAt time.Time         `json:"amq_observed_at,omitzero"`
+	Stations      []ReviewerStation `json:"stations"`
+}
+
+// StaleSettledCandidate is one stale-resolved request returned by amq-board
+// query stale-settled.
+type StaleSettledCandidate struct {
+	Thread        string        `json:"thread"`
+	Reason        string        `json:"reason"`
+	SettleCommand string        `json:"settle_command"`
+	SettleBy      []Participant `json:"settle_by,omitempty"`
+	Settlement    *Settlement   `json:"settlement,omitempty"`
+	NotYours      bool          `json:"not_yours,omitempty"`
+}
+
+// StaleSettledResponse is the response returned by amq-board query stale-settled.
+type StaleSettledResponse struct {
+	Candidates []StaleSettledCandidate `json:"candidates"`
+}

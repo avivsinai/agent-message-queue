@@ -2,30 +2,25 @@ package cli
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
-	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
 const staleSettledSchema = "amq/thread-settle-stale-resolved/v1"
 
 type staleSettleEntry struct {
-	Thread        string            `json:"thread"`
-	OwedBy        board.Participant `json:"owed_by"`
-	OpenerID      string            `json:"opener_id"`
-	Reason        string            `json:"reason"`
-	Status        string            `json:"status"`
-	SettleCommand string            `json:"settle_command"`
-	MessageID     string            `json:"message_id,omitempty"`
-	Error         string            `json:"error,omitempty"`
+	Thread        string                    `json:"thread"`
+	OwedBy        boardcontract.Participant `json:"owed_by"`
+	OpenerID      string                    `json:"opener_id"`
+	Reason        string                    `json:"reason"`
+	Status        string                    `json:"status"`
+	SettleCommand string                    `json:"settle_command"`
+	MessageID     string                    `json:"message_id,omitempty"`
+	Error         string                    `json:"error,omitempty"`
 }
 
 type staleSettleResult struct {
@@ -62,7 +57,6 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err != nil {
 		return err
 	}
-
 	if err := guardPinnedSourceContext("settle --stale-resolved", root, false, false, common.rootExplicit()); err != nil {
 		return err
 	}
@@ -76,66 +70,25 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if pin.Present && isPinnedBaseRootWithPin(root, pin) {
 		base = root
 	}
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		return err
-	}
-	home, err := amqhome.Dir()
-	if err != nil {
-		return err
-	}
-	hostID, err := readBoardHostID(filepath.Join(home, "board-host-id"))
-	if err != nil {
-		return err
-	}
-	store, err := board.NewStore(base, identity, hostID)
-	if err != nil {
-		return err
-	}
-	budget := 60 * time.Second
-	if dryRun {
-		budget = 10 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(context.Background(), boardQueryTimeout(dryRun))
 	defer cancel()
-	var snapshot board.Snapshot
-	read := "verified publication"
-	if dryRun {
-		read = "request view"
-		snapshot, err = store.ReadView(ctx)
-	} else {
-		snapshot, err = store.ReadPublication(ctx, board.Snapshot{})
-	}
+	resp, err := boardQueries.staleSettled(ctx, base, me, session, root, owedBy, dryRun)
 	if err != nil {
-		return fmt.Errorf("read the board request projection (%s): %w; run amq-board sync to refresh it", read, err)
+		return err
 	}
 	now := time.Now().UTC()
-	boardCfg := board.DefaultConfig()
-	if loaded, warnings := board.LoadConfig(filepath.Join(home, board.ConfigFile), ""); len(warnings) == 0 {
-		boardCfg = loaded.Board
-	} else if !dryRun {
-		return fmt.Errorf("board configuration cannot authorize settlement: %s", strings.Join(warnings, "; "))
-	}
-	if !dryRun {
-		if err := board.CheckFreshnessAt(snapshot, boardCfg, now, store.Freshness()); err != nil {
-			return fmt.Errorf("refuse stale-resolved settlement: %w", err)
-		}
-		if err := snapshot.EvidenceError(); err != nil {
-			return fmt.Errorf("refuse stale-resolved settlement from unreadable board evidence: %w; run amq-board sync", err)
-		}
-	}
-	selected := board.SettledRequests(snapshot.RequestViewWithConfig(boardCfg, now), me, session, root, owedBy)
+	selected := resp.Candidates
 	result := staleSettleResult{Schema: staleSettledSchema, GeneratedAt: now.Format(time.RFC3339), DryRun: dryRun, Settled: []staleSettleEntry{}}
 	var firstErr error
 	for _, candidate := range selected {
-		entry := staleSettleEntry{Thread: candidate.Request.Message.Thread, Reason: candidate.Reason, SettleCommand: candidate.Request.SettleCommand, Status: "would settle"}
-		if len(candidate.Request.SettleBy) > 0 {
-			entry.OwedBy = candidate.Request.SettleBy[0]
+		entry := staleSettleEntry{Thread: candidate.Thread, Reason: candidate.Reason, SettleCommand: candidate.SettleCommand, Status: "would settle"}
+		if len(candidate.SettleBy) > 0 {
+			entry.OwedBy = candidate.SettleBy[0]
 		}
 		line := fmt.Sprintf("%s owed by %s: resolved: %s; %s", entry.Thread, entry.OwedBy.Handle, entry.Reason, entry.SettleCommand)
 		if candidate.Settlement != nil {
 			entry.OpenerID = candidate.Settlement.RequestID
-			for _, participant := range candidate.Request.SettleBy {
+			for _, participant := range candidate.SettleBy {
 				if participant.Handle == candidate.Settlement.OwedBy {
 					entry.OwedBy = participant
 				}
@@ -192,24 +145,11 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	return firstErr
 }
 
-func readBoardHostID(path string) (string, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("board host identity: %w; run amq-board sync to initialize it", err)
-	}
-	identity := strings.TrimSpace(string(raw))
-	decoded, err := hex.DecodeString(identity)
-	if len(identity) != 32 || err != nil || len(decoded) != 16 {
-		return "", errors.New("board host identity is corrupt; recovery required")
-	}
-	return identity, nil
-}
-
 // deliverStaleSettlement uses the original message's envelope and the same
 // destination authorization as reply. It never synthesizes the destination
 // recipient or relaxes the source session pin. The caller's verified root
 // is carried in common.Root, so a projection cannot author another root.
-func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (id string, err error) {
+func deliverStaleSettlement(common *commonFlags, settlement *boardcontract.Settlement) (id string, err error) {
 	if settlement == nil {
 		return "", UsageError("settlement plan is missing")
 	}
@@ -231,7 +171,7 @@ func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (
 		"--labels", "done",
 		"--notify", "passive",
 	}, func(message outgoingMessage) error {
-		message.body = board.SettledReplyBody()
+		message.body = boardcontract.SettledReplyBody()
 		message.strict = common.Strict
 		message.silent = true
 		message.outID = &id
