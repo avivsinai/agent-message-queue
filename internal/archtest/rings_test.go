@@ -2,6 +2,7 @@ package archtest
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -111,9 +112,10 @@ func TestZapfenceImportsOnlyFSQAndExitcode(t *testing.T) {
 }
 
 // TestQueueWritingMainsRegisterZapfence ensures every main package that
-// reaches internal/fsq directly imports internal/zapfence and calls
-// zapfence.Register() directly in func init() or func main(). Any exception
-// must be listed explicitly with its reason.
+// reaches internal/fsq directly imports internal/zapfence and registers the
+// storage write guard with an unconditional `func init() { zapfence.Register() }`
+// in a non-test file compiled on every build target. Any exception must be
+// listed explicitly with its reason.
 func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 	exceptions := map[string]string{
 		module + "/cmd/amq-owner-sign":                      "only calls unguarded WriteFileAtomicFollowLinks for owner grant/bundle files; never writes queue slots",
@@ -155,10 +157,16 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 		}
 		registered := false
 		for _, path := range files {
+			if hasTargetFilenameSuffix(filepath.Base(path)) {
+				continue
+			}
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, 0)
+			file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, parser.ParseComments)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if hasBuildConstraint(file) {
+				continue
 			}
 			names := importLocalNames(file, zapfencePkg)
 			if len(names) == 0 {
@@ -166,31 +174,74 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 			}
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Recv != nil || fn.Body == nil || (fn.Name.Name != "init" && fn.Name.Name != "main") {
+				if !ok || fn.Recv != nil || fn.Name.Name != "init" || fn.Body == nil || len(fn.Body.List) != 1 {
 					continue
 				}
-				for _, stmt := range fn.Body.List {
-					exprStmt, ok := stmt.(*ast.ExprStmt)
-					if !ok {
-						continue
-					}
-					call, ok := exprStmt.X.(*ast.CallExpr)
-					if !ok || len(call.Args) != 0 {
-						continue
-					}
-					sel, ok := call.Fun.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "Register" {
-						continue
-					}
-					if id, ok := sel.X.(*ast.Ident); ok && names[id.Name] {
-						registered = true
-					}
+				exprStmt, ok := fn.Body.List[0].(*ast.ExprStmt)
+				if !ok {
+					continue
+				}
+				call, ok := exprStmt.X.(*ast.CallExpr)
+				if !ok || len(call.Args) != 0 || call.Ellipsis.IsValid() {
+					continue
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Register" {
+					continue
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && names[id.Name] {
+					registered = true
 				}
 			}
 		}
 		if !registered {
-			t.Errorf("%s imports internal/zapfence without calling zapfence.Register() directly in func init() or func main()", pkg)
+			t.Errorf("%s imports internal/zapfence without unconditional func init() { zapfence.Register() } in an all-target file", pkg)
 		}
+	}
+}
+
+func hasBuildConstraint(file *ast.File) bool {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasTargetFilenameSuffix(base string) bool {
+	stem := strings.TrimSuffix(base, ".go")
+	parts := strings.Split(stem, "_")
+	if len(parts) < 2 {
+		return false
+	}
+	last := parts[len(parts)-1]
+	if isTargetToken(last) {
+		return true
+	}
+	if len(parts) >= 3 && isTargetToken(parts[len(parts)-2]) {
+		return true
+	}
+	return false
+}
+
+func isTargetToken(tok string) bool {
+	switch tok {
+	case "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos",
+		"ios", "js", "linux", "nacl", "netbsd", "openbsd", "plan9", "solaris",
+		"unix", "wasip1", "windows", "zos",
+		"386", "amd64", "amd64p32", "arm", "arm64", "arm64be", "armbe",
+		"loong64", "mips", "mips64", "mips64le", "mips64p32", "mips64p32le",
+		"mipsle", "ppc", "ppc64", "ppc64le", "riscv", "riscv64", "s390",
+		"s390x", "sparc", "sparc64", "wasm":
+		return true
+	default:
+		return false
 	}
 }
 
