@@ -73,8 +73,8 @@ func TestWriteStateFilesDarwinOneRawBarrierPerBatch(t *testing.T) {
 	}
 }
 
-func TestWriteStateFilesDarwinOneFileKeepsMainPath(t *testing.T) {
-	// Review #2812 r5: one file must not add a raw directory full flush.
+func TestWriteStateFilesDarwinOneFileKeepsFullFlush(t *testing.T) {
+	// Review #2812 r7: one file must use File.Sync, not the batch's plain fsync.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -90,11 +90,17 @@ func TestWriteStateFilesDarwinOneFileKeepsMainPath(t *testing.T) {
 	platformSyncs := 0
 	syncDirPlatformFaultForTest = func() error { platformSyncs++; return nil }
 	defer func() { syncDirPlatformFaultForTest = previousSync }()
+	previousPlain := stateBatchPlainFsyncForTest
+	fullFlushes, plainFsyncs := 0, 0
+	stateBatchPlainFsyncForTest = func(int) error { plainFsyncs++; return nil }
+	defer func() { stateBatchPlainFsyncForTest = previousPlain }()
+	SetPackageFileSyncFaultForTest(func() error { fullFlushes++; return nil })
+	defer SetPackageFileSyncFaultForTest(nil)
 	if err := WriteStateFiles(root, []StateFile{{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600}}); err != nil {
 		t.Fatal(err)
 	}
-	if rawCalls != 0 || platformSyncs != 1 {
-		t.Fatalf("one-file raw calls = %d, platform directory syncs = %d; want 0 and 1", rawCalls, platformSyncs)
+	if fullFlushes != 1 || plainFsyncs != 0 || rawCalls != 0 || platformSyncs != 1 {
+		t.Fatalf("full flushes = %d, plain fsyncs = %d, raw calls = %d, platform syncs = %d; want 1, 0, 0, 1", fullFlushes, plainFsyncs, rawCalls, platformSyncs)
 	}
 }
 
@@ -108,6 +114,8 @@ func TestWriteStateFilesUnsupportedPostPublishSyncSucceeds(t *testing.T) {
 	previousBarrier := stateBatchFullFsyncFaultForTest
 	stateBatchFullFsyncFaultForTest = func() error { return nil }
 	defer func() { stateBatchFullFsyncFaultForTest = previousBarrier }()
+	// The first platform sync creates the evidence directory; the second
+	// follows publication and must preserve unsupported-to-nil mapping.
 	previousSync := syncDirPlatformFaultForTest
 	syncs := 0
 	syncDirPlatformFaultForTest = func() error {

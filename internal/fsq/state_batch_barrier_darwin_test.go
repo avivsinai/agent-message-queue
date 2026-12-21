@@ -10,7 +10,7 @@ import (
 )
 
 func TestWriteStateFilesBarrierFailurePublishesNothing(t *testing.T) {
-	// Bead 2677.5: a failed pre-publish durability barrier must not expose a
+	// Review #2812 r1: a failed pre-publish durability barrier must not expose a
 	// final name whose staged data is not durable, or leave temporary files.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

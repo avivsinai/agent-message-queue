@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,9 +32,10 @@ func (e *StateBatchPathError) Error() string {
 }
 
 // WriteStateFiles writes independent files in one directory through one pinned
-// root. Stage all temporary files, apply one Darwin-only pre-publish barrier
-// for batches of more than one file, rename in order, then sync the parent
-// once. A successful barrier commits the batch: every later failure reports
+// root. Stage one file with a full flush, or stage several files with plain
+// fsync and one Darwin-only pre-publish barrier, rename in order, then sync
+// the parent once. A rename failure before any final name is published is a
+// plain error. A later rename or directory-sync failure reports
 // CommittedDurabilityError. A final name never points at data that is not
 // durable. Readers see only whole files.
 func WriteStateFiles(root string, files []StateFile) error {
@@ -66,17 +68,21 @@ func WriteStateFiles(root string, files []StateFile) error {
 			}
 			return primary
 		}
+		stageFlush := func(file *os.File) error { return syncFile(file) }
+		if len(files) > 1 {
+			stageFlush = flushStateBatchFile
+		}
 		for i, file := range files {
 			_, fileName := filepath.Split(file.Name)
 			tmpName, err := r.writeStateBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
 				return writeAll(w, file.Data)
-			})
+			}, stageFlush)
 			staged[i] = tmpName
 			if err != nil {
 				return cleanupStaged(err)
 			}
 		}
-		// One file keeps main's path: its initial sync is already a full flush.
+		// One file needs no additional barrier: its staging sync is a full flush.
 		// Larger Darwin batches need one full-flush barrier after plain fsync.
 		if len(files) > 1 {
 			if err := r.syncStateBatchBarrier(dir); err != nil {
@@ -103,7 +109,10 @@ func WriteStateFiles(root string, files []StateFile) error {
 		committedPath := r.displayPath(dir)
 		if writeErr != nil {
 			writeErr = cleanupStaged(writeErr)
-			return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
+			if slices.Contains(published, true) {
+				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
+			}
+			return errors.Join(writeErr, syncErr)
 		}
 		if syncErr != nil {
 			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}

@@ -49,6 +49,9 @@ func TestSaveEvidenceNoWriteRetrySyncsEvidence(t *testing.T) {
 	calls := 0
 	fail := true
 	restore := fsq.SetPackageSyncDirFaultForTest(func(path string) error {
+		if path != filepath.Dir(published) {
+			return nil
+		}
 		calls++
 		_, statErr := os.Stat(published)
 		if fail && statErr == nil {

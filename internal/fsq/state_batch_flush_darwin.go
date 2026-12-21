@@ -9,13 +9,20 @@ import (
 )
 
 // flushStateBatchFile moves file data to the drive without the whole-drive
-// F_FULLFSYNC barrier. The batch directory barrier follows before publication.
+// F_FULLFSYNC barrier. A multi-file directory barrier follows before publication.
+var stateBatchPlainFsyncForTest func(int) error
+
 func flushStateBatchFile(file *os.File) error {
 	if packageFileSyncFaultForTest != nil {
 		return packageFileSyncFaultForTest()
 	}
 	for {
-		err := syscall.Fsync(int(file.Fd()))
+		var err error
+		if stateBatchPlainFsyncForTest != nil {
+			err = stateBatchPlainFsyncForTest(int(file.Fd()))
+		} else {
+			err = syscall.Fsync(int(file.Fd()))
+		}
 		if !errors.Is(err, syscall.EINTR) {
 			return err
 		}

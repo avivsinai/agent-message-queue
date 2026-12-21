@@ -103,6 +103,8 @@ func SetPackageSyncDirFaultForTest(fn func(dir string) error) (restore func()) {
 // remove a file this batch never created.
 var stateBatchOpenCollisionForTest func(name string) error
 
+// syncDirPlatformFaultForTest overrides DeliveryRoot platform directory syncs
+// before unsupported-error mapping; tests save and restore the nil default.
 var syncDirPlatformFaultForTest func() error
 
 // packageFileSyncFaultForTest, when set, makes every file-content sync in this
@@ -971,7 +973,7 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 
 // writeStateBatchFile stages a file without publishing it. The caller owns
 // the batch-wide durability barrier and temporary-file cleanup.
-func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) (tmpName string, err error) {
+func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error, flush func(*os.File) error) (tmpName string, err error) {
 	name := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	if stateBatchOpenCollisionForTest != nil {
 		if err := stateBatchOpenCollisionForTest(name); err != nil {
@@ -992,7 +994,7 @@ func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMod
 	if err = write(file); err != nil {
 		return tmpName, err
 	}
-	if err = flushStateBatchFile(file); err != nil {
+	if err = flush(file); err != nil {
 		return tmpName, err
 	}
 	return tmpName, nil
