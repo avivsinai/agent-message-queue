@@ -208,9 +208,9 @@ output, setup preview digests, plan digests, and trust digests do not change.
   must already be installed and approved in `$CODEX_HOME/hooks.json`; without
   them Codex reports no seat status. Launch warns when the entries are absent.
   Approval in Codex `/hooks` is the user's step. The switch changes no hook
-  bytes, hook trust, or provider argv. Adding it changes `env_overlay` and the plan trust
-  digest, so the first unattended launch returns `untrusted_config_digest`
-  until the owner confirms the declaration.
+  bytes, hook trust, or provider argv. Adding it changes `env_overlay` and the
+  plan trust digest, so the first unattended launch returns
+  `untrusted_config_digest` until the owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result
@@ -289,8 +289,9 @@ wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
 A wrapper must `exec` the provider when seat status is enabled. Hook ownership
-is bound to the process AMQ executes; a provider forked into a different PID
-cannot write hook activity.
+accepts the recorded provider and its descendants, so a provider forked into a
+different PID can write hook activity while it remains under that process. The
+exact Codex process-chain proof waits on a live check.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final

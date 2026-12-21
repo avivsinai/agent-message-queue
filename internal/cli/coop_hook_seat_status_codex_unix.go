@@ -15,9 +15,10 @@ func codexSeatStatusFence(thread string) string {
 	return seatStatusFence("codex", thread)
 }
 
-// codexSeatStatusHostAllowed accepts activity only when the receiver shell is
-// the recorded provider or runs below it. A valid wake lock is authoritative;
-// the direct no-wake environment is only a fallback.
+// codexSeatStatusHostAllowed accepts activity only when the hook shell runs
+// under the recorded provider. An ownerless wake lock instead proves the wake
+// against the provider that spawned that shell. The direct no-wake environment
+// is only a fallback.
 func codexSeatStatusHostAllowed(root, me string) bool {
 	host := wakeDialogHookHost(os.Getppid())
 	if host == nil {
@@ -32,7 +33,11 @@ func codexSeatStatusHostAllowed(root, me string) bool {
 			expected := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
 			return launch.ProcessRunsUnder(host.PID, expected)
 		}
-		return inspection.Lock.PID > 0 && launch.ProcessRunsUnder(inspection.Lock.PID, *host)
+		ancestors := wakeDialogAncestors()
+		if len(ancestors) < 2 || ancestors[0] != *host {
+			return false
+		}
+		return inspection.Lock.PID > 0 && launch.ProcessRunsUnder(inspection.Lock.PID, ancestors[1])
 	}
 	var owner seatHostOwner
 	if json.Unmarshal([]byte(os.Getenv(envSeatHostOwner)), &owner) != nil || owner.Handle != me {
