@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
@@ -305,24 +306,37 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 // Review finding: PR 2794 review found that an oversized valid subject made
 // close exceed the promise text limit instead of recording bounded evidence.
 func TestInstructionPromiseCloseBoundsLongSubjectProof(t *testing.T) {
-	t.Setenv("AM_ME", "")
-	fixture := newDeliveryCloseFixture(t)
-	sha := commitDeliveryEvidence(t, fixture.repo, strings.Repeat("e", 70<<10), fixture.id)
-	stdout, _, err := captureEnvOutput(t, func() error {
-		return runInstruction([]string{"promise", "close", "--root", fixture.root, "--me", "lead", "--expected", fixture.current,
-			"--repo", fixture.repo, "--base", "main", "--delivers", sha, "--json", fixture.id, "1"})
-	})
-	if err != nil {
-		t.Fatalf("close with oversized subject: %v", err)
-	}
-	var result instructionMutationResult
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatal(err)
-	}
-	reason := result.Lifecycle.Promises[0].CloseReason
-	if len(reason) > 64<<10 || !strings.HasSuffix(reason, "…\"") ||
-		!strings.Contains(reason, sha) || !strings.Contains(reason, "on main") {
-		t.Fatalf("bounded close reason has %d bytes and suffix %q", len(reason), reason[len(reason)-8:])
+	for _, test := range []struct {
+		name, subject string
+	}{
+		{name: "ASCII over raw limit", subject: strings.Repeat("e", 70<<10)},
+		// Review finding: PR 2794 review found that an ASCII-only subject
+		// cannot show whether the cut counts quoting and keeps whole runes.
+		{name: "quoting and runes", subject: strings.Repeat("é\"", 20<<10)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("AM_ME", "")
+			fixture := newDeliveryCloseFixture(t)
+			sha := commitDeliveryEvidence(t, fixture.repo, test.subject, fixture.id)
+			stdout, _, err := captureEnvOutput(t, func() error {
+				return runInstruction([]string{"promise", "close", "--root", fixture.root, "--me", "lead", "--expected", fixture.current,
+					"--repo", fixture.repo, "--base", "main", "--delivers", sha, "--json", fixture.id, "1"})
+			})
+			if err != nil {
+				t.Fatalf("close with oversized subject: %v", err)
+			}
+			var result instructionMutationResult
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatal(err)
+			}
+			reason := result.Lifecycle.Promises[0].CloseReason
+			if len(reason) > 64<<10 || len(reason) < 64<<10-16 || !utf8.ValidString(reason) || !strings.HasSuffix(reason, "…\"") ||
+				!strings.Contains(reason, sha) || !strings.Contains(reason, "on main") ||
+				result.Lifecycle.Promises[0].State != instruction.PromiseStateDone {
+				t.Fatalf("bounded close = %d bytes, valid UTF-8 %t, state %q, suffix %q",
+					len(reason), utf8.ValidString(reason), result.Lifecycle.Promises[0].State, reason[len(reason)-8:])
+			}
+		})
 	}
 }
 
