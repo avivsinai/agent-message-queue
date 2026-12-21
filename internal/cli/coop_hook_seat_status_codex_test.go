@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -53,32 +52,39 @@ func TestCodexPromptSeatStatusUsesRealProcessProof(t *testing.T) {
 // Review finding: Codex seat status review found that a child prompt replaced
 // the main thread fence, so the main Stop could not clear the running state.
 func TestCodexChildPromptDoesNotTakeOverSeatStatus(t *testing.T) {
-	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
-	const child = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
-	root := prepareCodexSeatStatus(t, thread)
-	// A managed launch carries its own identity; an unbound child thread may
-	// therefore reach the same seat without taking over the main binding.
-	t.Setenv(envRoot, root)
-	t.Setenv(envMe, "codex")
-	var out bytes.Buffer
-	for _, input := range []string{
-		fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"main"}`, thread),
-		fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"child","agent_id":"child-agent"}`, child),
-		fmt.Sprintf(`{"session_id":%q,"hook_event_name":"Stop"}`, thread),
+	for _, tc := range []struct{ name, marker string }{
+		{name: "agent id", marker: `"agent_id":"child-agent"`},
+		{name: "agent type", marker: `"agent_type":"child"`},
 	} {
-		var err error
-		if strings.Contains(input, `"Stop"`) {
-			err = runCoopStopCodex(strings.NewReader(input), &out)
-		} else {
-			err = runCoopPromptCodex(strings.NewReader(input), &out)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := presence.Read(root, "codex")
-	if err != nil || got.HookActivity == nil || got.HookActivity.State != "idle" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
-		t.Fatalf("main Stop after child prompt = %+v, err=%v", got.HookActivity, err)
+		t.Run(tc.name, func(t *testing.T) {
+			const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+			const child = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
+			root := prepareCodexSeatStatus(t, thread)
+			// A managed launch carries its own identity; an unbound child thread may
+			// therefore reach the same seat without taking over the main binding.
+			t.Setenv(envRoot, root)
+			t.Setenv(envMe, "codex")
+			var out bytes.Buffer
+			for _, input := range []string{
+				fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"main"}`, thread),
+				fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"child",%s}`, child, tc.marker),
+				fmt.Sprintf(`{"session_id":%q,"hook_event_name":"Stop"}`, thread),
+			} {
+				var err error
+				if strings.Contains(input, `"Stop"`) {
+					err = runCoopStopCodex(strings.NewReader(input), &out)
+				} else {
+					err = runCoopPromptCodex(strings.NewReader(input), &out)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := presence.Read(root, "codex")
+			if err != nil || got.HookActivity == nil || got.HookActivity.State != "idle" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+				t.Fatalf("main Stop after child prompt = %+v, err=%v", got.HookActivity, err)
+			}
+		})
 	}
 }
 
@@ -136,12 +142,31 @@ func TestCodexStopSeatStatusWithLiveWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := wakeOwner{PID: self.PID, ProcessStart: self.ProcessStart, BootID: self.BootID}
-	writeWakeLockForTest(t, root, "codex", wakeLock{
-		PID: wakeCmd.Process.Pid, Agent: "codex", Started: time.Now().UTC().Format(time.RFC3339),
-		ProcessStart: realProcess.StartToken, BootID: realProcess.BootID, Executable: "amq", Args: []string{"amq", "wake"},
-		ResumeOwner: &owner,
+	sessionID, err := getWakeProcessSID(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := wakeOwner{PID: self.PID, ProcessStart: self.ProcessStart, BootID: self.BootID, SessionID: sessionID}
+	evidence, err := captureWakeImageEvidence(helperBin, "0.50.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := newWakeLock(root, "codex", wakeLockAcquireOptions{
+		wakeMode: wakeInjectModeRaw, resumeEligible: true, requestedOwner: &owner, resumeImageEvidence: &evidence,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bind the production-built lock to the fake sleeping amq wake process.
+	lock.PID = realProcess.PID
+	lock.ProcessStart = realProcess.StartToken
+	lock.BootID = realProcess.BootID
+	lock.Executable = realProcess.Executable
+	lock.Args = realProcess.Args
+	if lock.Generation == "" || lock.ResumeSchema != wakeResumeSchemaV2 || lock.RunningImageEvidence == nil {
+		t.Fatalf("production lock lacks resume metadata: %+v", lock)
+	}
+	writeWakeLockForTest(t, root, "codex", lock)
 	if inspection := inspectWakeLock(root, "codex"); inspection.Status != wakeLockValid || !inspection.IdentityConfirmed || !inspection.Process.Running {
 		t.Fatalf("wake lock is not live: %+v", inspection)
 	}
@@ -208,6 +233,9 @@ func TestCodexSeatStatusInstalledCommandsClearFinished(t *testing.T) {
 	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
 	joinCodexThread(t, thread)
 	root := absPath(filepath.Join(defaultCoopRoot, defaultSessionName))
+	if _, err := presence.SetStatus(root, "codex", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
 	self, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +265,7 @@ func TestCodexSeatStatusInstalledCommandsClearFinished(t *testing.T) {
 	}
 	run(codexCoopPromptCommand(bin, threads), fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`, thread))
 	got, err := presence.Read(root, "codex")
-	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+	if err != nil || got.Status != "active" || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
 		t.Fatalf("installed prompt = %+v, err=%v", got.HookActivity, err)
 	}
 	run(codexCoopStopCommand(bin, threads), fmt.Sprintf(`{"session_id":%q,"hook_event_name":"Stop"}`, thread))

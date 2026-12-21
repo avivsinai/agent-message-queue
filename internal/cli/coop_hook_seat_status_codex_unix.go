@@ -38,7 +38,7 @@ func codexSeatStatusHostAllowed(root, me string) bool {
 			expected := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
 			return launch.ProcessRunsUnder(host.PID, expected)
 		}
-		// An ownerless wake is the hook shell's child, not its ancestor.
+		// An ownerless lock names no Codex process to prove the shell against.
 		return false
 	}
 	var owner seatHostOwner
