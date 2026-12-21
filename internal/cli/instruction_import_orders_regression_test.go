@@ -55,42 +55,116 @@ func runStandingOrderImportCounts(t *testing.T, root, bundlePath, digest string)
 }
 
 func TestStandingOrderImportDelayedNoticeUsesSendTime(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
 	rootPath := newCLIStandingOrderRoot(t)
 	bundle := syntheticStandingOrderBundle()
 	root := reopenCLIImportRoot(t, rootPath)
-	first, err := instruction.PlanImportAt(root, bundle, time.Now().UTC())
+	plannedAt := time.Now().UTC()
+	plan, err := instruction.PlanImportAt(root, bundle, plannedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := instruction.CommitImport(root, first); err != nil {
+	if err := instruction.CommitImport(root, plan); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	afterCommit := time.Now().UTC()
-	root = reopenCLIImportRoot(t, rootPath)
-	defer func() { _ = root.Close() }()
-	second, err := instruction.PlanImportAt(root, bundle, time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
+	var sendWindowStart time.Time
+	previousHook := standingOrderNoticeDeliveryHookForTest
+	t.Cleanup(func() { standingOrderNoticeDeliveryHookForTest = previousHook })
+	standingOrderNoticeDeliveryHookForTest = func() { sendWindowStart = time.Now().UTC() }
+	sent, err := deliverStandingOrderNotices(rootPath, plan, bundle, "add")
+	sendWindowEnd := time.Now().UTC()
+	if err != nil || sent != 1 {
+		t.Fatalf("delayed delivery sent = %d, %v; want 1", sent, err)
 	}
-	notices, err := planStandingOrderNotices(rootPath, second, bundle)
-	if err != nil || len(notices) != 1 {
-		t.Fatalf("delayed notices = %#v, %v", notices, err)
+	var notice format.Header
+	for _, entry := range mustReadDir(t, fsq.AgentOutboxSent(rootPath, "user")) {
+		stored, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(rootPath, "user"), entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.Header.Kind == format.KindStatus {
+			notice = stored.Header
+		}
 	}
-	notice := notices[0].message.Header
 	created, err := time.Parse(time.RFC3339Nano, notice.Created)
 	if err != nil {
 		t.Fatal(err)
 	}
 	idTime, ok := format.IDTime(notice.ID)
-	// Review finding: a delayed notice reused the canonical order's historical ID and Created times, so incremental readers classified it as old.
-	if !ok || idTime.Before(afterCommit.Truncate(time.Millisecond)) || created.Before(afterCommit.Truncate(time.Millisecond)) {
-		t.Fatalf("delayed notice ID time = %v, Created = %v, committed before %v", idTime, created, afterCommit)
+	// PR #2817 review: a notice delayed after planning used the plan time instead of its send time.
+	if !ok || idTime.Before(sendWindowStart.Truncate(time.Millisecond)) || idTime.After(sendWindowEnd) ||
+		created.Before(sendWindowStart) || created.After(sendWindowEnd) {
+		t.Fatalf("notice ID time = %v, Created = %v; send window %v to %v", idTime, created, sendWindowStart, sendWindowEnd)
 	}
 	if notice.Context["order_created_at"] != bundle.Records[0].CreatedAt {
 		t.Fatalf("delayed notice historical context = %#v", notice.Context)
+	}
+}
+
+func TestStandingOrderImportSkipsOrderWithdrawnBeforeAddSend(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	root := reopenCLIImportRoot(t, rootPath)
+	plan, err := instruction.PlanImportAt(root, bundle, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.CommitImport(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed := syntheticStandingOrderBundle()
+	closed.Source.Snapshot = "source-2"
+	closed.Records[0].State = "withdrawn"
+	closed.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
+	previousHook := standingOrderNoticeDeliveryHookForTest
+	t.Cleanup(func() { standingOrderNoticeDeliveryHookForTest = previousHook })
+	standingOrderNoticeDeliveryHookForTest = func() {
+		queue := reopenCLIImportRoot(t, rootPath)
+		closedPlan, err := instruction.PlanImportAt(queue, closed, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := instruction.CommitImport(queue, closedPlan); err != nil {
+			t.Fatal(err)
+		}
+		withdrawals, err := standingOrderNotices(rootPath, closedPlan, closed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, notice := range withdrawals {
+			if err := sendStandingOrderNotice(rootPath, notice); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sent, err := deliverStandingOrderNotices(rootPath, plan, bundle, "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adds, withdrawals := 0, 0
+	for _, message := range rulesChangeInboxMessages(t, rootPath, "synthetic-lead") {
+		switch message.Header.Subject {
+		case "Standing order":
+			adds++
+		case "Standing order withdrawn":
+			withdrawals++
+		}
+	}
+	// PR #2817 review: an addition planned before a withdrawal was still announced as active afterward.
+	if sent != 0 || adds != 0 || withdrawals != 1 {
+		t.Fatalf("sent = %d, add notices = %d, withdrawal notices = %d; want 0, 0, 1", sent, adds, withdrawals)
 	}
 }
 
@@ -181,7 +255,7 @@ func TestStandingOrderImportConcurrentNoticeDeliverySendsOnce(t *testing.T) {
 	var checked sync.WaitGroup
 	checked.Add(2)
 	standingOrderNoticeDeliveryHookForTest = func() {
-		probe, err := os.OpenFile(filepath.Join(rootPath, "agents", "user", standingOrderNoticeDeliveryLockFile), os.O_CREATE|os.O_RDWR, 0o600)
+		probe, err := os.OpenFile(filepath.Join(rootPath, "agents", "user", fsq.StandingOrderNoticeDeliveryLock), os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			panic(err)
 		}
@@ -206,10 +280,19 @@ func TestStandingOrderImportConcurrentNoticeDeliverySendsOnce(t *testing.T) {
 			errs <- err
 		}()
 	}
+	busyErrors := 0
 	for range 2 {
-		if err := <-errs; err != nil {
+		err := <-errs
+		if err == nil {
+			continue
+		}
+		if err.Error() != "another import is delivering notices; run the import again" {
 			t.Fatal(err)
 		}
+		busyErrors++
+	}
+	if busyErrors > 1 {
+		t.Fatal("both concurrent deliveries hit the retryable lock error")
 	}
 	standingOrderNoticeDeliveryHookForTest = nil
 	if got := standingOrderOutboxNotices(t, rootPath); got != 1 {
@@ -236,7 +319,7 @@ func TestStandingOrderImportNoticeDeliveryLockBusyIsRetryable(t *testing.T) {
 	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
 	root := reopenCLIImportRoot(t, rootPath)
 	defer func() { _ = root.Close() }()
-	file, err := root.OpenLockFile("agents/user", standingOrderNoticeDeliveryLockFile, 0o600)
+	file, err := root.OpenLockFile(fsq.AgentBase("", "user"), fsq.StandingOrderNoticeDeliveryLock, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,10 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const (
-	standingOrderNoticeDeliveryLockFile = ".standing-order-notice-delivery.lock"
-	standingOrderNoticeDeliveryLockWait = 750 * time.Millisecond
-)
+const standingOrderNoticeDeliveryLockWait = 750 * time.Millisecond
 
 var standingOrderNoticeDeliveryHookForTest func()
 
@@ -196,7 +193,7 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 		return 0, err
 	}
 	defer func() { _ = source.Close() }()
-	file, err := source.OpenLockFile("agents/user", standingOrderNoticeDeliveryLockFile, 0o600)
+	file, err := source.OpenLockFile(fsq.AgentBase("", thread.HumanHandle), fsq.StandingOrderNoticeDeliveryLock, 0o600)
 	if err != nil {
 		return 0, err
 	}
@@ -221,6 +218,22 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 			if standingOrderNoticeDeliveryHookForTest != nil {
 				standingOrderNoticeDeliveryHookForTest()
 			}
+			if notice.action == "add" {
+				_, lifecycle, err := instruction.Project(source, "", plan.Records[notice.recordIndex].CanonicalID)
+				if err != nil {
+					return err
+				}
+				if lifecycle.State == instruction.StateWithdrawn {
+					continue
+				}
+			}
+			sendAt := time.Now().UTC()
+			_, suffix, found := strings.Cut(notice.message.Header.ID, "_import_")
+			if !found {
+				return fmt.Errorf("notice %s has no import identity", notice.message.Header.ID)
+			}
+			notice.message.Header.ID = sendAt.Format(fsq.IDStampLayout) + "_import_" + suffix
+			notice.message.Header.Created = sendAt.Format(time.RFC3339Nano)
 			if err := sendStandingOrderNotice(rootPath, notice); err != nil {
 				stored, committed, checkErr := standingOrderNoticeCommitted(rootPath, notice)
 				if checkErr != nil {
