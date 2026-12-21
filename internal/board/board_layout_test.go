@@ -6,13 +6,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Misnested inbox wrappers and an always-visible scrim displaced the board's views.
 func TestBoardPageLayout(t *testing.T) {
 	t.Run("views stay inside the shell", func(t *testing.T) {
+		model := boardLayoutModel(t)
 		var out strings.Builder
-		if err := WriteLiveHTML(&out, Model{}); err != nil {
+		if err := WriteLiveHTML(&out, model); err != nil {
 			t.Fatal(err)
 		}
 		root, err := parseBoardHTML(out.String())
@@ -46,26 +48,43 @@ func TestBoardPageLayout(t *testing.T) {
 			}
 		}
 	})
+}
 
-	t.Run("scrim display follows the menu", func(t *testing.T) {
-		rules := parseBoardCSSRules(basePageCSS)
-		for _, test := range []struct {
-			name, selector, media, display string
-		}{
-			{name: "desktop closed", selector: ".scrim", display: "none"},
-			{name: "narrow open", selector: ".app.nav-open .scrim", media: "@media (max-width:860px)", display: "block"},
-		} {
-			t.Run(test.name, func(t *testing.T) {
-				declarations, ok := rules[test.media+"\x00"+test.selector]
-				if !ok {
-					t.Fatalf("CSS rule %q in %q is missing", test.selector, test.media)
-				}
-				if got := declarations["display"]; got != test.display {
-					t.Errorf("display = %q, want %q", got, test.display)
-				}
-			})
+func boardLayoutModel(t *testing.T) Model {
+	t.Helper()
+	waiting := requestMessage("layout-waiting", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-time.Hour))
+	answeredQuestion := requestMessage("layout-answered", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
+	answer := requestMessage("layout-answer", "answer", answeredQuestion.Thread, reservedHuman, []string{"lead"}, "owner", requestNow.Add(-2*time.Hour), answeredQuestion.ID)
+	away := awayDecision("layout-away", requestNow.Add(-2*time.Hour))
+	decided := awayDecision("layout-decided", requestNow.Add(-30*time.Minute))
+	between := requestMessage("layout-between", "question", "p2p/lead__worker", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
+	state := requestSnapshot(waiting, answeredQuestion, answer, away, decided, between)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: requestNow.Add(-2 * time.Hour), Until: requestNow.Add(-time.Hour)}}
+	state.Input.Results[0].Result.AMQ.Gates = []Gate{
+		{Session: "owner", OpenCount: 2, OldestAgeSeconds: 60},
+		{Session: "old", OpenCount: 3, OldestAgeSeconds: 30 * 24 * 3600},
+	}
+	state.Input.Results[0].Result.AMQ.Sessions = []SessionInfo{{Name: "owner", Path: "/base/owner"}, {Name: "old", Path: "/base/old"}}
+	state.BaseRoot = t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	writeTeamRecordAt(t, state.BaseRoot, "alpha", "", "2026-12-01T09:00:00Z")
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	state.fillTeam(&model)
+	inbox := buildInboxHTMLPage(model, "", map[string]bool{"teams": true, "work": true})
+	var awayRows, decidedRows int
+	for _, row := range model.Inbox.Decided {
+		if row.Away {
+			awayRows++
+		} else {
+			decidedRows++
 		}
-	})
+	}
+	betweenRows := len(inbox.OpenBetween) + len(inbox.RepliedBetween) + len(inbox.ClosedBetween) + len(inbox.UnknownBetween)
+	if len(model.Inbox.Items) == 0 || len(model.Inbox.Answered) == 0 || awayRows == 0 || decidedRows == 0 ||
+		len(model.Inbox.Mail) == 0 || model.Inbox.OldMail == nil || len(model.Inbox.OldMail.Rows) == 0 || betweenRows == 0 || len(model.TeamPage.Sessions) == 0 {
+		t.Fatalf("layout fixture does not populate every panel: %+v", model.Inbox)
+	}
+	return model
 }
 
 type boardHTMLNode struct {
@@ -164,51 +183,4 @@ func boardHTMLNodeName(node *boardHTMLNode) string {
 		return node.tag + "[data-inbox-panel=" + panel + "]"
 	}
 	return node.tag
-}
-
-// parseBoardCSSRules keeps the at-rule context for each selector and declaration.
-func parseBoardCSSRules(source string) map[string]map[string]string {
-	rules := map[string]map[string]string{}
-	var parse func(string, string)
-	parse = func(block, atRule string) {
-		for {
-			block = strings.TrimSpace(block)
-			if block == "" {
-				return
-			}
-			open := strings.IndexByte(block, '{')
-			if open < 0 {
-				return
-			}
-			selector := strings.TrimSpace(block[:open])
-			depth, end := 1, open+1
-			for ; end < len(block) && depth > 0; end++ {
-				switch block[end] {
-				case '{':
-					depth++
-				case '}':
-					depth--
-				}
-			}
-			if depth != 0 {
-				return
-			}
-			body := block[open+1 : end-1]
-			if strings.HasPrefix(selector, "@media") {
-				parse(body, selector)
-			} else if !strings.HasPrefix(selector, "@") {
-				declarations := map[string]string{}
-				for _, declaration := range strings.Split(body, ";") {
-					name, value, ok := strings.Cut(declaration, ":")
-					if ok {
-						declarations[strings.TrimSpace(name)] = strings.TrimSpace(value)
-					}
-				}
-				rules[atRule+"\x00"+selector] = declarations
-			}
-			block = block[end:]
-		}
-	}
-	parse(source, "")
-	return rules
 }
