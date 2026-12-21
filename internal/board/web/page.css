@@ -525,7 +525,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .cost-table .cell-cost { font-family: var(--font-ui); font-weight: 500; font-variant-numeric: tabular-nums; }
 .cost-table thead { background: var(--surface); }
 .cost-table .num { text-align: right; white-space: nowrap; }
-.cost-table thead .num { white-space: normal; }
+.cost-table thead .num, .cost-table .num.num-wrap { white-space: normal; }
 .cost-table tr.is-other > * { color: var(--muted); font-weight: 400; }
 .share { display: inline-grid; gap: .3125rem; width: 5.5rem; }
 .share-bar { display: block; width: 100%; height: .25rem; background: var(--subtle); }

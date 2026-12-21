@@ -750,3 +750,165 @@ func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
 	}
 	t.Fatalf("missing model-error problem: %+v", problems)
 }
+
+func TestPerSeatCacheWriteTTLSplitAcrossFaces(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	claudeHome := t.TempDir()
+	piHome := t.TempDir()
+
+	writeFile := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const (
+		sidSplit    = "aaaaaaaa-0000-4000-8000-000000000011"
+		sidUnknown  = "aaaaaaaa-0000-4000-8000-000000000012"
+		sidUnpriced = "aaaaaaaa-0000-4000-8000-000000000013"
+		sidPi       = "01a0bb0f-e4c5-7252-9ab1-9528fe62bd15"
+	)
+
+	// Seat 1 (claude): explicit 400K 5m ($2.00) + 600K 1h ($4.80) on claude-opus-5-5.
+	// Regression (PR #2823 r1): mixing priced and unpriced 5m events on one seat must
+	// surface "+ 600.0K not priced" instead of understating the 5m bucket cost.
+	writeFile(filepath.Join(claudeHome, "projects", "-work-demo", sidSplit+".jsonl"),
+		`{"type":"assistant","timestamp":"2026-12-08T11:00:00.000Z","sessionId":"`+sidSplit+`","cwd":"/work/demo","version":"2.1.300","message":{"id":"m_split","model":"claude-opus-5-5","usage":{"input_tokens":100000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":400000,"ephemeral_1h_input_tokens":600000},"cache_read_input_tokens":5000000,"output_tokens":50000}}}`+"\n"+
+			`{"type":"assistant","timestamp":"2026-12-08T11:02:00.000Z","sessionId":"`+sidSplit+`","cwd":"/work/demo","version":"2.1.300","message":{"id":"m_split_unp","model":"custom-unpriced-model","usage":{"input_tokens":0,"cache_creation_input_tokens":600000,"cache_creation":{"ephemeral_5m_input_tokens":600000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":0}}}`+"\n")
+	// Seat 2 (claude): cache_creation omitted -> unknown TTL coverage (250K).
+	writeFile(filepath.Join(claudeHome, "projects", "-work-demo", sidUnknown+".jsonl"),
+		`{"type":"assistant","timestamp":"2026-12-08T11:05:00.000Z","sessionId":"`+sidUnknown+`","cwd":"/work/demo","version":"2.1.300","message":{"id":"m_unk","model":"claude-opus-5-5","usage":{"input_tokens":10000,"cache_creation_input_tokens":250000,"cache_read_input_tokens":0,"output_tokens":1000}}}`+"\n")
+	// Seat 3 (claude): unpriced model with explicit 5m cache writes -> never $0.00.
+	writeFile(filepath.Join(claudeHome, "projects", "-work-demo", sidUnpriced+".jsonl"),
+		`{"type":"assistant","timestamp":"2026-12-08T11:10:00.000Z","sessionId":"`+sidUnpriced+`","cwd":"/work/demo","version":"2.1.300","message":{"id":"m_unp","model":"custom-unpriced-model","usage":{"input_tokens":1000,"cache_creation_input_tokens":200000,"cache_creation":{"ephemeral_5m_input_tokens":200000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1000}}}`+"\n")
+	// Seat 4 (pi): provider-billed recorded cost ($3.00) + cacheWrite1h only.
+	// Regression (PR #2823 r1): pi records only cacheWrite1h, so the 400K remainder
+	// must go to cache_write_unknown_ttl and never be inferred as 5m.
+	writeFile(filepath.Join(piHome, "agent", "sessions", "--work-demo--", "2026-12-08T11-00-00-000Z_"+sidPi+".jsonl"),
+		`{"type":"session","version":3,"id":"`+sidPi+`","timestamp":"2026-12-08T11:00:00.000Z","cwd":"/work/demo"}`+"\n"+
+			`{"type":"message","id":"m_pi","timestamp":"2026-12-08T11:20:00.000Z","message":{"role":"assistant","model":"claude-opus-5-5","usage":{"input":100000,"output":50000,"cacheRead":200000,"cacheWrite":1000000,"cacheWrite1h":600000,"cost":{"total":3.0,"totalFromProvider":true}}}}`+"\n")
+
+	mapping := usage.Mapping{
+		{Harness: usage.Claude, ID: sidSplit}:    {Session: "s1", Handle: "alpha"},
+		{Harness: usage.Claude, ID: sidUnknown}:  {Session: "s1", Handle: "beta"},
+		{Harness: usage.Claude, ID: sidUnpriced}: {Session: "s1", Handle: "gamma"},
+		{Harness: usage.Pi, ID: sidPi}:           {Session: "s1", Handle: "epsilon"},
+	}
+	cfg := usage.DefaultConfig(claudeHome)
+	cfg.Homes = map[string][]string{usage.Claude: {claudeHome}, usage.Pi: {piHome}}
+	rep := usage.Read(cfg, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt: now,
+		labelKey:    testLabelKey,
+		Roster: []RosterSession{{
+			Session: "s1",
+			Agents: []RosterAgent{
+				{RosterEntry: RosterEntry{Session: "s1", Handle: "alpha", ValidHandle: true}},
+				{RosterEntry: RosterEntry{Session: "s1", Handle: "beta", ValidHandle: true}},
+				{RosterEntry: RosterEntry{Session: "s1", Handle: "gamma", ValidHandle: true}},
+				{RosterEntry: RosterEntry{Session: "s1", Handle: "epsilon", ValidHandle: true}},
+			},
+		}},
+	}, rep, mapping)
+
+	// 1. JSON face (through publicUsageView allow-list).
+	pub := publicUsageView(testLabelKey, m.Usage)
+	byHandle := map[string]Usage{}
+	for _, a := range pub.Accounts {
+		for _, w := range a.Workers {
+			row, ok := windowOf(w.Usage, usage.Window7d)
+			if !ok {
+				t.Fatalf("worker %s missing 7d window", w.Handle)
+			}
+			byHandle[w.Handle] = row
+		}
+	}
+	alpha := byHandle["alpha"]
+	if alpha.CacheWrite != 1_600_000 || alpha.CacheWrite5m != 1_000_000 || alpha.CacheWrite1h != 600_000 || alpha.CacheWriteUnknownTTL != 0 || alpha.CacheWrite5mUnpriced != 600_000 {
+		t.Fatalf("alpha split = %+v", alpha)
+	}
+	if alpha.CacheWrite5mListPriceUSD == nil || *alpha.CacheWrite5mListPriceUSD != 2.0 || alpha.CacheWrite1hListPriceUSD == nil || *alpha.CacheWrite1hListPriceUSD != 4.8 {
+		t.Fatalf("alpha split USD = 5m:%v 1h:%v; want 2.0 / 4.8", alpha.CacheWrite5mListPriceUSD, alpha.CacheWrite1hListPriceUSD)
+	}
+	beta := byHandle["beta"]
+	if beta.CacheWrite != 250_000 || beta.CacheWrite5m != 0 || beta.CacheWrite1h != 0 || beta.CacheWriteUnknownTTL != 250_000 || beta.CacheWrite5mListPriceUSD != nil {
+		t.Fatalf("beta unknown TTL = %+v", beta)
+	}
+	gamma := byHandle["gamma"]
+	if gamma.CacheWrite5m != 200_000 || gamma.CacheWrite5mListPriceUSD != nil || gamma.CacheWrite5mUnpriced != 200_000 || gamma.Unpriced == 0 {
+		t.Fatalf("gamma unpriced split = %+v", gamma)
+	}
+	epsilon := byHandle["epsilon"]
+	if epsilon.CacheWrite5m != 0 || epsilon.CacheWrite1h != 600_000 || epsilon.CacheWriteUnknownTTL != 400_000 || epsilon.CacheWrite5mListPriceUSD != nil || epsilon.CacheWrite1hListPriceUSD == nil || *epsilon.CacheWrite1hListPriceUSD != 4.8 {
+		t.Fatalf("epsilon list-price split = %+v", epsilon)
+	}
+	// Regression (PR #2823 r1): pre-split stored snapshots must conserve
+	// cache_write via cache_write_unknown_ttl in public JSON.
+	legacyPub := publicUsageView(testLabelKey, &UsageView{Fleet: []Usage{{Window: usage.Window7d, CacheWrite: 500}}})
+	if got := legacyPub.Fleet[0]; got.CacheWrite5m != 0 || got.CacheWrite1h != 0 || got.CacheWriteUnknownTTL != 500 {
+		t.Fatalf("legacy snapshot publicUsage = %+v; want cache_write_unknown_ttl=500", got)
+	}
+	rawJSON, err := json.Marshal(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"cache_write":1600000`, `"cache_write_5m":1000000`, `"cache_write_1h":600000`, `"cache_write_unknown_ttl":400000`, `"cache_write_5m_list_price_usd":2`, `"cache_write_1h_list_price_usd":4.8`, `"cache_write_5m_unpriced_tokens":600000`} {
+		if !strings.Contains(string(rawJSON), key) {
+			t.Errorf("JSON missing %s:\n%s", key, rawJSON)
+		}
+	}
+
+	// 2. Text face.
+	var txt strings.Builder
+	writeUsage(&txt, m)
+	for _, want := range []string{
+		"cache writes by seat, 7 d:",
+		"alpha 5m 1.0M ($2.00 + 600.0K not priced) · 1h 600.0K ($4.80)",
+		"beta unknown TTL 250.0K",
+		"gamma 5m 200.0K (not priced)",
+		"epsilon 1h 600.0K ($4.80 list price) · unknown TTL 400.0K",
+	} {
+		if !strings.Contains(txt.String(), want) {
+			t.Errorf("text missing %q:\n%s", want, txt.String())
+		}
+	}
+
+	// 3. Web face (shared projection + rendered HTML).
+	page := buildCostPage(m.Usage, now)
+	rowByName := map[string]pageCostRow{}
+	for _, r := range page.Seats {
+		rowByName[r.Name] = r
+	}
+	if rowByName["alpha"].CacheWrites != "5m 1.0M ($2.00 + 600.0K not priced) · 1h 600.0K ($4.80)" {
+		t.Errorf("web alpha CacheWrites = %q", rowByName["alpha"].CacheWrites)
+	}
+	if rowByName["beta"].CacheWrites != "unknown TTL 250.0K" {
+		t.Errorf("web beta CacheWrites = %q", rowByName["beta"].CacheWrites)
+	}
+	if rowByName["gamma"].CacheWrites != "5m 200.0K (not priced)" {
+		t.Errorf("web gamma CacheWrites = %q", rowByName["gamma"].CacheWrites)
+	}
+	if rowByName["epsilon"].CacheWrites != "1h 600.0K ($4.80 list price) · unknown TTL 400.0K" {
+		t.Errorf("web epsilon CacheWrites = %q", rowByName["epsilon"].CacheWrites)
+	}
+	var htmlBuf strings.Builder
+	if err := WriteHTML(&htmlBuf, m, ""); err != nil {
+		t.Fatalf("WriteHTML() error = %v", err)
+	}
+	html := htmlBuf.String()
+	for _, want := range []string{
+		"Cache writes (5m / 1h)",
+		"5m 1.0M ($2.00 &#43; 600.0K not priced) · 1h 600.0K ($4.80)",
+		"unknown TTL 250.0K",
+		"5m 200.0K (not priced)",
+		"1h 600.0K ($4.80 list price) · unknown TTL 400.0K",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML missing %q", want)
+		}
+	}
+}
