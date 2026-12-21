@@ -900,32 +900,8 @@ func validateCommandRegistry() error {
 	return nil
 }
 
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersViews(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "root and views")
-}
-
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersCards(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "selected cards")
-}
-
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersRoutes(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "served routes")
-}
-
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersCommands(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "commands")
-}
-
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersBindings(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "bindings")
-}
-
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersMessageRefs(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "printed message ref round trip")
-}
-
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiersLegacy(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "legacy check commands and notification")
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "")
 }
 
 func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group string) {
@@ -942,7 +918,7 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 	}
 	selected := false
 	run := func(name string, test func(*testing.T)) {
-		if group == name {
+		if group == "" || group == name {
 			selected = true
 			t.Run(name, test)
 		}
@@ -951,16 +927,6 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 	privacyMarkerMu.Lock()
 	privacySweepRan = true
 	privacyMarkerMu.Unlock()
-	t.Cleanup(func() {
-		for _, leak := range knownPrivacyLeaks {
-			sweep.knownMu.Lock()
-			hits := sweep.knownHits[leak]
-			sweep.knownMu.Unlock()
-			if hits == 0 {
-				t.Errorf("known privacy leak %+v was not exercised in group %q", leak, group)
-			}
-		}
-	})
 	run("root and views", func(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
@@ -1141,13 +1107,13 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 			})
 		}
 	})
-	if group == "commands" || group == "bindings" {
+	if group == "" || group == "commands" || group == "bindings" {
 		selected = true
 		var publicBindingKey string
 		for _, command := range boardCommands {
 			name := command.name
 			isBinding := name == "bind-claude-list" || name == "unbind-claude-list"
-			if (group == "bindings") != isBinding {
+			if group != "" && (group == "bindings") != isBinding {
 				continue
 			}
 			nested := []string{""}

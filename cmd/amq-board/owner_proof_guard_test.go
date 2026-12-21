@@ -42,10 +42,8 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 	}
 }
 
-func testBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T, identityIndices ...int) {
-	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, identityIndices, 0, 8)
-}
-func testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t *testing.T, identityIndices []int, firstCommand, lastCommand int) {
+func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
+	t.Parallel()
 	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
@@ -90,16 +88,10 @@ func testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t *testing.T, identity
 		return -1, ""
 	}
 	identities := boardOwnerIdentities(fixture.store.BaseRoot)
-	selected := identities
-	if identityIndices != nil {
-		selected = make([]boardOwnerIdentity, 0, len(identityIndices))
-		for _, index := range identityIndices {
-			selected = append(selected, identities[index])
-		}
-	}
-	for _, identity := range selected {
-		for _, command := range commands[firstCommand:lastCommand] {
+	for _, identity := range identities {
+		for _, command := range commands {
 			t.Run(identity.name+"/"+command.name, func(t *testing.T) {
+				t.Parallel()
 				freshHome := t.TempDir()
 				before := boardOwnerTreeDigest(t, base)
 				beforeHome := boardOwnerTreeDigest(t, freshHome)
@@ -401,41 +393,4 @@ func boardOwnerTreeDigest(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
-}
-
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityCoderPin(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, []int{0}, 0, 7)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityCoderPinRetro(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentityRange(t, []int{0}, 7, 8)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityEmptyPin(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 1)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityNoncanonicalAndClaude(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 2, 3)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityClaudeChildren(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 4, 5)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityAgentMarkers(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 6, 7)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityPiAndAgentPin(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 8, 9)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentityManaged(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 10, 11)
-}
-func TestBoardOwnerCommandsEnforceOwnerProofIdentitySessionRoot(t *testing.T) {
-	t.Parallel()
-	testBoardOwnerCommandsEnforceOwnerProofIdentity(t, 12)
 }
