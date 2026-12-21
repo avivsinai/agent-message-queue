@@ -6,7 +6,20 @@
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
     "Snapshot.AwayPeriods",
-    "TeamSessionPage.Closed"
+    "TeamSessionPage.Closed",
+    "NewTeamView.WriterAvailable",
+    "NewTeamView.WriterReason",
+    "NewTeamView.SeatTypes",
+    "NewTeamView.MaxFollowers",
+    "NewTeamView.WriterRepositories",
+    "newTeamWriterRepository.Name",
+    "newTeamWriterRepository.DefaultHarness",
+    "newTeamWriterRepository.DefaultModel",
+    "newTeamWriterRepository.DefaultCoders",
+    "newTeamWriterRepository.Launchers",
+    "newTeamWriterRepository.Harnesses",
+    "newTeamHarness.Harness",
+    "newTeamHarness.Models"
   ],
   "paths": {
     "InboxTriage.Label": true,
