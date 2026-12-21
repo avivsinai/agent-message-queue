@@ -138,11 +138,7 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 	if err != nil {
 		return "", codexFileIdentity{}, err
 	}
-	candidates := codexCandidateRolloutHolders(parents, owned)
-	pids := make([]int, 0, len(candidates))
-	for pid := range candidates {
-		pids = append(pids, pid)
-	}
+	pids := codexCandidateRolloutHolders(parents, owned)
 	rollouts, err := codexStableProcessRollouts(ctx, 0, pids, false)
 	if err != nil {
 		return "", codexFileIdentity{}, err
@@ -155,8 +151,8 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 	return path, identity, nil
 }
 
-func codexCandidateRolloutHolders(parents map[int]int, owned map[int]bool) map[int]wakeProcessInfo {
-	candidates := make(map[int]wakeProcessInfo)
+func codexCandidateRolloutHolders(parents map[int]int, owned map[int]bool) []int {
+	var candidates []int
 	for pid := range parents {
 		if owned[pid] {
 			continue
@@ -171,7 +167,7 @@ func codexCandidateRolloutHolders(parents map[int]int, owned map[int]bool) map[i
 		}
 		name = strings.ToLower(filepath.Base(name))
 		if name == "codex" || name == "node" || name == "nodejs" {
-			candidates[pid] = info
+			candidates = append(candidates, pid)
 		}
 	}
 	return candidates

@@ -6,11 +6,30 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	edge "github.com/avivsinai/agent-message-queue/usage/edge"
 )
+
+// historyIdentityCountingStore counts record reads without changing identities.
+type historyIdentityCountingStore struct {
+	edge.HistoryPersistence
+	loads int
+}
+
+func (s *historyIdentityCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	return s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
+}
+
+func (s *historyIdentityCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.loads++
+	return s.HistoryPersistence.LoadRecord(path)
+}
 
 // TestHistoryIncrementalMatchesFullView protects the incremental contract: the
 // view an incremental pass publishes is byte-identical to a fresh full merge.
@@ -25,6 +44,10 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		name   string
 		change func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord)
 		fast   bool
+		// restoreMtime rewrites this record's current mtime back to its
+		// pre-change value while leaving the other record changed.
+		restoreMtime string
+		remove       string
 	}
 	type spliceCheck struct {
 		name    string
@@ -38,9 +61,11 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		want []HistoryBucket
 	}
 	cases := []struct {
-		name    string
-		initial []edge.HistoryRecord
-		steps   []step
+		name             string
+		settle           bool
+		settleAfterMerge bool
+		initial          []edge.HistoryRecord
+		steps            []step
 		// splices exercises observed splice defects independently of a merge.
 		splices []spliceCheck
 		// fullRuns repeats the fresh full merge; every run must match.
@@ -48,6 +73,52 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		// wantCost, when set, is the total cost every step's view must show.
 		wantCost float64
 	}{
+		{
+			// Regression for the post-merge board audit: a rewritten record whose
+			// size and mtime were restored must not survive an incremental splice.
+			name:   "same stamp rewrite",
+			settle: true,
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/target.jsonl", "claude", "target", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/other.jsonl", "claude", "other", "claude-sonnet-4-6", 2, at, 30),
+			},
+			steps: []step{{name: "target rewrites with restored stamps", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				target, other := records["/work/target.jsonl"], records["/work/other.jsonl"]
+				target.Rows[0].Counts[0] = 21
+				other.Rows[0].Counts[0] = 31
+				save(*target, *other)
+			}, restoreMtime: "/work/target.jsonl"}},
+		},
+		{
+			// Review finding (NO-GO blocker 5): an identity captured inside the
+			// settle window must be read once more after the record settles.
+			name:             "unsettled identity is read once more",
+			settleAfterMerge: true,
+			initial: []edge.HistoryRecord{
+				mergeRecord("/work/fresh.jsonl", "claude", "fresh", "claude-sonnet-4-6", 1, at, 20),
+				mergeRecord("/work/changed.jsonl", "claude", "changed", "claude-sonnet-4-6", 2, at, 30),
+			},
+			steps: []step{{name: "unchanged fresh record and changed record", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				changed := records["/work/changed.jsonl"]
+				changed.Rows = append(changed.Rows, row(99, at+1, 2, 1))
+				save(*changed)
+			}}},
+		},
+		{
+			// Post-merge board audit: deleting a compact record without changing
+			// its index entry must not leave the deleted session in a splice.
+			name: "deleted record after commit",
+			initial: func() []edge.HistoryRecord {
+				gone := mergeRecord("/work/gone.jsonl", "claude", "gone", "claude-sonnet-4-6", 1, at, 20)
+				gone.File.Missing = true
+				return []edge.HistoryRecord{gone, mergeRecord("/work/live.jsonl", "claude", "live", "claude-sonnet-4-6", 2, at, 30)}
+			}(),
+			steps: []step{{name: "deleted record and changed live record", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+				live := records["/work/live.jsonl"]
+				live.Rows[0].Counts[0] = 31
+				save(*live)
+			}, remove: "/work/gone.jsonl"}},
+		},
 		{
 			// PR #2750 review: the splicer must authenticate the exact source,
 			// remove every old bucket for a replaced session, and preserve the
@@ -205,7 +276,8 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		{
 			// Review finding (NO-GO blocker 2): rows added by an incremental
 			// pass must be known to the next pass's duplicate guard.
-			name: "duplicate of a row added incrementally",
+			name:   "duplicate of a row added incrementally",
+			settle: true,
 			initial: []edge.HistoryRecord{
 				mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20),
 				mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30),
@@ -370,7 +442,15 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 					}
 				})
 			}
-			store := historyTestStore(t)
+			storeDir := filepath.Join(t.TempDir(), "usage")
+			root, err := usagecache.New(storeDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := root.History()
+			if err != nil {
+				t.Fatal(err)
+			}
 			streamStore := store.(interface {
 				edge.HistoryPersistence
 				SaveHistoryView([]byte) error
@@ -406,7 +486,16 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				}
 			}
 			save(tc.initial...)
-			merger := NewHistoryMerger(store)
+			if tc.settle {
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+			}
+			var countStore *historyIdentityCountingStore
+			historyStore := edge.HistoryPersistence(store)
+			if tc.settleAfterMerge {
+				countStore = &historyIdentityCountingStore{HistoryPersistence: store}
+				historyStore = countStore
+			}
+			merger := NewHistoryMerger(historyStore)
 			previous, err := merger.MergeListPrices(shipped)
 			if err != nil {
 				t.Fatal(err)
@@ -419,9 +508,42 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 			if err := streamStore.SaveHistoryView(previousJSON); err != nil {
 				t.Fatal(err)
 			}
+			if tc.settleAfterMerge {
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+			}
 			for _, st := range tc.steps {
+				oldFiles := make(map[string]edge.HistoryFile, len(files))
+				for path, file := range files {
+					oldFiles[path] = file
+				}
 				st.change(save, records)
+				if st.remove != "" {
+					name := filepath.Join(storeDir, "history-v1", fmt.Sprintf("%x.json", sha256.Sum256([]byte(st.remove))))
+					if err := os.Remove(name); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if st.restoreMtime != "" {
+					old := oldFiles[st.restoreMtime]
+					name := filepath.Join(storeDir, "history-v1", fmt.Sprintf("%x.json", sha256.Sum256([]byte(st.restoreMtime))))
+					if err := os.Chtimes(name, time.Unix(0, old.RecordMtimeNS), time.Unix(0, old.RecordMtimeNS)); err != nil {
+						t.Fatal(err)
+					}
+					files[st.restoreMtime] = old
+					if err := store.SaveIndex(edge.HistoryIndex{Revision: revision, Files: files}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.settle {
+					time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+				}
+				if countStore != nil {
+					countStore.loads = 0
+				}
 				fast, err := merger.PrepareIncrementalListPrices(shipped, previous.Stats.Revision)
+				if countStore != nil && countStore.loads != 2 {
+					t.Fatalf("%s preparation loads = %d, want unchanged settled and changed records", st.name, countStore.loads)
+				}
 				if err != nil {
 					t.Fatalf("%s preparation: %v", st.name, err)
 				}

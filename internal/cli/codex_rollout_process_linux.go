@@ -3,9 +3,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 )
 
 // A rollout discovery process may become non-dumpable after its executable
@@ -18,7 +20,7 @@ var readCodexRolloutProcessStat = func(pid int) ([]byte, error) {
 func codexStableRolloutHolder(pid int, before wakeProcessInfo) (bool, error) {
 	data, err := readCodexRolloutProcessStat(pid)
 	if err != nil {
-		if os.IsNotExist(err) || strings.Contains(err.Error(), "no such process") {
+		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
 			return false, nil
 		}
 		return false, err
@@ -30,7 +32,11 @@ func codexStableRolloutHolder(pid int, before wakeProcessInfo) (bool, error) {
 	if state == "Z" || state == "X" || flags&0x00000004 != 0 {
 		return false, nil
 	}
-	if after != before.StartToken || currentWakeBootID() != before.BootID {
+	bootID := currentWakeBootID()
+	if bootID == "" {
+		return false, errCodexThreadNotReady
+	}
+	if after != before.StartToken || bootID != before.BootID {
 		return false, nil
 	}
 	return true, nil

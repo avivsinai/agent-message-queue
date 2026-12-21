@@ -2,7 +2,9 @@ package board
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,9 +22,25 @@ const (
 )
 
 var (
-	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamAliasPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	newTeamModelPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamNamePattern    = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9\-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
+	newTeamNameExpression = regexp.MustCompile(newTeamNamePattern)
+	newTeamReservedNames  = makeNewTeamReservedNames()
 )
+
+func makeNewTeamReservedNames() map[string]string {
+	baseNames := fsq.BaseOwnsDirNames()
+	names := make(map[string]string, len(baseNames)+1)
+	for _, name := range append(baseNames, "collab") {
+		names[name] = newTeamReservedNameError(name)
+	}
+	return names
+}
+
+func newTeamReservedNameError(name string) string {
+	return fmt.Sprintf("team name %q is reserved", name)
+}
 
 // NormalizeTeamName derives the default name from a repository alias and
 // applies the same validation as an explicitly supplied team name.
@@ -57,17 +75,11 @@ func NormalizeTeamName(repositoryName string) (string, error) {
 
 // ValidateTeamName checks a normalized team name and identifies reserved aliases.
 func ValidateTeamName(name string) error {
-	if len(name) == 0 || len(name) > newTeamNameMaxBytes {
+	if !newTeamNameExpression.MatchString(name) {
 		return fmt.Errorf("invalid team name %q", name)
 	}
-	for i, r := range name {
-		valid := teamNameRune(r) && (r != '-' || i > 0 && i < len(name)-1)
-		if !valid {
-			return fmt.Errorf("invalid team name %q", name)
-		}
-	}
-	if name == "collab" || fsq.BaseOwnsDirName(name) {
-		return fmt.Errorf("team name %q is reserved", name)
+	if message, reserved := newTeamReservedNames[name]; reserved {
+		return errors.New(message)
 	}
 	return nil
 }
@@ -158,6 +170,8 @@ type NewTeamView struct {
 	MaxCoders         int                 `json:"max_coders"`
 	MissionCharacters int                 `json:"mission_max_characters"`
 	NameBytes         int                 `json:"name_max_bytes"`
+	NamePattern       string              `json:"name_pattern"`
+	ReservedNames     map[string]string   `json:"reserved_names"`
 	Repositories      []newTeamRepository `json:"repositories"`
 }
 
@@ -307,6 +321,7 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
+		NamePattern: newTeamNamePattern, ReservedNames: maps.Clone(newTeamReservedNames),
 		Repositories: []newTeamRepository{},
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
