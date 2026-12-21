@@ -203,6 +203,8 @@ func matchesSupportedTargets(dir, name string) bool {
 			ctx := build.Default
 			ctx.GOOS = goos
 			ctx.GOARCH = goarch
+			ctx.CgoEnabled = false
+			ctx.BuildTags = nil
 			ok, err := ctx.MatchFile(dir, name)
 			if err != nil || !ok {
 				return false
