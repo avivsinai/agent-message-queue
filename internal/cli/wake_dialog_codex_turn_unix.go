@@ -114,10 +114,6 @@ func codexEmbeddedStartupReady(marker wakeDialogMarker) bool {
 func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	parents, err := codexProcessParents(ctx)
-	if err != nil {
-		return "", codexFileIdentity{}, err
-	}
 	path, identity, launchRollouts, err := codexExactOpenRollout(ctx, marker.Launch.PID, marker.SessionID)
 	if err != nil || path == "" {
 		return "", codexFileIdentity{}, err
@@ -137,6 +133,10 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 			return "", codexFileIdentity{}, errCodexThreadNotReady
 		}
 		return path, identity, nil
+	}
+	parents, err := codexProcessParents(ctx)
+	if err != nil {
+		return "", codexFileIdentity{}, err
 	}
 	candidates := codexCandidateRolloutHolders(parents, owned)
 	pids := make([]int, 0, len(candidates))

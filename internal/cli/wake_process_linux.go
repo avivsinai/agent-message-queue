@@ -3,45 +3,39 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
-	"syscall"
 )
 
 func inspectWakeProcessPlatform(pid int) wakeProcessInfo {
-	info := wakeProcessInfo{PID: pid, Running: true}
+	info := wakeProcessInfo{PID: pid}
+	if !processAlive(pid) {
+		return info
+	}
+	info.Running = true
 
 	info.BootID = readWakeBootIDPlatform()
 
 	statPath := fmt.Sprintf("/proc/%d/stat", pid)
-	data, err := os.ReadFile(statPath)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-		info.Running = false
-		return info
-	}
-	if err != nil {
+	if data, err := os.ReadFile(statPath); err == nil {
+		if token, state, parseErr := linuxProcIdentity(string(data)); parseErr == nil {
+			if state == "Z" {
+				info.Running = false
+				return info
+			}
+			info.StartToken = token
+		} else {
+			info.InspectError = parseErr
+		}
+	} else {
 		info.InspectError = err
-		return info
-	}
-	token, state, parseErr := linuxProcIdentity(string(data))
-	if parseErr != nil {
-		info.InspectError = parseErr
-		return info
-	}
-	info.StartToken = token
-	if state == "Z" || state == "X" {
-		info.Running = false
-		return info
 	}
 
-	// Executable and argument metadata is supplementary. Process identity for
-	// rollout discovery comes from the stat start token and boot ID above: an
-	// exiting process can lose its exe link while its stat state is still R.
 	if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
 		info.Executable = exe
+	} else if info.InspectError == nil {
+		info.InspectError = err
 	}
 
 	if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil {
@@ -57,8 +51,7 @@ func linuxProcIdentity(stat string) (startToken string, state string, err error)
 		return "", "", fmt.Errorf("malformed proc stat")
 	}
 	fields := strings.Fields(stat[endComm+2:])
-	// fields[0] is stat field 3; flags is field 9 and starttime field 22.
-	const flagsIndex = 9 - 3
+	// fields[0] is stat field 3; starttime is field 22.
 	const startTimeIndex = 22 - 3
 	if len(fields) <= startTimeIndex {
 		return "", "", fmt.Errorf("proc stat missing starttime")
@@ -66,17 +59,7 @@ func linuxProcIdentity(stat string) (startToken string, state string, err error)
 	if len(fields[0]) != 1 {
 		return "", "", fmt.Errorf("proc stat has malformed state")
 	}
-	state = fields[0]
-	flags, flagsErr := strconv.ParseUint(fields[flagsIndex], 10, 64)
-	if flagsErr != nil {
-		return "", "", fmt.Errorf("proc stat has malformed flags: %w", flagsErr)
-	}
-	// PF_EXITING is set in do_exit before the sched state changes to X. Expose
-	// that single classification as X so callers do not mistake it for live.
-	if flags&0x4 != 0 {
-		state = "X"
-	}
-	return fields[startTimeIndex], state, nil
+	return fields[startTimeIndex], fields[0], nil
 }
 
 func splitProcCmdline(raw []byte) []string {
