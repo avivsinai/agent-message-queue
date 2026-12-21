@@ -25,8 +25,16 @@ type Usage struct {
 	In         int64     `json:"input"`
 	CacheRead  int64     `json:"cache_read"`
 	CacheWrite int64     `json:"cache_write"`
-	Out        int64     `json:"output"`
-	Fresh      int64     `json:"fresh"`
+	// CacheWrite5m, CacheWrite1h, and CacheWriteUnknownTTL partition
+	// CacheWrite by recorded cache lifetime while keeping CacheWrite as
+	// the full total.
+	CacheWrite5m             int64    `json:"cache_write_5m,omitempty"`
+	CacheWrite1h             int64    `json:"cache_write_1h,omitempty"`
+	CacheWriteUnknownTTL     int64    `json:"cache_write_unknown_ttl,omitempty"`
+	CacheWrite5mListPriceUSD *float64 `json:"cache_write_5m_list_price_usd,omitempty"`
+	CacheWrite1hListPriceUSD *float64 `json:"cache_write_1h_list_price_usd,omitempty"`
+	Out                      int64    `json:"output"`
+	Fresh                    int64    `json:"fresh"`
 	// CostUSD preserves the harness-supplied amount and kind when present,
 	// or the established table-derived amount otherwise.
 	CostUSD  *float64 `json:"cost_usd,omitempty"`
@@ -221,6 +229,8 @@ func publicUsage(row Usage) Usage {
 	return Usage{
 		Window: row.Window, WindowFrom: row.WindowFrom, WindowTo: row.WindowTo,
 		Label: row.Label, In: row.In, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+		CacheWrite5m: row.CacheWrite5m, CacheWrite1h: row.CacheWrite1h, CacheWriteUnknownTTL: row.CacheWriteUnknownTTL,
+		CacheWrite5mListPriceUSD: row.CacheWrite5mListPriceUSD, CacheWrite1hListPriceUSD: row.CacheWrite1hListPriceUSD,
 		Out: row.Out, Fresh: row.Fresh, CostUSD: row.CostUSD, CostKind: row.CostKind,
 		ListPriceUSD: row.ListPriceUSD, ListPriceKind: row.ListPriceKind,
 		Unpriced: row.Unpriced, ListPriceUnpriced: row.ListPriceUnpriced,
@@ -790,7 +800,10 @@ func (st *spendState) unknown() string {
 func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown string) Usage {
 	return Usage{
 		Window: w.name, WindowFrom: w.from.UTC(), WindowTo: w.to.UTC(), Label: w.label,
-		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite, Out: c.Out, Fresh: c.Fresh(),
+		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite,
+		CacheWrite5m: c.CacheWrite5m, CacheWrite1h: c.CacheWrite1h, CacheWriteUnknownTTL: c.CacheWriteUnknownTTL,
+		CacheWrite5mListPriceUSD: c.CacheWrite5mListPrice, CacheWrite1hListPriceUSD: c.CacheWrite1hListPrice,
+		Out: c.Out, Fresh: c.Fresh(),
 		CostUSD: c.Cost, CostKind: c.CostKind, ListPriceUSD: c.ListPrice, ListPriceKind: c.ListPriceKind,
 		Unpriced: c.Unpriced, ListPriceUnpriced: c.ListPriceUnpricedTokens(), AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
 	}
@@ -890,6 +903,11 @@ func sumUsage(a, b []Usage) []Usage {
 		x.In += y.In
 		x.CacheRead += y.CacheRead
 		x.CacheWrite += y.CacheWrite
+		x.CacheWrite5m += y.CacheWrite5m
+		x.CacheWrite1h += y.CacheWrite1h
+		x.CacheWriteUnknownTTL += y.CacheWriteUnknownTTL
+		x.CacheWrite5mListPriceUSD = addOptUSD(x.CacheWrite5mListPriceUSD, y.CacheWrite5mListPriceUSD)
+		x.CacheWrite1hListPriceUSD = addOptUSD(x.CacheWrite1hListPriceUSD, y.CacheWrite1hListPriceUSD)
 		x.Out += y.Out
 		x.Fresh += y.Fresh
 		x.Unpriced += y.Unpriced
@@ -932,6 +950,17 @@ func sumUsage(a, b []Usage) []Usage {
 		a[i] = x
 	}
 	return a
+}
+
+func addOptUSD(a, b *float64) *float64 {
+	if b == nil {
+		return a
+	}
+	sum := *b
+	if a != nil {
+		sum += *a
+	}
+	return &sum
 }
 
 func later(a, b time.Time) time.Time {

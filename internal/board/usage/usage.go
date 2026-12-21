@@ -137,9 +137,15 @@ func DefaultConfig(home string) Config {
 // Counts are one event's tokens, normalized: In is uncached input.
 type Counts struct {
 	In, CacheRead, CacheWrite, Out int64
+	// CacheWrite5m is the part of CacheWrite the harness recorded as
+	// 5-minute cache writes.
+	CacheWrite5m int64
 	// CacheWrite1h is the part of CacheWrite the harness recorded as
 	// 1-hour cache writes.
 	CacheWrite1h int64
+	// CacheWriteUnknownTTL is the part of CacheWrite whose cache-write TTL
+	// was not recorded by the harness.
+	CacheWriteUnknownTTL int64
 	// Cost is the harness-reported amount when present, or the established
 	// table-derived amount otherwise. Kind follows the selected figure.
 	Cost     *float64
@@ -147,6 +153,10 @@ type Counts struct {
 	// ListPrice is the independent table-derived public comparison figure.
 	ListPrice     *float64
 	ListPriceKind string
+	// CacheWrite5mListPrice and CacheWrite1hListPrice are the independent
+	// table-derived costs for the recorded 5m and 1h cache-write subsets.
+	CacheWrite5mListPrice *float64
+	CacheWrite1hListPrice *float64
 	// Unpriced retains its native meaning: tokens with neither a recorded
 	// cost nor a table price.
 	Unpriced int64
@@ -1381,11 +1391,44 @@ func (t *TurnClass) add(turn Turn) {
 	t.Counts = add(t.Counts, turn.Counts)
 }
 
+func splitCacheWrite(total int64, fiveMin, oneHour *int64) (w5m, w1h, wUnk int64) {
+	if total <= 0 {
+		return 0, 0, 0
+	}
+	switch {
+	case fiveMin == nil && oneHour == nil:
+		return 0, 0, total
+	case fiveMin != nil && oneHour != nil:
+		w1h = min(max(*oneHour, 0), total)
+		w5m = min(max(*fiveMin, 0), total-w1h)
+		return w5m, w1h, total - w5m - w1h
+	case oneHour != nil:
+		w1h = min(max(*oneHour, 0), total)
+		return total - w1h, w1h, 0
+	default:
+		w5m = min(max(*fiveMin, 0), total)
+		return w5m, 0, total - w5m
+	}
+}
+
+func addOptFloat(a, b *float64) *float64 {
+	if b == nil {
+		return a
+	}
+	sum := *b
+	if a != nil {
+		sum += *a
+	}
+	return &sum
+}
+
 func add(a, b Counts) Counts {
 	a.In += b.In
 	a.CacheRead += b.CacheRead
 	a.CacheWrite += b.CacheWrite
+	a.CacheWrite5m += b.CacheWrite5m
 	a.CacheWrite1h += b.CacheWrite1h
+	a.CacheWriteUnknownTTL += b.CacheWriteUnknownTTL
 	a.Out += b.Out
 	a.Unpriced += b.Unpriced
 	a.ListPriceUnpriced += b.ListPriceUnpriced
@@ -1405,6 +1448,8 @@ func add(a, b Counts) Counts {
 		a.ListPrice = &sum
 		a.ListPriceKind = mergeKind(a.ListPriceKind, b.ListPriceKind)
 	}
+	a.CacheWrite5mListPrice = addOptFloat(a.CacheWrite5mListPrice, b.CacheWrite5mListPrice)
+	a.CacheWrite1hListPrice = addOptFloat(a.CacheWrite1hListPrice, b.CacheWrite1hListPrice)
 	return a
 }
 

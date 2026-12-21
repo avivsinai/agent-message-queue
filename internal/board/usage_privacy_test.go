@@ -30,9 +30,13 @@ func fixtureNativeTranscriptPath() string {
 func fixtureUsageWithNativeIDs() *UsageView {
 	price := 1.5
 	at := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	cw5mUSD, cw1hUSD := 0.25, 0.5
 	rows := []Usage{{
 		Window: usage.Window7d, WindowFrom: at.Add(-time.Hour), WindowTo: at,
-		Label: "fixture window", In: 10, CacheRead: 11, CacheWrite: 12, Out: 13, Fresh: 14,
+		Label: "fixture window", In: 10, CacheRead: 11, CacheWrite: 12,
+		CacheWrite5m: 5, CacheWrite1h: 4, CacheWriteUnknownTTL: 3,
+		CacheWrite5mListPriceUSD: &cw5mUSD, CacheWrite1hListPriceUSD: &cw1hUSD,
+		Out: 13, Fresh: 14,
 		CostUSD: &price, CostKind: "measured", ListPriceUSD: &price, ListPriceKind: "table",
 		Unpriced: 15, ListPriceUnpriced: 16, AsOf: at, Partial: true, Unknown: "fixture gap",
 		LastContextTokens: 17, LastAt: at,

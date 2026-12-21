@@ -351,6 +351,14 @@ func (p Prices) price(ev event) (Counts, bool) {
 	cost := (float64(c.In)*r.Input + float64(c.CacheRead)*r.CacheRead + float64(c.CacheWrite-c.CacheWrite1h)*r.CacheWrite +
 		float64(c.CacheWrite1h)*r.CacheWrite1h + float64(c.Out)*r.Output) / 1e6
 	c.ListPrice, c.ListPriceKind = &cost, ListPrice
+	if c.CacheWrite5m > 0 {
+		v := float64(c.CacheWrite5m) * r.CacheWrite / 1e6
+		c.CacheWrite5mListPrice = &v
+	}
+	if c.CacheWrite1h > 0 {
+		v := float64(c.CacheWrite1h) * r.CacheWrite1h / 1e6
+		c.CacheWrite1hListPrice = &v
+	}
 	if c.Cost == nil {
 		native := cost
 		c.Cost, c.CostKind = &native, c.ListPriceKind
