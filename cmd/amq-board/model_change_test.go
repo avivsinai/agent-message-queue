@@ -261,7 +261,7 @@ func TestOwnerModelReplacementHTTPExplainsLiveProviderRefusal(t *testing.T) {
 	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
 		Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,
 		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model }}
+		Build: func(context.Context, board.FileConfig) board.Model { return f.model }}
 	f.handler = live.Handler("read", actionHost)
 	id := modelChangeTestID("444444444444")
 	body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus"}`, id)
