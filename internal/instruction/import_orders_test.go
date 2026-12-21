@@ -96,7 +96,7 @@ func TestStandingOrderImportFreshClosedCrashStaysSilent(t *testing.T) {
 	bundle := testStandingOrderBundle()
 	bundle.Records[0].State = "withdrawn"
 	bundle.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
-	reservedAt := time.Now().UTC()
+	reservedAt := time.Now().Add(-10 * time.Minute).UTC()
 	plan, err := PlanImportAt(fixture.root, bundle, reservedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestStandingOrderImportFreshClosedCrashStaysSilent(t *testing.T) {
 	if err := writeStandingOrderImportMessage(fixture.root, dir, record.message.Header.ID, record.data); err != nil {
 		t.Fatal(err)
 	}
-	// Review finding: a fresh closed import must stay silent when only its first write completes.
+	// Review finding: the standing-order import review found that a partial fresh closed write sent a withdrawal notice after a delayed resume or rerun.
 	resumed, err := PlanImportAt(fixture.root, bundle, reservedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +116,13 @@ func TestStandingOrderImportFreshClosedCrashStaysSilent(t *testing.T) {
 	}
 	if err := CommitImport(fixture.root, resumed); err != nil {
 		t.Fatal(err)
+	}
+	replayed, err := PlanImport(fixture.root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Records[0].noticeAction != "" {
+		t.Fatalf("fresh closed rerun notice = %q", replayed.Records[0].noticeAction)
 	}
 }
 

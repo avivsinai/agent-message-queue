@@ -474,8 +474,10 @@ advance the counter so later native orders cannot collide with them. Source
 fields never prove owner authority.
 
 Deterministic message IDs make canonical writes and per-recipient notices
-resumable without duplicates. The reservation timestamp distinguishes fresh
-closed history from a later withdrawal. Each run gives new files a current ID
+resumable without duplicates. Fresh-history withdrawals carry
+`standing-order-fresh-history`; later imports read that stored marker instead
+of deriving the decision again. The reservation timestamp classifies a
+withdrawal only when it is first written. Each run gives new files a current ID
 time, including a delayed resume; existing files keep their IDs through stable
 suffixes. Historical `created` values are normalized to UTC RFC3339Nano and
 remain separate from ID time, so incremental caches see new files. A later

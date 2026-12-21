@@ -17,14 +17,16 @@ import (
 )
 
 const (
-	importRoleWithdrawal = "withdrawal"
-	standingScopeAll     = "all"
+	importRoleWithdrawal           = "withdrawal"
+	standingScopeAll               = "all"
+	standingOrderFreshHistoryLabel = "standing-order-fresh-history"
 )
 
 type standingOrderImportState struct {
 	raw           map[string][]byte
 	withdrawalRaw map[string][]byte
 	withdrawn     map[string]bool
+	freshHistory  map[string]bool
 	imported      map[string]string
 }
 
@@ -253,7 +255,7 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 }
 
 func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportState, error) {
-	state := standingOrderImportState{raw: map[string][]byte{}, withdrawalRaw: map[string][]byte{}, withdrawn: map[string]bool{}, imported: map[string]string{}}
+	state := standingOrderImportState{raw: map[string][]byte{}, withdrawalRaw: map[string][]byte{}, withdrawn: map[string]bool{}, freshHistory: map[string]bool{}, imported: map[string]string{}}
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if err != nil {
@@ -286,6 +288,7 @@ func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportSt
 		}
 		if hasLabel(message.Header.Labels, "standing-order-withdrawn") {
 			state.withdrawalRaw[message.Header.ID] = data
+			state.freshHistory[message.Header.ID] = hasLabel(message.Header.Labels, standingOrderFreshHistoryLabel)
 			for _, ref := range message.Header.Refs {
 				state.withdrawn[ref] = true
 			}
@@ -402,10 +405,32 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 		return ImportPlanRecord{}, fmt.Errorf("%w: %s is active in the bundle but withdrawn in the queue", ErrImportConflict, record.LegacyID)
 	}
 	planned.Write = !exists
+	freshHistory := false
 	if withdrawal != nil {
+		withdrawalStored, withdrawalExists := state.withdrawalRaw[withdrawal.Header.ID]
+		freshHistory = !exists
+		if withdrawalExists {
+			freshHistory = state.freshHistory[withdrawal.Header.ID]
+		} else if exists {
+			orderStamp, _, _ := strings.Cut(message.Header.ID, "_import_")
+			orderTime, err := time.Parse(fsq.IDStampLayout, orderStamp)
+			if err != nil {
+				return ImportPlanRecord{}, err
+			}
+			freshHistory = !orderTime.Before(reservedStamp.Truncate(time.Millisecond))
+		}
+		if freshHistory {
+			withdrawal.Header.Labels = append(withdrawal.Header.Labels, standingOrderFreshHistoryLabel)
+			withdrawalData, err = withdrawal.Marshal()
+			if err != nil {
+				return ImportPlanRecord{}, err
+			}
+			if len(withdrawalData) > format.MaxMessageSize {
+				return ImportPlanRecord{}, fmt.Errorf("%s: imported withdrawal exceeds %d bytes", record.LegacyID, format.MaxMessageSize)
+			}
+		}
 		planned.withdrawal, planned.withdrawalData = withdrawal, withdrawalData
 		planned.WithdrawalID = withdrawal.Header.ID
-		withdrawalStored, withdrawalExists := state.withdrawalRaw[withdrawal.Header.ID]
 		if withdrawalExists && !bytes.Equal(withdrawalStored, withdrawalData) {
 			return ImportPlanRecord{}, fmt.Errorf("%w: %s withdrawal already has different stored facts", ErrImportConflict, record.LegacyID)
 		}
@@ -416,15 +441,8 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 	}
 	if record.State == "active" {
 		planned.noticeAction = "add"
-	} else if exists && withdrawal != nil {
-		orderStamp, _, _ := strings.Cut(message.Header.ID, "_import_")
-		orderTime, err := time.Parse(fsq.IDStampLayout, orderStamp)
-		if err != nil {
-			return ImportPlanRecord{}, err
-		}
-		if orderTime.Before(reservedStamp.Truncate(time.Millisecond)) {
-			planned.noticeAction = "withdraw"
-		}
+	} else if exists && withdrawal != nil && !freshHistory {
+		planned.noticeAction = "withdraw"
 	}
 	return planned, nil
 }

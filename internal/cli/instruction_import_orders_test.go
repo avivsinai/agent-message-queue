@@ -128,10 +128,29 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 		t.Fatal("withdrawal replay created a file or duplicate notice")
 	}
 
-	fresh := newCLIStandingOrderRoot(t)
-	runCLIStandingOrderImport(t, fresh, closedPath, closedDigest, false)
-	if got := standingOrderInboxMessages(t, fresh, "synthetic-lead"); got != 0 {
-		t.Fatalf("fresh closed history notices = %d, want 0", got)
+	// Review finding: the standing-order import review found that fresh closed history sent withdrawal notices again on rerun.
+	for _, test := range []struct {
+		name     string
+		snapshot string
+	}{
+		{name: "same closed snapshot"},
+		{name: "later closed snapshot", snapshot: "source-3"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fresh := newCLIStandingOrderRoot(t)
+			runCLIStandingOrderImport(t, fresh, closedPath, closedDigest, false)
+			beforeReplay := cliImportFileList(t, fresh)
+			replayPath, replayDigest := closedPath, closedDigest
+			if test.snapshot != "" {
+				later := bundle
+				later.Source.Snapshot = test.snapshot
+				replayPath, replayDigest = writeCLIStandingOrderBundle(t, later)
+			}
+			runCLIStandingOrderImport(t, fresh, replayPath, replayDigest, false)
+			if after := cliImportFileList(t, fresh); after != beforeReplay || standingOrderInboxMessages(t, fresh, "synthetic-lead") != 0 {
+				t.Fatal("fresh closed replay created a file, conflict, or withdrawal notice")
+			}
+		})
 	}
 }
 

@@ -235,9 +235,9 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 	return PlanImportAt(root, bundle, time.Now().UTC())
 }
 
-// PlanImportAt uses reservedStamp to distinguish fresh closed history from a
-// later withdrawal. New files get the current run's ID time; existing files keep
-// their IDs through their stable suffixes.
+// PlanImportAt uses reservedStamp only to classify a newly written withdrawal.
+// Stored withdrawals keep their fresh-history decision. New files get the
+// current run's ID time; existing files keep their IDs through stable suffixes.
 func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, reservedStamp time.Time) (ImportPlan, error) {
 	if reservedStamp.IsZero() {
 		return ImportPlan{}, errors.New("standing-order import timestamp is required")
