@@ -428,7 +428,12 @@ func writeNewTeam(b *strings.Builder, m Model) {
 	fmt.Fprintf(b, "Team name: 1-%d lowercase letters, digits, or internal hyphens.\n", view.NameBytes)
 	fmt.Fprintf(b, "Mission: required, up to %d characters. Coders: at most %d.\n", view.MissionCharacters, view.MaxCoders)
 	for _, repo := range view.Repositories {
-		fmt.Fprintf(b, "Repository %s · harness %s · lead model %s", repo.Name, repo.Harness, repo.LeadModel)
+		fmt.Fprintf(b, "Repository %s · harness %s", repo.Name, repo.Harness)
+		if repo.LeadModel == "" {
+			b.WriteString(" · lead model: choose one")
+		} else {
+			fmt.Fprintf(b, " · lead model %s", repo.LeadModel)
+		}
 		if repo.Base != "" {
 			fmt.Fprintf(b, " · base %s", repo.Base)
 		}

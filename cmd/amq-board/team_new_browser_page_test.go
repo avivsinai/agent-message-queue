@@ -57,11 +57,12 @@ func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	if preview.Reason != "" {
 		expected = append(expected, preview.Reason)
 	}
-	if len(preview.Authority) != 0 {
-		expected = append(expected, "Authority:")
-		for _, line := range preview.Authority {
-			expected = append(expected, "  "+line)
-		}
+	if len(preview.Authority) == 0 {
+		t.Fatal("producer Preview has no authority facts")
+	}
+	expected = append(expected, "Authority:")
+	for _, line := range preview.Authority {
+		expected = append(expected, "  "+line)
 	}
 	if len(preview.Seats[0].BypassArgs) == 0 {
 		t.Fatalf("producer Preview has no approval bypass: %+v", preview.Seats[0])

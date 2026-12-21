@@ -260,8 +260,9 @@ on claude, codex, agy, and pi when the repository configures their catalogs.
 Consultants remain available only through `amq team new`. The launcher choice
 comes from the repository's managed launcher preference. The form has no
 arbitrary executable, permission, or saved-default controls. **Recent and
-detected** uses the authenticated `GET /<token>/folders` endpoint. A configured folder selects its
-repository by name. An unconfigured folder shows the existing `amq-board team
+detected** uses the authenticated `GET /<token>/folders` endpoint. A configured
+folder selects its repository by name. An unconfigured folder shows the
+existing `amq-board team
 roots add <path> ...` guidance and never adds a root. Browser paths are
 presentation-only and never enter the launch payload. Its JSON response has
 `path`, optional `parent`, `repositories`, `folders`, and `truncated`.
@@ -275,17 +276,17 @@ hidden paths, `..`, outside paths, and escaping symlinks are refused. Internal
 symlinks must be relative. At 200 entries it reports `more folders not shown`
 without claiming an alphabetical prefix. Static HTML never calls the endpoint.
 
-It is available from the board page and from `--view newteam`
-when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
-`team.roots` is refused because repository roots and launch authority do not
-belong to untrusted repository configuration. Add a legacy root from an
-unpinned owner terminal with `amq-board team roots add <path> --name NAME
+It is available from the board page and from `--view newteam` when user-owned
+`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
+refused because repository roots and launch authority do not belong to
+untrusted repository configuration. Add a legacy root from an unpinned owner
+terminal with `amq-board team roots add <path> --name NAME
 --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
-[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
-root, appends `commands` to the launcher preference, and prints the lead model
-that New team uses. It preserves existing values and other roots, refuses
-invalid JSON and duplicate names or roots, and atomically updates only the
-user file. With no roots, New team prints this command form.
+[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git
+worktree root, appends `commands` to the launcher preference, and prints the
+lead model that New team uses. It preserves existing values and other roots,
+refuses invalid JSON and duplicate names or roots, and atomically updates only
+the user file. With no roots, New team prints this command form.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
@@ -361,16 +362,16 @@ or conflicting root pin gets HTTP 403 before mutation.
 Check and start prepares a read-only Preview. The form displays the returned
 project root, launcher, handles, models, executable identities, complete argv,
 worktrees, wrappers, reviewers, terminal-only facts, and computed authority
-without computing them. Start this team sends the exact confirmation envelope. A passkey is
-required when the prepared facts require one. A schema-2 team starts only with
-exact preview trust: the confirmed browser Start described above (signed when its
-facts require a passkey), or `amq team new`. Released tabs can still send
-schema-1 requests to the unchanged server route. Any other schema-2 request
-refuses before reservation, and a saved schema-2 action refuses to continue;
-only `amq team new --action-id <id>` resumes it, and a custom mission is given
-again with `--mission`. Before
-reserving the action, a read-only setup preview validates the project `.amqrc`
-root and an available managed launcher. An open, closed, or unreadable Team
+without computing them. Start this team sends the exact confirmation envelope.
+A passkey is required when the prepared facts require one. A schema-2 team
+starts only with exact preview trust: the confirmed browser Start described
+above (signed when its facts require a passkey), or `amq team new`. Released
+tabs can still send schema-1 requests to the unchanged server route. Any other
+schema-2 request refuses before reservation, and a saved schema-2 action
+refuses to continue; only `amq team new --action-id <id>` resumes it, and a
+custom mission is given again with `--mission`. Before reserving the action, a
+read-only setup preview validates the project `.amqrc` root and an available
+managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
 applies its own fleet through

@@ -398,16 +398,19 @@ func TestNewTeamContinuesRealLaunchChoice(t *testing.T) {
 	actionID := "A-01234567-fedcba098765"
 	program := newTeamJSFunction(t, pageJS, "signature", "    function issue") +
 		newTeamJSFunction(t, pageJS, "startPayload", "    function renderChoices") +
+		newTeamJSFunction(t, pageJS, "presentChoices", "    function startEnvelope") +
 		newTeamJSFunction(t, pageJS, "startEnvelope", "    async function requestStart") +
 		newTeamJSFunction(t, pageJS, "requestStart", "    function clearPrepared") +
 		newTeamJSFunction(t, pageJS, "chooseDecision", "    function update") + `
 var pending=false,pendingChoice=null,prepared=null,received=null,call=null;
 var value={name:"mixed",repository:"example",mission:"Read.",launcher:"ghostty",seats:[{type:"lead",harness:"claude",model:"claude-opus-5-5"}]};
-var actionID=` + strconv.Quote(actionID) + `;
+var actionID=` + strconv.Quote(actionID) + `,choiceID="sha256:1111111111111111111111111111111111111111111111111111111111111111";
 prepared={action_id:actionID,previewed_at:"2026-12-20T00:00:00Z",confirmation_digest:"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",request:signature(value)};
-pendingChoice={value:value,id:actionID,choices:[{action_id:"stale",allowed_decisions:["fresh_once","abort"]}]};
+if(!presentChoices(value,actionID,[{action_id:choiceID,kind:"stale_conversation_decision",reason_code:"stale_conversation",allowed_decisions:["fresh_once","abort"]}]))throw new Error("production choices rejected the pending launch fixture");
 var page={dataset:{writeToken:"fixture-writer"},querySelectorAll:function(){return [];}};
 function lockForm() {}
+function renderChoices() {}
+function showResult() {}
 function update() {}
 function receiveTeam(value,id,outcome) { received=outcome; }
 function markUncertain(value,id,text) { throw new Error(text); }
@@ -417,7 +420,7 @@ function fetch(path,options) {
 }
 (async function(){
   await chooseDecision(0,"fresh_once");
-  if (!call || call.body.item !== "stale" || call.body.option !== "fresh_once") throw new Error("launch decision was not submitted: "+JSON.stringify(call));
+  if (!call || call.body.item !== choiceID || call.body.option !== "fresh_once") throw new Error("launch decision was not submitted: "+JSON.stringify(call));
   if (call.body.action !== "team.create" || call.body.action_id !== actionID || call.body.payload !== startPayload(value)) throw new Error("decision did not continue the confirmed Start");
   if (!received || !received.ok) throw new Error("decision result was not received");
 })().catch(function(error){throw error;});

@@ -192,7 +192,9 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 			t.Fatalf("%s exposed a repository path", name)
 		}
 	}
-	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":""`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
+	// PR #2816 review: an unavailable default printed as an empty text field.
+	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(text.String(), "lead model: choose one") ||
+		!strings.Contains(string(fields), `"lead_model":""`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
 		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
 	}
 }
