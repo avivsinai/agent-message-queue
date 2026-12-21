@@ -154,15 +154,21 @@ func newTaskRecoverySweepForSources(t *testing.T, sources ...string) privacySwee
 		t.Fatal(err)
 	}
 	environment = append(environment, "AM_ME=user", "AMQ_NO_SELF_UPGRADE=1")
+	markers := map[string]string{
+		"native-task": "native-task", "claude-list": claudeList,
+		"codex-goal": "31111111-2222-4333-8444-555555555555", "codex-thread": "21111111-2222-4333-8444-555555555555",
+		"claude-home": claudeHome, "codex-home": codexHome,
+		"project-dir": projectDir, "actual-home": home,
+		"native-control": "\x1b",
+	}
+	// Go may allocate a three-digit temporary HOME suffix. Such a short
+	// substring is ordinary public content, not a private path marker.
+	if homeFolder := filepath.Base(home); len(homeFolder) >= 4 {
+		markers["home-folder"] = homeFolder
+	}
 	return privacySweep{
 		exe: buildPrivacyBoard(t.Context()), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{},
-		markers: map[string]string{
-			"native-task": "native-task", "claude-list": claudeList,
-			"codex-goal": "31111111-2222-4333-8444-555555555555", "codex-thread": "21111111-2222-4333-8444-555555555555",
-			"claude-home": claudeHome, "codex-home": codexHome,
-			"project-dir": projectDir, "actual-home": home,
-			"home-folder": filepath.Base(home), "native-control": "\x1b",
-		},
+		markers: markers,
 	}
 }
 
