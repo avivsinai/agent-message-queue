@@ -31,6 +31,9 @@ type historyPublisher struct {
 }
 
 func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
+	if snap.HasLegacyPass {
+		return
+	}
 	p.hasLast = true
 	p.lastRawHash = rawHash
 	p.lastPriceHash = priceHash
@@ -95,9 +98,6 @@ func loadHistoryView(store edge.HistoryViewPersistence) (*boardusage.HistoryView
 	if err != nil {
 		return nil, errors.New("history view is invalid")
 	}
-	if journal, journalErr := store.LoadJournal(); journalErr == nil {
-		view.Pass = journal.History
-	}
 	return &view, nil
 }
 
@@ -126,7 +126,7 @@ func historyPublicationCodes(pass *edge.HistoryPass, mergeErr, journalErr, viewE
 }
 
 func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardusage.HistoryViewSnapshot) bool {
-	if previous == nil || previous.Schema != next.Schema {
+	if previous == nil || previous.Schema != next.Schema || previous.HasLegacyPass {
 		return false
 	}
 	a, b := previous.Merge.Stats, next.Merge.Stats

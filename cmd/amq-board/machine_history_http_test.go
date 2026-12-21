@@ -88,6 +88,9 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if first == nil || first.CostUSD == nil || math.Abs(*first.CostUSD-0.86) > 1e-9 || first.IndexRevision != 42 {
 		t.Fatalf("first projected view = %+v", first)
 	}
+	if first.Pass.State != "complete" {
+		t.Fatalf("first served pass = %+v, want complete", first.Pass)
+	}
 	if len(first.Teams) != 2 {
 		t.Fatalf("declared teams did not reach the serving view: %+v", first.Teams)
 	}
@@ -128,8 +131,11 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if err := testHTTP.store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
 	}
-	_ = read()
-	if retained.Pass == journal.History || retained.Pass.State != "complete" {
+	updated := read()
+	if updated == nil || updated.Pass.State != "partial" || updated.Pass.FinishedAt == nil || !updated.Pass.FinishedAt.Equal(journal.History.FinishedAt) {
+		t.Fatalf("served pass did not reflect journal update: got=%+v want state=partial finished_at=%v", updated.Pass, journal.History.FinishedAt)
+	}
+	if retained.Pass != nil {
 		t.Fatalf("journal join mutated the retained snapshot: %+v", retained.Pass)
 	}
 	_ = read()

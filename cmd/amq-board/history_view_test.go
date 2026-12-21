@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -254,12 +255,18 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	store := testHTTP.store
 	readView := func() (*boardusage.HistoryViewSnapshot, bool, string) { return testHTTP.read(t) }
 	view := &testHTTP.view
-	first, unavailable, _ := readView()
+	first, unavailable, body := readView()
 	if first == nil || first.Merge.Stats.Revision != 42 || !first.Merge.Stats.Pending || !first.Merge.Stats.Full || unavailable || store.reads.Load() != 1 {
 		t.Fatalf("first valid view = %+v, unavailable=%t reads=%d", first, unavailable, store.reads.Load())
 	}
-	if first.Pass == nil || first.Pass.State != "partial" {
-		t.Fatalf("availability was lost: %+v", first.Pass)
+	if first.Pass != nil {
+		t.Fatalf("cached view snapshot carried a journal pass: %+v", first.Pass)
+	}
+	var payload struct {
+		MachineHistory *board.MachineHistory `json:"machine_history"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.MachineHistory == nil || payload.MachineHistory.Pass.State != "partial" {
+		t.Fatalf("availability was lost from served response: err=%v body=%s", err, body)
 	}
 	_, _, _ = readView()
 	if store.reads.Load() != 1 || store.stats.Load() < 2 {
@@ -315,42 +322,117 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	}
 }
 
-// Legacy embedded pass metadata is ignored. A later healthy publication
-// advances the served history window through the journal projection.
+// Legacy embedded pass metadata is ignored during decode and loadHistoryView
+// never joins the journal; serve owns the journal join and advances the served
+// history window to a healthy newer publication.
 func TestHistoryViewIgnoresLegacyPassAndProjectsJournalPass(t *testing.T) {
-	started := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	t.Parallel()
+	docTime := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	started := docTime.Add(time.Hour)
 	finished := started.Add(2 * time.Second)
-	legacy := []byte(`{"schema":1,"merge":{"Buckets":[],"Stats":{"Rows":0}},"pass":{"state":"complete","started_at":"2026-12-09T11:00:00Z","finished_at":"2026-12-09T11:00:01Z"},"source_time":"2026-12-09T12:00:00Z","error_codes":[]}`)
+	publishedAt := finished.Add(5 * time.Minute)
+	legacy := []byte(`{"schema":1,"merge":{"Buckets":[],"Stats":{"Rows":0}},"pass":{"state":"partial","started_at":"2026-12-09T11:00:00Z","finished_at":"2026-12-09T11:00:01Z"},"source_time":"2026-12-09T12:00:00Z","error_codes":[]}`)
 	view, err := boardusage.DecodeHistoryView(legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Pass != nil {
-		t.Fatalf("legacy pass survived decode: %+v", view.Pass)
+	if view.Pass != nil || !view.HasLegacyPass {
+		t.Fatalf("legacy decode = Pass:%+v HasLegacyPass:%t, want nil and true", view.Pass, view.HasLegacyPass)
 	}
-	root, err := usagecache.New(t.TempDir())
+	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+		return store, nil
+	})
+	if err := testHTTP.store.SaveHistoryView(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := testHTTP.store.SaveJournal(edge.Journal{
+		History:        &edge.HistoryPass{State: "complete", StartedAt: started, FinishedAt: finished},
+		HistoryPublish: &edge.HistoryPublishAttempt{At: publishedAt},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadHistoryView(testHTTP.store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, err := root.History()
-	if err != nil {
+	if loaded.Pass != nil {
+		t.Fatalf("loadHistoryView joined the journal: %+v", loaded.Pass)
+	}
+	*testHTTP.clock = publishedAt
+	served := readPublishedMachineHistory(t, testHTTP)
+	if served.Pass.State != "complete" || served.Pass.StartedAt == nil || !served.Pass.StartedAt.Equal(started) || served.Pass.FinishedAt == nil || !served.Pass.FinishedAt.Equal(finished) {
+		t.Fatalf("served legacy view did not project journal pass: %+v", served.Pass)
+	}
+	if served.To == nil || !served.To.Equal(publishedAt) || served.SourceTime == nil || !served.SourceTime.Equal(publishedAt) {
+		t.Fatalf("healthy publication did not advance served window: to=%v source_time=%v want %v", served.To, served.SourceTime, publishedAt)
+	}
+}
+
+// Regression for PR #2828 post-merge review finding 2: when only the journal
+// read fails, serve keeps the last good pass and publication together on the
+// valid document while still setting the failure flag; a failed document read
+// still drops the window anchor back to the document time.
+func TestServeHistoryJournalReadFailureKeepsLastGoodPassAndPublication(t *testing.T) {
+	t.Parallel()
+	var faultStore *historyCostErrorStore
+	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+		faultStore = &historyCostErrorStore{
+			HistoryViewPersistence: store,
+			journalErr:             errors.New("forced journal read failure"),
+		}
+		return faultStore, nil
+	})
+	docTime := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	pubTime := docTime.Add(10 * time.Hour)
+	if err := testHTTP.store.SaveJournal(edge.Journal{
+		History:        &edge.HistoryPass{State: "complete", StartedAt: pubTime.Add(-time.Second), FinishedAt: pubTime},
+		HistoryPublish: &edge.HistoryPublishAttempt{At: pubTime},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	store := history.(edge.HistoryViewPersistence)
-	if err := store.SaveHistoryView(legacy); err != nil {
+	*testHTTP.clock = pubTime
+	before := readPublishedMachineHistory(t, testHTTP)
+	if before.Stale || before.To == nil || !before.To.Equal(pubTime) || before.PublishedAgeSeconds == nil || *before.PublishedAgeSeconds != 0 || before.Pass.State != "complete" || before.Pass.FinishedAt == nil || !before.Pass.FinishedAt.Equal(pubTime) {
+		t.Fatalf("healthy idle state = %+v", before)
+	}
+
+	// Only the journal read fails at 22:01; view.json stays valid.
+	*testHTTP.clock = pubTime.Add(time.Minute)
+	faultStore.journalFailures = 1
+	afterJournalFail := readPublishedMachineHistory(t, testHTTP)
+	if afterJournalFail.To == nil || !afterJournalFail.To.Equal(pubTime) {
+		t.Fatalf("journal read failure moved window end to %v, want %v", afterJournalFail.To, pubTime)
+	}
+	if afterJournalFail.PublishedAgeSeconds == nil || *afterJournalFail.PublishedAgeSeconds != 60 {
+		t.Fatalf("journal read failure age = %v, want 60s", afterJournalFail.PublishedAgeSeconds)
+	}
+	if afterJournalFail.Pass.State != "complete" || afterJournalFail.Pass.FinishedAt == nil || !afterJournalFail.Pass.FinishedAt.Equal(pubTime) {
+		t.Fatalf("journal read failure dropped last good pass: %+v", afterJournalFail.Pass)
+	}
+	if !afterJournalFail.Stale || afterJournalFail.PublicationErrorCode != "cache_read" || !testHTTP.cache.historyUnavailable {
+		t.Fatalf("journal read failure did not set failure flag: stale=%t code=%q unavailable=%t", afterJournalFail.Stale, afterJournalFail.PublicationErrorCode, testHTTP.cache.historyUnavailable)
+	}
+
+	// Now corrupt the document itself while the journal is healthy again: the
+	// failed-document guard must still drop the anchor back to docTime (12:00).
+	*testHTTP.clock = pubTime.Add(2 * time.Minute)
+	if err := os.WriteFile(testHTTP.path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{
-		State: "complete", StartedAt: started, FinishedAt: finished,
-	}}); err != nil {
+	when := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(testHTTP.path, when, when); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := loadHistoryView(store)
-	if err != nil {
-		t.Fatal(err)
+	afterDocFail := readPublishedMachineHistory(t, testHTTP)
+	if afterDocFail.To == nil || !afterDocFail.To.Equal(docTime) {
+		t.Fatalf("document read failure kept advanced window %v, want %v", afterDocFail.To, docTime)
 	}
-	if loaded.Pass == nil || !loaded.Pass.StartedAt.Equal(started) || !loaded.Pass.FinishedAt.Equal(finished) {
-		t.Fatalf("journal pass not projected: %+v", loaded.Pass)
+	wantDocAge := int64(pubTime.Add(2*time.Minute).Sub(docTime) / time.Second)
+	if afterDocFail.PublishedAgeSeconds == nil || *afterDocFail.PublishedAgeSeconds != wantDocAge {
+		t.Fatalf("document read failure age = %v, want %ds", afterDocFail.PublishedAgeSeconds, wantDocAge)
+	}
+	if !afterDocFail.Stale || afterDocFail.PublicationErrorCode != "cache_read" {
+		t.Fatalf("document read failure flags: stale=%t code=%q", afterDocFail.Stale, afterDocFail.PublicationErrorCode)
 	}
 }
 
