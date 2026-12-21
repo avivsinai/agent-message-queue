@@ -68,12 +68,7 @@ func WriteStateFiles(root string, files []StateFile) error {
 			}
 			return primary
 		}
-		stageFlush := func(file *os.File) error {
-			if stateBatchFileSyncForTest != nil {
-				return stateBatchFileSyncForTest(file)
-			}
-			return syncFile(file)
-		}
+		stageFlush := func(file *os.File) error { return syncFile(file) }
 		if len(files) > 1 {
 			stageFlush = flushStateBatchFile
 		}

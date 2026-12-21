@@ -11,9 +11,6 @@ import (
 // stateBatchPlainFsyncForTest injects the raw Fsync result.
 var stateBatchPlainFsyncForTest func(int) error
 
-// stateBatchFileSyncForTest injects File.Sync for a one-file full flush.
-var stateBatchFileSyncForTest func(*os.File) error
-
 // flushStateBatchFile moves file data to the drive without the whole-drive
 // F_FULLFSYNC barrier. A multi-file directory barrier follows before publication.
 func flushStateBatchFile(file *os.File) error {

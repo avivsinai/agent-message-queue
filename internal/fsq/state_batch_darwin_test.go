@@ -91,17 +91,23 @@ func TestWriteStateFilesDarwinOneFileKeepsFullFlush(t *testing.T) {
 	syncDirPlatformFaultForTest = func() error { platformSyncs++; return nil }
 	defer func() { syncDirPlatformFaultForTest = previousSync }()
 	previousPlain := stateBatchPlainFsyncForTest
-	fullFlushes, plainFsyncs := 0, 0
+	plainFsyncs := 0
 	stateBatchPlainFsyncForTest = func(int) error { plainFsyncs++; return nil }
 	defer func() { stateBatchPlainFsyncForTest = previousPlain }()
-	previousFull := stateBatchFileSyncForTest
-	stateBatchFileSyncForTest = func(*os.File) error { fullFlushes++; return nil }
-	defer func() { stateBatchFileSyncForTest = previousFull }()
 	if err := WriteStateFiles(root, []StateFile{{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600}}); err != nil {
 		t.Fatal(err)
 	}
-	if fullFlushes != 1 || plainFsyncs != 0 || rawCalls != 0 || platformSyncs != 1 {
-		t.Fatalf("full flushes = %d, plain fsyncs = %d, raw calls = %d, platform syncs = %d; want 1, 0, 0, 1", fullFlushes, plainFsyncs, rawCalls, platformSyncs)
+	if plainFsyncs != 0 || rawCalls != 0 || platformSyncs != 1 {
+		t.Fatalf("plain fsyncs = %d, raw calls = %d, platform syncs = %d; want 0, 0, 1", plainFsyncs, rawCalls, platformSyncs)
+	}
+	fileSyncs := 0
+	SetPackageFileSyncFaultForTest(func() error { fileSyncs++; return nil })
+	defer SetPackageFileSyncFaultForTest(nil)
+	if err := WriteStateFiles(root, []StateFile{{Name: "evidence/two.json", Data: []byte("two"), Perm: 0o600}}); err != nil {
+		t.Fatal(err)
+	}
+	if fileSyncs != 1 {
+		t.Fatalf("file syncs = %d, want 1", fileSyncs)
 	}
 }
 
