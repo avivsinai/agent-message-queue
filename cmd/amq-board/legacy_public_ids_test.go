@@ -32,10 +32,7 @@ func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
 	// Native IDs are the public aliases under test. Private paths and controls stay forbidden.
 	check := func(label string, output []byte) {
 		t.Helper()
-		sweep.checkExcept(t, label, output, "native-task", "claude-list", "codex-goal", "codex-thread")
-		for _, class := range []string{"native-task", "claude-list", "codex-goal", "codex-thread"} {
-			checkPrivacyMarker(class)
-		}
+		sweep.checkExcept(t, label, output, "native-task", "codex-goal")
 	}
 	check("amq-board catalogue", catalogue)
 	checked := map[string]bool{}

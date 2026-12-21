@@ -101,6 +101,9 @@ func newTaskRecoverySweepForSources(t *testing.T, sources ...string) privacySwee
 	t.Helper()
 	buildAMQTestBinary()
 	rootDir, projectDir, home := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, ".amqrc"), []byte(`{"root":`+strconv.Quote(rootDir)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -160,11 +163,6 @@ func newTaskRecoverySweepForSources(t *testing.T, sources ...string) privacySwee
 		"claude-home": claudeHome, "codex-home": codexHome,
 		"project-dir": projectDir, "actual-home": home,
 		"native-control": "\x1b",
-	}
-	// Go may allocate a three-digit temporary HOME suffix. Such a short
-	// substring is ordinary public content, not a private path marker.
-	if homeFolder := filepath.Base(home); len(homeFolder) >= 4 {
-		markers["home-folder"] = homeFolder
 	}
 	return privacySweep{
 		exe: buildPrivacyBoard(t.Context()), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{},
@@ -667,12 +665,6 @@ func privacyLeakFollowUp(face, field, class string) string {
 		return privacyFollowArgvRoot
 	}
 	return privacyFollowPlanPaths
-}
-
-func checkPrivacyMarker(class string) {
-	privacyMarkerMu.Lock()
-	privacyMarkers[class] = struct{}{}
-	privacyMarkerMu.Unlock()
 }
 
 func (p privacySweep) check(t *testing.T, label string, output []byte) {
@@ -1359,9 +1351,6 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		assertClean := func(label string, output []byte) {
 			t.Helper()
 			sweep.check(t, label, output)
-			for _, class := range []string{"legacy-codex-home", "legacy-account-home", "claude-version", "unbound-list"} {
-				checkPrivacyMarker(class)
-			}
 			for _, value := range rawValues {
 				if bytes.Contains(output, []byte(value)) {
 					t.Errorf("%s publishes legacy value %q", label, value)

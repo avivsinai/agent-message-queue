@@ -122,7 +122,7 @@ func boardTestEnvironmentWithoutProviders(t *testing.T) []string {
 
 var answerSessionProvisionMu sync.Mutex
 
-func provisionAnswerSession(t *testing.T, base, name string, agents []string) {
+func provisionAnswerSession(t *testing.T, base, name string, agents []string, launchRoster ...[]string) {
 	t.Helper()
 	answerSessionProvisionMu.Lock()
 	defer answerSessionProvisionMu.Unlock()
@@ -148,10 +148,20 @@ func provisionAnswerSession(t *testing.T, base, name string, agents []string) {
 			t.Fatal(err)
 		}
 	}
+	if len(launchRoster) > 0 {
+		cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: launchRoster[0]}
+		if err := config.WriteConfigOn(root, cfg, false); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func provisionAnswerQueue(t *testing.T, root string, agents []string) {
 	t.Helper()
+	agents = slices.Clone(agents)
+	if !slices.Contains(agents, "user") {
+		agents = append(agents, "user")
+	}
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -200,10 +210,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	sourceOnlyWorker := scenario == "session_only_roster"
 	agents := "asker,user,worker"
+	initialAgents := agents
 	if sourceOnlyWorker {
-		agents = "asker,user"
+		initialAgents = "asker,user"
 	}
-	provisionAnswerQueue(t, base, strings.Split(agents, ","))
+	provisionAnswerQueue(t, base, strings.Split(initialAgents, ","))
 	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -219,16 +230,15 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	f.rootDir = filepath.Join(base, "source")
 	if baseMode {
 		f.rootDir = base
+	} else if scenario == "single_launch_worker" {
+		configureSingleWorkerLaunch(t, dir)
+		f.run("session", "create", "source")
+	} else if sourceOnlyWorker {
+		provisionAnswerSession(t, base, "owner", []string{"asker", "worker", "user"}, []string{"asker", "worker"})
+		f.run("session", "create", "source")
 	} else {
 		provisionAnswerSession(t, base, "owner", strings.Split(agents, ","))
-		if scenario == "single_launch_worker" {
-			configureSingleWorkerLaunch(t, dir)
-		}
-		if sourceOnlyWorker || scenario == "single_launch_worker" {
-			f.run("session", "create", "source")
-		} else {
-			provisionAnswerSession(t, base, "source", strings.Split(agents, ","))
-		}
+		provisionAnswerSession(t, base, "source", strings.Split(agents, ","))
 	}
 	var sent struct{ ID string }
 	var openerArgs []string
