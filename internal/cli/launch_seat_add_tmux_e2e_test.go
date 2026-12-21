@@ -90,13 +90,11 @@ func TestLaunchSeatAddRealTmuxDirectAndRoleHooks(t *testing.T) {
 		t.Skip("tmux is not installed")
 	}
 	testenv.LeaveCallerTmux(t)
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	binDir := t.TempDir()
 	amqBinary := filepath.Join(binDir, "amq")
-	buildTestAMQ(t, repo, amqBinary)
+	if err := os.Link(sharedTestAMQ(t), amqBinary); err != nil {
+		t.Fatal(err)
+	}
 	project := t.TempDir()
 	providerLog := filepath.Join(t.TempDir(), "provider.log")
 	provider := fmt.Sprintf(`#!/bin/sh

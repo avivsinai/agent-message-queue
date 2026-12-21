@@ -30,11 +30,5 @@ func resolveRealAMQBinary(t *testing.T) string {
 
 func buildAdoptionSmokeAMQ(t *testing.T) string {
 	t.Helper()
-	repoRoot, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	amqBinary := filepath.Join(t.TempDir(), "amq")
-	buildTestAMQ(t, repoRoot, amqBinary)
-	return amqBinary
+	return sharedTestAMQ(t)
 }
