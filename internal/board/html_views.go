@@ -69,7 +69,7 @@ var stageEmpty = map[Stage]string{
 // buildFlowPage renders Flow: one column per stage, with one attention line
 // that links to the Inbox, where what waits on the owner lives.
 func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
-	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), Retro: buildRetroPage(m, now)}
+	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), Retro: buildRetroPage(m, now, time.Local)}
 	limited := newestCards(m.Historical)
 	if omitted := len(m.Historical) - len(limited); omitted > 0 {
 		f.DoneNote = "Showing the " + strconv.Itoa(len(limited)) + " most recently updated of " + pluralize(len(m.Historical), "task") + "; " + jsonPointer + "."

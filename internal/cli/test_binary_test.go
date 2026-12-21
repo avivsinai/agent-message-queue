@@ -2,8 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -29,6 +33,51 @@ func buildTestAMQ(t *testing.T, repoRoot, destination string, buildArgs ...strin
 		t.Fatalf("build test amq: %v\n%s", err, output)
 	}
 	signTestAMQ(t, destination)
+}
+
+var (
+	sharedTestAMQOnce sync.Once
+	sharedTestAMQPath string
+	sharedTestAMQErr  error
+)
+
+// sharedTestAMQ builds the real command once per test process. Its image lives
+// in the package temp root, not a test's TempDir, because parallel and later
+// tests execute it after the first test has returned.
+func sharedTestAMQ(t *testing.T) string {
+	t.Helper()
+	sharedTestAMQOnce.Do(func() {
+		repo, err := cliTestRepoRoot()
+		if err != nil {
+			sharedTestAMQErr = err
+			return
+		}
+		sharedTestAMQPath = filepath.Join(cliSecureTempRoot, "shared-amq")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", "build", "-o", sharedTestAMQPath, "./cmd/amq")
+		cmd.Dir = repo
+		cmd.Env = cliTestBuildEnv
+		output, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			sharedTestAMQErr = fmt.Errorf("build shared test amq timed out: %w\n%s", ctx.Err(), output)
+			return
+		}
+		if err != nil {
+			sharedTestAMQErr = fmt.Errorf("build shared test amq: %w\n%s", err, output)
+			return
+		}
+		sharedTestAMQErr = errors.New("sign shared test amq did not complete")
+		signTestAMQ(t, sharedTestAMQPath)
+		sharedTestAMQErr = nil
+		if err := os.Chmod(sharedTestAMQPath, 0o555); err != nil {
+			sharedTestAMQErr = fmt.Errorf("make shared test amq read-only: %w", err)
+		}
+	})
+	if sharedTestAMQErr != nil {
+		t.Fatal(sharedTestAMQErr)
+	}
+	return sharedTestAMQPath
 }
 
 func copyTestAMQ(t *testing.T, destination string) {

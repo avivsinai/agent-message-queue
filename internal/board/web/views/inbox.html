@@ -32,6 +32,7 @@
     {{range .Agents}}<p class="request-note">{{if .Participant.Project}}{{.Participant.Project}} / {{end}}{{.Participant.Session}} / {{.Participant.Handle}}: {{.Count}} · {{if eq .State "live"}}live wake{{else if eq .State "off_or_dormant"}}off or dormant{{else}}unknown{{end}}</p>{{end}}
   </div></details>{{end}}
   {{if .More}}<p class="request-note" data-inbox-more>{{.More}}</p>{{end}}
+  </div></div>
   </section>
   <section data-inbox-panel="answered" id="inbox/answered">
   {{if not (or .Answered .Decided .DecidedAway .DecidedMore)}}<div class="list"><div class="empty"><h2>No answers yet.</h2><p>Answers you send from Waiting show up here.</p></div></div>{{end}}
@@ -93,7 +94,6 @@
     </article>{{end}}
     </div></details>{{end}}
   </section>{{end}}
-  </div>
   </section>
   <section data-inbox-panel="mail" id="inbox/mail">
   {{if not (or .Mail .OldMail)}}<div class="list"><div class="empty"><h2>No mail.</h2><p>Agents send updates here that need no answer.</p></div></div>{{end}}
@@ -123,7 +123,6 @@
     {{if .UnknownBetween}}<h2 class="section">Not assessed <span class="aside">{{.BetweenUnknown}}</span></h2>
     <div class="list">{{range .UnknownBetween}}{{template "between-row" .}}{{end}}</div>{{end}}
   </section>
-  </div>
 </section>
 {{end}}
 {{define "between-row"}}<article class="row between-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">

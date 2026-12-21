@@ -26,20 +26,8 @@ type historyPublisher struct {
 	lastPriceHash string
 	lastSchema    int
 	lastStats     boardusage.HistoryMergeStats
-	lastPass      *edge.HistoryPass
 	lastCodes     []string
 	merger        *boardusage.HistoryMerger
-}
-
-func cloneHistoryPass(pass *edge.HistoryPass) *edge.HistoryPass {
-	if pass == nil {
-		return nil
-	}
-	cp := *pass
-	if pass.ErrorCodes != nil {
-		cp.ErrorCodes = append([]string(nil), pass.ErrorCodes...)
-	}
-	return &cp
 }
 
 func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
@@ -48,7 +36,6 @@ func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boar
 	p.lastPriceHash = priceHash
 	p.lastSchema = snap.Schema
 	p.lastStats = snap.Merge.Stats
-	p.lastPass = cloneHistoryPass(snap.Pass)
 	p.lastCodes = append([]string(nil), snap.ErrorCodes...)
 }
 
@@ -108,6 +95,9 @@ func loadHistoryView(store edge.HistoryViewPersistence) (*boardusage.HistoryView
 	if err != nil {
 		return nil, errors.New("history view is invalid")
 	}
+	if journal, journalErr := store.LoadJournal(); journalErr == nil {
+		view.Pass = journal.History
+	}
 	return &view, nil
 }
 
@@ -142,7 +132,7 @@ func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardus
 	a, b := previous.Merge.Stats, next.Merge.Stats
 	return a.Revision == b.Revision && a.Rows == b.Rows && a.Pending == b.Pending && a.More == b.More &&
 		a.Full == b.Full && a.UnindexedFiles == b.UnindexedFiles &&
-		reflect.DeepEqual(previous.Merge.Buckets, next.Merge.Buckets) && reflect.DeepEqual(previous.Pass, next.Pass) &&
+		reflect.DeepEqual(previous.Merge.Buckets, next.Merge.Buckets) &&
 		slices.Equal(previous.ErrorCodes, next.ErrorCodes)
 }
 
@@ -229,7 +219,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if verifiedOnDisk && indexUnchanged && journalErr == nil {
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
-		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
+		if slices.Equal(p.lastCodes, codes) {
 			p.commitMerger(p.lastStats.Revision)
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
@@ -271,7 +261,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		}
 	}
 	if verifiedOnDisk && indexUnchanged {
-		// Only pass metadata or error codes changed; the verified view on disk
+		// Only error codes changed; the verified view on disk
 		// already carries the exact list-priced merge for this index and price
 		// table, so avoid rescanning history-v1 records.
 		decodePrevious(viewBytes)
@@ -314,10 +304,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	var pass *edge.HistoryPass
 	if journalErr == nil {
 		pass = journal.History
-	} else if previous != nil {
-		pass = previous.Pass
-	} else if verifiedOnDisk {
-		pass = cloneHistoryPass(p.lastPass)
 	}
 	if mergeErr != nil {
 		// A failed merge has no verified result to carry into a later pass.
@@ -341,7 +327,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	next := boardusage.HistoryViewSnapshot{
 		Schema:     boardusage.HistoryViewSchema,
 		Merge:      merge,
-		Pass:       pass,
 		SourceTime: at,
 		ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr),
 	}

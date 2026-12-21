@@ -34,6 +34,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* ---------- shell ---------- */
 .app{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:100vh}
+.scrim{display:none}
 .sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--pine);color:var(--on-pine);display:flex;flex-direction:column;padding:18px 12px 16px;gap:4px}
 .sidebar :focus-visible{outline-color:var(--mint)}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;color:var(--on-pine);text-decoration:none}
@@ -53,7 +54,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .nav-label{margin:0 10px 4px;font-size:13px;font-weight:500;color:var(--on-pine-muted)}
 .nav-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
 .nav-link{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 10px;border-radius:var(--r-s);color:var(--on-pine);text-decoration:none;position:relative}
-.nav-link svg{width:18px;height:18px;flex:none;opacity:.85}
+.nav-icon{width:18px;height:18px;flex:none;opacity:.85}
 .nav-link:hover{background:var(--pine-2);color:#fff}
 .nav-link[aria-current="page"]{background:var(--pine-3);color:#fff;font-weight:500}
 .nav-link[aria-current="page"]::before{content:"";position:absolute;left:-12px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--mint)}

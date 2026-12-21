@@ -36,7 +36,7 @@ func TestRetroMailboxChecksOwnerMailAndSendsRealCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(runner.calls[2], " ")
-	for _, want := range []string{"amq send", "--me observer", "--to user", "--kind status", "--notify wake", "--subject Your 2-week retro is ready", "--labels retro-slot-one", "Open Work > Retro"} {
+	for _, want := range []string{"amq send", "--me observer", "--to user", "--kind status", "--notify wake", "--subject Your weekly retro is ready", "--labels retro-slot-one", "Your weekly retro is ready. Open Work > Retro"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("send argv lacks %q: %s", want, got)
 		}

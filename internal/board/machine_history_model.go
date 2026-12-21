@@ -126,6 +126,11 @@ func WithMachineHistoryStatus(m Model, enabled, failed bool) Model {
 func WithMachineHistoryPublication(m Model, at time.Time, errorCode string) Model {
 	m.historyPublication = machineHistoryPublicationInfo{at: at.UTC(), errorCode: errorCode}
 	if m.MachineHistoryData != nil {
+		if errorCode == "" && !m.historyReadFailure && at.After(m.MachineHistoryData.SourceTime) {
+			joined := *m.MachineHistoryData
+			joined.SourceTime = at.UTC()
+			m.MachineHistoryData = &joined
+		}
 		history := machineHistoryForModel(m, machineHistoryWindow(m))
 		m.MachineHistory = &history
 	} else if m.MachineHistory == nil && m.UsageState != UsageOff {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 func TestResolveRepositoryAnchorRequiresDeclaredCheckout(t *testing.T) {
@@ -18,11 +18,11 @@ func TestResolveRepositoryAnchorRequiresDeclaredCheckout(t *testing.T) {
 
 func TestZapPortablePathsCollideIncludesCaseAndAncestry(t *testing.T) {
 	for _, pair := range [][2]string{{"Trees/App", "trees/app"}, {"a", "A/b"}, {"e\u0301", "\u00e9"}} {
-		if !workspace.ZapPortablePathsCollide(pair[0], pair[1]) {
+		if !zapworktree.ZapPortablePathsCollide(pair[0], pair[1]) {
 			t.Fatalf("collision missed for %q and %q", pair[0], pair[1])
 		}
 	}
-	if workspace.ZapPortablePathsCollide("a/b", "a/c") {
+	if zapworktree.ZapPortablePathsCollide("a/b", "a/c") {
 		t.Fatal("distinct paths reported as a collision")
 	}
 }
