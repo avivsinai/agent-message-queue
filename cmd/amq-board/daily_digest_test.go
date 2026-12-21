@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -236,6 +237,32 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	raw, err := json.Marshal(route)
 	if err != nil || string(raw) != `{"recipients":["dispatch"],"session":"operations","source":"published_role"}` {
 		t.Fatalf("digest route JSON = %s, err = %v", raw, err)
+	}
+}
+
+func TestDailyDigestRouteFieldsClassifiedPublic(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed struct {
+		Route map[string]bool `json:"daily_digest_route"`
+	}
+	if err := json.Unmarshal(data, &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	typeOfRoute := reflect.TypeOf(dailyDigestRoute{})
+	for i := 0; i < typeOfRoute.NumField(); i++ {
+		field := typeOfRoute.Field(i)
+		public, classified := reviewed.Route[field.Name]
+		if !classified || !public {
+			t.Errorf("daily digest route field %s: classified = %t, public = %t", field.Name, classified, public)
+		}
+	}
+	for name := range reviewed.Route {
+		if _, ok := typeOfRoute.FieldByName(name); !ok {
+			t.Errorf("stale daily digest route privacy marker: %s", name)
+		}
 	}
 }
 

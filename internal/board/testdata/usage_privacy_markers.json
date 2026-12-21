@@ -1330,5 +1330,10 @@
     "Seat.TerminalOnlyReason": false,
     "Seat.BypassArgs": false
   },
+  "daily_digest_route": {
+    "Recipients": true,
+    "Session": true,
+    "Source": true
+  },
   "version": 1
 }
