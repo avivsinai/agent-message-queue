@@ -212,6 +212,8 @@ row.closest = function (selector) { if (selector === "[data-write-token]") { ret
   if (currentDocumentView !== teamView || teamView.replacedBy || !undo || undo.parentNode !== teamControls) { throw new Error("manual refresh detached the New team Undo hold"); }
   undo.listeners.click();
   if (await pending !== null || refreshedTeam.answers.length !== 0 || refreshedTeam.cancels.length !== 1) { throw new Error("Undo after New team refresh posted an answer or missed cancel"); }
+  applyFreshPage({views: [nextTeamView], document: nextTeamDocument, model: {catalogue: []}});
+  if (currentDocumentView !== nextTeamView || teamView.replacedBy !== nextTeamView) { throw new Error("New team view stayed stale after the Undo hold ended"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);

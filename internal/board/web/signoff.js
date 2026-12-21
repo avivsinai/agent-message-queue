@@ -9,7 +9,7 @@ function amqSignoffCancelAll() {
 function amqSignoffPreserveRows(current, next) {
   if (current.amqSignoffCancel) {
     if (current.id && current.id === next.id) { return true; }
-    // fetchFreshPage rejects changed view IDs; this cancels other callers' removals.
+    // freshPage rejects changed view IDs, so this branch is defensive: a removed view cancels its hold.
     current.amqSignoffCancel();
   }
   var replacements = new Map();
