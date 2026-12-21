@@ -799,8 +799,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
-	resumingAbandon := op.abandonConsented()
-	if !resumingAbandon && refuseFailedSeatWithoutAbandon(req, op, &r) {
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
 		return r
 	}
 

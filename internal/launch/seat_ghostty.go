@@ -973,9 +973,6 @@ func publishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghost
 
 func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	if op.abandonConsented() {
-		req.AbandonFailed = true
-	}
 	r.setBackend(op.Baseline.Backend)
 	r.setBindingGenerations(op.Baseline)
 	r.SeatGeneration = op.SeatNonce
@@ -1146,7 +1143,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in ghostty window %s do not match baseline", windowID))
 				return r
 			}
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
 			}
@@ -1255,7 +1252,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in ghostty window %s do not match baseline", windowID))
 			return r
 		}
-		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed seat replace for %s: %v", op.Handle, err))
 			} else {
@@ -1309,7 +1306,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			if !verifyGhosttyTargetPaneVacant(req.Context, ghosttyBackend, newTermID, op.Handle, op.PriorTicket, req.Stop, &r) {
 				return r
 			}
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 				r.refuse("seat_replace_progressed_evidence", err.Error())
 				return r
 			}
@@ -1405,7 +1402,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				newTermID, curTicket.State, newTermID, req.Session, op.Handle))
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed replacement for %s: %v", op.Handle, err))
 		return r
 	}
@@ -1517,7 +1514,7 @@ func enterGhosttySettlingAbsentFromMutated(req SeatReplaceRequest, ghosttyBacken
 		r.refuse("binding_changed", "binding changed before settlement")
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}

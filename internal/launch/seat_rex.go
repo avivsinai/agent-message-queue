@@ -1019,9 +1019,6 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 
 func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	if op.abandonConsented() {
-		req.AbandonFailed = true
-	}
 	r.setBackend(op.Baseline.Backend)
 	r.setBindingGenerations(op.Baseline)
 	r.SeatGeneration = op.SeatNonce
@@ -1234,7 +1231,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in rex tab %s do not match baseline", windowID))
 			return r
 		}
-		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed seat replace for %s: %v", op.Handle, err))
 			} else {
@@ -1290,7 +1287,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		if req.AbandonFailed && panes[newBlockID].exited {
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 				r.refuse("seat_replace_progressed_evidence", err.Error())
 				return r
 			}
@@ -1372,7 +1369,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 				newBlockID, curTicket.State, newBlockID, req.Session, op.Handle))
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed replacement for %s: %v", op.Handle, err))
 		return r
 	}
@@ -1468,7 +1465,7 @@ func enterRexSettlingAbsentFromMutated(req SeatReplaceRequest, rexBackend *RexBa
 		r.refuse("binding_changed", "binding changed before settlement")
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
