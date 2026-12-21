@@ -61,6 +61,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 		if returnErr != nil {
 			writeProviderStderr(stderrOutput, <-stderrDone)
 		}
+		closeStderr()
 	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
 	defer stopScanner()
@@ -91,7 +92,6 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	}()
 	wait := waitForStopped(waitDone)
 	closeStdout()
-	closeStderr()
 
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
