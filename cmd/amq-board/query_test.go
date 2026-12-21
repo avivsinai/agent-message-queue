@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -122,4 +126,56 @@ func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 			}
 		})
 	}
+
+	// Uninitialized board must preserve the exact "sync --init" remedy without leaking paths.
+	t.Run("uninitialized_board_remedy", func(t *testing.T) {
+		uninitBase := filepath.Join(t.TempDir(), "uninit-queue")
+		if err := fsq.EnsureRootDirs(uninitBase); err != nil {
+			t.Fatal(err)
+		}
+		uninitID, err := fsq.StableTreeIdentity(uninitBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var outBuf, errBuf bytes.Buffer
+		code := runBoardQueryIO(boardcontract.StaleSettledArgv(uninitBase, uninitID, "lead", "", uninitBase, nil, false)[1:], nil, &outBuf, &errBuf)
+		if code != exitGeneral || !strings.Contains(errBuf.String(), "sync --init") {
+			t.Fatalf("uninitialized stale-settled exit=%d stderr=%q, want exit %d containing sync --init", code, errBuf.String(), exitGeneral)
+		}
+		for _, leaked := range []string{uninitBase, home} {
+			if strings.Contains(errBuf.String(), leaked) {
+				t.Fatalf("uninitialized error leaked path %q in %q", leaked, errBuf.String())
+			}
+		}
+	})
+
+	// Expired deadline preserves the store's "run the command again" text and maps to exit 4.
+	t.Run("deadline_exits_timeout", func(t *testing.T) {
+		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err := board.QueryReviewerCapacity(expired, base, identity)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "run the command again") {
+			t.Fatalf("expired QueryReviewerCapacity err = %v, want DeadlineExceeded with 'run the command again'", err)
+		}
+		if code := queryErrorExitCode(t.Context(), err); code != exitcode.ExitTimeout {
+			t.Fatalf("queryErrorExitCode = %d, want %d", code, exitcode.ExitTimeout)
+		}
+	})
+
+	// Invalid board config reports scrubbed file/key warnings without leaking the home directory.
+	t.Run("invalid_config_preserves_warnings_without_dir", func(t *testing.T) {
+		cfgPath := filepath.Join(amqDir, board.ConfigFile)
+		if err := os.WriteFile(cfgPath, []byte(`{"stale_after":"not-a-duration"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(cfgPath) })
+		var outBuf, errBuf bytes.Buffer
+		code := runBoardQueryIO(boardcontract.ReviewerCapacityArgv(base, identity)[1:], nil, &outBuf, &errBuf)
+		if code != exitGeneral || !strings.Contains(errBuf.String(), board.ConfigFile+":") || !strings.Contains(errBuf.String(), "stale_after") {
+			t.Fatalf("invalid config exit=%d stderr=%q, want %s warning naming stale_after", code, errBuf.String(), board.ConfigFile)
+		}
+		if strings.Contains(errBuf.String(), home) {
+			t.Fatalf("invalid config warning leaked home dir %q in %q", home, errBuf.String())
+		}
+	})
 }

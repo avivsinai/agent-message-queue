@@ -104,6 +104,22 @@ func TestFindCompanionResolvesSymlinkedExecutableDir(t *testing.T) {
 	if got != wantReal {
 		t.Fatalf("findCompanionFrom(symlink) = %q, want %q", got, wantReal)
 	}
+	// On Windows, lookPath must receive the bare base name so PATHEXT finds .cmd/.bat shims.
+	var lookedUp string
+	_, _, _ = findCompanionFrom("amq-zap", filepath.Join(t.TempDir(), "amq.exe"), func(name string) (string, error) {
+		lookedUp = name
+		return "", exec.ErrNotFound
+	})
+	if lookedUp != "amq-zap" {
+		t.Fatalf("lookPath received %q for .exe executable, want %q", lookedUp, "amq-zap")
+	}
+}
+
+func TestBoardQueryHelperExit4(t *testing.T) {
+	if os.Getenv("AMQ_TEST_HELPER_EXIT4") != "1" {
+		return
+	}
+	os.Exit(ExitTimeout)
 }
 
 func TestBoardQueryContractClassification(t *testing.T) {
@@ -133,6 +149,18 @@ func TestBoardQueryContractClassification(t *testing.T) {
 		want := "amq-board query reviewer-capacity did not finish within 12s"
 		if code := GetExitCode(err); code != ExitTimeout || err == nil || err.Error() != want {
 			t.Fatalf("err = %v (exit %d), want %q (exit %d)", err, code, want, ExitTimeout)
+		}
+	})
+	t.Run("child exit 4 maps to exit 4 timeout keeping detail", func(t *testing.T) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestBoardQueryHelperExit4$")
+		cmd.Env = append(os.Environ(), "AMQ_TEST_HELPER_EXIT4=1")
+		exit4Err := cmd.Run()
+		if exit4Err == nil {
+			t.Fatal("expected exit 4 from helper process")
+		}
+		err := classifyBoardQueryError("stale-settled", 12*time.Second, nil, exit4Err, "board read timed out; run the command again\n")
+		if code := GetExitCode(err); code != ExitTimeout || err == nil || !strings.Contains(err.Error(), "run the command again") {
+			t.Fatalf("err = %v (exit %d), want exit %d keeping 'run the command again'", err, code, ExitTimeout)
 		}
 	})
 	t.Run("unstartable companion returns exit 6 without leaking path", func(t *testing.T) {

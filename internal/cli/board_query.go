@@ -58,9 +58,7 @@ func findCompanion(baseName string) (string, bool, error) {
 }
 
 func findCompanionFrom(baseName, executable string, lookPath func(string) (string, error)) (string, bool, error) {
-	lookupName := baseName
 	if executable != "" {
-		lookupName = companionFileName(baseName, executable)
 		candidates := []string{executable}
 		if resolved, err := filepath.EvalSymlinks(executable); err == nil && filepath.Dir(resolved) != filepath.Dir(executable) {
 			candidates = append(candidates, resolved)
@@ -77,7 +75,7 @@ func findCompanionFrom(baseName, executable string, lookPath func(string) (strin
 			}
 		}
 	}
-	if path, err := lookPath(lookupName); err == nil {
+	if path, err := lookPath(baseName); err == nil {
 		return path, true, nil
 	}
 	return "", false, nil
@@ -110,6 +108,12 @@ func classifyBoardQueryError(subcommand string, timeout time.Duration, ctxErr, r
 		return ActionRequiredError("installed amq-board does not support query %s; %s", subcommand, boardUpgradeHint)
 	}
 	msg := sanitizeForTTY(strings.TrimSpace(stderr))
+	if exitErr.ExitCode() == ExitTimeout {
+		if msg == "" {
+			return TimeoutError("amq-board query %s did not finish within %ds", subcommand, int(timeout.Seconds()))
+		}
+		return TimeoutError("%s", msg)
+	}
 	if msg == "" {
 		msg = sanitizeForTTY(runErr.Error())
 	}

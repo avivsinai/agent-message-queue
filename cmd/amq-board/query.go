@@ -14,7 +14,15 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
+
+func queryErrorExitCode(ctx context.Context, err error) int {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return exitcode.ExitTimeout
+	}
+	return exitGeneral
+}
 
 const maxBoardQueryStdin = 1 << 20
 
@@ -102,7 +110,7 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout, stderr io.Writ
 	resp, err := board.QueryReviewModels(ctx, *root, *identity, events)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
-		return exitGeneral
+		return queryErrorExitCode(ctx, err)
 	}
 	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
 		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query review-models: write output", err))
@@ -131,7 +139,7 @@ func runQueryReviewerCapacity(args []string, stdout, stderr io.Writer) int {
 	resp, err := board.QueryReviewerCapacity(ctx, *root, *identity)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
-		return exitGeneral
+		return queryErrorExitCode(ctx, err)
 	}
 	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
 		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query reviewer-capacity: write output", err))
@@ -173,7 +181,7 @@ func runQueryStaleSettled(args []string, stdout, stderr io.Writer) int {
 	resp, err := board.QueryStaleSettled(ctx, *root, *identity, *me, *session, *targetRoot, owedBy, *dryRun)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
-		return exitGeneral
+		return queryErrorExitCode(ctx, err)
 	}
 	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
 		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query stale-settled: write output", err))
