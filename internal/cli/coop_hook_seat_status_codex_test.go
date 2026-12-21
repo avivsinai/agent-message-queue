@@ -104,8 +104,6 @@ func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
 	}
 }
 
-// Codex dispatches SubagentStop only to SubagentStop handlers. These direct
-// calls are guard coverage for the child markers, not Stop-hook dispatch.
 func TestCodexChildHooksDoNotTakeOverSeatStatus(t *testing.T) {
 	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
 	const child = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
@@ -121,19 +119,11 @@ func TestCodexChildHooksDoNotTakeOverSeatStatus(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(childPrompt), &out); err != nil {
 		t.Fatal(err)
 	}
-	childStop := fmt.Sprintf(`{"session_id":%q,"turn_id":"turn-child","transcript_path":"/tmp/main.jsonl","agent_transcript_path":"/tmp/child.jsonl","workspace_roots":null,"cwd":"/tmp","hook_event_name":"SubagentStop","model":"test-model","permission_mode":"default","stop_hook_active":false,"agent_id":"child-agent","agent_type":"child","last_assistant_message":null}`, thread)
-	if err := runCoopStopCodex(strings.NewReader(childStop), &out); err != nil {
-		t.Fatal(err)
-	}
-	got, err := presence.Read(root, "codex")
-	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
-		t.Fatalf("child Stop activity = %+v, err=%v", got.HookActivity, err)
-	}
 	mainStop := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"Stop"}`, thread)
 	if err := runCoopStopCodex(strings.NewReader(mainStop), &out); err != nil {
 		t.Fatal(err)
 	}
-	got, err = presence.Read(root, "codex")
+	got, err := presence.Read(root, "codex")
 	if err != nil || got.HookActivity == nil || got.HookActivity.State != "idle" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
 		t.Fatalf("main Stop after child hooks = %+v, err=%v", got.HookActivity, err)
 	}

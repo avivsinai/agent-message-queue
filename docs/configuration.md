@@ -491,25 +491,23 @@ keeps its credential in the user scope, in
 
 ## Seat turn status
 
-Managed Claude launches report turn activity through inline `--settings`
-hooks when `AMQ_SEAT_STATUS=1` is present. The JSON contains only the `hooks`
-key and uses the stable installed `amq` path; it does not modify the user's
-Claude settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in
-`.amq/launch.json`, or in launch API `env_overlay`, to opt in. An existing
-declaration without the key keeps its released argv and trust digest, with no
-inline hooks. The value `0` explicitly disables
-reporting. Pi's extension also stays off until `1` is present. Every
-provider without a turn-status reporter — agy, Grok, Cursor and ACP — refuses
-either value with `seat_status_unsupported`. Activation or hook-path failure
-adds a seat warning and does not block the launch.
+Managed Claude launches report turn activity through inline `--settings` hooks
+when `AMQ_SEAT_STATUS=1` is present. The JSON contains only the `hooks` key
+and uses the stable installed `amq` path; it does not modify the user's Claude
+settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in `.amq/launch.json`,
+or in launch API `env_overlay`, to opt in. An existing declaration without the
+key keeps its released argv and trust digest, with no inline hooks. The value
+`0` explicitly disables reporting. Pi's extension also stays off until `1` is
+present. Every provider without a turn-status reporter — agy, Grok, Cursor and
+ACP — refuses either value with `seat_status_unsupported`. Activation or
+hook-path failure adds a seat warning and does not block the launch.
 
 Codex reports through the existing user-level co-op `UserPromptSubmit` and
-`Stop` hooks when the switch is `1`. Those hooks must already be installed and
-approved in `$CODEX_HOME/hooks.json`; without them Codex reports no seat
-status. Launch warns when the entries are absent. Approval in Codex `/hooks` is
-the user's step. The switch does not change the hook commands, hook trust,
-provider argv, or launch plan arguments. A prompt marks the seat running and
-Stop marks it idle.
+`Stop` hooks when the switch is `1`. Those hooks must already be installed in
+`$CODEX_HOME/hooks.json` and approved in Codex `/hooks`; without them Codex
+reports no seat status. Launch warns when the entries are absent. The switch
+does not change the hook commands, hook trust, or provider argv. A prompt marks
+the seat running and Stop marks it idle.
 
 Adding the opt-in key changes the Claude or Codex launch plan and requires
 trust confirmation for that declaration. The first unattended launch returns

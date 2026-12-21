@@ -108,14 +108,12 @@ func runCoopPromptCodex(stdin io.Reader, w io.Writer) error {
 func runCoopStopCodex(stdin io.Reader, w io.Writer) error {
 	var in struct {
 		SessionID string `json:"session_id"`
-		AgentID   string `json:"agent_id"`
-		AgentType string `json:"agent_type"`
 	}
 	if json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in) != nil {
 		return nil
 	}
 	root, me, _, err := coopHookIdentity(in.SessionID)
-	if err == nil && in.AgentID == "" && in.AgentType == "" {
+	if err == nil {
 		_ = writeCodexSeatStatus(root, me, in.SessionID, "idle")
 	}
 	if err != nil || readSeatDoorbell(root, me).ringer != doorbellNone {
