@@ -42,9 +42,10 @@ var killProcessGroup = func(pgid int) error {
 // child was reaped. A process group id stays reserved while any member
 // lives, so the signal reaches only descendants still in the child's group;
 // an empty group answers ESRCH, which is success. Descendants are not the
-// runner's children: their parent of last resort reaps them. On macOS, EPERM
-// is retried for up to killGroupAttempts attempts with killGroupRetryDelay
-// between attempts while exiting members leave.
+// runner's children: their parent of last resort reaps them. EPERM is
+// retried, because macOS returns it while exiting members leave, for up to
+// killGroupAttempts attempts with killGroupRetryDelay between them, or until
+// ctx is done.
 func killGroup(ctx context.Context, cmd *exec.Cmd) error {
 	var err error
 	for attempt := 0; attempt < killGroupAttempts; attempt++ {
@@ -59,6 +60,9 @@ func killGroup(ctx context.Context, cmd *exec.Cmd) error {
 		// those members a short bound to leave the group before reporting
 		// uncertain descendants.
 		if attempt < killGroupAttempts-1 {
+			if ctx.Err() != nil {
+				return err
+			}
 			select {
 			case <-ctx.Done():
 				return err

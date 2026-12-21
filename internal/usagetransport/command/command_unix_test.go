@@ -46,8 +46,8 @@ func TestKillGroupReportsPersistentEPERM(t *testing.T) {
 	}
 }
 
-// macOS kill of a process group returns EPERM while its members finish
-// exiting. A cancelled context stops a persistent EPERM retry after one attempt.
+// Review finding: the EPERM retry ignored the caller's context and ran every
+// attempt after its deadline.
 // The exited child's own group is empty, so a missed signal stub gets ESRCH
 // without signaling any process outside this test.
 func TestKillGroupStopsWhenContextIsDone(t *testing.T) {
