@@ -175,8 +175,7 @@ func TestDailyDigestRealSendDedupesAcrossRestart(t *testing.T) {
 }
 
 func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
-	team := newTeamCreateTestEnvWithMode(t, "")
-	n, _, log := newDailyDigestTestNotifier(t, "source")
+	n, now, log := newDailyDigestTestNotifier(t, "source")
 	n.recipients = nil
 	runner := n.env.Run.(execRunner)
 	hub := filepath.Join(n.store.BaseRoot, "operations")
@@ -208,11 +207,39 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store, err := board.NewStore(n.store.BaseRoot, baseID, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	n.store = store
+	initial, err := n.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = time.Now().UTC()
+	published, err := n.store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: n.env.Now(), Results: []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now(), AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "source"}, {Name: "operations"}}}, Roster: []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now()}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishedAt := published.PublishedAt
+	if err := n.store.WriteFreshness(published, publishedAt); err != nil {
+		t.Fatal(err)
+	}
+	*now = publishedAt.Add(time.Minute)
+	if observed := published.SourceObservedAt(n.store.Freshness()); !observed.Before(n.env.Now()) {
+		t.Fatalf("digest time %s does not follow source observation %s", n.env.Now(), observed)
+	}
 	runner.amqEnv = append(runner.amqEnv, "AM_ROOT="+digestOutboxRoot(n), "AM_ROOT_ID="+sourceID,
 		"AM_BASE_ROOT="+n.store.BaseRoot, "AM_BASE_ROOT_ID="+baseID, "AM_SESSION=source", "AM_ME=observer")
 	n.env.Run = runner
 	cfg := board.Config{DailyDigest: "06:30"}
-	report := board.NotifyReport{Evaluated: true, State: team.state, Problems: []board.Problem{{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"}}}
+	report := board.NotifyReport{Evaluated: true, State: published, Problems: []board.Problem{{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"}}}
 	n.after(t.Context(), cfg, report)
 	entries := digestOutbox(t, n)
 	if len(entries) != 1 {
@@ -226,17 +253,28 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err != nil || len(inbox) != 1 {
 		t.Fatalf("coordinator inbox = %v, err = %v", inbox, err)
 	}
-	n.after(t.Context(), cfg, report)
-	if got := len(digestOutbox(t, n)); got != 1 || !strings.Contains(log.String(), "published_role") {
-		t.Fatalf("inferred digest retry files = %d, log = %s", got, log.String())
+	restarted := *n
+	restarted.sentDay = ""
+	restarted.after(t.Context(), cfg, report)
+	if got := len(digestOutbox(t, &restarted)); got != 1 || !strings.Contains(log.String(), "published_role") {
+		t.Fatalf("inferred digest restart files = %d, log = %s", got, log.String())
 	}
-	route, err := resolveDailyDigestRoute(team.state, cfg, n.env.Now(), n.store.Freshness(), nil)
+	route, err := resolveDailyDigestRoute(published, cfg, n.env.Now(), n.store.Freshness(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, err := json.Marshal(route)
 	if err != nil || string(raw) != `{"recipients":["dispatch"],"session":"operations","source":"published_role"}` {
 		t.Fatalf("digest route JSON = %s, err = %v", raw, err)
+	}
+}
+
+// Review finding: the inferred-route remedy named --to, which amq-board
+// does not accept, instead of its --notify flag.
+func TestDailyDigestRouteRemedyNamesNotify(t *testing.T) {
+	_, err := resolveDailyDigestRoute(board.Snapshot{}, board.Config{}, time.Now(), board.Freshness{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "keep the board fresh, or pass --notify <handle>") {
+		t.Fatalf("route remedy = %v", err)
 	}
 }
 
@@ -276,6 +314,30 @@ func TestDailyDigestSessionSendDedupesAcrossRestart(t *testing.T) {
 	restarted.after(t.Context(), cfg, report)
 	if got := len(digestOutbox(t, &restarted)); got != 1 {
 		t.Fatalf("named session sent files=%d, want 1", got)
+	}
+}
+
+// Review finding: observer-only watches evaluated the floor while the digest
+// was off, not due, or already sent.
+func TestDailyDigestNeedsEvaluation(t *testing.T) {
+	now := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name       string
+		configured string
+		sentDay    string
+		want       bool
+	}{
+		{name: "off"},
+		{name: "not due", configured: "07:01"},
+		{name: "due", configured: "07:00", want: true},
+		{name: "already sent", configured: "06:30", sentDay: "2026-12-21"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			n := dailyDigestNotifier{env: board.Env{Now: func() time.Time { return now }}, sentDay: test.sentDay}
+			if got := n.needsEvaluation(board.Config{DailyDigest: test.configured}); got != test.want {
+				t.Fatalf("needsEvaluation = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 

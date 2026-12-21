@@ -148,7 +148,7 @@ func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Ti
 		err = errors.New("no unique published coordinator")
 	}
 	if err != nil {
-		return dailyDigestRoute{}, fmt.Errorf("published coordinator route is unavailable: %w; start the board, or pass --to", err)
+		return dailyDigestRoute{}, fmt.Errorf("published coordinator route is unavailable: %w; keep the board fresh, or pass --notify <handle>", err)
 	}
 	return dailyDigestRoute{Recipients: []string{coordinator.Handle}, Session: coordinator.Session, Source: "published_role"}, nil
 }
@@ -178,6 +178,15 @@ func (n *dailyDigestNotifier) decision(day, text string) {
 	}
 	n.logged[text] = true
 	_, _ = fmt.Fprintf(n.log, "amq-board: daily digest %s: %s\n", day, text)
+}
+
+func (n *dailyDigestNotifier) needsEvaluation(cfg board.Config) bool {
+	now := time.Now()
+	if n.env.Now != nil {
+		now = n.env.Now()
+	}
+	day, due := dailyDigestDue(cfg.DailyDigest, now)
+	return due && n.sentDay != day
 }
 
 func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, report board.NotifyReport) {

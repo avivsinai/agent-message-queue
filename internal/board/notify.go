@@ -124,7 +124,7 @@ func ValidateNotifyRoster(session, sender string, recipients []string, roster []
 		}
 		unknown[handle] = true
 	}
-	if len(unknown) < 2 {
+	if len(unknown) == 0 || len(recipients) > 0 && len(unknown) < 2 {
 		return errors.New("--as and --notify are required together")
 	}
 	for _, entry := range roster {

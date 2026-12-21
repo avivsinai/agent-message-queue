@@ -1581,12 +1581,12 @@ Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
 with `--as`, for example `daily_digest: "06:30"` with
 `amq-board sync --watch --as observer`. With no `--notify`, the unique published
 seat whose role is `coordinator` receives the digest in its named session. The
-watch evaluates the floor without sending floor notices. An explicit
+watch evaluates a due digest's floor without sending floor notices. An explicit
 `--notify lead --as observer` keeps floor notices and sends both those notices
 and the digest to `lead`. The unset default is off. One-shot sync ignores the
 key. A watch with a digest time but no observer logs that the digest is off and
 keeps running. A missing, ambiguous, stale, or degraded inferred route refuses
-the digest with `start the board, or pass --to`; it never guesses a recipient.
+the digest with `keep the board fresh, or pass --notify <handle>`; it never guesses a recipient.
 After a successful floor pass at
 or after that time, the watch sends one normal-priority wake `status` named
 `Daily owner digest YYYY-MM-DD`. A restarted watch catches up later that day.
@@ -1605,6 +1605,8 @@ at most once per day. `amq-board service install --json` reports the resolved
 (`flag` or `published_role`). The digest's own decision line names the resolved
 recipient and source and is logged once per day per
 decision; the runner's own error line can still appear on each attempt.
+A unit written as `sync --watch --as floor` fails on an older binary with
+`--notify and --as are required together`; reinstall the unit after a downgrade.
 
 The digest uses the existing check output once. Its complete kind table is:
 

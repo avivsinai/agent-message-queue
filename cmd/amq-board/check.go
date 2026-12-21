@@ -150,6 +150,9 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 			published = &state
 		}
 		cfg := run.loader.ReloadConfig().Board
+		if len(recipients) == 0 && !daily.needsEvaluation(cfg) {
+			return board.NotifyReport{}, nil
+		}
 		session, roster, err := heldFloorRoster(state, run.session, run.root)
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
@@ -312,6 +315,9 @@ func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr 
 
 func (f *floorNotifier) passWithReadiness(ctx context.Context, state board.Snapshot, passErr error, afterGap, includeReadiness bool) {
 	report, err := f.report(ctx, state, passErr, afterGap, includeReadiness)
+	if err == nil && !report.Evaluated && report.Err == nil && report.NoticeErr == nil {
+		return
+	}
 	var text string
 	prefix := "amq-board: floor notification: "
 	switch {
