@@ -92,7 +92,16 @@ func TestSignoffPageHoldAndUndo(t *testing.T) {
 	if preserveAt < 0 || replaceAt < preserveAt || !strings.Contains(string(page), "pagehide\", function () {\n    if (typeof amqSignoffCancelAll") {
 		t.Fatal("live replacement or pagehide is not wired to signoff cancellation")
 	}
-	harness := string(raw) + `
+	applyStart := strings.Index(string(page), "  function applyFreshPage(page) {")
+	if applyStart < 0 {
+		t.Fatal("applyFreshPage not found")
+	}
+	applyEnd := strings.Index(string(page)[applyStart:], "\n  function captureSnapshotScrollAnchor()")
+	if applyEnd < 0 {
+		t.Fatal("applyFreshPage end not found")
+	}
+	applyFreshPage := string(page)[applyStart : applyStart+applyEnd]
+	harness := string(raw) + applyFreshPage + `
 global.atob = function (value) { return Buffer.from(value, "base64").toString("binary"); };
 global.btoa = function (value) { return Buffer.from(value, "binary").toString("base64"); };
 function bytes(value) { return Uint8Array.from(Buffer.from(value)).buffer; }
@@ -102,7 +111,7 @@ function button() {
     removeChild(node) { this.children = this.children.filter(function (child) { return child !== node; }); node.parentNode = null; },
     addEventListener(name, fn) { this.listeners[name] = fn; }};
 }
-global.document = {createElement: function () { return button(); }};
+global.document = {body: {dataset: {}}, activeElement: null, createElement: function () { return button(); }};
 var controls = button();
 var row = {id: "item", closest() { return {dataset: {writeToken: "token"}}; }, querySelector() { return controls; }};
 function fixture() {
@@ -126,9 +135,34 @@ function fixture() {
 async function flush() { for (var index = 0; index < 12; index++) { await Promise.resolve(); } }
 var keydown;
 var keyboardInbox = {dataset: {writeToken: "token"}, contains(candidate) { return candidate === row; }};
-var keyboardContent = {addEventListener(name, fn) { if (name === "keydown") { keydown = fn; } }};
+var keyboardContent = {addEventListener(name, fn) { if (name === "keydown") { keydown = fn; } }, querySelector() { return null; }};
 document.getElementById = function (id) { if (id === "inbox") { return keyboardInbox; } if (id === "content") { return keyboardContent; } return null; };
-global.window = {addEventListener() {}};
+global.window = {addEventListener() {}, setTimeout() {}};
+var currentDocumentView = null;
+document.querySelectorAll = function (selector) {
+  if (selector === "main#content > section.view") { return currentDocumentView ? [currentDocumentView] : []; }
+  return [];
+};
+document.querySelector = function (selector) { if (selector === "[data-write-token]") { return currentDocumentView; } return null; };
+var serverViews = {}, views = [], sendForms = new Map(), writeAuthority = null, writeToken = "";
+var snapshot = {}, ownerOverlayCleared = false, menuButton = null, timeNode = null;
+var publishedAt = NaN, confirmedAt = NaN, staleNode = null, freshnessNode = null;
+var freshnessWindow = Infinity, attachableTasks = new Map(), taskLabels = new Map();
+function captureSnapshotScrollAnchor() { return {}; }
+function captureAnswerDeliveries() { return new Map(); }
+function save() {}
+function dispatchKey() { return ""; }
+function addTask() {}
+function restoreOrderControls() {}
+function restoreReplacedControls() {}
+function restoreReplacedInbox() {}
+function restoreContentState() {}
+function restoreSnapshotScrollAnchor() {}
+function syncOwnerNoticeButton() {}
+function notifyOwnerItems() {}
+function tick() {}
+function stateError() {}
+function stateText() {}
 row.dataset = {question: "item", door: "one-way", delivery: ""};
 row.closest = function (selector) { if (selector === "[data-write-token]") { return {dataset: {writeToken: "token"}}; } if (selector === "[data-question]") { return row; } return null; };
 ` + string(keys) + `
@@ -155,6 +189,29 @@ row.closest = function (selector) { if (selector === "[data-write-token]") { ret
     if (body.action_id !== "A-01234567-fedcba098765" || body.payload !== teamPayload) { throw new Error("team envelope changed in signoff"); }
   }
   if (!team.reports.some(function (message) { return message.includes("the team has not started"); })) { throw new Error("team hold used answer-oriented text"); }
+
+  // PR #2816 review: manual refresh must keep the New team Undo hold attached.
+  var refreshedTeam = fixture();
+  var teamControls = button();
+  var teamView = {id: "new-team", dataset: {view: "new-team", writeToken: "token"},
+    closest(selector) { if (selector === "[data-write-token]") { return teamView; } return null; },
+    querySelector(selector) { if (selector === ".answer-controls") { return teamControls; } return null; },
+    querySelectorAll() { return []; },
+    replaceWith(node) { currentDocumentView = node; this.replacedBy = node; }};
+  var nextTeamView = {id: "new-team", dataset: {view: "new-team"},
+    cloneNode() { return this; }, querySelectorAll() { return []; }};
+  var nextTeamContent = {querySelector() { return null; }};
+  var nextTeamDocument = {title: "Board", body: {dataset: {defaultView: "new-team", answerHoldMs: "15000"}},
+    getElementById(id) { if (id === "content") { return nextTeamContent; } return null; }, querySelector() { return null; }};
+  currentDocumentView = teamView;
+  flow = amqSignoffFlow(refreshedTeam.deps);
+  pending = flow(teamView, {action: "team.create", action_id: "A-01234567-fedcba098765", payload: teamPayload}, function () {});
+  await flush();
+  undo = teamControls.children[teamControls.children.length - 1];
+  applyFreshPage({views: [nextTeamView], document: nextTeamDocument, model: {catalogue: []}});
+  if (currentDocumentView !== teamView || teamView.replacedBy || !undo || undo.parentNode !== teamControls) { throw new Error("manual refresh detached the New team Undo hold"); }
+  undo.listeners.click();
+  if (await pending !== null || refreshedTeam.answers.length !== 0 || refreshedTeam.cancels.length !== 1) { throw new Error("Undo after New team refresh posted an answer or missed cancel"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);

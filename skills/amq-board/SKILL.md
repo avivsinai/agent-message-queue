@@ -35,7 +35,7 @@ From a configured Git worktree, run `amq team new` for the owner-terminal
 schema-2 flow. It prints one preview and asks for Enter once. Save reusable
 lead, coder, and launcher choices with `amq team defaults`; scripted creation
 requires `--yes --trust` with the exact preview trust token. The browser's New
-team view uses schema-2 Preview and confirmed Start with per-coder provider and
+team view uses schema-2 Preview and confirmed Start with per-seat provider and
 full-model choices. Its folder picker selects configured repositories by alias.
 An unconfigured folder only shows the terminal root-add command; browser paths
 never enter the creation payload. The authenticated folder endpoint lists

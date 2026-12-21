@@ -7,6 +7,11 @@ function amqSignoffCancelAll() {
 }
 
 function amqSignoffPreserveRows(current, next) {
+  if (current.amqSignoffCancel) {
+    if (current.id && current.id === next.id) { return true; }
+    // fetchFreshPage rejects changed view IDs; this cancels other callers' removals.
+    current.amqSignoffCancel();
+  }
   var replacements = new Map();
   next.querySelectorAll(".owner-item").forEach(function (row) { replacements.set(row.id, row); });
   current.querySelectorAll(".owner-item").forEach(function (row) {
@@ -15,6 +20,7 @@ function amqSignoffPreserveRows(current, next) {
     if (replacement) { replacement.replaceWith(row); }
     else { row.amqSignoffCancel(); }
   });
+  return false;
 }
 
 function amqSignoffBytes(value) {

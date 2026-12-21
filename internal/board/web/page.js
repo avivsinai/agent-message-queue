@@ -2427,8 +2427,8 @@
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });
-      if (typeof amqSignoffPreserveRows === "function") { amqSignoffPreserveRows(view, nextView); }
-      view.replaceWith(nextView);
+      var preserveView = typeof amqSignoffPreserveRows === "function" && amqSignoffPreserveRows(view, nextView);
+      if (!preserveView) { view.replaceWith(nextView); }
     });
     views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     writeAuthority = document.querySelector("[data-write-token]");
