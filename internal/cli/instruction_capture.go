@@ -26,6 +26,8 @@ func runInstructionConfigure(args []string) error {
 	maxAge := fs.Duration("max-age", 0, "Whole-second retention age per binding, between one second and one year")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	const captureSetupCommand = "amq-remote instruction capture setup --root <root> --seat <seat>"
+	const captureSetupHint = "normally run '" + captureSetupCommand + "' to derive the binding from the live tab"
 	usage := usageWithFlags(fs, "amq instruction configure --seat <lead> (--enable <binding facts> | --disable) [options]",
 		"Opt one exact owner-facing lead terminal into raw evidence capture, or switch it off.",
 		"",
@@ -35,6 +37,7 @@ func runInstructionConfigure(args []string) error {
 		"Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.",
 		"",
 		"Example:",
+		"  "+captureSetupCommand,
 		"  amq instruction configure --seat lead --harness claude --native-session sess-abc --target-id cc-lead --instance inst-abc --enable --json",
 		"  amq instruction configure --seat lead --disable --json",
 	)
@@ -44,10 +47,10 @@ func runInstructionConfigure(args []string) error {
 		return nil
 	}
 	if *enable == *disable {
-		return UsageError("choose exactly one of --enable or --disable")
+		return UsageError("choose exactly one of --enable or --disable; %s", captureSetupHint)
 	}
 	if *seat == "" {
-		return UsageError("--seat names the exact owner-facing lead and is required")
+		return UsageError("--seat names the exact owner-facing lead and is required; %s", captureSetupHint)
 	}
 	if *maxRecords < 0 || *maxAge < 0 {
 		return UsageError("retention values must be positive")
