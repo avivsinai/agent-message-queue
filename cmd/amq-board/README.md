@@ -202,18 +202,21 @@ full-width column.
 
 Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
 from other completed, cancelled, and no-longer-tracked work, and preserves the
-existing evidence and commands in closed details. It shows the 25 most recently
-updated of N tasks when history exceeds that cap. Retro reads stored measured
-request and owner-wait facts. Its schedule runs on every second Monday at
-06:30 in the owner's time zone, on the first production sync or board read
-after the slot, when the last run is at least 13 days old. Static HTML never
-runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
-the default is off. The authenticated **Run now** POST computes without sending
-mail and does not move the schedule anchor. A board without full owner-write
-authority, including a seat pin, agent environment, or failed owner guard, hides
-Run now and refuses its direct POST before the run starts. A held claim reports `a retro
-run is in progress`. In serve, corrupt schedule state and claims appear on Retro
-as sanitized errors. Sync logs them.
+existing evidence and commands in closed details. It shows the 25 most
+recently updated of N tasks when history exceeds that cap. Retro reads stored
+measured request and owner-wait facts from the previous seven days. Its
+schedule runs every Sunday at 06:30 in the owner's time zone, on the first
+production sync or board read after the slot. The first Sunday after a stored
+Monday slot is due. After an upgrade, the latest Sunday slot can be due at
+once, so a Retro and enabled mail can arrive immediately. Static HTML never
+runs the scheduler. Scheduled runs send owner mail only with
+`retro_mail: true`. The default is off. The authenticated **Run now** POST
+computes without sending mail and does not move the schedule anchor. A board
+without full owner-write authority, including a seat pin, agent environment,
+or failed owner guard, hides Run now and refuses its direct POST before the
+run starts. A held claim reports `a retro run is in progress`. In serve,
+corrupt schedule state and claims appear on Retro as sanitized errors. Sync
+logs them.
 
 Rules includes applied rule-written Tool permissions and their existing Forget
 commands. Pending permission questions remain in Inbox. Health orders its
@@ -255,17 +258,20 @@ Team panel behavior, interaction, accessibility, and fallbacks follow the
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
-`<hub>/<team>`. Its form keeps the schema-1 payload: a configured repository
-alias and coder model aliases, with no unsupported per-seat agent, consultant,
-permission, or saved-default controls. **Recent and detected** uses the
-authenticated `GET /<token>/folders` endpoint. A configured folder selects its
-repository by name. An unconfigured folder shows the existing `amq-board team
-roots add <path> ...` guidance and never adds a root. Browser paths are
-presentation-only and never enter the launch payload. Its JSON response has
-`path`, optional `parent`, `repositories`, `folders`, and `truncated`.
-Repository entries have `name`, `why`, optional `path`, `git`, and `used_at`.
-Folder entries have `name`, `path`, and `git`. Refused or unprobed roots omit
-`path` and `git` rather than exposing a path or claiming Git status.
+`<hub>/<team>`. Its form sends schema-2 seats. The lead and every coder have
+independent harness and full-model choices. Lead and coder seats are available
+on claude, codex, agy, and pi when the repository configures their catalogs.
+Consultants remain available only through `amq team new`. The launcher choice
+comes from the repository's managed launcher preference. The form has no
+arbitrary executable, permission, or saved-default controls. **Recent and
+detected** uses the authenticated `GET /<token>/folders` endpoint. A configured
+folder selects its repository by name. An unconfigured folder shows the
+existing `amq-board team roots add <path> ...` guidance and never adds a root.
+Browser paths are presentation-only and never enter the launch payload. Its
+JSON response has `path`, optional `parent`, `repositories`, `folders`, and
+`truncated`. Repository entries have `name`, `why`, optional `path`, `git`, and
+`used_at`. Folder entries have `name`, `path`, and `git`. Refused or unprobed
+roots omit `path` and `git` rather than exposing a path or claiming Git status.
 
 The endpoint requires the separate write token, lists folders only, and does
 not scan the disk for repositories. Typed paths stay under the owner home;
@@ -273,17 +279,17 @@ hidden paths, `..`, outside paths, and escaping symlinks are refused. Internal
 symlinks must be relative. At 200 entries it reports `more folders not shown`
 without claiming an alphabetical prefix. Static HTML never calls the endpoint.
 
-It is available from the board page and from `--view newteam`
-when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
-`team.roots` is refused because repository roots and launch authority do not
-belong to untrusted repository configuration. Add a legacy root from an
-unpinned owner terminal with `amq-board team roots add <path> --name NAME
---harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
-[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
-root, appends `commands` to the launcher preference, and prints the lead model
-that New team uses. It preserves existing values and other roots, refuses
-invalid JSON and duplicate names or roots, and atomically updates only the
-user file. With no roots, New team prints this command form.
+It is available from the board page and from `--view newteam` when user-owned
+`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
+refused because repository roots and launch authority do not belong to
+untrusted repository configuration. Add a legacy root from an unpinned owner
+terminal with `amq-board team roots add <path> --name NAME --harness
+claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS]
+[--base REF]`. The helper validates the canonical Git worktree root, appends
+`commands` to the launcher preference, and prints the lead model that New team
+uses. It preserves existing values and other roots, refuses invalid JSON and
+duplicate names or roots, and atomically updates only the user file. With no
+roots, New team prints this command form.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
@@ -306,21 +312,21 @@ Resume fills the default mission; a custom mission must be given again with
 `--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
 
-A schema-2 `consultant` row declares an advice seat through the existing
-launch `consultants` field. `amq team new --consultant
-harness:full-model-id` adds one; repeat the flag for more. Explicit flags
-replace saved consultant rows in flag order. `--consultant none` clears them.
-Coder flags change only coder rows. Requests and launches use canonical order:
-lead, consultants, then coders. Other request orders are refused. Each
-consultant runs in the project root without a worktree. The preview states
-`Consultant: the lead is instructed to request advice only; the consultant can
-still edit files in <root>.` The lead sends design questions over AMQ and
-treats answers as advice, not approvals. Mission goes only to the lead. Team
-records keep followers in canonical order with `role: "consultant"`; a
-consultant is never a coder.
-Schema-1 browser actions are unchanged. The New team form has no consultant
-control. Browser Preview and Start refuse consultant rows with `the New team
-form cannot add consultants; use amq team new --consultant`.
+A schema-2 `consultant` row declares an advice seat through the existing launch
+`consultants` field. `amq team new --consultant harness:full-model-id` adds
+one; repeat the flag for more. Explicit flags replace saved consultant rows in
+flag order. `--consultant none` clears them. Coder flags change only coder
+rows. Requests and launches use canonical order: lead, consultants, then
+coders. Other request orders are refused. Each consultant runs in the project
+root without a worktree. The preview states `Consultant: the lead is instructed
+to request advice only; the consultant can still edit files in <root>.` The
+lead sends design questions over AMQ and treats answers as advice, not
+approvals. Mission goes only to the lead. Team records keep consultant and
+coder seats in canonical order. Consultant seats have `role: "consultant"`; a
+consultant is never a coder. Schema-1 browser actions are unchanged. The New
+team form has no consultant control. Browser Preview and Start refuse
+consultant rows with `the New team form cannot add consultants; use amq team
+new --consultant`.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
@@ -330,13 +336,14 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
 dropping the root. Agy roots are available to schema-2 planning and creation.
-The legacy roots helper and schema-1 browser creation refuse agy, and schema-1
-New team views omit those roots. Saved-action
-recovery reads its own plan, not the current
-roots. A schema-2 launcher choice must already be in the root's
-`launcher_preference`; the choice moves first and the remaining configured
-order stays as fallback. The Claude lead model is
-`claude-opus-5-5`. Each coder receives a board-derived, project-relative
+The legacy roots helper and schema-1 browser creation refuse agy. The schema-2
+New team form offers agy roots and per-seat agy catalogs. Saved-action recovery
+reads its own plan, not the current roots. A schema-2 launcher choice must
+already be in the root's `launcher_preference`; the choice moves first and the
+remaining configured order stays as fallback. The CLI's Claude lead default is
+`claude-opus-5-5`. The browser selects that default only when the root catalog
+contains it; otherwise it selects no model and requires an explicit choice.
+Each coder receives a board-derived, project-relative
 `.worktrees/<team>-coder-N` declaration. Creation is detached at the prepared
 commit. Reuse preserves registered work, branches, and uncommitted files. The
 lead remains at the selected project root; New team does not create its own
@@ -344,36 +351,40 @@ lead worktree.
 
 Configure at least one launcher per repository. Setup picks the first
 configured available managed launcher. `commands` alone is refused. Up to six
-coders are admitted. Name and Mission are required; Mission is limited to 4000
-characters. The browser sends only these owner choices and model aliases,
-never project paths, worktree paths, a roster, arbitrary harness arguments,
-or trust digests. It uses the existing authenticated `/actions` endpoint.
-Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
-session root before any lookup, reservation, or write. A marked agent session
-or conflicting root pin gets HTTP 403 before mutation.
+coder and consultant seats are admitted. Name and Mission are required; Mission
+is limited to 4000 characters. The browser sends only these owner choices and
+full model IDs, never project paths, worktree paths, a roster, arbitrary
+harness arguments, or trust decisions. Preview and Start use the existing
+authenticated `/actions` endpoint. Entry calls `internal/ownerproof.GuardWrite`
+on both the base and the new session root before any lookup, reservation, or
+write. A marked agent session or conflicting root pin gets HTTP 403 before
+mutation.
 
-One Start confirms setup and the exact initial launch trust subject. The New
-team form sends schema-1 requests. A schema-2 team starts only with exact
-preview trust: the confirmed browser Start described above (signed when its
-facts require a passkey), or `amq team new`. Any other schema-2 request
-refuses before reservation, and a saved schema-2 action refuses to continue;
-only `amq team new --action-id <id>` resumes it, and a custom mission is given
-again with `--mission`. Before
+Check and start prepares a read-only Preview. The form displays the returned
+project root, launcher, handles, models, executable identities, complete argv,
+worktrees, wrappers, reviewers, terminal-only facts, and computed authority
+without computing them. Start this team sends the exact confirmation envelope.
+A passkey is required when the prepared facts require one. A schema-2 team
+starts only with exact preview trust: the confirmed browser Start described
+above (signed when its facts require a passkey), or `amq team new`. Tabs opened
+from an earlier release can still send schema-1 requests to the unchanged
+server route. Any other schema-2 request refuses before reservation, and a
+saved schema-2 action refuses to continue; only `amq team new --action-id <id>`
+resumes it, and a custom mission is given again with `--mission`. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
-applies its own fleet through
-`amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
-prepared request both enable `recover_exited_seats`, so new board seats record
-holder and conversation evidence for later in-place recovery on tmux, Ghostty
-and Rex. Cmux seats use `amq launch seat replace`. A saved team
-action keeps its original recovery choice when it resumes. An existing
-declaration without the key keeps recovery off; adding the key opts in with one
-trust confirmation per session. An existing declaration for another team is
-preserved and refused. A different prepared
-subject also stops the existing choice before Apply. Only a real stale,
-rebind, capability, or other native launch decision adds a second
+applies its own fleet through `amq setup`, then uses the typed launch
+Prepare/Apply API. The declaration and prepared request both enable
+`recover_exited_seats`, so new board seats record holder and conversation
+evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
+`amq launch seat replace`. A saved team action keeps its original recovery
+choice when it resumes. An existing declaration without the key keeps recovery
+off; adding the key opts in with one trust confirmation per session. An
+existing declaration for another team is preserved and refused. A different
+prepared subject also stops the existing choice before Apply. Only a real
+stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
 
 After committed launch, the owner handle `user` sends Mission once directly
@@ -1918,7 +1929,7 @@ open audit or quality-loop question suppresses proposal. A completed,
 answered, or declined batch retains a seven-day cooldown; expiry drops the
 declined state and selects remaining findings normally.
 
-Run it every two weeks or after a bad day. The lead takes the worst
+Run it weekly with `--since 7d`, or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 
