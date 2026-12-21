@@ -231,6 +231,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if baseMode {
 		f.rootDir = base
 	} else if scenario == "single_launch_worker" {
+		f.run("session", "create", "owner")
 		configureSingleWorkerLaunch(t, dir)
 		f.run("session", "create", "source")
 	} else if sourceOnlyWorker {
