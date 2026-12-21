@@ -92,6 +92,10 @@ func findBoardCompanion() (string, error) {
 	return path, nil
 }
 
+func isGoRuntimeCrash(stderr string) bool {
+	return strings.Contains(stderr, "panic:") || strings.Contains(stderr, "fatal error:")
+}
+
 func classifyBoardQueryError(subcommand string, timeout time.Duration, ctxErr, runErr error, stderr string) error {
 	if errors.Is(ctxErr, context.DeadlineExceeded) {
 		return TimeoutError("amq-board query %s did not finish within %ds", subcommand, int(timeout.Seconds()))
@@ -104,6 +108,9 @@ func classifyBoardQueryError(subcommand string, timeout time.Duration, ctxErr, r
 		}
 		return ActionRequiredError("amq-board could not be started; %s", boardUpgradeHint)
 	}
+	if isGoRuntimeCrash(stderr) {
+		return ActionRequiredError("amq-board query %s failed (%s); run it again, or %s", subcommand, sanitizeForTTY(runErr.Error()), boardUpgradeHint)
+	}
 	if exitErr.ExitCode() == ExitUsage {
 		return ActionRequiredError("installed amq-board does not support query %s; %s", subcommand, boardUpgradeHint)
 	}
@@ -115,25 +122,42 @@ func classifyBoardQueryError(subcommand string, timeout time.Duration, ctxErr, r
 		return TimeoutError("%s", msg)
 	}
 	if msg == "" {
-		msg = sanitizeForTTY(runErr.Error())
+		return ActionRequiredError("amq-board query %s failed (%s); run it again, or %s", subcommand, sanitizeForTTY(runErr.Error()), boardUpgradeHint)
 	}
 	return errors.New(msg)
 }
 
-func decodeBoardQueryJSON(subcommand string, raw []byte, overflow bool, out any, schema func() string) error {
+func decodeBoardQueryJSON(subcommand string, raw []byte, overflow bool, out any) error {
 	if overflow {
 		return ActionRequiredError("amq-board query %s output exceeded %d bytes; %s", subcommand, maxBoardQueryStdout, boardUpgradeHint)
+	}
+	var header struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return ActionRequiredError("amq-board query %s returned unreadable output (%v); %s", subcommand, err, boardUpgradeHint)
+	}
+	if header.Schema != boardcontract.QuerySchemaV1 {
+		return ActionRequiredError("amq-board query %s returned unsupported schema %q (want %q); %s", subcommand, header.Schema, boardcontract.QuerySchemaV1, boardUpgradeHint)
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return ActionRequiredError("amq-board query %s returned unreadable output (%v); %s", subcommand, err, boardUpgradeHint)
 	}
-	if got := schema(); got != boardcontract.QuerySchemaV1 {
-		return ActionRequiredError("amq-board query %s returned unsupported schema %q (want %q); %s", subcommand, got, boardcontract.QuerySchemaV1, boardUpgradeHint)
-	}
 	return nil
 }
 
-func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, out any, schema func() string) error {
+func decodeStaleSettledJSON(raw []byte, overflow bool) (boardcontract.StaleSettledResponse, error) {
+	var resp boardcontract.StaleSettledResponse
+	if err := decodeBoardQueryJSON("stale-settled", raw, overflow, &resp); err != nil {
+		return boardcontract.StaleSettledResponse{}, err
+	}
+	if resp.Candidates == nil {
+		return boardcontract.StaleSettledResponse{}, ActionRequiredError("amq-board query stale-settled returned incomplete output (missing candidates); %s", boardUpgradeHint)
+	}
+	return resp, nil
+}
+
+func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, decode func([]byte, bool) error) error {
 	bin, err := findBoardCompanion()
 	if err != nil {
 		return err
@@ -156,7 +180,7 @@ func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, o
 	if err := cmd.Run(); err != nil {
 		return classifyBoardQueryError(subcommand, timeout, ctx.Err(), err, stderr.buf.String())
 	}
-	return decodeBoardQueryJSON(subcommand, stdout.buf.Bytes(), stdout.overflow, out, schema)
+	return decode(stdout.buf.Bytes(), stdout.overflow)
 }
 
 func execQueryReviewModels(baseRoot, identity string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
@@ -166,7 +190,9 @@ func execQueryReviewModels(baseRoot, identity string, events []boardcontract.Rev
 	}
 	var resp boardcontract.ReviewModelsResponse
 	argv := boardcontract.ReviewModelsArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, payload, &resp, func() string { return resp.Schema }); err != nil {
+	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, payload, func(raw []byte, overflow bool) error {
+		return decodeBoardQueryJSON("review-models", raw, overflow, &resp)
+	}); err != nil {
 		return boardcontract.ReviewModelsResponse{}, err
 	}
 	return resp, nil
@@ -175,7 +201,9 @@ func execQueryReviewModels(baseRoot, identity string, events []boardcontract.Rev
 func execQueryReviewerCapacity(baseRoot, identity string) (boardcontract.ReviewerCapacityResponse, error) {
 	var resp boardcontract.ReviewerCapacityResponse
 	argv := boardcontract.ReviewerCapacityArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, nil, &resp, func() string { return resp.Schema }); err != nil {
+	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, nil, func(raw []byte, overflow bool) error {
+		return decodeBoardQueryJSON("reviewer-capacity", raw, overflow, &resp)
+	}); err != nil {
 		return boardcontract.ReviewerCapacityResponse{}, err
 	}
 	return resp, nil
@@ -184,7 +212,11 @@ func execQueryReviewerCapacity(baseRoot, identity string) (boardcontract.Reviewe
 func execQueryStaleSettled(baseRoot, identity, me, session, callerRoot string, owedBy []string, dryRun bool) (boardcontract.StaleSettledResponse, error) {
 	var resp boardcontract.StaleSettledResponse
 	argv := boardcontract.StaleSettledArgv(baseRoot, identity, me, session, callerRoot, owedBy, dryRun)
-	if err := runBoardCompanionJSON(boardQueryTimeout(dryRun), argv, nil, &resp, func() string { return resp.Schema }); err != nil {
+	if err := runBoardCompanionJSON(boardQueryTimeout(dryRun), argv, nil, func(raw []byte, overflow bool) error {
+		var err error
+		resp, err = decodeStaleSettledJSON(raw, overflow)
+		return err
+	}); err != nil {
 		return boardcontract.StaleSettledResponse{}, err
 	}
 	return resp, nil

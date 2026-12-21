@@ -115,31 +115,52 @@ func TestFindCompanionResolvesSymlinkedExecutableDir(t *testing.T) {
 	}
 }
 
-func TestBoardQueryHelperExit4(t *testing.T) {
-	if os.Getenv("AMQ_TEST_HELPER_EXIT4") != "1" {
-		return
+func TestBoardQueryHelperExit(t *testing.T) {
+	switch os.Getenv("AMQ_TEST_HELPER_EXIT") {
+	case "1":
+		os.Exit(1)
+	case "2":
+		os.Exit(ExitUsage)
+	case "4":
+		os.Exit(ExitTimeout)
 	}
-	os.Exit(ExitTimeout)
+}
+
+func runHelperExit(t *testing.T, code string) error {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestBoardQueryHelperExit$")
+	cmd.Env = append(os.Environ(), "AMQ_TEST_HELPER_EXIT="+code)
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("expected non-zero exit %s from helper process", code)
+	}
+	return err
 }
 
 func TestBoardQueryContractClassification(t *testing.T) {
 	t.Run("missing schema refuses with exit 6", func(t *testing.T) {
 		var resp boardcontract.StaleSettledResponse
-		err := decodeBoardQueryJSON("stale-settled", []byte(`{"candidates":[]}`), false, &resp, func() string { return resp.Schema })
+		err := decodeBoardQueryJSON("stale-settled", []byte(`{"candidates":[]}`), false, &resp)
 		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq upgrade --all") {
 			t.Fatalf("err = %v (exit %d), want exit 6 naming amq upgrade --all", err, code)
 		}
 	})
-	t.Run("wrong schema refuses with exit 6", func(t *testing.T) {
-		var resp boardcontract.ReviewerCapacityResponse
-		err := decodeBoardQueryJSON("reviewer-capacity", []byte(`{"schema":"amq/board-query/v99"}`), false, &resp, func() string { return resp.Schema })
-		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq upgrade --all") {
-			t.Fatalf("err = %v (exit %d), want exit 6 naming amq upgrade --all", err, code)
+	t.Run("wrong schema with incompatible payload reports unsupported schema", func(t *testing.T) {
+		var resp boardcontract.StaleSettledResponse
+		err := decodeBoardQueryJSON("stale-settled", []byte(`{"schema":"amq/board-query/v2","candidates":"not-a-list"}`), false, &resp)
+		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "unsupported schema") {
+			t.Fatalf("err = %v (exit %d), want exit 6 naming unsupported schema", err, code)
+		}
+	})
+	t.Run("stale-settled without candidates refuses with exit 6", func(t *testing.T) {
+		_, err := decodeStaleSettledJSON([]byte(`{"schema":"amq/board-query/v1"}`), false)
+		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "missing candidates") {
+			t.Fatalf("err = %v (exit %d), want exit 6 naming missing candidates", err, code)
 		}
 	})
 	t.Run("overflow refuses with exit 6", func(t *testing.T) {
 		var resp boardcontract.ReviewModelsResponse
-		err := decodeBoardQueryJSON("review-models", []byte(`{}`), true, &resp, func() string { return resp.Schema })
+		err := decodeBoardQueryJSON("review-models", []byte(`{}`), true, &resp)
 		if code := GetExitCode(err); code != ExitActionRequired {
 			t.Fatalf("err = %v (exit %d), want exit 6", err, code)
 		}
@@ -152,15 +173,28 @@ func TestBoardQueryContractClassification(t *testing.T) {
 		}
 	})
 	t.Run("child exit 4 maps to exit 4 timeout keeping detail", func(t *testing.T) {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestBoardQueryHelperExit4$")
-		cmd.Env = append(os.Environ(), "AMQ_TEST_HELPER_EXIT4=1")
-		exit4Err := cmd.Run()
-		if exit4Err == nil {
-			t.Fatal("expected exit 4 from helper process")
-		}
+		exit4Err := runHelperExit(t, "4")
 		err := classifyBoardQueryError("stale-settled", 12*time.Second, nil, exit4Err, "board read timed out; run the command again\n")
 		if code := GetExitCode(err); code != ExitTimeout || err == nil || !strings.Contains(err.Error(), "run the command again") {
 			t.Fatalf("err = %v (exit %d), want exit %d keeping 'run the command again'", err, code, ExitTimeout)
+		}
+	})
+	t.Run("empty stderr crash returns exit 6 naming query failure", func(t *testing.T) {
+		exit1Err := runHelperExit(t, "1")
+		err := classifyBoardQueryError("stale-settled", 12*time.Second, nil, exit1Err, "")
+		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq-board query stale-settled failed") || !strings.Contains(err.Error(), "run it again") {
+			t.Fatalf("err = %v (exit %d), want exit 6 naming query failure and retry hint", err, code)
+		}
+	})
+	t.Run("go panic on exit 2 reports crash without leaking trace", func(t *testing.T) {
+		exit2Err := runHelperExit(t, "2")
+		secretTrace := "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n\t/private/local/src/board.go:42\n"
+		err := classifyBoardQueryError("reviewer-capacity", 12*time.Second, nil, exit2Err, secretTrace)
+		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq-board query reviewer-capacity failed") {
+			t.Fatalf("err = %v (exit %d), want exit 6 naming query failure", err, code)
+		}
+		if strings.Contains(err.Error(), "does not support") || strings.Contains(err.Error(), "/private/local/src") {
+			t.Fatalf("panic classification misreported or leaked trace: %q", err.Error())
 		}
 	})
 	t.Run("unstartable companion returns exit 6 without leaking path", func(t *testing.T) {
@@ -177,7 +211,9 @@ func TestBoardQueryContractClassification(t *testing.T) {
 		useTestBoardCompanion(t)
 		secretRoot := filepath.Join(t.TempDir(), "private-board-root")
 		var resp boardcontract.ReviewerCapacityResponse
-		err := runBoardCompanionJSON(12*time.Second, []string{"unexpected-old-board-arg", secretRoot}, nil, &resp, func() string { return resp.Schema })
+		err := runBoardCompanionJSON(12*time.Second, []string{"unexpected-old-board-arg", secretRoot}, nil, func(raw []byte, overflow bool) error {
+			return decodeBoardQueryJSON("reviewer-capacity", raw, overflow, &resp)
+		})
 		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq upgrade --all") {
 			t.Fatalf("err = %v (exit %d), want exit 6 naming amq upgrade --all", err, code)
 		}

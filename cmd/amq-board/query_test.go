@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,16 +148,26 @@ func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 		}
 	})
 
-	// Expired deadline preserves the store's "run the command again" text and maps to exit 4.
+	// Expired deadline preserves the store's "run the command again" text and maps to exit 4 across all three query subcommands.
 	t.Run("deadline_exits_timeout", func(t *testing.T) {
-		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-		defer cancel()
-		_, err := board.QueryReviewerCapacity(expired, base, identity)
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "run the command again") {
-			t.Fatalf("expired QueryReviewerCapacity err = %v, want DeadlineExceeded with 'run the command again'", err)
-		}
-		if code := queryErrorExitCode(t.Context(), err); code != exitcode.ExitTimeout {
-			t.Fatalf("queryErrorExitCode = %d, want %d", code, exitcode.ExitTimeout)
+		for _, tc := range []struct {
+			name  string
+			args  []string
+			stdin string
+		}{
+			{name: "review-models", args: boardcontract.ReviewModelsArgv(base, identity)[1:], stdin: "[]"},
+			{name: "reviewer-capacity", args: boardcontract.ReviewerCapacityArgv(base, identity)[1:]},
+			{name: "stale-settled", args: boardcontract.StaleSettledArgv(base, identity, "lead", "", base, nil, false)[1:]},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+				defer cancel()
+				var outBuf, errBuf bytes.Buffer
+				code := runBoardQueryContext(expired, tc.args, strings.NewReader(tc.stdin), &outBuf, &errBuf)
+				if code != exitcode.ExitTimeout || !strings.Contains(errBuf.String(), "run the command again") {
+					t.Fatalf("query %s expired exit=%d stderr=%q, want exit %d with 'run the command again'", tc.name, code, errBuf.String(), exitcode.ExitTimeout)
+				}
+			})
 		}
 	})
 
@@ -169,13 +178,23 @@ func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Remove(cfgPath) })
-		var outBuf, errBuf bytes.Buffer
-		code := runBoardQueryIO(boardcontract.ReviewerCapacityArgv(base, identity)[1:], nil, &outBuf, &errBuf)
-		if code != exitGeneral || !strings.Contains(errBuf.String(), board.ConfigFile+":") || !strings.Contains(errBuf.String(), "stale_after") {
-			t.Fatalf("invalid config exit=%d stderr=%q, want %s warning naming stale_after", code, errBuf.String(), board.ConfigFile)
-		}
-		if strings.Contains(errBuf.String(), home) {
-			t.Fatalf("invalid config warning leaked home dir %q in %q", home, errBuf.String())
+		for _, tc := range []struct {
+			name string
+			args []string
+		}{
+			{name: "reviewer-capacity", args: boardcontract.ReviewerCapacityArgv(base, identity)[1:]},
+			{name: "stale-settled", args: boardcontract.StaleSettledArgv(base, identity, "lead", "", base, nil, false)[1:]},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var outBuf, errBuf bytes.Buffer
+				code := runBoardQueryIO(tc.args, nil, &outBuf, &errBuf)
+				if code != exitGeneral || !strings.Contains(errBuf.String(), board.ConfigFile+":") || !strings.Contains(errBuf.String(), "stale_after") {
+					t.Fatalf("invalid config (%s) exit=%d stderr=%q, want %s warning naming stale_after", tc.name, code, errBuf.String(), board.ConfigFile)
+				}
+				if strings.Contains(errBuf.String(), home) {
+					t.Fatalf("invalid config (%s) warning leaked home dir %q in %q", tc.name, home, errBuf.String())
+				}
+			})
 		}
 	})
 }

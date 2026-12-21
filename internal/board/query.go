@@ -26,19 +26,76 @@ type scrubbedQueryError struct {
 func (e scrubbedQueryError) Error() string { return e.msg }
 func (e scrubbedQueryError) Unwrap() error { return e.cause }
 
+func isPathComponentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '-' || b == '.'
+}
+
+func isPathSeparatorByte(b byte) bool {
+	return b == '/' || b == '\\' || b == os.PathSeparator
+}
+
+func scrubDirFromText(text, dir string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		rel := strings.Index(text[i:], dir)
+		if rel < 0 {
+			out.WriteString(text[i:])
+			break
+		}
+		start := i + rel
+		end := start + len(dir)
+		// Do not match in the middle of a longer path prefix (e.g. /other/srv/q).
+		if start > 0 && (isPathComponentChar(text[start-1]) || isPathSeparatorByte(text[start-1])) {
+			out.WriteString(text[i : start+1])
+			i = start + 1
+			continue
+		}
+		if end < len(text) && isPathSeparatorByte(text[end]) {
+			out.WriteString(text[i:start])
+			i = end + 1
+			continue
+		}
+		if end == len(text) || !isPathComponentChar(text[end]) {
+			out.WriteString(text[i:start])
+			out.WriteString("<root>")
+			i = end
+			continue
+		}
+		out.WriteString(text[i : start+1])
+		i = start + 1
+	}
+	return out.String()
+}
+
 func scrubBoardQueryText(text, baseRoot, home string) string {
 	candidates := make([]string, 0, 6)
+	addCandidate := func(path string) {
+		path = filepath.Clean(strings.TrimSpace(path))
+		if path == "" || !filepath.IsAbs(path) {
+			return
+		}
+		// Never scrub the filesystem root ("/" or "C:\").
+		if filepath.Dir(path) == path {
+			return
+		}
+		candidates = append(candidates, path)
+	}
 	addDir := func(dir string) {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {
 			return
 		}
-		candidates = append(candidates, dir)
-		if abs, err := filepath.Abs(dir); err == nil && abs != dir {
-			candidates = append(candidates, abs)
+		if filepath.IsAbs(dir) {
+			addCandidate(dir)
 		}
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dir {
-			candidates = append(candidates, resolved)
+		if abs, err := filepath.Abs(dir); err == nil {
+			addCandidate(abs)
+			if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+				addCandidate(resolved)
+			}
 		}
 	}
 	addDir(baseRoot)
@@ -53,14 +110,8 @@ func scrubBoardQueryText(text, baseRoot, home string) string {
 		return strings.Compare(a, b)
 	})
 	candidates = slices.Compact(candidates)
-	sep := string(os.PathSeparator)
 	for _, dir := range candidates {
-		withSep := dir
-		if !strings.HasSuffix(withSep, sep) {
-			withSep += sep
-		}
-		text = strings.ReplaceAll(text, withSep, "")
-		text = strings.ReplaceAll(text, dir, "<root>")
+		text = scrubDirFromText(text, dir)
 	}
 	return text
 }

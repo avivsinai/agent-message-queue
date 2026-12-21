@@ -14,9 +14,9 @@ import (
 
 // OriginURL returns the configured URL of the origin remote in cwd using the
 // workspace Git config (ignoring global/system insteadOf rewrites), matching
-// SyncMerged.
+// SyncMerged and honoring the caller's context deadline.
 func OriginURL(ctx context.Context, cwd string) (string, error) {
-	data, err := runGitDiagnostic(ctx, cwd, gitWorkspaceConfig, "remote", "get-url", "origin")
+	data, err := runGitWithBudget(ctx, cwd, gitWorkspaceConfig, 0, "remote", "get-url", "origin")
 	if err != nil {
 		return "", err
 	}

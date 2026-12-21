@@ -24,9 +24,6 @@ func dispatchTool(argv []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	if argv[0] == "git" {
-		cmd.Env = workspace.StableGitEnvironment(os.Environ())
-	}
 	cmd.WaitDelay = time.Second
 	raw, err := cmd.Output()
 	if ctx.Err() != nil {

@@ -28,16 +28,16 @@ const maxBoardQueryStdin = 1 << 20
 
 type boardQueryCommand struct {
 	name string
-	run  func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
+	run  func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int
 }
 
 var boardQueryCommands = []boardQueryCommand{
 	{name: "review-models", run: runQueryReviewModels},
-	{name: "reviewer-capacity", run: func(args []string, _ io.Reader, stdout, stderr io.Writer) int {
-		return runQueryReviewerCapacity(args, stdout, stderr)
+	{name: "reviewer-capacity", run: func(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+		return runQueryReviewerCapacity(ctx, args, stdout, stderr)
 	}},
-	{name: "stale-settled", run: func(args []string, _ io.Reader, stdout, stderr io.Writer) int {
-		return runQueryStaleSettled(args, stdout, stderr)
+	{name: "stale-settled", run: func(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+		return runQueryStaleSettled(ctx, args, stdout, stderr)
 	}},
 }
 
@@ -54,6 +54,10 @@ func runBoardQuery(args []string, stdin io.Reader, stdout io.Writer) int {
 }
 
 func runBoardQueryIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runBoardQueryContext(context.Background(), args, stdin, stdout, stderr)
+}
+
+func runBoardQueryContext(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		_, _ = fmt.Fprintf(stderr, "Usage: amq-board query <%s> --root DIR [options]\n", boardQueryUsageList())
 		if len(args) == 0 {
@@ -65,14 +69,14 @@ func runBoardQueryIO(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	rest := args[1:]
 	for _, cmd := range boardQueryCommands {
 		if cmd.name == sub {
-			return cmd.run(rest, stdin, stdout, stderr)
+			return cmd.run(ctx, rest, stdin, stdout, stderr)
 		}
 	}
 	_, _ = fmt.Fprintf(stderr, "amq-board query: unknown query %q\n", sub)
 	return exitUsage
 }
 
-func runQueryReviewModels(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func runQueryReviewModels(parent context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query review-models", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
@@ -105,7 +109,7 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout, stderr io.Writ
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	resp, err := board.QueryReviewModels(ctx, *root, *identity, events)
 	if err != nil {
@@ -119,7 +123,7 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout, stderr io.Writ
 	return 0
 }
 
-func runQueryReviewerCapacity(args []string, stdout, stderr io.Writer) int {
+func runQueryReviewerCapacity(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query reviewer-capacity", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
@@ -134,7 +138,7 @@ func runQueryReviewerCapacity(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "amq-board query reviewer-capacity: --root is required")
 		return exitUsage
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	resp, err := board.QueryReviewerCapacity(ctx, *root, *identity)
 	if err != nil {
@@ -148,7 +152,7 @@ func runQueryReviewerCapacity(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runQueryStaleSettled(args []string, stdout, stderr io.Writer) int {
+func runQueryStaleSettled(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query stale-settled", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
@@ -176,7 +180,7 @@ func runQueryStaleSettled(args []string, stdout, stderr io.Writer) int {
 	if *dryRun {
 		budget = 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	resp, err := board.QueryStaleSettled(ctx, *root, *identity, *me, *session, *targetRoot, owedBy, *dryRun)
 	if err != nil {
