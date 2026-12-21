@@ -17,6 +17,20 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+func machineHistoryFixturePass() *edge.HistoryPass {
+	data, err := os.ReadFile("testdata/usage-history-journal.json")
+	if err != nil {
+		panic(err)
+	}
+	var journal struct {
+		History *edge.HistoryPass `json:"history"`
+	}
+	if err := json.Unmarshal(data, &journal); err != nil {
+		panic(err)
+	}
+	return journal.History
+}
+
 func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 	t.Helper()
 	data, err := os.ReadFile("testdata/usage-history-complete.json")
@@ -27,13 +41,7 @@ func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var journal struct {
-		Pass *edge.HistoryPass `json:"pass"`
-	}
-	if err := json.Unmarshal(data, &journal); err != nil {
-		t.Fatal(err)
-	}
-	view.Pass = journal.Pass
+	view.Pass = machineHistoryFixturePass()
 	return view
 }
 

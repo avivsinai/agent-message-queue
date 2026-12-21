@@ -353,18 +353,6 @@ func TestHistoryViewIgnoresLegacyPassAndProjectsJournalPass(t *testing.T) {
 	if loaded.Pass == nil || !loaded.Pass.StartedAt.Equal(started) || !loaded.Pass.FinishedAt.Equal(finished) {
 		t.Fatalf("journal pass not projected: %+v", loaded.Pass)
 	}
-	if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{
-		State: "partial", StartedAt: started.Add(time.Minute), FinishedAt: finished.Add(time.Minute),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err = loadHistoryView(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Pass == nil || loaded.Pass.State != "partial" || !loaded.Pass.FinishedAt.Equal(finished.Add(time.Minute)) {
-		t.Fatalf("updated journal pass not projected: %+v", loaded.Pass)
-	}
 }
 
 func TestServeHistoryOpenRetriesAfterFailure(t *testing.T) {

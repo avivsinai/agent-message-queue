@@ -80,24 +80,16 @@ func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
 	if err := json.Unmarshal(data, &view); err != nil {
 		return HistoryViewSnapshot{}, err
 	}
-	if view.Schema == 1 {
-		var legacy struct {
-			Pass *edge.HistoryPass `json:"pass"`
-		}
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return HistoryViewSnapshot{}, err
-		}
-		view.Pass = legacy.Pass
-	}
 	if view.Schema != HistoryViewSchema && view.Schema != 1 {
 		return HistoryViewSnapshot{}, errors.New("history view: unknown schema")
 	}
+	diskSchema := view.Schema
 	view.Schema = HistoryViewSchema
-	// The journal owns pass state, including state read from legacy views.
-	view.Pass = nil
 	if err := ValidateHistoryView(view); err != nil {
 		return HistoryViewSnapshot{}, err
 	}
+	// Keep the on-disk schema so publication upgrades a legacy view once.
+	view.Schema = diskSchema
 	view.SourceTime = view.SourceTime.UTC()
 	for i := range view.Merge.Buckets {
 		view.Merge.Buckets[i].Time = view.Merge.Buckets[i].Time.UTC()
@@ -169,7 +161,7 @@ func WriteHistoryView(w io.Writer, view HistoryViewSnapshot) error {
 // merge's sort order. The old bucket count is derived from the verified
 // source, so a publisher never trusts a persisted count.
 func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, delta HistoryMergeDelta) error {
-	// Validate the delta head's metadata (schema, source time, stats, pass,
+	// Validate the delta head's metadata (schema, source time, stats,
 	// error codes) and each delta bucket with the same rules a full write
 	// applies. The full-view Rows/Buckets coupling does not apply here: a
 	// delta head carries only the changed sessions' buckets, so validate the

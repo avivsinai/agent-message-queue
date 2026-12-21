@@ -261,7 +261,9 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if publicationErr == nil && store != nil {
 			c.historyPublication = publication
 			if snapshot != nil {
-				snapshot.Pass = journal.History
+				joined := *snapshot
+				joined.Pass = journal.History
+				snapshot = &joined
 			}
 		} else if publication == nil {
 			publication = c.historyPublication

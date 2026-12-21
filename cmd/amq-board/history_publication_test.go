@@ -106,6 +106,7 @@ type historySpliceCountStore struct {
 	*usagecache.HistoryStore
 	spliceWrites int
 	opened       int
+	viewLoads    int
 	recordLoads  int
 	// alternateSource exposes different verified bytes through OpenHistoryView,
 	// as an external replacement between hashing and opening could.
@@ -115,6 +116,13 @@ type historySpliceCountStore struct {
 func (s *historySpliceCountStore) SetAlternateSource(other *usagecache.HistoryStore) {
 	s.alternateSource = other
 	s.spliceWrites, s.opened = 0, 0
+}
+
+func (s *historySpliceCountStore) LoadHistoryView() ([]byte, bool, error) {
+	if s != nil {
+		s.viewLoads++
+	}
+	return s.HistoryStore.LoadHistoryView()
 }
 
 func (s *historySpliceCountStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
@@ -468,11 +476,19 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.idle {
+				// Prime a verified unchanged-index view before the idle pass.
+				at = at.Add(time.Hour)
+				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+					t.Fatal(err)
+				}
 				before, found, err := base.LoadHistoryView()
 				if err != nil || !found {
 					t.Fatalf("first view: found=%v err=%v", found, err)
 				}
-				at = at.Add(time.Minute)
+				at = at.Add(time.Hour)
+				if streamStore != nil {
+					streamStore.viewLoads = 0
+				}
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
@@ -488,11 +504,14 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if projected.Pass == nil || !reflect.DeepEqual(projected.Pass, journal.History) {
-					t.Fatalf("idle publication projected pass = %+v; journal pass = %+v", projected.Pass, journal.History)
-				}
 				if journal.HistoryPublish == nil || !journal.HistoryPublish.At.Equal(at) {
 					t.Fatalf("idle publication heartbeat = %+v; want %v", journal.HistoryPublish, at)
+				}
+				if projected.Pass == nil || !projected.Pass.FinishedAt.Equal(at) {
+					t.Fatalf("idle publication projected pass = %+v; want finished_at=%v", projected.Pass, at)
+				}
+				if streamStore.viewLoads != 0 {
+					t.Fatalf("idle publication decoded the full view %d times", streamStore.viewLoads)
 				}
 			}
 			if tc.changed {
@@ -539,7 +558,10 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 					}
 					streamStore.SetAlternateSource(other)
 				}
-				at = at.Add(time.Minute)
+				at = at.Add(time.Hour)
+				if streamStore != nil {
+					streamStore.viewLoads = 0
+				}
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
@@ -590,7 +612,10 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 					t.Fatalf("restart rewrote an up-to-date view %d times", store.viewSaves)
 				}
 				store.recordLoads = 0
-				at = at.Add(time.Minute)
+				at = at.Add(time.Hour)
+				if streamStore != nil {
+					streamStore.viewLoads = 0
+				}
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 					t.Fatal(err)
 				}
@@ -830,5 +855,58 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	}
 	if !slices.Contains(repaired.ErrorCodes, "history_recovered") {
 		t.Fatalf("repaired view error codes = %v, want history_recovered", repaired.ErrorCodes)
+	}
+}
+
+func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := history.(edge.HistoryViewPersistence)
+	legacy := []byte(`{"schema":1,"merge":{"Buckets":[],"Stats":{"Rows":0}},"pass":{"state":"complete","started_at":"2026-12-09T11:00:00Z","finished_at":"2026-12-09T11:00:01Z"},"source_time":"2026-12-09T12:00:00Z","error_codes":[]}`)
+	if err := store.SaveHistoryView(legacy); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder()}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {filepath.Join(home, "empty")}}}
+	for pass := 0; pass < 2; pass++ {
+		publisher := &historyPublisher{}
+		at = at.Add(time.Hour)
+		if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+			t.Fatal(err)
+		}
+		raw, found, err := store.LoadHistoryView()
+		if err != nil || !found {
+			t.Fatalf("view read: found=%t %v", found, err)
+		}
+		view, err := boardusage.DecodeHistoryView(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.Schema != 2 {
+			t.Fatalf("pass %d left schema %d on disk", pass, view.Schema)
+		}
+		if pass == 0 {
+			continue
+		}
+		before := append([]byte(nil), raw...)
+		at = at.Add(time.Hour)
+		if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+			t.Fatal(err)
+		}
+		after, found, err := store.LoadHistoryView()
+		if err != nil || !found || !slices.Equal(before, after) {
+			t.Fatalf("second idle pass rewrote schema-2 view: found=%t equal=%t %v", found, slices.Equal(before, after), err)
+		}
 	}
 }

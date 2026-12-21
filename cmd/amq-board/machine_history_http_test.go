@@ -24,15 +24,20 @@ func mustReadHistoryFixture(t *testing.T) []byte {
 	return data
 }
 
-func historyFixturePass(t *testing.T) *edge.HistoryPass {
+func writeHistoryFixtureJournal(t *testing.T, store edge.HistoryViewPersistence, publication *edge.HistoryPublishAttempt) {
 	t.Helper()
-	var legacy struct {
-		Pass *edge.HistoryPass `json:"pass"`
-	}
-	if err := json.Unmarshal(mustReadHistoryFixture(t), &legacy); err != nil {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage-history-journal.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	return legacy.Pass
+	var journal edge.Journal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		t.Fatal(err)
+	}
+	journal.HistoryPublish = publication
+	if err := store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
@@ -44,7 +49,6 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pass := historyFixturePass(t)
 	view.Pass = nil
 	data, err := boardusage.EncodeHistoryView(view)
 	if err != nil {
@@ -53,9 +57,7 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if err := testHTTP.store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
-	if err := testHTTP.store.SaveJournal(edge.Journal{History: pass}); err != nil {
-		t.Fatal(err)
-	}
+	writeHistoryFixtureJournal(t, testHTTP.store, nil)
 	testHTTP.decorate = func(model board.Model) board.Model {
 		model.Conversations = []board.Conversation{
 			{Session: "alpha", Handle: "red-seat", Provider: "claude", ID: "native-red", State: "ready"},
@@ -116,6 +118,19 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	}
 	if reads := testHTTP.store.reads.Load(); reads != 1 {
 		t.Fatalf("first valid view was read %d times", reads)
+	}
+	retained := testHTTP.cache.historySnapshot
+	journal, err := testHTTP.store.LoadJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.History = &edge.HistoryPass{State: "partial", StartedAt: journal.History.StartedAt.Add(time.Hour), FinishedAt: journal.History.FinishedAt.Add(time.Hour)}
+	if err := testHTTP.store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	_ = read()
+	if retained.Pass == journal.History || retained.Pass.State != "complete" {
+		t.Fatalf("journal join mutated the retained snapshot: %+v", retained.Pass)
 	}
 	_ = read()
 	if reads := testHTTP.store.reads.Load(); reads != 1 {
