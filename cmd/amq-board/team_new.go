@@ -34,7 +34,7 @@ type teamNewOptions struct {
 	actionID, trust                                          string
 	coders                                                   int
 	dryRun, plan, yes                                        bool
-	choices                                                  teamNewChoiceList
+	choices, consultants                                     teamNewChoiceList
 	explicit                                                 map[string]bool
 }
 
@@ -166,9 +166,32 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
 	}
 	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
-	var coderSeats []board.TeamCreateSeat
+	var coderSeats, consultantSeats []board.TeamCreateSeat
 	if haveDefaults {
-		coderSeats = append([]board.TeamCreateSeat(nil), defaults.Seats[1:]...)
+		for _, seat := range defaults.Seats[1:] {
+			switch seat.Type {
+			case "coder":
+				coderSeats = append(coderSeats, seat)
+			case "consultant":
+				consultantSeats = append(consultantSeats, seat)
+			default:
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid saved follower type %q", seat.Type)
+			}
+		}
+	}
+	if options.explicit["consultant"] {
+		if len(options.consultants) == 1 && options.consultants[0] == "none" {
+			consultantSeats = nil
+		} else {
+			if slices.Contains(options.consultants, "none") {
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
+			}
+			var err error
+			consultantSeats, err = parseTeamConsultants(options.consultants)
+			if err != nil {
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
+			}
+		}
 	}
 	if options.coders >= 0 && options.coders != len(coderSeats) {
 		template := board.TeamCreateSeat{Type: "coder", Harness: repository.Harness}
@@ -199,6 +222,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			return board.TeamCreateRequest{}, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults")
 		}
 	}
+	seats = append(seats, consultantSeats...)
 	seats = append(seats, coderSeats...)
 	launcher := options.launcher
 	if launcher == "" {
@@ -324,10 +348,15 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	if len(detailed.Participants) != len(prepared.Preview.Participants) {
 		return expected, nil, errors.New("launch preview trust facts do not match the team plan")
 	}
+	allocations, err := allocateTeamCreateSeats(request)
+	if err != nil || len(allocations) != len(plan.Fleet.Agents) {
+		return expected, nil, errors.New("launch preview allocation does not match the team plan")
+	}
 	for i, participant := range prepared.Preview.Participants {
 		agent := plan.Fleet.Agents[i]
 		detail := detailed.Participants[i]
-		if participant.Handle != agent.Handle || detail.Handle != agent.Handle {
+		allocation := allocations[i]
+		if participant.Handle != agent.Handle || detail.Handle != agent.Handle || allocation.Handle != agent.Handle {
 			return expected, nil, errors.New("launch preview participant does not match the team plan")
 		}
 		if participant.PlannedOutcome == launchapi.PrepareOutcomeUnsupported {
@@ -355,8 +384,8 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		seat := teamNewSeatPreview{Type: request.Seats[i].Type, Handle: agent.Handle, Harness: request.Seats[i].Harness,
-			Model: request.Seats[i].Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
+		seat := teamNewSeatPreview{Type: allocation.Seat.Type, Handle: agent.Handle, Harness: allocation.Seat.Harness,
+			Model: allocation.Seat.Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
 			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys, ExecutableIdentity: string(detail.Executable.Identity),
 			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer,
 			TerminalOnlyReason: detail.TerminalOnlyReason, BypassArgs: slices.Clone(detail.BypassArgs)}
@@ -493,6 +522,11 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 				return err
 			}
 		}
+		if seat.Type == "consultant" {
+			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; the consultant can still edit files in %s.\n", preview.ProjectRoot); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -510,6 +544,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
 	flags.StringVar(&options.harness, "harness", "", "coder harness")
 	flags.StringVar(&options.coderModel, "coder-model", "", "full model ID for every coder")
+	flags.Var(&options.consultants, "consultant", "consultant as harness:full-model-id; repeat or use none")
 	flags.StringVar(&options.launcher, "launcher", "", "managed launcher from the repository preference")
 	flags.StringVar(&options.mission, "mission", teamNewDefaultMission, "initial mission")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "print the preview without creating anything")

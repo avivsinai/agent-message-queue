@@ -659,6 +659,86 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	}
 }
 
+func TestCodexEmbeddedStartupIgnoresUnreadableDescendant(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("non-dumpable process descriptor permissions require Linux /proc")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a non-dumpable child's descriptors, so permission denial is unavailable")
+	}
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	path := filepath.Join(t.TempDir(), "rollout-2026-12-17T14-00-00-"+startupSignalTestSession+".jsonl")
+	meta := `{"timestamp":"` + openedAt.Format(time.RFC3339Nano) + `","type":"session_meta","payload":{"id":"` + startupSignalTestSession + `","thread_source":"user"}}`
+	turn := `{"timestamp":"` + openedAt.Add(time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"root_turn_id":"turn-1"}}}`
+	if err := os.WriteFile(path, []byte(meta+"\n"+turn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CodexProvider,
+		SessionID: startupSignalTestSession, OpenedAt: openedAt.Format(time.RFC3339Nano), RolloutEvidence: true}
+	fixture := t.TempDir()
+	pidFile := filepath.Join(fixture, "child.pid")
+	readyFile := filepath.Join(fixture, "ready")
+	helperReady := filepath.Join(fixture, "helper-ready")
+	helperStderr := filepath.Join(fixture, "helper-stderr")
+	blockedPIDFile := filepath.Join(fixture, "blocked.pid")
+	script := `trap 'kill "$rolloutChild" "$blockedChild" 2>/dev/null; wait "$rolloutChild" "$blockedChild" 2>/dev/null' TERM INT EXIT
+		/bin/sh -c 'exec 3<"$1"; echo ready > "$2"; exec sleep 30 <&3' sh "$1" "$2" &
+		rolloutChild=$!
+		echo "$rolloutChild" > "$3"
+		AMQ_TEST_CODEX_NONDUMPABLE=1 "$4" -test.run='^TestCodexNonDumpableStartupHelper$' > "$5" 2> "$6" &
+		blockedChild=$!
+		echo "$blockedChild" > "$7"
+		wait "$rolloutChild"`
+	root := exec.Command("/bin/sh", "-c", script, "sh", path, readyFile, pidFile, os.Args[0], helperReady, helperStderr, blockedPIDFile)
+	var rootStderr bytes.Buffer
+	root.Stderr = &rootStderr
+	if err := root.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = root.Process.Signal(syscall.SIGTERM)
+		_, _ = root.Process.Wait()
+	}()
+	var childPID, blockedPID int
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rawPID, _ := os.ReadFile(pidFile)
+		ready, _ := os.ReadFile(readyFile)
+		blockedRaw, _ := os.ReadFile(blockedPIDFile)
+		blockedReady, _ := os.ReadFile(helperReady)
+		var pidErr, blockedErr error
+		childPID, pidErr = strconv.Atoi(strings.TrimSpace(string(rawPID)))
+		blockedPID, blockedErr = strconv.Atoi(strings.TrimSpace(string(blockedRaw)))
+		if pidErr == nil && blockedErr == nil && childPID > 0 && blockedPID > 0 && string(ready) == "ready\n" && string(blockedReady) == "ready\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			helperError, _ := os.ReadFile(helperStderr)
+			t.Fatalf("descendant fixture was not ready: pid=%q ready=%q helper-ready=%q stderr=%q helper-stderr=%q", rawPID, ready, blockedReady, rootStderr.String(), helperError)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(blockedPID), "fd")); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("non-dumpable helper descriptor error = %v, want permission denied", err)
+	}
+	parentHolder, err := launch.HolderOf(root.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parents := map[int]int{root.Process.Pid: os.Getpid(), childPID: root.Process.Pid, blockedPID: root.Process.Pid}
+	oldParents := codexProcessParentsForDiscovery
+	t.Cleanup(func() { codexProcessParentsForDiscovery = oldParents })
+	codexProcessParentsForDiscovery = func(context.Context) (map[int]int, error) {
+		return parents, nil
+	}
+	descendant := marker
+	descendant.Launch = &parentHolder
+	if !codexEmbeddedStartupReady(descendant) {
+		locatedPath, identity, locateErr := codexEmbeddedRollout(descendant)
+		t.Fatalf("a rollout held by the launch PID's descendant did not release Startup: locate=%s %#v %v", locatedPath, identity, locateErr)
+	}
+}
+
 // Review finding: a rollout held by another process could release this launch's Startup hold.
 func TestCodexEmbeddedRolloutRefusesAnotherHolder(t *testing.T) {
 	if runtime.GOOS != "darwin" {

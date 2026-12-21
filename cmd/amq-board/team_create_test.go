@@ -609,7 +609,10 @@ func TestTeamLeadRelayUsesLiteralStdin(t *testing.T) {
 		t.Skip("the relay example is a POSIX shell command")
 	}
 	coordinator := board.TeamCoordinator{Handle: "dispatch", Session: "operations"}
-	brief := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	brief, err := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
 	start := strings.Index(brief, "amq send --to dispatch")
 	if start < 0 {
 		t.Fatalf("relay command is missing: %s", brief)
@@ -654,11 +657,17 @@ func TestTeamCreateCoordinatorRouting(t *testing.T) {
 	if count != 1 || coordinator.Handle != "dispatch" || coordinator.Session != "operations" {
 		t.Fatalf("published coordinator = %+v, count %d", coordinator, count)
 	}
-	brief := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	brief, err := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(brief, "amq send --to dispatch --session operations --kind event --notify passive") || !strings.Contains(brief, teamLeadQualityBar) || !strings.Contains(brief, teamLeadTagRule) {
 		t.Fatalf("coordinator brief = %q", brief)
 	}
-	without := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, board.TeamCoordinator{})
+	without, err := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, board.TeamCoordinator{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(without, "Run: amq send") || !strings.Contains(without, "No upward relay command was included.") {
 		t.Fatalf("brief without a coordinator = %q", without)
 	}

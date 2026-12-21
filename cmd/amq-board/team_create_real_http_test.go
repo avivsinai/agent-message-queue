@@ -162,7 +162,11 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 	if err := json.Unmarshal([]byte(first.Payload), &firstRequest); err != nil {
 		t.Fatal(err)
 	}
-	brief, _ := json.Marshal(teamLeadBrief(firstRequest, board.TeamCoordinator{Session: "operations", Handle: "dispatch"}))
+	briefText, briefErr := teamLeadBrief(firstRequest, board.TeamCoordinator{Session: "operations", Handle: "dispatch"})
+	if briefErr != nil {
+		t.Fatal(briefErr)
+	}
+	brief, _ := json.Marshal(briefText)
 	mission, err := f.env.Run.Run(ctx, f.base, []string{"amq", "read", "--root", filepath.Join(f.base, "alpha-real"), "--me", "alpha-real-lead", "--id", firstResult.ID, "--json"})
 	if err != nil || !bytes.Contains(mission, brief[1:len(brief)-1]) {
 		t.Fatalf("real Mission read = %s, error=%v", mission, err)

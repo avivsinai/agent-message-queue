@@ -201,6 +201,9 @@ func (authority *teamNewBrowserAuthority) preview(ctx context.Context, store boa
 	if q.Action != board.ActionTeamCreatePreview || err != nil || request.SchemaVersion != 2 {
 		return board.AnswerResult{Reason: "invalid browser team creation preview"}
 	}
+	if err := board.ValidateBrowserTeamCreateRequest(request); err != nil {
+		return board.AnswerResult{Reason: err.Error()}
+	}
 	actionID, err := newBoardActionID(env.Now())
 	if err != nil {
 		return board.AnswerResult{Reason: "team creation preview is unavailable"}
@@ -269,6 +272,9 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 	request, err := board.DecodeTeamCreatePayload(start.Request)
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal}
+	}
+	if err := board.ValidateBrowserTeamCreateRequest(request); err != nil {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
 	}
 	q.Payload = start.Request
 	saved, found, lookupErr := store.LookupOwnerAction(q)
@@ -342,6 +348,9 @@ func (authority *teamNewBrowserAuthority) signoffDigest(ctx context.Context, sto
 	request, err := board.DecodeTeamCreatePayload(start.Request)
 	if err != nil {
 		return "", errors.New(teamNewBrowserChangedRefusal)
+	}
+	if err := board.ValidateBrowserTeamCreateRequest(request); err != nil {
+		return "", err
 	}
 	state, err := store.ReadContext(ctx)
 	if err != nil {
