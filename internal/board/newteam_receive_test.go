@@ -247,7 +247,7 @@ function fetch(path,options) {
   var started=await requestStart(value);
   if (!started.ok || calls.length !== 2) throw new Error("Preview did not lead to one Start");
   console.log(JSON.stringify(calls));
-})().catch(function(error){throw error;});
+})();
 `
 	output := runNewTeamNode(t, program)
 	line := strings.TrimSpace(strings.Split(output, "\n")[0])
@@ -518,7 +518,7 @@ function fetch(path,options) {
   if (!call || call.body.item !== choiceID || call.body.option !== "fresh_once") throw new Error("launch decision was not submitted: "+JSON.stringify(call));
   if (call.body.action !== "team.create" || call.body.action_id !== actionID || call.body.payload !== startPayload(value)) throw new Error("decision did not continue the confirmed Start");
   if (!received || !received.ok) throw new Error("decision result was not received");
-})().catch(function(error){throw error;});
+})();
 `
 	runNewTeamNode(t, program)
 }
