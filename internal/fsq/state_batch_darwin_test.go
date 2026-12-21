@@ -60,3 +60,34 @@ func TestWriteStateFilesDarwinOneRawBarrierPerBatch(t *testing.T) {
 		t.Fatalf("raw pre-publish barrier calls = %d, want 1", calls)
 	}
 }
+
+func TestWriteStateFilesUnsupportedPostPublishSyncSucceeds(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousBarrier := stateBatchFullFsyncFaultForTest
+	stateBatchFullFsyncFaultForTest = func() error { return nil }
+	defer func() { stateBatchFullFsyncFaultForTest = previousBarrier }()
+	previousSync := stateBatchPlatformSyncFaultForTest
+	syncs := 0
+	stateBatchPlatformSyncFaultForTest = func() error {
+		syncs++
+		if syncs == 1 {
+			return nil
+		}
+		return syscall.EINVAL
+	}
+	defer func() { stateBatchPlatformSyncFaultForTest = previousSync }()
+	if err := WriteStateFiles(root, []StateFile{
+		{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600},
+		{Name: "evidence/two.json", Data: []byte("two"), Perm: 0o600},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one.json", "two.json"} {
+		if _, err := os.Stat(filepath.Join(root, "evidence", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

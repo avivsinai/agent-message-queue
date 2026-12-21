@@ -8,6 +8,9 @@ package fsq
 // takes precedence. It sees the absolute path, as SyncDir passes it.
 var packageSyncDirFaultForTest func(dir string) error
 
+// stateBatchPlatformSyncFaultForTest injects the platform directory sync result.
+var stateBatchPlatformSyncFaultForTest func() error
+
 func (r *DeliveryRoot) syncDir(dir string) error {
 	if r.syncDirForTest != nil {
 		return r.syncDirForTest(dir)
@@ -24,6 +27,9 @@ func (r *DeliveryRoot) syncDirPlatform(dir string) error {
 		return err
 	}
 	syncErr := file.Sync()
+	if stateBatchPlatformSyncFaultForTest != nil {
+		syncErr = stateBatchPlatformSyncFaultForTest()
+	}
 	closeErr := file.Close()
 	if syncErr != nil {
 		if isSyncUnsupported(syncErr) {
