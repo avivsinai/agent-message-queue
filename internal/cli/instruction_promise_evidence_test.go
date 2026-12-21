@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -330,11 +331,12 @@ func TestInstructionPromiseCloseBoundsLongSubjectProof(t *testing.T) {
 				t.Fatal(err)
 			}
 			reason := result.Lifecycle.Promises[0].CloseReason
-			if len(reason) > 64<<10 || len(reason) < 64<<10-16 || !utf8.ValidString(reason) || !strings.HasSuffix(reason, "…\"") ||
-				!strings.Contains(reason, sha) || !strings.Contains(reason, "on main") ||
-				result.Lifecycle.Promises[0].State != instruction.PromiseStateDone {
-				t.Fatalf("bounded close = %d bytes, valid UTF-8 %t, state %q, suffix %q",
-					len(reason), utf8.ValidString(reason), result.Lifecycle.Promises[0].State, reason[len(reason)-8:])
+			quoted := strings.TrimPrefix(reason, fmt.Sprintf("commit %s on main ", sha))
+			unquoted, unquoteErr := strconv.Unquote(quoted)
+			if len(reason) > 64<<10 || len(reason) < 64<<10-16 || unquoteErr != nil || !utf8.ValidString(unquoted) ||
+				!strings.HasSuffix(unquoted, "…") || result.Lifecycle.Promises[0].State != instruction.PromiseStateDone {
+				t.Fatalf("bounded close = %d bytes, unquoted UTF-8 %t, state %q, unquote error %v, suffix %q",
+					len(reason), utf8.ValidString(unquoted), result.Lifecycle.Promises[0].State, unquoteErr, reason[len(reason)-8:])
 			}
 		})
 	}
