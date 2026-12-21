@@ -21,6 +21,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+const testModelChangeGeneration = "01a4655d-6b95-4538-8fba-9cb388c5a059"
+
 func modelChangeTestID(suffix string) string {
 	return fmt.Sprintf("A-%08x-%s", time.Now().UTC().Unix()/60, suffix)
 }
@@ -127,7 +129,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 		{name: "model already applied", result: alreadyApplied, wantState: board.OwnerActionDone, wantTerminal: true, wantCommit: true,
 			wantID: success.SeatGeneration},
 		{name: "trust confirmation before stop", result: result("untrusted_config_digest"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
-			wantReason: "This change needs trust confirmation in a terminal: run `amq launch seat replace …`"},
+			wantReason: "This change needs trust confirmation in a terminal: run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
 		{name: "trust change during recovery", result: recoveryTrustRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "stop preconditions", result: result("stop_preconditions_unproven"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This live seat cannot change model yet. Exit the seat, then retry."},
@@ -166,6 +168,21 @@ func TestModelReplacementOutcome(t *testing.T) {
 			}
 		})
 	}
+	t.Run("trust command quotes model", func(t *testing.T) {
+		hostile := q
+		hostile.Model = "fast model's"
+		refused := result("untrusted_config_digest")
+		refused.Model = hostile.Model
+		raw, err := json.Marshal(refused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := modelReplacementOutcome(hostile, raw, nil)
+		want := "This change needs trust confirmation in a terminal: run `amq launch seat replace --session source --handle source-1 --model 'fast model'\\''s' --keep-conversation --stop --wait 15s`"
+		if got.result.Reason != want {
+			t.Fatalf("trust remedy = %q, want %q", got.result.Reason, want)
+		}
+	})
 }
 
 func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
@@ -194,7 +211,7 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 			for i := range state.Input.Results {
 				if state.Input.Results[i].Name == "amq" {
 					result := state.Input.Results[i].Result
-					result.AMQ.Sessions = []board.SessionInfo{{Name: "source", Close: &board.LaunchCloseState{Generation: "generation-1"}}}
+					result.AMQ.Sessions = []board.SessionInfo{{Name: "source", Close: &board.LaunchCloseState{Generation: testModelChangeGeneration}}}
 					state.Input.Results[i].Result = result
 				}
 			}
@@ -226,7 +243,7 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 				Build: func(context.Context, board.FileConfig) board.Model { return f.model }}
 			f.handler = live.Handler("read", actionHost)
 			id := modelChangeTestID("333333333333")
-			body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus","generation":"generation-1"}`, id)
+			body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus","generation":%q}`, id, testModelChangeGeneration)
 			response := f.serve(f.request(body))
 			var result board.AnswerResult
 			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
@@ -664,14 +681,14 @@ func TestPlanOwnerModelReplacementPinsRootAndGeneration(t *testing.T) {
 	t.Parallel()
 	model := board.Model{
 		Coders:         &board.CodersView{Rows: []board.CoderRow{{Session: "team-one", Handle: "worker", Role: "coder", TeamLead: "lead", ModelAlias: "opus", ModelChoices: []string{"fast", "opus"}}}},
-		LaunchSessions: []board.SessionInfo{{Name: "team-one", Close: &board.LaunchCloseState{Generation: "generation-1"}}},
+		LaunchSessions: []board.SessionInfo{{Name: "team-one", Close: &board.LaunchCloseState{Generation: testModelChangeGeneration}}},
 	}
-	request := board.AnswerRequest{Action: board.ActionChangeModelExecute, ActionID: modelChangeTestID("bbbbbbbbbbba"), Session: "team-one", Handle: "worker", Kind: "execute", Model: "fast", CurrentModel: "opus", Generation: "generation-1"}
+	request := board.AnswerRequest{Action: board.ActionChangeModelExecute, ActionID: modelChangeTestID("bbbbbbbbbbba"), Session: "team-one", Handle: "worker", Kind: "execute", Model: "fast", CurrentModel: "opus", Generation: testModelChangeGeneration}
 	plan, err := planOwnerModelChange("/authenticated/base", model, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"amq", "launch", "seat", "replace", "--root", "/authenticated/base/team-one", "--handle", "worker", "--model", "fast", "--keep-conversation", "--stop", "--wait", "15s", "--if-generation", "generation-1", "--json"}
+	want := []string{"amq", "launch", "seat", "replace", "--root", "/authenticated/base/team-one", "--handle", "worker", "--model", "fast", "--keep-conversation", "--stop", "--wait", "15s", "--if-generation", testModelChangeGeneration, "--json"}
 	if !slices.Equal(plan.argv, want) || !allowlistedOwnerArgv(plan.argv) {
 		t.Fatalf("replacement argv = %v, want %v", plan.argv, want)
 	}

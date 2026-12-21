@@ -316,7 +316,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r

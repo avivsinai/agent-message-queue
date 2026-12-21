@@ -75,7 +75,7 @@ vm.createContext(context);
   if (!submit) throw new Error("model-change submit listener not found");
   await submit({target:form, preventDefault(){}});
   await submit({target:form, preventDefault(){}});
-  if (requests.length !== 2) throw new Error("definite refusions did not dispatch twice");
+  if (requests.length !== 2) throw new Error("refusals did not dispatch twice");
   const first = JSON.parse(requests[0].init.body).action_id;
   const second = JSON.parse(requests[1].init.body).action_id;
   if (first === second) throw new Error("definite refusal replayed action id " + first);

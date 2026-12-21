@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -66,8 +67,10 @@ func validModelAlias(value string) bool {
 	return value != "" && len(value) <= 256 && value == strings.TrimSpace(value) && !hasControl(value)
 }
 
+var launchGenerationPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
 func validLaunchGeneration(value string) bool {
-	return value != "" && len(value) <= 256 && value == strings.TrimSpace(value) && !hasControl(value)
+	return launchGenerationPattern.MatchString(value)
 }
 
 func validModelChangeShape(q AnswerRequest) bool {

@@ -16,9 +16,20 @@ func TestModelChangeDecoderAndAliasValidation(t *testing.T) {
 		t.Fatal("a fixed-form change was rejected")
 	}
 	execution := valid
-	execution.Action, execution.Kind, execution.Generation = ActionChangeModelExecute, "execute", "generation-1"
+	execution.Action, execution.Kind, execution.Generation = ActionChangeModelExecute, "execute", "01a4655d-6b95-4538-8fba-9cb388c5a059"
 	if !ValidateModelChangeExecution(execution) {
 		t.Fatal("a fixed-form replacement was rejected")
+	}
+	for _, generation := range []string{
+		"generation-1",
+		"01a4655d-6b95-3538-8fba-9cb388c5a059",
+		"01a4655d-6b95-4538-7fba-9cb388c5a059",
+	} {
+		invalid := execution
+		invalid.Generation = generation
+		if ValidateModelChangeExecution(invalid) {
+			t.Fatalf("invalid launch generation %q was accepted", generation)
+		}
 	}
 	execution.Payload = `{"operation":"seat_replace"}`
 	if ValidateModelChangeExecution(execution) {

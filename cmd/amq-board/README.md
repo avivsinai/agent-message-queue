@@ -1012,9 +1012,10 @@ that the provider's reported model IDs changed.
 
 The owner's durable journal preserves the request fingerprint, checked scope,
 and replacement payload, never owner prose. Changed reuse of an action ID is
-refused. Pending or ambiguous replacement shows `Result unknown; inspect the
-seat and replacement journal`. Legacy `model.change.request` journals remain
-readable and retain their original lead-question behavior. Released readers
+refused. Pending or ambiguous replacement shows `Result unknown. ` plus the
+reason, which names the seat and replacement journal. Legacy
+`model.change.request` journals remain readable and retain their original
+lead-question behavior. Released readers
 ignore replacement records because they use the existing generic payload with
 no legacy `model_change` field. Corrupt journal state disables new requests
 and reports that model requests were not read. Static HTML has no model-change

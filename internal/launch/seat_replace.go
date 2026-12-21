@@ -73,6 +73,13 @@ type SeatReplaceTarget struct {
 	Mailbox                 string `json:"mailbox"`
 }
 
+type seatReplaceTrustApproval struct {
+	digest        string
+	previous      TrustRecord
+	previousFound bool
+	needsWrite    bool
+}
+
 type SeatReplaceResult struct {
 	Schema              string            `json:"schema"`
 	Operation           string            `json:"operation"`
@@ -100,6 +107,7 @@ type SeatReplaceResult struct {
 	Warning             string            `json:"warning,omitempty"`
 	Remedy              *string           `json:"remedy"`
 	declarationEdit     *ModelDeclarationEdit
+	trustApproval       *seatReplaceTrustApproval
 }
 
 // nativeModelStop admits only the existing Pi bridge conditional-shutdown path.
@@ -296,12 +304,25 @@ func seatLeaseErrorRemedy(err error) string {
 // and other providers keep the live-holder refusal.
 func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 	r := replaceSeat(req)
-	if r.ExitCode == 0 || r.declarationEdit == nil || !r.declarationEdit.Written {
-		return r
-	}
+	declarationKept := r.ExitCode == 0
 	// The pane refused before dispatch and its prior ticket was restored; do
 	// not mistake that rollback for an indeterminate launch.
-	if r.Reason != "seat_state_changed" && r.declarationDispatched(req) {
+	if r.declarationEdit != nil && r.declarationEdit.Written && r.Reason != "seat_state_changed" && r.declarationDispatched(req) {
+		declarationKept = true
+	}
+	if declarationKept {
+		if r.trustApproval != nil && r.trustApproval.needsWrite {
+			// The declaration is already durable. A crash before this write leaves
+			// the old trust record, so the next launch asks for trust explicitly.
+			if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: r.trustApproval.digest}); err != nil {
+				r.refuse("trust_state_unwritable", err.Error())
+			} else {
+				r.trustApproval.needsWrite = false
+			}
+		}
+		return r
+	}
+	if r.declarationEdit == nil || !r.declarationEdit.Written {
 		return r
 	}
 	if err := RollbackModelDeclaration(*r.declarationEdit, req.Root); err != nil {
@@ -688,7 +709,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Trust check (read-only on --dry-run; interactive confirmation on apply).
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -1542,7 +1563,10 @@ func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest stri
 	if reloadErr != nil || reloadedDigest != freshDigest || !reflect.DeepEqual(reloadedSnapshot, authSnapshot) {
 		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", errors.New("launch declaration or executable identities changed before apply; retry")
 	}
-	if okTrusted, tCheckErr := isSeatReplaceDigestTrusted(req.TrustStore, reloadedDigest); tCheckErr != nil || !okTrusted {
+	approval := r.trustApproval
+	currentTrust, trustFound, trustErr := readSeatReplaceTrustRecord(req.TrustStore)
+	if trustErr != nil || approval == nil || approval.digest != reloadedDigest ||
+		trustFound != approval.previousFound || !reflect.DeepEqual(currentTrust, approval.previous) {
 		return ProjectConfig{}, plannedAgent{}, "", "untrusted_config_digest", errors.New("trust record changed before apply; retry")
 	}
 	if req.ModelEdit != nil && !req.ModelEdit.Written {
@@ -2541,21 +2565,20 @@ func resolveExecutableInPath(name, projectRoot string) (string, error) {
 	return resolveLaunchAMQExecutable(name, projectRoot)
 }
 
-// ensureSeatReplaceTrust checks and (on interactive apply) installs the
-// session-scoped declaration digest from Slice 0 (planTrust.current), covering
-// both fresh and resume carriers for this session without touching sibling or
-// legacy project trust records. Using LoadForDigest(digest) intentionally
-// refuses a legacy fresh-only exact-plan record until confirmed once into the
-// session store so a later amq launch or resume --all is always covered.
-func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, seatNonce string) (bool, string, error) {
+// ensureSeatReplaceTrust admits the session-scoped declaration digest and
+// records the authority to commit after dispatch. It never writes trust before
+// a refusal can roll back the corresponding declaration.
+func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, seatNonce string, r *SeatReplaceResult) (bool, string, error) {
 	if req.TrustStore == nil {
 		return false, "untrusted_config_digest", nil
 	}
-	trusted, err := isSeatReplaceDigestTrusted(req.TrustStore, digest)
+	previous, previousFound, err := readSeatReplaceTrustRecord(req.TrustStore)
 	if err != nil {
 		return false, "trust_state_unreadable", err
 	}
-	if trusted {
+	approval := &seatReplaceTrustApproval{digest: digest, previous: previous, previousFound: previousFound}
+	if previousFound && previous.SemanticDigest == digest {
+		r.trustApproval = approval
 		return true, "", nil
 	}
 	// A model edit preserves the authority the owner already confirmed for the
@@ -2565,17 +2588,10 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 		currentConfig, configErr := replaceDeclaredCommand(req.Config, req.Handle, req.ModelEdit.OriginalCommand)
 		if configErr == nil {
 			_, _, currentDigest, _, _, planErr := buildSeatReplaceFreshPlan(req, currentConfig, amqPath, seatNonce)
-			if planErr == nil {
-				currentTrusted, trustErr := isSeatReplaceDigestTrusted(req.TrustStore, currentDigest)
-				if trustErr != nil {
-					return false, "trust_state_unreadable", trustErr
-				}
-				if currentTrusted {
-					if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
-						return false, "trust_state_unwritable", err
-					}
-					return true, "", nil
-				}
+			if planErr == nil && previousFound && previous.SemanticDigest == currentDigest {
+				approval.needsWrite = true
+				r.trustApproval = approval
+				return true, "", nil
 			}
 		}
 	}
@@ -2589,10 +2605,26 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 	if !confirmed {
 		return false, "untrusted_config_digest", nil
 	}
-	if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
-		return false, "trust_state_unwritable", err
-	}
+	approval.needsWrite = true
+	r.trustApproval = approval
 	return true, "", nil
+}
+
+func readSeatReplaceTrustRecord(store *TrustStore) (TrustRecord, bool, error) {
+	if store == nil {
+		return TrustRecord{}, false, errors.New("missing trust store")
+	}
+	record, err := store.readRecord(store.dir)
+	if errors.Is(err, os.ErrNotExist) && store.legacyDir != "" {
+		record, err = store.readRecord(store.legacyDir)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return TrustRecord{}, false, nil
+	}
+	if err != nil {
+		return TrustRecord{}, false, err
+	}
+	return record, true, nil
 }
 
 func isSeatReplaceDigestTrusted(store *TrustStore, digest string) (bool, error) {

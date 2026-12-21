@@ -269,7 +269,7 @@ const modelReplacementUncertainText = "The model change outcome is uncertain. In
 
 // definiteModelReplacementRefusal admits only failures that happen before a
 // native stop. Every other launch result keeps the owner action indeterminate.
-func definiteModelReplacementRefusal(reason string) (string, bool) {
+func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (string, bool) {
 	switch reason {
 	case "seat_busy_in_turn":
 		return "This seat is busy. Wait for its current turn to finish, then retry.", true
@@ -280,7 +280,9 @@ func definiteModelReplacementRefusal(reason string) (string, bool) {
 	case "stale_epoch", "generation_mismatch":
 		return "The seat changed after this request. Update the board, then retry.", true
 	case "untrusted_config_digest":
-		return "This change needs trust confirmation in a terminal: run `amq launch seat replace …`", true
+		command := board.Quote([]string{"amq", "launch", "seat", "replace", "--session", q.Session, "--handle", q.Handle,
+			"--model", q.Model, "--keep-conversation", "--stop", "--wait", "15s"})
+		return "This change needs trust confirmation in a terminal: run `" + command + "`", true
 	case "stop_preconditions_unproven":
 		return "This live seat cannot change model yet. Exit the seat, then retry.", true
 	case "wake_retire_unsupported":
@@ -335,7 +337,7 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 	if replaced.Reason == "untrusted_config_digest" && replaced.SeatGeneration != "" {
 		return uncertain(modelReplacementUncertainText)
 	}
-	if reason, definite := definiteModelReplacementRefusal(replaced.Reason); definite {
+	if reason, definite := definiteModelReplacementRefusal(q, replaced.Reason); definite {
 		return ownerActionOutcome{state: board.OwnerActionRefused, terminal: true, commit: true, payload: modelReplacementPayload(q),
 			result: board.AnswerResult{ActionID: q.ActionID, Reason: reason}}
 	}

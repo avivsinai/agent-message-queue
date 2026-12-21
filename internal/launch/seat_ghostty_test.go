@@ -88,12 +88,12 @@ func newGhosttySeatFixture(t *testing.T, handles []string, target string, paneAb
 	if err != nil {
 		t.Fatal(err)
 	}
-	allFreshPlan, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
+	_, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trusted, reason, tErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExec, testLaunchNonce); tErr != nil || !trusted {
-		t.Fatalf("pre-trust failed: trusted=%v reason=%s err=%v", trusted, reason, tErr)
+	if err := trust.Replace(TrustRecord{SemanticDigest: freshDigest}); err != nil {
+		t.Fatal(err)
 	}
 
 	priorConv, err := LoadConversation(base.request.Root, target)
