@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"io"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 )
@@ -39,8 +41,9 @@ var (
 	ErrBadSignature = errors.New("buzz event signature does not verify")
 )
 
-// Event is one NIP-01 signed Buzz event verified offline without a relay
-// client or WebSocket stack.
+// Event is one signed Buzz event verified offline without a relay client or
+// WebSocket stack. Its id serialization is byte-identical to the pinned nostr
+// library's event id serialization.
 type Event struct {
 	ID        string     `json:"id"`
 	PubKey    string     `json:"pubkey"`
@@ -51,17 +54,157 @@ type Event struct {
 	Sig       string     `json:"sig"`
 }
 
-// Parse decodes one JSON-encoded NIP-01 event object.
+// Parse decodes one JSON-encoded signed event object. It requires valid UTF-8,
+// exactly the seven lowercase event keys once each, no extra or case-variant
+// keys, and non-null tags and tag items.
 func Parse(raw []byte) (Event, error) {
+	if !utf8.Valid(raw) {
+		return Event{}, errors.New("buzz event is not valid UTF-8")
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return Event{}, errors.New("buzz event is not a JSON object")
 	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return Event{}, errors.New("buzz event is not a JSON object")
+	}
 	var evt Event
-	if err := json.Unmarshal(trimmed, &evt); err != nil {
-		return Event{}, err
+	const requiredKeys = 7
+	seen := make(map[string]bool, requiredKeys)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return Event{}, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return Event{}, errors.New("buzz event key is not a string")
+		}
+		if seen[key] {
+			return Event{}, errors.New("buzz event repeats key " + key)
+		}
+		seen[key] = true
+		switch key {
+		case "id":
+			s, err := decodeStrictString(dec)
+			if err != nil {
+				return Event{}, err
+			}
+			evt.ID = s
+		case "pubkey":
+			s, err := decodeStrictString(dec)
+			if err != nil {
+				return Event{}, err
+			}
+			evt.PubKey = s
+		case "created_at":
+			n, err := decodeStrictInt64(dec)
+			if err != nil {
+				return Event{}, err
+			}
+			evt.CreatedAt = n
+		case "kind":
+			n, err := decodeStrictInt64(dec)
+			if err != nil || n < 0 || n > 65535 {
+				return Event{}, errors.New("buzz event kind is invalid")
+			}
+			evt.Kind = int(n)
+		case "tags":
+			tags, err := decodeStrictTags(dec)
+			if err != nil {
+				return Event{}, err
+			}
+			evt.Tags = tags
+		case "content":
+			s, err := decodeStrictString(dec)
+			if err != nil {
+				return Event{}, err
+			}
+			evt.Content = s
+		case "sig":
+			s, err := decodeStrictString(dec)
+			if err != nil {
+				return Event{}, err
+			}
+			evt.Sig = s
+		default:
+			return Event{}, errors.New("buzz event has unexpected key " + key)
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return Event{}, errors.New("buzz event object is malformed")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Event{}, errors.New("buzz event has trailing data")
+	}
+	if len(seen) != requiredKeys {
+		return Event{}, errors.New("buzz event is missing required keys")
 	}
 	return evt, nil
+}
+
+func decodeStrictString(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	s, ok := tok.(string)
+	if !ok {
+		return "", errors.New("buzz event string field is not a string")
+	}
+	return s, nil
+}
+
+func decodeStrictInt64(dec *json.Decoder) (int64, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, err
+	}
+	num, ok := tok.(json.Number)
+	if !ok {
+		return 0, errors.New("buzz event integer field is not a number")
+	}
+	raw := num.String()
+	if strings.ContainsAny(raw, ".eE") {
+		return 0, errors.New("buzz event integer field is not an integer")
+	}
+	return strconv.ParseInt(raw, 10, 64)
+}
+
+func decodeStrictTags(dec *json.Decoder) ([][]string, error) {
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('[') {
+		return nil, errors.New("buzz event tags is not an array")
+	}
+	tags := [][]string{}
+	for dec.More() {
+		inner, err := dec.Token()
+		if err != nil || inner != json.Delim('[') {
+			return nil, errors.New("buzz event tag is not an array")
+		}
+		tag := []string{}
+		for dec.More() {
+			item, err := decodeStrictString(dec)
+			if err != nil {
+				return nil, err
+			}
+			tag = append(tag, item)
+		}
+		endInner, err := dec.Token()
+		if err != nil || endInner != json.Delim(']') {
+			return nil, errors.New("buzz event tag is malformed")
+		}
+		tags = append(tags, tag)
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim(']') {
+		return nil, errors.New("buzz event tags is malformed")
+	}
+	return tags, nil
 }
 
 // CreatedAtTime returns the event's Unix creation timestamp.
@@ -69,8 +212,9 @@ func (e Event) CreatedAtTime() time.Time {
 	return time.Unix(e.CreatedAt, 0)
 }
 
-// CheckID reports whether e.ID is the canonical NIP-01 SHA-256 hash of e.
-func (e Event) CheckID() bool {
+// checkID reports whether e.ID equals the SHA-256 hash of e under the
+// serialization byte-identical to the pinned nostr library's event id hash.
+func (e Event) checkID() bool {
 	if !isLowerHex(e.PubKey, 64) {
 		return false
 	}
@@ -82,9 +226,10 @@ func (e Event) CheckID() bool {
 	return bytes.Equal(idBytes, want[:])
 }
 
-// VerifySignature reports whether e.Sig is a valid BIP-340 Schnorr signature
-// by e.PubKey over the canonical NIP-01 SHA-256 hash of e.
-func (e Event) VerifySignature() bool {
+// verifySignature reports whether e.Sig is a valid BIP-340 Schnorr signature
+// by e.PubKey over the SHA-256 hash byte-identical to the pinned nostr
+// library's event id hash.
+func (e Event) verifySignature() bool {
 	pubBytes, ok := decodeLowerHex(e.PubKey, 32)
 	if !ok {
 		return false
@@ -108,10 +253,10 @@ func (e Event) VerifySignature() bool {
 // Verify accepts evt when its id is the hash of its content, its author
 // signed it, and it is the plaintext message in channel.
 func Verify(evt Event, channel string) error {
-	if !evt.CheckID() {
+	if !evt.checkID() {
 		return ErrWrongID
 	}
-	if !evt.VerifySignature() {
+	if !evt.verifySignature() {
 		return ErrBadSignature
 	}
 	if evt.Kind != KindChannelMessage {
@@ -161,28 +306,27 @@ func (e Event) computeID() [32]byte {
 			if j > 0 {
 				_, _ = h.Write([]byte{','})
 			}
-			writeNIP01String(h, item)
+			writeEventString(h, item)
 		}
 		_, _ = h.Write([]byte{']'})
 	}
 	_, _ = h.Write([]byte("],"))
-	writeNIP01String(h, e.Content)
+	writeEventString(h, e.Content)
 	_, _ = h.Write([]byte{']'})
 	var sum [32]byte
 	h.Sum(sum[:0])
 	return sum
 }
 
-// writeNIP01String writes s as a canonical NIP-01 UTF-8 JSON string without
-// HTML escaping.
-func writeNIP01String(h hash.Hash, s string) {
-	const hexDigits = "0123456789abcdef"
+// writeEventString writes s with the exact escaping byte-identical to the
+// pinned nostr library's event id serialization: only ", \, \n, \r, and \t are
+// escaped; all other bytes are hashed verbatim.
+func writeEventString(h hash.Hash, s string) {
 	_, _ = h.Write([]byte{'"'})
 	start := 0
 	for i := 0; i < len(s); i++ {
-		c := s[i]
 		var esc []byte
-		switch c {
+		switch s[i] {
 		case '"':
 			esc = []byte(`\"`)
 		case '\\':
@@ -193,14 +337,6 @@ func writeNIP01String(h hash.Hash, s string) {
 			esc = []byte(`\r`)
 		case '\t':
 			esc = []byte(`\t`)
-		case '\b':
-			esc = []byte(`\b`)
-		case '\f':
-			esc = []byte(`\f`)
-		default:
-			if c < 0x20 {
-				esc = []byte{'\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0x0f]}
-			}
 		}
 		if esc != nil {
 			if i > start {

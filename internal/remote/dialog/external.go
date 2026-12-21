@@ -80,12 +80,12 @@ func ExternalDeny(req Request, answer Answer) (Option, bool) {
 	return selected, selected.N != 0 && answer.Option == selected.N
 }
 
-// ReplyRefs returns the NIP-10 root/reply event IDs of evt. Mention tags never
+// ReplyRefs returns the NIP-10 root/reply event IDs of tags. Mention tags never
 // select a dialog.
-func ReplyRefs(evt buzzevent.Event) (refs []string, tagged bool) {
-	var es [][]string
+func ReplyRefs[T ~[]string](tags []T) (refs []string, tagged bool) {
+	var es []T
 	marked := false
-	for _, tag := range evt.Tags {
+	for _, tag := range tags {
 		if len(tag) >= 2 && tag[0] == "e" {
 			es = append(es, tag)
 			marked = marked || len(tag) >= 4 && tag[3] != ""
@@ -124,7 +124,7 @@ func VerifyExternalProof(dir string, req Request, answer Answer, resolved *Resol
 	if err != nil || answer.Option != option.N {
 		return empty, Option{}, fmt.Errorf("external answer does not select allow once")
 	}
-	refs, tagged := ReplyRefs(evt)
+	refs, tagged := ReplyRefs(evt.Tags)
 	if !tagged || !slices.Contains(refs, answer.PostEvent) {
 		return empty, Option{}, fmt.Errorf("external answer does not reply to the dialog post")
 	}

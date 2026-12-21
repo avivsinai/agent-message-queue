@@ -629,7 +629,7 @@ func validHex64(s string) bool {
 func ValidSocketURL(raw string) error { return validRelayURL(raw) }
 
 func validRelayURL(raw string) error {
-	return relayurl.Validate(raw)
+	return relayurl.ValidateSocket(raw)
 }
 
 // withUnknownKeys encodes f, carrying over every top-level key of the file

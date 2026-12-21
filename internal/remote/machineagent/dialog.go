@@ -1323,9 +1323,5 @@ func signedWithin(evt nostr.Event, floor, now time.Time) bool {
 func dropMentions(text string) string { return buzzevent.DropMentions(text) }
 
 func replyRefs(evt nostr.Event) (refs []string, tagged bool) {
-	tags := make([][]string, len(evt.Tags))
-	for i, tag := range evt.Tags {
-		tags[i] = []string(tag)
-	}
-	return dialog.ReplyRefs(buzzevent.Event{Tags: tags})
+	return dialog.ReplyRefs(evt.Tags)
 }
