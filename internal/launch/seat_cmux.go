@@ -1625,7 +1625,7 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1702,6 +1702,11 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		return r
 	}
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
+		return r
+	}
+	liveJournal, err = recordSettlingAbsentAbandonConsent(req, lease, liveJournal)
+	if err != nil {
+		r.refuse("journal_write_failed", err.Error())
 		return r
 	}
 	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.abandonConsented()); err != nil {

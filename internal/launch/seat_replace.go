@@ -1593,7 +1593,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 	}
 
 	// Verify target ticket & conversation admissibility on retry (unprogressed or already settled).
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, op.abandonConsented()); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1679,6 +1679,11 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		return r
 	}
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
+		return r
+	}
+	liveJournal, err = recordSettlingAbsentAbandonConsent(req, lease, liveJournal)
+	if err != nil {
+		r.refuse("journal_write_failed", err.Error())
 		return r
 	}
 	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.abandonConsented()); err != nil {
@@ -1843,6 +1848,26 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 	}
 	r.refuse("seat_replace_settled_absent", fmt.Sprintf("target pane %s vanished before progress; prior conversation restored and binding settled", paneID))
 	return r
+}
+
+// recordSettlingAbsentAbandonConsent upgrades an ordinary settling_absent
+// journal to the Abandon disposition when the operator reruns with
+// --abandon-failed. The consent is written under the lease before the
+// post-lease artifact recheck, so every later check and the ticket unlink read
+// consent from the journal only. It returns the journal to use downstream.
+func recordSettlingAbsentAbandonConsent(req SeatReplaceRequest, lease *Lease, liveJournal LaunchJournal) (LaunchJournal, error) {
+	if !req.AbandonFailed || liveJournal.SeatOp.abandonConsented() {
+		return liveJournal, nil
+	}
+	op := liveJournal.SeatOp
+	settling := liveJournal
+	settlingOp := *op
+	settlingOp.Settlement = buildSeatOpSettlement(op.Baseline, op.Handle, op.TargetRevision, SeatSettlementAbandon)
+	settling.SeatOp = &settlingOp
+	if err := WriteJournal(req.Root, lease, settling); err != nil {
+		return liveJournal, err
+	}
+	return settling, nil
 }
 
 func buildSeatOpSettlement(baseline BindingRecord, handle, targetRev, disposition string) *SeatOpSettlement {
