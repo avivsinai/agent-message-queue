@@ -31,8 +31,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +40,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/relayurl"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
@@ -629,29 +628,8 @@ func validHex64(s string) bool {
 // userinfo: the rule for every socket the endpoint dials.
 func ValidSocketURL(raw string) error { return validRelayURL(raw) }
 
-// validRelayURL mirrors internal/relay.ValidateURL (kept here so the
-// manifest package stays dependency-free): wss://, or ws:// to loopback,
-// never userinfo.
 func validRelayURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("url: %v", err)
-	}
-	if u.User != nil {
-		return errors.New("url must not carry userinfo")
-	}
-	switch u.Scheme {
-	case "wss":
-		return nil
-	case "ws":
-		host := u.Hostname()
-		if ip := net.ParseIP(host); (ip != nil && ip.IsLoopback()) || host == "localhost" {
-			return nil
-		}
-		return errors.New("ws:// is allowed only to a loopback host; use wss://")
-	default:
-		return fmt.Errorf("url scheme %q: want wss://", u.Scheme)
-	}
+	return relayurl.Validate(raw)
 }
 
 // withUnknownKeys encodes f, carrying over every top-level key of the file
